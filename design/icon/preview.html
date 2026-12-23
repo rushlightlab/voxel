@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Voxel — app icon</title>
+<style>
+  :root{ --font:"Geist","Segoe UI Variable","Segoe UI",sans-serif; }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0;background:#0c0c0c}
+  body{font-family:var(--font);color:#ededed;padding:30px 34px 28px}
+  header{display:flex;align-items:flex-end;justify-content:space-between;margin-bottom:18px}
+  h1{font-size:20px;font-weight:600;margin:0;letter-spacing:-0.01em}
+  .sub{color:#a0a0a0;font-size:13px;margin-top:3px}
+  .meta{color:#787878;font-size:12px;text-align:right;line-height:1.5}
+  .row{display:grid;grid-template-columns: 1.15fr 1fr;gap:18px}
+  .card{background:#111;border-radius:16px;padding:20px 22px 18px;box-shadow:inset 0 0 0 1px rgba(255,255,255,.07)}
+  .nm{font-size:14px;font-weight:600}
+  .tag{font-size:12px;color:#787878}
+  .head{display:flex;align-items:baseline;justify-content:space-between}
+  .herowrap{display:flex;gap:22px;align-items:center;margin-top:14px}
+  .big{width:260px;height:260px;flex:0 0 260px}
+  .big svg{display:block;width:260px;height:260px}
+  .sizes{display:flex;flex-wrap:wrap;gap:18px;align-items:flex-end;padding:14px 16px;background:#0c0c0c;border-radius:12px;box-shadow:inset 0 0 0 1px rgba(255,255,255,.06)}
+  .sw{display:flex;flex-direction:column;align-items:center;gap:6px}
+  .sw span{font-size:10.5px;color:#787878}
+  .smalls{display:flex;gap:16px;align-items:flex-end;margin-top:16px;padding-top:14px;border-top:1px solid rgba(255,255,255,.07)}
+  .lightstrip{margin-top:14px;display:flex;align-items:center;gap:14px;background:#f0f0f0;border-radius:12px;padding:14px 16px}
+  .lightstrip .lbl{font-size:11.5px;color:#5c5c5c;margin-right:auto}
+  .marks{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:14px}
+  .mk{border-radius:12px;padding:14px;display:flex;align-items:center;gap:14px}
+  .mk.dark{background:#0c0c0c;box-shadow:inset 0 0 0 1px rgba(255,255,255,.06)}
+  .mk.light{background:#f0f0f0}
+  .mk .t{font-size:12px;line-height:1.5}
+  .mk.dark .t{color:#a0a0a0}
+  .mk.light .t{color:#5c5c5c}
+  .mk .t b{display:block;font-weight:600;font-size:12.5px;color:#ededed}
+  .mk.light .t b{color:#1a1a1a}
+  .files{margin-top:16px;border-top:1px solid rgba(255,255,255,.07);padding-top:12px;display:grid;grid-template-columns:1fr 1fr;gap:6px 18px;font-size:12px;color:#a0a0a0}
+  .files code{font-family:var(--font);color:#ededed}
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>Voxel — app icon</h1>
+    <div class="sub">White viewfinder brackets framing an amber cube. One icon, no alternates.</div>
+  </div>
+  <div class="meta">v1 · 2026-12-22<br>tile #161616 · brackets #F2F2F2 · cube #E6A23C</div>
+</header>
+<div class="row">
+  <section class="card">
+    <div class="head"><div class="nm">App icon</div><div class="tag">voxel.ico · 16 → 256 · PNG 256 / 512 / 1024</div></div>
+    <div class="herowrap">
+      <div class="big" id="hero"></div>
+      <div class="sizes" id="sizes"></div>
+    </div>
+    <div class="lightstrip" id="lightstrip"></div>
+  </section>
+  <section class="card">
+    <div class="head"><div class="nm">Mark without the tile</div><div class="tag">for the app chrome</div></div>
+    <div class="marks">
+      <div class="mk dark"><div id="mkd"></div><div class="t"><b>voxel-mark.svg</b>white brackets, dark surfaces (top bar, splash)</div></div>
+      <div class="mk light"><div id="mkl"></div><div class="t"><b>voxel-mark-ink.svg</b>charcoal brackets, light surfaces</div></div>
+    </div>
+    <div class="files">
+      <div><code>voxel.ico</code> — Windows app icon</div>
+      <div><code>voxel-icon.svg</code> — master tile</div>
+      <div><code>voxel-icon-256.png</code></div>
+      <div><code>voxel-icon-512.png</code></div>
+      <div><code>voxel-icon-1024.png</code></div>
+      <div><code>voxel-mark.svg</code> · <code>voxel-mark-ink.svg</code></div>
+    </div>
+  </section>
+</div>
+<script>
+const tile = (cube, size) => `
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="${size}" height="${size}">
+  <rect x="12" y="12" width="232" height="232" rx="54" fill="#161616"/>
+  <rect x="13" y="13" width="230" height="230" rx="53" fill="none" stroke="#FFFFFF" stroke-opacity="0.10" stroke-width="2"/>
+  <g fill="none" stroke="#F2F2F2" stroke-width="18" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 44 92 V 64 Q 44 44 64 44 H 92"/>
+    <path d="M 164 44 H 192 Q 212 44 212 64 V 92"/>
+    <path d="M 212 164 V 192 Q 212 212 192 212 H 164"/>
+    <path d="M 92 212 H 64 Q 44 212 44 192 V 164"/>
+  </g>
+  <polygon points="128,86 168,109 168,155 128,178 88,155 88,109" fill="${cube}" stroke="${cube}" stroke-width="12" stroke-linejoin="round"/>
+</svg>`;
+const mark = (line, cube, size) => `
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="${size}" height="${size}">
+  <g fill="none" stroke="${line}" stroke-width="18" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 44 92 V 64 Q 44 44 64 44 H 92"/>
+    <path d="M 164 44 H 192 Q 212 44 212 64 V 92"/>
+    <path d="M 212 164 V 192 Q 212 212 192 212 H 164"/>
+    <path d="M 92 212 H 64 Q 44 212 44 192 V 164"/>
+  </g>
+  <polygon points="128,86 168,109 168,155 128,178 88,155 88,109" fill="${cube}" stroke="${cube}" stroke-width="12" stroke-linejoin="round"/>
+</svg>`;
+document.getElementById("hero").innerHTML = tile("#E6A23C", 260);
+document.getElementById("sizes").innerHTML = [128, 64, 48, 32, 24, 16].map(s =>
+  `<div class="sw">${tile("#E6A23C", s)}<span>${s}</span></div>`).join("");
+document.getElementById("lightstrip").innerHTML =
+  `<span class="lbl">same icon on a light surface</span>` + [64, 40, 24, 16].map(s => tile("#E6A23C", s)).join("");
+document.getElementById("mkd").innerHTML = mark("#F2F2F2", "#E6A23C", 84);
+document.getElementById("mkl").innerHTML = mark("#1A1A1A", "#E6A23C", 84);
+</script>
+</body>
+</html>

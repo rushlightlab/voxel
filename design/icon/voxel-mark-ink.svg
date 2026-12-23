@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-labelledby="vx-title vx-desc">
+  <title id="vx-title">Voxel mark (ink)</title>
+  <desc id="vx-desc">Charcoal viewfinder brackets around an amber cube, for light surfaces.</desc>
+  <g fill="none" stroke="#1A1A1A" stroke-width="18" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 44 92 V 64 Q 44 44 64 44 H 92"/>
+    <path d="M 164 44 H 192 Q 212 44 212 64 V 92"/>
+    <path d="M 212 164 V 192 Q 212 212 192 212 H 164"/>
+    <path d="M 92 212 H 64 Q 44 212 44 192 V 164"/>
+  </g>
+  <polygon points="128,86 168,109 168,155 128,178 88,155 88,109" fill="#E6A23C" stroke="#E6A23C" stroke-width="12" stroke-linejoin="round"/>
+</svg>

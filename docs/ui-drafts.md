@@ -288,6 +288,11 @@ which Minecraft assets were found.
 Visual sheet: [design/palette.html](../design/palette.html) (render: [design/palette.png](../design/palette.png)).
 Open the HTML in a browser or view the PNG for the swatches and the "in use" strip.
 
+**App icon:** white viewfinder brackets (`#F2F2F2`) framing one amber cube (`#E6A23C`) on a charcoal tile
+(`#161616`, radius 54 on a 256 grid, faint white hairline). One icon only, no alternates — the tile never switches
+with the theme; the tile-less mark has a white version for dark surfaces and a `#1A1A1A` version for light. Files,
+rules and rebuild notes: [design/icon/](../design/icon/) · preview: [design/icon/preview.png](../design/icon/preview.png).
+
 **Appearance:** follows the OS by default. `Settings → Appearance`: `System` (default) · `Dark` · `Light`; switching is
 instant and does not restart the renderer. Read the Windows setting (`AppsUseLightTheme`) at startup and on change.
 

@@ -1253,7 +1253,10 @@ UI text (**Geist**, open-source variable, installed; fallback Segoe UI Variable)
 state fills (lighter in dark, darker in light), no decorative gradients, no emoji in chrome, no all-caps helper
 micro-labels. **Both themes are supported; `System` (follow the OS) is the default**, with Dark/Light overrides in
 Settings → Appearance. Full tokens: [ui-drafts.md § Colors](ui-drafts.md) and [design/palette.html](../design/palette.html)
-(render: [design/palette.png](../design/palette.png); ASCII drafts: [ui-drafts.md](ui-drafts.md)). Viewport is the hero:
+(render: [design/palette.png](../design/palette.png); ASCII drafts: [ui-drafts.md](ui-drafts.md)). **App icon:** white
+viewfinder brackets framing one amber cube on a charcoal tile — [design/icon/](../design/icon/) (`voxel.ico` 16→256,
+`voxel-icon.svg`, PNG exports, tile-less `voxel-mark.svg` / `voxel-mark-ink.svg`; [preview](../design/icon/preview.png)).
+Viewport is the hero:
 panels collapse, nothing competes with the image. The
 immediate-mode toolkit gives us: panels, sections, sliders with numeric entry, dropdowns, checkboxes, radio,
 segmented controls, color swatches with picker popover, vector fields, text fields, tooltips, modal dialogs,
