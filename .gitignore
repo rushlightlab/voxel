@@ -1,0 +1,44 @@
+# --- Build outputs ---
+/dist/
+/target/
+/build/
+*.exe
+*.dll
+*.lib
+*.exp
+*.pdb
+*.ilk
+*.obj
+*.o
+*.dxil
+*.cso
+
+# --- Blood ---
+/.blood/
+*.blood-store/
+/blood-src/
+/std-store/
+/gpu/shaders/generated/
+
+# --- Local toolchain / bootstrap artifacts (see docs/blood-windows-setup.md) ---
+/.toolchain/
+
+# --- Local test worlds, extracted assets & captures (never commit Mojang assets or worlds) ---
+/testdata/worlds/
+/testdata/assets/
+/testdata/packs/
+/captures/
+/testdata/tmp/
+
+# --- IDE / OS ---
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# --- Logs ---
+*.log
