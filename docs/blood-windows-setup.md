@@ -3,10 +3,11 @@
 Research notes and the exact bootstrap procedure for **Blood v0.0.19** on this laptop (Windows 11, Ryzen 9 5900HS,
 RTX 3060 Laptop + Radeon iGPU, VS 2022 Build Tools, Windows SDK 10.0.26100, WSL2 Ubuntu 24.04, no LLVM).
 
-> Status: this procedure was compiled from Blood's `docs/windows-bootstrap.md`, `tools/install/install.ps1`,
-> `pkg/ui/package.blood` and the release assets on 2026-12-22. The commands below have **not been executed yet** —
-> that is the first task of milestone M0. Where a step is an assumption rather than something confirmed in the
-> docs, it is marked with **(verify)**.
+> **Status: executed and verified on 2026-12-23.** Blood 0.0.19 is installed on this machine at
+> `%LOCALAPPDATA%\Programs\Blood` (`blood 0.0.19 (#37857609, store vintage #c0ae8ad1)`), `blood new hello`
+> tests/builds/runs, and a `pkg/ui` Win32 + Direct3D 12 counter app compiles, links and opens its window. See
+> [Verified run log](#verified-run-log-2026-12-23) at the end for exact versions, timings and deviations from this
+> guide. The guide text below is kept as the reference procedure.
 
 ---
 
@@ -185,3 +186,36 @@ Then confirm the D3D12 path our renderer depends on (Win32 + D3D12 + DirectWrite
   bootstrap is committed.
 - **Time:** roughly 10–15 min of downloads/build steps on this machine; expect Windows Defender to slow the first
   Clang/LNK-heavy build.
+
+---
+
+## Verified run log (2026-12-23)
+
+Everything was run on this machine. Deviations from the guide above are noted inline.
+
+| Step | What actually happened | Time |
+|---|---|---|
+| WSL memory | Existing `.wslconfig` had `memory=6GB, processors=4`. `blood load .` on the checkout was OOM-killed with that limit. Raised to `memory=10GB, swap=10GB, processors=12`. | — |
+| WSL Blood | `install.sh` installed `blood 0.0.19 (#5e13f0cd, store vintage #c0ae8ad1)` to `/home/abraham/.blood`. | ~1 min |
+| WSL checkout | `git clone -c core.autocrlf=false -c core.eol=lf -c core.symlinks=false` → `/home/abraham/blood-src`, checked out tag `v0.0.19` (`2d107f13`). | ~30 s |
+| `blood load .` (WSL) | Succeeded (`ok: load`), peaked at ~9.6 GB RSS and used ~4.8 GB swap. This is why 6 GB was not enough. | ~10 min |
+| WSL C toolchain | `blood build … --emit-ir` needs a C compiler even for IR emit. Installed `clang` + `lld` in WSL as root (`wsl -u root apt-get install -y clang lld`) → Ubuntu Clang 18.1.3. | ~1 min |
+| Emit Windows IR | `blood build blood.drive.main --emit-ir --target x86_64-pc-windows-msvc -o ir-win` → `emit-ir: 279 shards -> ir-win`, ~912 MB (279 `.ll` + `MANIFEST.txt` + `bootstrap.ps1`). Copied to `.toolchain\ir-win`. | ~3 min |
+| Windows LLVM | `clang+llvm-23.1.7-x86_64-pc-windows-msvc.tar.xz` (859 MB) extracted to `.toolchain\llvm` (clang 23.1.7, `lld-link.exe`, `LLVM-C.dll`). The smaller `.tar.zst` failed in Windows `bsdtar` ("Frame requires too much memory for decoding"), so use the `.tar.xz`. | ~5 min |
+| Windows checkout | `git clone` (LF flags) → `.toolchain\blood-src`, tag `v0.0.19`. | ~30 s |
+| `bootstrap.ps1` | Ran from a VS 2022 Build Tools x64 environment (`VsDevCmd.bat -arch=x64 -host_arch=x64`), `CC=<toolchain>\llvm\bin\clang.exe`, LLVM `bin` on `PATH`. Linked `blood0.exe` (42.5 MB) from 279 objects. | 577 s |
+| `blood0 load .` | `ok: load`. | 557 s |
+| `blood0 build blood.drive.main -o blood.exe` | `ok: built blood.drive.main -> blood.exe` → `blood 0.0.19 (#37857609, store vintage #c0ae8ad1)`. | 614 s |
+| `blood.exe build --std-store .\std-store` | `std-store: 363 source files sealed in a K2 sysroot`. | 20 s |
+| `blood.exe build bdev.main -o bdev.exe` | `ok: built bdev.main -> bdev.exe`. | 116 s |
+| Package + install | `package-windows.ps1` → `blood-0.0.19-windows-x86_64.zip` (111 MB, SHA-256 verified by `install.ps1`), installed per-user to `%LOCALAPPDATA%\Programs\Blood`; doctor check all `[ok]` (clang, lld-link, LLVM-C.dll, Windows SDK 10.0.26100, MSVC 14.44). User `PATH` updated by the installer. | ~1 min |
+| Hello smoke test | `blood new hello` → `blood test` (1 passed), `blood build hello.main -o hello.exe` → prints `hello from hello`. | seconds |
+| D3D12 smoke test | `ui_hello` counter app with `Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }`: `blood pkg lock`, `blood build ui_hello.main -o ui_hello.exe` → 1.1 MB exe in 13 s (compiled all 12 `pkg/ui/win` C sources with Clang 23.1.7 and linked d3d12/dxgi/dwrite/dcomp/…); launching it opened a live window titled "Counter". | 13 s build |
+
+**Session helper:** `.toolchain\env.ps1` (git-ignored) dot-sources the VS x64 environment, prepends the local LLVM
+and the installed Blood to `PATH`, sets `BLOOD_CC`, and clears `BLOOD_STD_STORE`. Dot-source it in every PowerShell
+session that builds native code: `. .\.toolchain\env.ps1`. Plain `blood test`/`blood run` of pure-Blood packages
+work with only `%LOCALAPPDATA%\Programs\Blood\bin` and `.toolchain\llvm\bin` on `PATH`.
+
+**Notes for later upgrades:** `blood update` does not exist on Windows — rerun the installer (or this bootstrap) when
+upgrading. The compiler pin in `workspace.blood` is `0.0.19`, matching the installed build.

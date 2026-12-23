@@ -1,0 +1,492 @@
+/// Java Edition world access: the Anvil region format, level.dat and chunk/section scanning.
+namespace anvil
+
+@derive(Eq, Show, Copy)
+pub enum Error {
+    Io,
+    Nbt,
+    NotAWorld,
+    AmbiguousWorld,
+    RegionTooSmall,
+    BadChunkHeader,
+    BadCompression(u8),
+    ChunkTooLarge,
+}
+
+pub const MAX_CHUNK_NBT_BYTES: u64 = 67_108_864u64
+pub const DEFAULT_MAX_DEPTH: u32 = 512u32
+
+// ---------------------------------------------------------------------------
+// Filesystem wrappers: collapse std.sys.IoError into Error.Io
+// ---------------------------------------------------------------------------
+
+fn list_dir(dir: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } fails { Error } {
+    std.sys.Fs.list(dir) catch {
+        _ => fail .Io,
+    }
+}
+
+fn read_file(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Error } {
+    std.sys.Fs.read(path) catch {
+        _ => fail .Io,
+    }
+}
+
+fn path_exists(path: str) -> bool needs { std.sys.Fs } fails { Error } {
+    std.sys.Fs.exists(path) catch {
+        _ => fail .Io,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// World folder resolution
+// ---------------------------------------------------------------------------
+
+/// Resolves a user-picked folder to the world directory (the one holding `level.dat`).
+/// Accepts the world folder itself, or a folder containing exactly one world folder.
+pub fn resolve_world_root(picked: str) -> str needs { std.sys.Fs } fails { Error } {
+    if path_exists(std.path.join(picked, "level.dat"))? {
+        return picked.clone()
+    }
+    let entries = list_dir(picked)?
+    let found: Vec<str> = []
+    for e in entries {
+        if e.kind is .Dir {
+            let child = std.path.join(picked, e.name)
+            if path_exists(std.path.join(child, "level.dat"))? {
+                found.push(child)
+            }
+        }
+    }
+    if found.len() == 1u64 { return found[0u64].clone() }
+    if found.len() == 0u64 { fail .NotAWorld }
+    fail .AmbiguousWorld
+}
+
+// ---------------------------------------------------------------------------
+// level.dat
+// ---------------------------------------------------------------------------
+
+pub struct LevelInfo {
+    pub name: str,
+    pub version_name: str,
+    pub data_version: i32,
+    pub seed: i64,
+    pub spawn_x: i32,
+    pub spawn_y: i32,
+    pub spawn_z: i32,
+    pub has_player: bool,
+    pub player_x: f64,
+    pub player_y: f64,
+    pub player_z: f64,
+    pub time: i64,
+    pub day_time: i64,
+    pub raining: bool,
+}
+
+priv fn sub_i64(v: nbt.Value, key: str, fallback: i64) -> i64 {
+    let .Some(x) = v.compound_get(key) else {
+        return fallback
+    }
+    x.as_i64() ?? fallback
+}
+
+priv fn sub_f64(v: nbt.Value, key: str, fallback: f64) -> f64 {
+    let .Some(x) = v.compound_get(key) else {
+        return fallback
+    }
+    x.as_f64() ?? fallback
+}
+
+priv fn sub_bool(v: nbt.Value, key: str, fallback: bool) -> bool {
+    let .Some(x) = v.compound_get(key) else {
+        return fallback
+    }
+    x.as_bool() ?? fallback
+}
+
+priv fn sub_str(v: nbt.Value, key: str, fallback: str) -> str {
+    let .Some(x) = v.compound_get(key) else {
+        return fallback.clone()
+    }
+    x.as_str() ?? fallback.clone()
+}
+
+priv fn version_str(data: nbt.Value, key: str, fallback: str) -> str {
+    let .Some(version) = data.compound_get("Version") else {
+        return fallback.clone()
+    }
+    sub_str(version, key, fallback)
+}
+
+priv fn version_id(data: nbt.Value) -> i32 {
+    let .Some(version) = data.compound_get("Version") else {
+        return 0i32
+    }
+    sub_i64(version, "Id", 0i64).to_i32()
+}
+
+priv fn seed_of(data: nbt.Value) -> i64 {
+    let .Some(wgs) = data.compound_get("WorldGenSettings") else {
+        return sub_i64(data, "RandomSeed", 0i64)
+    }
+    sub_i64(wgs, "seed", 0i64)
+}
+
+/// (present, x, y, z) of the embedded single-player `Player` tag, when the world has one.
+priv fn player_pos(data: nbt.Value) -> (bool, f64, f64, f64) {
+    let .Some(player) = data.compound_get("Player") else {
+        return (false, 0.0f64, 0.0f64, 0.0f64)
+    }
+    let .Some(pos_v) = player.compound_get("Pos") else {
+        return (false, 0.0f64, 0.0f64, 0.0f64)
+    }
+    if pos_v is .List(list) {
+        if list.items.len() >= 3u64 {
+            let x = list.items[0u64].as_f64() ?? 0.0f64
+            let y = list.items[1u64].as_f64() ?? 0.0f64
+            let z = list.items[2u64].as_f64() ?? 0.0f64
+            return (true, x, y, z)
+        }
+    }
+    (false, 0.0f64, 0.0f64, 0.0f64)
+}
+
+pub fn read_level_info(world_dir: str) -> LevelInfo needs { std.sys.Fs } fails { Error } {
+    let raw = read_file(std.path.join(world_dir, "level.dat"))?
+    let root = nbt.open(raw, MAX_CHUNK_NBT_BYTES) catch {
+        _ => fail .Nbt,
+    }
+    let .Some(data) = root.get("Data") else {
+        fail .NotAWorld
+    }
+    let (has_player, px, py, pz) = player_pos(data)
+    LevelInfo {
+        name: sub_str(data, "LevelName", ""),
+        version_name: version_str(data, "Name", "unknown"),
+        data_version: version_id(data),
+        seed: seed_of(data),
+        spawn_x: sub_i64(data, "SpawnX", 0i64).to_i32(),
+        spawn_y: sub_i64(data, "SpawnY", 0i64).to_i32(),
+        spawn_z: sub_i64(data, "SpawnZ", 0i64).to_i32(),
+        has_player: has_player,
+        player_x: px,
+        player_y: py,
+        player_z: pz,
+        time: sub_i64(data, "Time", 0i64),
+        day_time: sub_i64(data, "DayTime", 0i64),
+        raining: sub_bool(data, "raining", false),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Region files
+// ---------------------------------------------------------------------------
+
+pub struct RegionFile {
+    pub x: i32,
+    pub z: i32,
+    pub file_name: str,
+}
+
+/// `r.<x>.<z>.mca` -> (x, z); everything else is `.None`.
+pub fn parse_region_name(file_name: str) -> Option<(i32, i32)> {
+    if !file_name.starts_with("r.") {
+        return .None
+    }
+    if !file_name.ends_with(".mca") {
+        return .None
+    }
+    if file_name.len() <= 8u64 {
+        return .None
+    }
+    let stem = file_name[2u64..file_name.len() - 4u64].clone()
+    let parts = stem.split(".")
+    if parts.len() != 2u64 {
+        return .None
+    }
+    let rx = std.num.parse_i64(parts[0u64]) catch {
+        std.Malformed { .. } => return .None,
+        std.Overflow {} => return .None,
+    }
+    let rz = std.num.parse_i64(parts[1u64]) catch {
+        std.Malformed { .. } => return .None,
+        std.Overflow {} => return .None,
+    }
+    if rx < -2_147_483_648i64 || rx > 2_147_483_647i64 {
+        return .None
+    }
+    if rz < -2_147_483_648i64 || rz > 2_147_483_647i64 {
+        return .None
+    }
+    .Some((rx.to_i32(), rz.to_i32()))
+}
+
+/// Lists `world_dir/region/*.mca` as region entries (sorted by name via Fs.list).
+pub fn find_regions(world_dir: str) -> Vec<RegionFile> needs { std.sys.Fs } fails { Error } {
+    let dir = std.path.join(world_dir, "region")
+    let entries = list_dir(dir)?
+    let out: Vec<RegionFile> = []
+    for e in entries {
+        if e.kind is .File {
+            if parse_region_name(e.name) is .Some(pair) {
+                let (rx, rz) = pair
+                out.push(RegionFile { x: rx, z: rz, file_name: e.name.clone() })
+            }
+        }
+    }
+    out
+}
+
+/// One present chunk location inside a region file, in world chunk and byte coordinates.
+@derive(Eq, Show, Copy)
+pub struct ChunkLoc {
+    pub cx: i32,
+    pub cz: i32,
+    pub local_x: u32,
+    pub local_z: u32,
+    pub byte_offset: u64,
+    pub byte_len: u64,
+}
+
+/// Reads the 4 KiB region header into chunk locations. Slots are `local_x + local_z * 32`.
+pub fn index_region_header(header: [u8], region_x: i32, region_z: i32) -> Vec<ChunkLoc> fails { Error } {
+    if header.len() < 4096u64 { fail .RegionTooSmall }
+    let out: Vec<ChunkLoc> = []
+    for slot: u64 in 0u64..1024u64 {
+        let base = slot * 4u64
+        let b0 = header[base].to_u64()
+        let b1 = header[base + 1u64].to_u64()
+        let b2 = header[base + 2u64].to_u64()
+        let sectors = header[base + 3u64].to_u64()
+        if sectors == 0u64 { continue }
+        let off_sectors = (b0 << 16u64) | (b1 << 8u64) | b2
+        if off_sectors == 0u64 { continue }
+        let lx = slot & 31u64
+        let lz = slot >> 5u64
+        out.push(ChunkLoc {
+            cx: region_x * 32i32 + lx.to_u32().to_i32(),
+            cz: region_z * 32i32 + lz.to_u32().to_i32(),
+            local_x: lx.to_u32(),
+            local_z: lz.to_u32(),
+            byte_offset: off_sectors * 4096u64,
+            byte_len: sectors * 4096u64,
+        })
+    }
+    out
+}
+
+fn read_u32_be(data: [u8], at: u64) -> u32 {
+    (data[at].to_u32() << 24u32)
+        | (data[at + 1u64].to_u32() << 16u32)
+        | (data[at + 2u64].to_u32() << 8u32)
+        | data[at + 3u64].to_u32()
+}
+
+/// Decodes one chunk (zlib/gzip/uncompressed payload) from raw region-file bytes at `loc`.
+pub fn decode_chunk(bytes: [u8], loc: ChunkLoc, max_out: u64) -> nbt.Root fails { Error } {
+    if loc.byte_offset + 8u64 > bytes.len() { fail .BadChunkHeader }
+    if loc.byte_len < 8u64 { fail .BadChunkHeader }
+    let total_len = read_u32_be(bytes, loc.byte_offset).to_u64()
+    if total_len < 1u64 { fail .BadChunkHeader }
+    if total_len + 4u64 > loc.byte_len { fail .ChunkTooLarge }
+    let comp = bytes[loc.byte_offset + 4u64]
+    let payload_start = loc.byte_offset + 5u64
+    let payload_len = total_len - 1u64
+    if payload_start + payload_len > bytes.len() { fail .BadChunkHeader }
+    let payload = bytes[payload_start..payload_start + payload_len]
+    if comp == 1u8 {
+        let raw = nbt.decompress_gzip(payload, max_out) catch {
+            _ => fail .Nbt,
+        }
+        nbt.parse_root(raw) catch {
+            _ => fail .Nbt,
+        }
+    } else if comp == 2u8 {
+        let raw = nbt.decompress_zlib(payload, max_out) catch {
+            _ => fail .Nbt,
+        }
+        nbt.parse_root(raw) catch {
+            _ => fail .Nbt,
+        }
+    } else if comp == 3u8 {
+        nbt.parse_root(payload) catch {
+            _ => fail .Nbt,
+        }
+    } else {
+        fail .BadCompression(comp)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Chunk scan (what the world inventory needs)
+// ---------------------------------------------------------------------------
+
+@derive(Copy)
+pub struct ScanStats {
+    pub chunks: u64 = 0u64,
+    pub sections: u64 = 0u64,
+    pub nonempty_sections: u64 = 0u64,
+    pub any_section: bool = false,
+    pub min_section_y: i32 = 0i32,
+    pub max_section_y: i32 = 0i32,
+}
+
+pub fn bump_count(mut m: Map<str, u64>, name: str, add: u64) {
+    let current = m.lookup(name) ?? 0u64
+    m.insert(name.clone(), current + add)
+}
+
+priv fn bump_i32(mut m: Map<i32, u64>, key: i32, add: u64) {
+    let current = m.lookup(key) ?? 0u64
+    m.insert(key, current + add)
+}
+
+priv fn is_air(name: str) -> bool {
+    name == "minecraft:air" || name == "minecraft:cave_air" || name == "minecraft:void_air"
+}
+
+/// Indices per section (4096 cells) need at least 4 bits, then grow to fit the palette.
+pub fn palette_bits(palette_len: u64) -> u64 {
+    let bits: u64 = 4u64
+    while (1u64 << bits) < palette_len {
+        bits += 1u64
+    }
+    bits
+}
+
+priv fn map_i64(map: Map<str, nbt.Value>, key: str, fallback: i64) -> i64 {
+    let .Some(v) = map.get_view(key) else {
+        return fallback
+    }
+    v.as_i64() ?? fallback
+}
+
+priv fn scan_palette(bs: nbt.Value, palette: nbt.List, mut blocks: Map<str, u64>, mut stats: ScanStats) {
+    let n = palette.items.len()
+    if n == 0u64 { return }
+    let names: Vec<str> = Vec.with_capacity<str>(n)
+    for item in palette.items {
+        let .Some(name_v) = item.compound_get("Name") else {
+            names.push("")
+            continue
+        }
+        names.push(name_v.as_str() ?? "")
+    }
+    let counts: Vec<u64> = Vec.with_capacity<u64>(n)
+    let k: u64 = 0u64
+    while k < n {
+        counts.push(0u64)
+        k += 1u64
+    }
+    if n == 1u64 {
+        counts[0u64] = 4096u64
+    } else {
+        let .Some(data_v) = bs.compound_get("data") else {
+            return
+        }
+        if data_v is .LongArray(longs) {
+            let bits = palette_bits(n)
+            let per = 64u64 / bits
+            let mask = (1u64 << bits) - 1u64
+            let idx: u64 = 0u64
+            while idx < 4096u64 {
+                let li = idx / per
+                if li >= longs.len() { break }
+                let shift = (idx % per) * bits
+                let pi = (longs[li].to_u64() >> shift) & mask
+                if pi < n { counts[pi] += 1u64 }
+                idx += 1u64
+            }
+        }
+    }
+    let nonempty = false
+    let j: u64 = 0u64
+    while j < n {
+        let c = counts[j]
+        if c > 0u64 {
+            let nm = names[j]
+            bump_count(mut blocks, nm, c)
+            if !is_air(nm) { nonempty = true }
+        }
+        j += 1u64
+    }
+    if nonempty { stats.nonempty_sections += 1u64 }
+}
+
+priv fn scan_block_states(map: Map<str, nbt.Value>, mut blocks: Map<str, u64>, mut stats: ScanStats) {
+    let .Some(bs) = map.get_view("block_states") else {
+        return
+    }
+    let .Some(palette_v) = bs.compound_get("palette") else {
+        return
+    }
+    if palette_v is .List(palette) {
+        scan_palette(bs, palette, mut blocks, mut stats)
+    }
+}
+
+priv fn scan_biomes(map: Map<str, nbt.Value>, mut biomes: Map<str, u64>) {
+    let .Some(b) = map.get_view("biomes") else {
+        return
+    }
+    let .Some(palette_v) = b.compound_get("palette") else {
+        return
+    }
+    if palette_v is .List(palette) {
+        for item in palette.items {
+            let nm = item.as_str() ?? ""
+            bump_count(mut biomes, nm, 1u64)
+        }
+    }
+}
+
+/// Counts blocks (true volume, unpacking section palettes), biome palette presence, block-entity
+/// ids and DataVersion distribution from one decoded chunk root.
+pub fn scan_chunk_root(
+    root: nbt.Root,
+    mut blocks: Map<str, u64>,
+    mut biomes: Map<str, u64>,
+    mut block_entities: Map<str, u64>,
+    mut versions: Map<i32, u64>,
+    mut stats: ScanStats,
+) {
+    stats.chunks += 1u64
+    let dv = sub_i64(root.value, "DataVersion", 0i64).to_i32()
+    bump_i32(mut versions, dv, 1u64)
+    let .Some(sections_v) = root.get("sections") else {
+        return
+    }
+    if sections_v is .List(sections) {
+        for sec in sections.items {
+            stats.sections += 1u64
+            if sec is .Compound(map) {
+                let y = map_i64(map, "Y", 0i64).to_i32()
+                if !stats.any_section {
+                    stats.any_section = true
+                    stats.min_section_y = y
+                    stats.max_section_y = y
+                } else {
+                    if y < stats.min_section_y { stats.min_section_y = y }
+                    if y > stats.max_section_y { stats.max_section_y = y }
+                }
+                scan_block_states(map, mut blocks, mut stats)
+                scan_biomes(map, mut biomes)
+            }
+        }
+    }
+    let .Some(be_v) = root.get("block_entities") else {
+        return
+    }
+    if be_v is .List(be_list) {
+        for be in be_list.items {
+            if be is .Compound(bem) {
+                let .Some(id) = bem.get_view("id") else {
+                    continue
+                }
+                let id_str = id.as_str() ?? ""
+                bump_count(mut block_entities, id_str, 1u64)
+            }
+        }
+    }
+}

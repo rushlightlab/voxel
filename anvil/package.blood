@@ -1,0 +1,7 @@
+/// `anvil`: Java Edition world access — folder resolution, level.dat, region index, chunk decode
+/// and the section scan that feeds the world inventory. Pure Blood, no FFI.
+Package {
+    name: "anvil"
+    src: "."
+    deps: [Dep { name: "nbt" }]
+}

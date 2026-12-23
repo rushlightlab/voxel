@@ -1,0 +1,365 @@
+namespace scan
+
+struct Top {
+    count: u64,
+    name: str,
+}
+
+priv fn num(v: u64) -> str {
+    let s: str = ""
+    s.push_u64(v)
+    s
+}
+
+priv fn inum(v: i64) -> str {
+    let s: str = ""
+    s.push_i64(v)
+    s
+}
+
+priv fn line(mut s: str, text: str) {
+    s.push(text)
+    s.push("\n")
+}
+
+priv fn kv(mut s: str, key: str, value: str) {
+    s.push("  ")
+    s.push(key)
+    s.push(": ")
+    s.push(value)
+    s.push("\n")
+}
+
+priv fn err_label(e: anvil.Error) -> str {
+    match e {
+        .Io => "I/O error",
+        .Nbt => "NBT parse error",
+        .NotAWorld => "not a Minecraft world (no level.dat found)",
+        .AmbiguousWorld => "several folders hold a level.dat; pick the world folder directly",
+        .RegionTooSmall => "region file smaller than its 4 KiB header",
+        .BadChunkHeader => "bad chunk header",
+        .BadCompression(_) => "unknown chunk compression",
+        .ChunkTooLarge => "chunk larger than its sector allocation",
+    }
+}
+
+priv fn sorted_desc(m: Map<str, u64>) -> Vec<Top> {
+    let out: Vec<Top> = []
+    let keys = m.keys_view()
+    let i: u64 = 0u64
+    while i < keys.len() {
+        out.push(Top { count: m.lookup(keys[i]) ?? 0u64, name: keys[i].clone() })
+        i += 1u64
+    }
+    out.sort_by(|a: Top, b: Top| -> Ordering {
+        if a.count < b.count {
+            Ordering.Greater
+        } else if a.count > b.count {
+            Ordering.Less
+        } else {
+            Ordering.Equal
+        }
+    })
+    out
+}
+
+fn emit(s: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out(std.bytes.of_str(s).view_of()) catch {
+        _ => return 1u8,
+    }
+    0u8
+}
+
+struct RegionScan {
+    blocks: Map<str, u64>,
+    biomes: Map<str, u64>,
+    block_entities: Map<str, u64>,
+    versions: Map<i32, u64>,
+    stats: anvil.ScanStats,
+    failed_regions: u64,
+    failed_chunks: u64,
+    bytes_read: u64,
+}
+
+fn scan_one_region(region_dir: str, file_name: str) -> RegionScan needs { std.sys.Fs } {
+    let blocks: Map<str, u64> = Map.new()
+    let biomes: Map<str, u64> = Map.new()
+    let block_entities: Map<str, u64> = Map.new()
+    let versions: Map<i32, u64> = Map.new()
+    let stats = anvil.ScanStats {}
+    let failed_chunks: u64 = 0u64
+    let bytes_read: u64 = 0u64
+    let path = std.path.join(region_dir, file_name)
+    let raw = std.sys.Fs.read(path) catch {
+        _ => {
+            return RegionScan {
+                blocks: blocks, biomes: biomes, block_entities: block_entities, versions: versions,
+                stats: stats, failed_regions: 1u64, failed_chunks: 0u64, bytes_read: 0u64,
+            }
+        }
+    }
+    bytes_read = raw.len()
+    let locs = anvil.index_region_header(raw, 0i32, 0i32) catch {
+        _ => {
+            return RegionScan {
+                blocks: blocks, biomes: biomes, block_entities: block_entities, versions: versions,
+                stats: stats, failed_regions: 1u64, failed_chunks: 0u64, bytes_read: bytes_read,
+            }
+        }
+    }
+    let cj: u64 = 0u64
+    while cj < locs.len() {
+        let decoded = anvil.decode_chunk(raw, locs[cj], anvil.MAX_CHUNK_NBT_BYTES) catch {
+            _ => {
+                failed_chunks += 1u64
+                cj += 1u64
+                continue
+            }
+        }
+        anvil.scan_chunk_root(decoded, mut blocks, mut biomes, mut block_entities, mut versions, mut stats)
+        cj += 1u64
+    }
+    RegionScan {
+        blocks: blocks, biomes: biomes, block_entities: block_entities, versions: versions,
+        stats: stats, failed_regions: 0u64, failed_chunks: failed_chunks, bytes_read: bytes_read,
+    }
+}
+
+fn merge_counts(mut dst: Map<str, u64>, src: Map<str, u64>) {
+    let keys = src.keys_view()
+    let i: u64 = 0u64
+    while i < keys.len() {
+        anvil.bump_count(mut dst, keys[i], src.lookup(keys[i]) ?? 0u64)
+        i += 1u64
+    }
+}
+
+fn merge_versions(mut dst: Map<i32, u64>, src: Map<i32, u64>) {
+    let keys = src.keys_view()
+    let i: u64 = 0u64
+    while i < keys.len() {
+        let k = keys[i]
+        dst.insert(k, (dst.lookup(k) ?? 0u64) + (src.lookup(k) ?? 0u64))
+        i += 1u64
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        run()
+    }
+}
+
+fn run() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
+    let args = std.os.args()
+    if args.len() == 0u64 {
+        return emit("usage: scan <world-folder>\n")
+    }
+    let picked = args[0u64]
+    let out: str = ""
+    let world_dir = anvil.resolve_world_root(picked) catch {
+        e => {
+            let msg: str = ""
+            kv(mut msg, "error", err_label(e))
+            return emit(msg)
+        }
+    }
+    let info = anvil.read_level_info(world_dir) catch {
+        e => {
+            let msg: str = ""
+            kv(mut msg, "error", err_label(e))
+            return emit(msg)
+        }
+    }
+    line(mut out, "world")
+    kv(mut out, "root", world_dir)
+    kv(mut out, "name", info.name)
+    kv(mut out, "version", info.version_name)
+    kv(mut out, "data version", inum(info.data_version.to_i64()))
+    kv(mut out, "seed", inum(info.seed))
+    let sx = inum(info.spawn_x.to_i64())
+    let sy = inum(info.spawn_y.to_i64())
+    let sz = inum(info.spawn_z.to_i64())
+    kv(mut out, "spawn", "($sx, $sy, $sz)")
+    if info.has_player {
+        let px = std.text.show(info.player_x)
+        let py = std.text.show(info.player_y)
+        let pz = std.text.show(info.player_z)
+        kv(mut out, "player", "($px, $py, $pz)")
+    } else {
+        kv(mut out, "player", "(none embedded)")
+    }
+    kv(mut out, "time", inum(info.time))
+    kv(mut out, "day time", inum(info.day_time))
+    if info.raining {
+        kv(mut out, "raining", "yes")
+    } else {
+        kv(mut out, "raining", "no")
+    }
+
+    let regions = anvil.find_regions(world_dir) catch {
+        e => {
+            let msg: str = ""
+            kv(mut msg, "error", err_label(e))
+            return emit(msg)
+        }
+    }
+    let region_dir = std.path.join(world_dir, "region")
+    let min_rx: i32 = 0i32
+    let max_rx: i32 = 0i32
+    let min_rz: i32 = 0i32
+    let max_rz: i32 = 0i32
+    let ri: u64 = 0u64
+    while ri < regions.len() {
+        let r = regions[ri]
+        if ri == 0u64 {
+            min_rx = r.x
+            max_rx = r.x
+            min_rz = r.z
+            max_rz = r.z
+        } else {
+            if r.x < min_rx { min_rx = r.x }
+            if r.x > max_rx { max_rx = r.x }
+            if r.z < min_rz { min_rz = r.z }
+            if r.z > max_rz { max_rz = r.z }
+        }
+        ri += 1u64
+    }
+
+    let blocks: Map<str, u64> = Map.new()
+    let biomes: Map<str, u64> = Map.new()
+    let block_entities: Map<str, u64> = Map.new()
+    let versions: Map<i32, u64> = Map.new()
+    let stats = anvil.ScanStats {}
+    let failed_regions: u64 = 0u64
+    let failed_chunks: u64 = 0u64
+    let bytes_read: u64 = 0u64
+    let names: Vec<str> = []
+    let ni: u64 = 0u64
+    while ni < regions.len() {
+        names.push(regions[ni].file_name.clone())
+        ni += 1u64
+    }
+    let t0 = std.sys.Clock.now()
+    let parts = std.tasks.par_map(names.view_of(), |name: str| -> RegionScan {
+        scan_one_region(region_dir, name)
+    })
+    let elapsed_ms = (std.sys.Clock.now() - t0) / 1_000_000u64
+    for part in parts {
+        merge_counts(mut blocks, part.blocks)
+        merge_counts(mut biomes, part.biomes)
+        merge_counts(mut block_entities, part.block_entities)
+        merge_versions(mut versions, part.versions)
+        failed_regions += part.failed_regions
+        failed_chunks += part.failed_chunks
+        bytes_read += part.bytes_read
+        stats.chunks += part.stats.chunks
+        stats.sections += part.stats.sections
+        stats.nonempty_sections += part.stats.nonempty_sections
+        if part.stats.any_section {
+            if !stats.any_section {
+                stats.any_section = true
+                stats.min_section_y = part.stats.min_section_y
+                stats.max_section_y = part.stats.max_section_y
+            } else {
+                if part.stats.min_section_y < stats.min_section_y { stats.min_section_y = part.stats.min_section_y }
+                if part.stats.max_section_y > stats.max_section_y { stats.max_section_y = part.stats.max_section_y }
+            }
+        }
+    }
+
+    line(mut out, "")
+    line(mut out, "regions and chunks")
+    kv(mut out, "regions", num(regions.len()))
+    let rx0 = inum(min_rx.to_i64())
+    let rx1 = inum(max_rx.to_i64())
+    let rz0 = inum(min_rz.to_i64())
+    let rz1 = inum(max_rz.to_i64())
+    kv(mut out, "region bounds", "r.$rx0..$rx1 by r.$rz0..$rz1")
+    let bx0 = inum((min_rx * 512i32).to_i64())
+    let bx1 = inum((max_rx * 512i32 + 511i32).to_i64())
+    let bz0 = inum((min_rz * 512i32).to_i64())
+    let bz1 = inum((max_rz * 512i32 + 511i32).to_i64())
+    kv(mut out, "block bounds", "x $bx0..$bx1, z $bz0..$bz1")
+    kv(mut out, "region bytes read", num(bytes_read))
+    kv(mut out, "chunks decoded", num(stats.chunks))
+    kv(mut out, "failed regions", num(failed_regions))
+    kv(mut out, "failed chunks", num(failed_chunks))
+    kv(mut out, "scan time", "${num(elapsed_ms)} ms")
+    let sec_non = num(stats.nonempty_sections)
+    kv(mut out, "sections", "total ${num(stats.sections)}, non-empty $sec_non")
+    if stats.any_section {
+        let y0 = inum(stats.min_section_y.to_i64())
+        let y1 = inum(stats.max_section_y.to_i64())
+        kv(mut out, "section Y range", "$y0..$y1")
+    }
+
+    line(mut out, "")
+    line(mut out, "data versions")
+    let vkeys = versions.keys_view()
+    let vi: u64 = 0u64
+    while vi < vkeys.len() {
+        let v = vkeys[vi]
+        let vc = num(versions.lookup(v) ?? 0u64)
+        kv(mut out, "DataVersion ${inum(v.to_i64())}", "$vc chunks")
+        vi += 1u64
+    }
+
+    let total_blocks: u64 = 0u64
+    let bk = blocks.keys_view()
+    let bi: u64 = 0u64
+    while bi < bk.len() {
+        total_blocks += blocks.lookup(bk[bi]) ?? 0u64
+        bi += 1u64
+    }
+    let air: u64 = (blocks.lookup("minecraft:air") ?? 0u64) + (blocks.lookup("minecraft:cave_air") ?? 0u64) + (blocks.lookup("minecraft:void_air") ?? 0u64)
+    let solid_total = total_blocks - air
+    line(mut out, "")
+    line(mut out, "blocks")
+    kv(mut out, "unique block names", num(blocks.len()))
+    kv(mut out, "solid block volume (no air)", num(solid_total))
+    kv(mut out, "air cells", num(air))
+    let denom: u64 = if solid_total == 0u64 { 1u64 } else { solid_total }
+    let top = sorted_desc(blocks)
+    let top_n: u64 = 24u64
+    let shown: u64 = 0u64
+    let ti: u64 = 0u64
+    while ti < top.len() && shown < top_n {
+        let t = top[ti]
+        let is_air = t.name == "minecraft:air" || t.name == "minecraft:cave_air" || t.name == "minecraft:void_air"
+        if !is_air {
+            let pct = (t.count * 1000u64) / denom
+            let pct_s = "${num(pct / 10u64)}.${num(pct % 10u64)}%"
+            kv(mut out, t.name, "${num(t.count)}  ($pct_s)")
+            shown += 1u64
+        }
+        ti += 1u64
+    }
+
+    line(mut out, "")
+    line(mut out, "biomes")
+    let bio = sorted_desc(biomes)
+    let oi: u64 = 0u64
+    while oi < bio.len() {
+        let b = bio[oi]
+        let bc = num(b.count)
+        kv(mut out, b.name, "$bc sections")
+        oi += 1u64
+    }
+
+    line(mut out, "")
+    line(mut out, "block entities")
+    let bek = block_entities.keys_view()
+    let ei: u64 = 0u64
+    while ei < bek.len() {
+        kv(mut out, bek[ei], num(block_entities.lookup(bek[ei]) ?? 0u64))
+        ei += 1u64
+    }
+
+    let rc = emit(out)
+    if rc != 0u8 { return rc }
+    if failed_regions > 0u64 || failed_chunks > 0u64 {
+        return 1u8
+    }
+    0u8
+}

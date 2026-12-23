@@ -1,0 +1,347 @@
+namespace anvil
+
+// ---------------------------------------------------------------------------
+// Builders for synthetic NBT / region payloads
+// ---------------------------------------------------------------------------
+
+priv fn put_u8(mut out: Vec<u8>, v: u8) {
+    out.push(v)
+}
+
+priv fn put_u16(mut out: Vec<u8>, v: u16) {
+    out.push((v >> 8u16).to_u8())
+    out.push(v.to_u8())
+}
+
+priv fn put_u32(mut out: Vec<u8>, v: u32) {
+    out.push((v >> 24u32).to_u8())
+    out.push((v >> 16u32).to_u8())
+    out.push((v >> 8u32).to_u8())
+    out.push(v.to_u8())
+}
+
+priv fn put_u64(mut out: Vec<u8>, v: u64) {
+    put_u32(mut out, (v >> 32u64).to_u32())
+    put_u32(mut out, v.to_u32())
+}
+
+priv fn put_str(mut out: Vec<u8>, s: str) {
+    put_u16(mut out, s.len().to_u16())
+    out.push_bytes(std.bytes.of_str(s).view_of())
+}
+
+priv fn put_named_byte(mut out: Vec<u8>, name: str, v: i8) {
+    put_u8(mut out, nbt.TAG_BYTE)
+    put_str(mut out, name)
+    put_u8(mut out, v.to_u8())
+}
+
+priv fn put_named_int(mut out: Vec<u8>, name: str, v: i32) {
+    put_u8(mut out, nbt.TAG_INT)
+    put_str(mut out, name)
+    put_u32(mut out, v.to_u32())
+}
+
+priv fn put_named_str(mut out: Vec<u8>, name: str, v: str) {
+    put_u8(mut out, nbt.TAG_STRING)
+    put_str(mut out, name)
+    put_str(mut out, v)
+}
+
+priv fn put_compound(mut out: Vec<u8>, name: str) {
+    put_u8(mut out, nbt.TAG_COMPOUND)
+    put_str(mut out, name)
+}
+
+priv fn put_list(mut out: Vec<u8>, name: str, elem: u8, count: u32) {
+    put_u8(mut out, nbt.TAG_LIST)
+    put_str(mut out, name)
+    put_u8(mut out, elem)
+    put_u32(mut out, count)
+}
+
+priv fn put_palette_entry(mut out: Vec<u8>, name: str) {
+    put_named_str(mut out, "Name", name)
+    put_u8(mut out, nbt.TAG_END)
+}
+
+priv fn index_name(i: u64) -> str {
+    let s: str = "test:b"
+    s.push_u64(i)
+    s
+}
+
+/// Chunk root with three sections (Y -4 stone/air packed nibbles, Y 0 single-palette snow,
+/// Y 5 seventeen-entry palette exercising 5-bit unpacking) and one sign block entity.
+priv fn chunk_nbt() -> Vec<u8> {
+    let b: Vec<u8> = []
+    put_compound(mut b, "")
+    put_named_int(mut b, "DataVersion", 3465i32)
+
+    put_list(mut b, "sections", nbt.TAG_COMPOUND, 3u32)
+
+    // --- section 1: Y=-4, palette [stone, air], 4-bit packed data (256 longs) ---
+    put_named_byte(mut b, "Y", -4i8)
+    put_compound(mut b, "block_states")
+    put_list(mut b, "palette", nbt.TAG_COMPOUND, 2u32)
+    put_palette_entry(mut b, "minecraft:stone")
+    put_palette_entry(mut b, "minecraft:air")
+    put_u8(mut b, nbt.TAG_LONG_ARRAY)
+    put_str(mut b, "data")
+    put_u32(mut b, 256u32)
+    let li: u64 = 0u64
+    while li < 256u64 {
+        if li < 6u64 {
+            put_u64(mut b, 0u64)
+        } else if li == 6u64 {
+            put_u64(mut b, 0x1111_1111_1111_0000u64)
+        } else {
+            put_u64(mut b, 0x1111_1111_1111_1111u64)
+        }
+        li += 1u64
+    }
+    put_u8(mut b, nbt.TAG_END)
+    put_compound(mut b, "biomes")
+    put_list(mut b, "palette", nbt.TAG_STRING, 1u32)
+    put_str(mut b, "minecraft:plains")
+    put_u8(mut b, nbt.TAG_END)
+    put_u8(mut b, nbt.TAG_END)
+
+    // --- section 2: Y=0, single-palette snow_block (no data array) ---
+    put_named_byte(mut b, "Y", 0i8)
+    put_compound(mut b, "block_states")
+    put_list(mut b, "palette", nbt.TAG_COMPOUND, 1u32)
+    put_palette_entry(mut b, "minecraft:snow_block")
+    put_u8(mut b, nbt.TAG_END)
+    put_compound(mut b, "biomes")
+    put_list(mut b, "palette", nbt.TAG_STRING, 1u32)
+    put_str(mut b, "minecraft:snowy_plains")
+    put_u8(mut b, nbt.TAG_END)
+    put_u8(mut b, nbt.TAG_END)
+
+    // --- section 3: Y=5, 17-entry palette, 5-bit data (342 longs), one cell of test:b5 ---
+    put_named_byte(mut b, "Y", 5i8)
+    put_compound(mut b, "block_states")
+    put_list(mut b, "palette", nbt.TAG_COMPOUND, 17u32)
+    let pi: u64 = 0u64
+    while pi < 17u64 {
+        put_palette_entry(mut b, index_name(pi))
+        pi += 1u64
+    }
+    put_u8(mut b, nbt.TAG_LONG_ARRAY)
+    put_str(mut b, "data")
+    put_u32(mut b, 342u32)
+    let dj: u64 = 0u64
+    while dj < 342u64 {
+        if dj == 2u64 {
+            put_u64(mut b, 5u64 << 30u64)
+        } else {
+            put_u64(mut b, 0u64)
+        }
+        dj += 1u64
+    }
+    put_u8(mut b, nbt.TAG_END)
+    put_compound(mut b, "biomes")
+    put_list(mut b, "palette", nbt.TAG_STRING, 1u32)
+    put_str(mut b, "minecraft:plains")
+    put_u8(mut b, nbt.TAG_END)
+    put_u8(mut b, nbt.TAG_END)
+
+    // --- block entities ---
+    put_list(mut b, "block_entities", nbt.TAG_COMPOUND, 1u32)
+    put_named_str(mut b, "id", "minecraft:sign")
+    put_u8(mut b, nbt.TAG_END)
+
+    put_u8(mut b, nbt.TAG_END)
+    b
+}
+
+/// Minimal chunk NBT: `{DataVersion: 3465}`.
+priv fn small_chunk_nbt() -> Vec<u8> {
+    let b: Vec<u8> = []
+    put_compound(mut b, "")
+    put_named_int(mut b, "DataVersion", 3465i32)
+    put_u8(mut b, nbt.TAG_END)
+    b
+}
+
+/// Region bytes with one chunk in slot 0 (offset sector 1, 2 sectors) using compression `comp`.
+priv fn region_with_chunk(payload: [u8], comp: u8) -> Vec<u8> {
+    let b: Vec<u8> = []
+    put_u8(mut b, 0u8)
+    put_u8(mut b, 0u8)
+    put_u8(mut b, 1u8)
+    put_u8(mut b, 2u8)
+    while b.len() < 4096u64 {
+        put_u8(mut b, 0u8)
+    }
+    put_u32(mut b, (payload.len() + 1u64).to_u32())
+    put_u8(mut b, comp)
+    b.push_bytes(payload)
+    // pad the second sector
+    while b.len() < 12288u64 {
+        put_u8(mut b, 0u8)
+    }
+    b
+}
+
+priv fn slot0_loc() -> ChunkLoc {
+    ChunkLoc { cx: 0i32, cz: 0i32, local_x: 0u32, local_z: 0u32, byte_offset: 4096u64, byte_len: 8192u64 }
+}
+
+priv fn count(m: Map<str, u64>, key: str) -> u64 {
+    m.lookup(key) ?? 0u64
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+test "region names parse to region coordinates" {
+    let ok = parse_region_name("r.-4.3.mca") ?? (-1i32, -1i32)
+    assert ok == (-4i32, 3i32)
+    let zero = parse_region_name("r.0.0.mca") ?? (-1i32, -1i32)
+    assert zero == (0i32, 0i32)
+    assert parse_region_name("r.0.mca") is .None
+    assert parse_region_name("r.a.0.mca") is .None
+    assert parse_region_name("r.0.0.mcr") is .None
+    assert parse_region_name("level.dat") is .None
+    assert parse_region_name("r.1.2.3.mca") is .None
+}
+
+test "region header indexes present chunks with world coordinates" {
+    let header: Vec<u8> = []
+    let z: u64 = 0u64
+    while z < 4096u64 {
+        header.push(0u8)
+        z += 1u64
+    }
+    // slot 0: offset sector 2, 1 sector
+    header[0u64] = 0u8
+    header[1u64] = 0u8
+    header[2u64] = 2u8
+    header[3u64] = 1u8
+    // slot 5 (local_x 5, local_z 0): offset sector 10, 3 sectors
+    header[22u64] = 10u8
+    header[23u64] = 3u8
+    // slot 1023 (local_x 31, local_z 31): offset 0x010203 sectors, 4 sectors
+    header[4092u64] = 1u8
+    header[4093u64] = 2u8
+    header[4094u64] = 3u8
+    header[4095u64] = 4u8
+    let locs = index_region_header(header, -2i32, 3i32) catch {
+        _ => {
+            assert false
+            Vec.new<ChunkLoc>()
+        }
+    }
+    assert locs.len() == 3u64
+    assert locs[0u64].cx == -64i32
+    assert locs[0u64].cz == 96i32
+    assert locs[0u64].byte_offset == 8192u64
+    assert locs[0u64].byte_len == 4096u64
+    assert locs[1u64].cx == -59i32
+    assert locs[1u64].local_x == 5u32
+    assert locs[1u64].byte_offset == 40960u64
+    assert locs[1u64].byte_len == 12288u64
+    assert locs[2u64].cx == -33i32
+    assert locs[2u64].cz == 127i32
+    assert locs[2u64].local_z == 31u32
+    assert locs[2u64].byte_offset == 270_544_896u64
+    assert locs[2u64].byte_len == 16384u64
+    // Too-small header is refused.
+    let tiny: Vec<u8> = [0u8, 0u8, 0u8]
+    let res: Result<Vec<ChunkLoc>, Error> = try { .Ok(index_region_header(tiny, 0i32, 0i32)?) } catch { e => .Err(e) }
+    assert res is .Err(.RegionTooSmall)
+}
+
+test "chunk decode handles zlib, gzip and raw payloads" {
+    let raw = small_chunk_nbt()
+    let zl = std.compress.deflate.deflate_zlib(raw)
+    let gz = std.compress.gzip.compress(raw)
+    let r_zlib = region_with_chunk(zl, 2u8)
+    let r_gzip = region_with_chunk(gz, 1u8)
+    let r_raw = region_with_chunk(raw, 3u8)
+    let loc = slot0_loc()
+    let t1 = decode_chunk(r_zlib, loc, MAX_CHUNK_NBT_BYTES) catch {
+        _ => {
+            assert false
+            nbt.Root { name: "", value: .Int(0) }
+        }
+    }
+    let t2 = decode_chunk(r_gzip, loc, MAX_CHUNK_NBT_BYTES) catch {
+        _ => {
+            assert false
+            nbt.Root { name: "", value: .Int(0) }
+        }
+    }
+    let t3 = decode_chunk(r_raw, loc, MAX_CHUNK_NBT_BYTES) catch {
+        _ => {
+            assert false
+            nbt.Root { name: "", value: .Int(0) }
+        }
+    }
+    let .Some(v1) = t1.get("DataVersion") else {
+        assert false
+        return
+    }
+    let .Some(v2) = t2.get("DataVersion") else {
+        assert false
+        return
+    }
+    let .Some(v3) = t3.get("DataVersion") else {
+        assert false
+        return
+    }
+    assert v1.as_i64() == .Some(3465i64)
+    assert v2.as_i64() == .Some(3465i64)
+    assert v3.as_i64() == .Some(3465i64)
+    // Unknown compression is reported, not guessed.
+    let r_bad = region_with_chunk(raw, 9u8)
+    let res: Result<nbt.Root, Error> = try { .Ok(decode_chunk(r_bad, loc, MAX_CHUNK_NBT_BYTES)?) } catch { e => .Err(e) }
+    assert res is .Err(.BadCompression(9u8))
+}
+
+test "palette bit widths follow the section format" {
+    assert palette_bits(1u64) == 4u64
+    assert palette_bits(16u64) == 4u64
+    assert palette_bits(17u64) == 5u64
+    assert palette_bits(32u64) == 5u64
+    assert palette_bits(33u64) == 6u64
+    assert palette_bits(64u64) == 6u64
+    assert palette_bits(65u64) == 7u64
+}
+
+test "chunk scan counts blocks, biomes, block entities and versions" {
+    let parsed: Result<nbt.Root, nbt.Error> = try { .Ok(nbt.parse_root(chunk_nbt())?) } catch { e => .Err(e) }
+    let root = match parsed {
+        .Ok(r) => r,
+        .Err(e) => {
+            dbg(e)
+            assert false
+            nbt.Root { name: "", value: .Int(0) }
+        }
+    }
+    let blocks: Map<str, u64> = Map.new()
+    let biomes: Map<str, u64> = Map.new()
+    let block_entities: Map<str, u64> = Map.new()
+    let versions: Map<i32, u64> = Map.new()
+    let stats = ScanStats {}
+    scan_chunk_root(root, mut blocks, mut biomes, mut block_entities, mut versions, mut stats)
+    assert stats.chunks == 1u64
+    assert stats.sections == 3u64
+    assert stats.nonempty_sections == 3u64
+    assert stats.any_section
+    assert stats.min_section_y == -4i32
+    assert stats.max_section_y == 5i32
+    assert count(blocks, "minecraft:stone") == 100u64
+    assert count(blocks, "minecraft:air") == 3996u64
+    assert count(blocks, "minecraft:snow_block") == 4096u64
+    assert count(blocks, "test:b5") == 1u64
+    assert count(blocks, "test:b1") == 0u64
+    assert count(blocks, "test:b0") == 4095u64
+    assert count(biomes, "minecraft:plains") == 2u64
+    assert count(biomes, "minecraft:snowy_plains") == 1u64
+    assert count(block_entities, "minecraft:sign") == 1u64
+    assert (versions.lookup(3465i32) ?? 0u64) == 1u64
+}

@@ -1,0 +1,8 @@
+/// `scan`: CLI world scanner — resolves a world folder, prints world info, then decodes every
+/// chunk and reports the block inventory, biomes, block entities, DataVersion mix and timings.
+Package {
+    name: "scan"
+    src: "."
+    entry: "scan.main"
+    deps: [Dep { name: "nbt" }, Dep { name: "anvil" }]
+}
