@@ -1,4 +1,4 @@
-# Art direction — learning from the Imagine Creations portfolio
+# Art direction — learning from the C4D + Octane portfolios
 
 References — two Imgur albums of Minecraft work rendered with **Cinema 4D + Octane**:
 
@@ -13,7 +13,26 @@ none are copied into this repo.
 
 The key realization: these are **not** "Minecraft with shaders". They are **studio renders of voxel builds** —
 product photography lighting, deliberate backdrops, camera lenses, grading and presentation framing. Voxel's job is
-to make that workflow a few sliders instead of an export to another DCC.
+to make that workflow a few sliders (or one Recipe card) instead of an export to another DCC.
+
+> **These albums are the reference *language*, not our default aesthetic.** Voxel's first-launch default is
+> **`Golden Hour` (Modern)** — our own 2026 take: crisp, natural, AgX-graded, selective bloom, PBR water, micro-PBR
+> detail (spec in [PLAN.md §1.2–1.3, §6.4](PLAN.md)). The 2016–2018 looks (pastel bloom, heavy tilt-shift, mirror
+> water, neon, framed cards) stay available as **Classics**, **Featured** looks and **Recipes** — one click away.
+
+## What we keep, what we modernize
+
+| Keep (the soul) | Modernize (the craft, 2026 defaults) |
+|---|---|
+| Studio diorama on white with mist around the base | Clean whites and controlled highlight rolloff instead of global bloom wash |
+| Emissive blocks as storytelling (neon cores, lit windows, glowing signs) | Selective bloom only on real HDR emitters; emissives act as colored local lights/area lights |
+| Dramatic light: god rays, rim light, huge full moon | Physical sky + sun color temperature + soft penumbra; volumetric effects with restraint |
+| Snow with warm windows; mirror water; ocean glints; pastel portraits | PBR water (SSR + planar + absorption + caustics), subsurface snow/leaves, micro-PBR normals on everything |
+| Gallery-square cards and letterboxed banners with credits + mark | Full 2026 format set (1:1, 4:5, 3:2, 16:9, 2.39:1, 9:16), 4K/8K, HDR/EXR, everything in-app |
+| One strong idea per image, clearly composed | Crisp focal plane by default; DOF/tilt-shift only with intent; natural filmic color over pastel clichés |
+| — | New Minecraft material families (copper patina, amethyst, tinted glass, candles, sculk, froglights, cherry petals, pale oak/resin, tuff/deepslate/calcite…) and terrain-friendly looks |
+
+The albums are organized below as they were seen; the presets/recipes derived from them are listed at the end.
 
 ## Album 1 — Imagine Creations | PORTAFOLIO (2016, `dK2uY`)
 

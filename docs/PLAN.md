@@ -63,6 +63,87 @@ The portfolio builds were isolated lobby builds (often shown as square cards or 
 world is a full 4,096 × 4,096 survival world with snowy taiga, frozen water and ocean, so the diorama clip region
 plus the backdrop and frame templates are what let us turn any corner of it into the same kind of image.
 
+### 1.2 Product principles: effortless by default, deep on demand
+
+Making these renders used to be a whole pipeline — export the world → model/import in C4D → hunt materials → light →
+render → finish in Photoshop. Every decision below serves one rule: **a finished-looking image arrives in seconds,
+and depth only appears when asked for.**
+
+**The first 30 seconds (default flow)**
+
+1. Launch → **Open a world** (folder picker, drag-drop, or recent). Assets auto-detected from `.minecraft`.
+2. The scanner runs; the camera lands on the player position with the **default look already applied** — a clean,
+   modern golden-hour image, not a raw unlit viewport. A small chip may suggest a look/recipe based on the world's
+   palette (see below).
+3. A **Quick bar** offers only what matters: **Style** cards (Recipes), **Light** (time dial + sky/weather),
+   **Camera** (mode + lens), **Frame** (aspect + template), **Branding**, and **Render**. Hovering a card previews it
+   live; clicking commits; "Reset to preset" is always one click away.
+4. Press **Render Still** → a 4K image comes out with the chosen frame, credits and logo. Done.
+
+**Depth without clutter — three tiers**
+
+| Tier | What you see | For whom |
+|---|---|---|
+| **Quick mode (default)** | Style/Recipe cards, light dial, camera chips, Frame (aspect + template), branding, Render button | Anyone who just wants a great image |
+| **Studio mode** (toggle in the top bar) | The full World · Look · Camera · Overlay · Render · Settings tabs; each section shows the essentials with an **Advanced** expander for the rest | People who want to shape the look |
+| **Advanced / debug** | Every numeric parameter, debug views, GPU timings, render-graph toggles, CLI render | Tuning, diagnosing, automation |
+
+Quick mode is a *view* over the same scene state, not a separate renderer: every Quick control writes the same
+values Studio edits, and nothing is ever locked away. Quick is on by default; Studio is one click (or `Ctrl+2`).
+
+**"Better defaults" is a deliverable, not an accident**
+
+- **Default look = `Golden Hour` (Modern)** — our own curated 2026 baseline, not a 2018 recreation: late-afternoon
+  sun, physical sky, AgX tonemapping, restrained *selective* bloom, natural color, PBR water, micro-PBR texture
+  detail, TAA on, no gimmicks. The 2016–2018 Octane looks are preserved and featured as **Classics**, one click
+  away, never forced as the default.
+- **Smart start** — initial time/weather come from the world (`DayTime`, `raining`, snowy biomes); water mood
+  follows context (frozen → ice, open ocean → `Ocean`); quality preset and resolution scale are auto-benchmarked per
+  GPU adapter on first run and remembered.
+- **Recipes replace configuration** — a Recipe is a one-click bundle of *look + camera framing + clip region +
+  output frame*. Starter set: `Diorama Card`, `Cinematic Vista`, `Close-up Portrait`, `Night Hub Poster`,
+  `Snow Postcard`, `Ocean View`, `Vertical Story` (9:16). Pick one and you already have a finished shot; tweak only
+  what you want.
+- **Find a shot (auto scout)** — the inventory scan already knows every block in the world. A scout scores clusters
+  of player-placed/interesting blocks (concrete, glass, quartz, planks, bricks, lanterns, copper, …) and offers the
+  best 3–5 as thumbnail chips ("Castle · 412 blocks", "Ice spires · …"). Click → camera, clip region and a suggested
+  look/recipe are set up automatically. This is what turns a 4,096 × 4,096 survival world into a portfolio shot
+  without hunting coordinates.
+- **World-mood suggestion** — block palette + biome mix imply a starting look (snow/ice-heavy → winter looks; dark
+  with many emissives → night/neon; water-heavy → ocean/mirror), shown as a suggested card that can be ignored.
+- **Never a dead end** — every control resets (double-click a slider → preset value); every error (assets missing,
+  GPU lacks DXR, unsupported world format) names the next step; scenes autosave and recover after a crash.
+- **Human units first, numbers second** — "Sun height: Afternoon (38°)", "Water: Clear / Murky", "Quality: Good /
+  Better / Best"; the raw float lives behind **Advanced**.
+- **Presets never drift** — saved presets and shots store resolved values, so later app updates can't silently change
+  someone's look. "Restore recommended defaults" lives in Settings.
+
+### 1.3 Modernizing the look: what changed since 2018
+
+The old renders define the *language* — studio dioramas, emissive storytelling, dramatic light, finished framing —
+but several 2018-era Octane habits read dated in 2026. We keep the soul and modernize the craft:
+
+| 2016–2018 habit | 2026 default in Voxel |
+|---|---|
+| Heavy global bloom/haze, lifted blacks, pastel wash over everything (especially the 2018 cards) | Clean AgX/neutral tonemapping with good highlight rolloff; **selective** bloom only on real HDR emitters (sun, emissives, neon); natural contrast. Pastel/haze looks remain as explicit presets |
+| Soft focus / strong tilt-shift everywhere | Crisp focal plane by default; DOF only with intent (portraits, macro, aerials); tilt-shift is a deliberate look |
+| One sun + HDRI + plain specular materials | Physical sky (Rayleigh/Mie/ozone) + sun color temperature + soft sun penumbra; GI feel from sky/ground hemisphere, AO and SSGI in real time — true path tracing in stills; emissives act like area lights |
+| Flat reflective water | Two moods: `Ocean` (wave normals, specular glints) and `Mirror calm` (planar reflections); SSR, refraction with absorption, caustics, shoreline fade, underwater fog; rain ripples later |
+| Basic materials | Micro-PBR normals/roughness derived from the 16×16 textures **by default** (kills the plastic sheen), plus LabPBR resource-pack support; per-family metal / roughness / emissive / subsurface |
+| 2018 block palette | Modern material families: copper + oxidation patina (metal), amethyst (crystal), tinted glass (dark glass), candles / campfires / soul fire (flickering warm lights), lantern chains, sculk & froglights (cyan/orange emissives), cherry grove petals (particles), pale oak + resin, tuff / deepslate / calcite gradient palettes, copper bulbs — whatever the user's jar or pack contains; the asset pipeline never hardcodes a block list |
+| Square 1:1 and 2.39:1 banners | Full format set: 1:1, 4:5, 3:2, 16:9, 2.39:1, 9:16; 4K standard, 8K tiled, optional HDR/EXR |
+| Finishing in Photoshop | Everything in-app: grade, LUTs, halation/grain (subtle), frames, letterbox, credits, logo lockups, one-click export |
+| Hours: export → C4D → materials → render | Open world → Recipe → tweak → Render: minutes, with the result live the whole time |
+
+**What we keep on purpose (and make one click):** the diorama-on-white product shot, neon emissives as
+storytelling, the huge-moon night hub, mirror water, snow with warm windows, pastel portrait close-ups, gallery
+frames and letterbox credits. They become **Classics** and **Recipes**, not the default aesthetic.
+
+**Build styles moved on too:** more organic terraforming, gradient palettes (tuff/deepslate/calcite), cherry groves,
+copper roofs, candle clusters, realistic cliffs and forests — not just geometric lobbies. So the default look must
+flatter *terrain* as much as builds: a strong sun/sky relationship, readable depth through aerial fog, and
+materials that separate stone, dirt, foliage and snow instead of smoothing everything into clay.
+
 ---
 
 ## 2. Research findings
@@ -672,17 +753,24 @@ Additional realism controls:
   "backdrop exposure" so the sky can blow out to pure white while the build stays correctly exposed.
 - **Mist band / cloud sea:** base height (e.g. world Y of the build's bottom), thickness, density, noise scale,
   speed, brightness, color, sun scattering on/off — the soft cloud layer that wraps floating islands.
+- **Default look — `Golden Hour` (Modern):** 17:20 late-afternoon sun (~20° elevation, ~4200 K, soft penumbra,
+  3 shadow cascades); physical sky + light aerial haze; AgX tonemap, slightly warm natural grade, no crushed blacks;
+  selective bloom only above the HDR threshold; micro-PBR detail 0.6; PBR water (SSR + depth absorption + subtle
+  caustics); backlit leaf translucency; TAA on; motion blur / grain / vignette off in real time (stills add grain
+  0.08 + vignette 0.12); DOF off while moving, gentle auto-focus f/4 for stills; particles follow weather only.
 - **Presets** (22 built in, editable, each sets time, sun/moon, atmosphere, backdrop, clouds, mist, fog, exposure,
-  grade, weather, particles and water/effect toggles):
-  `Clear Noon`, `Vanilla Morning`, `Clean Daylight`, `Golden Hour`, `Golden Aerial` (warm top-down tilt-shift),
-  `Sunset Drama`, `Blue Hour`, `Starry Night`, `Artemis Night` (indigo sky + warm emissive windows), `Moonlit Hub`
-  (huge full moon, dense stars, neon signs, teal/purple night), `Aurora Night`, `Dark Peaks` (moody high-contrast
-  daylight), `Winter Overcast`, `Snowfall` (falling snow + mist), `Snow Spires` (cold sky, big soft snow bokeh,
-  warm glowing windows/doorways), `Ocean Aerial` (ocean waves + glints), `Mirror Palace` (mirror-calm water,
-  warm emissive windows, high-key), `Diorama White` (studio backdrop + mist band + tilt-shift), `Neon Night`
-  (dark starry backdrop, strong emissive lights + bloom), `Neon City` (dusk billboard glow, ash bokeh, wide low
-  angle), `Noir` (desaturated high-contrast with god rays and dust motes), `Pastel Dream` (high-key pastel
-  close-up, blossom/sparkle particles, macro bokeh). Save user presets.
+  grade, weather, particles and water/effect toggles). The picker shows two rows plus the user's own:
+  - **Featured (modern defaults):** `Golden Hour` *(default)*, `Clean Daylight`, `Blue Hour`, `Starry Night`,
+    `Snowfall` (falling snow + mist), `Snow Spires` (cold sky, big soft snow bokeh, warm glowing windows/doorways),
+    `Ocean Aerial` (ocean waves + glints), `Mirror Palace` (mirror-calm water, warm emissive windows, high-key),
+    `Diorama White` (studio backdrop + mist band + tilt-shift, modern clean whites), `Golden Aerial` (warm top-down
+    tilt-shift), `Pastel Dream` (high-key pastel close-up, blossom/sparkle particles, macro bokeh), `Moonlit Hub`
+    (huge full moon, dense stars, neon signs, teal/purple night).
+  - **Classics (2016–2018 recreations):** `Vanilla Morning`, `Clear Noon`, `Sunset Drama`, `Artemis Night` (indigo
+    sky + warm emissive windows), `Aurora Night`, `Dark Peaks` (moody high-contrast daylight), `Winter Overcast`,
+    `Neon Night` (dark starry backdrop, strong emissive lights + bloom), `Neon City` (dusk billboard glow, ash
+    bokeh, wide low angle), `Noir` (desaturated high-contrast with god rays and dust motes), plus a `Retro Bloom`
+    modifier (heavy 2018-style bloom/pastel) that can be stacked on any of them. Save user presets.
 - **Clouds:** `None`, `Vanilla` (2D layer from `clouds.png`/procedural, height, speed, opacity), `Volumetric`
   (ray-marched density field: coverage, density, altitude/thickness, shape scale, detail/octaves, wind, lighting
   approximation, quality). Clouds cast soft shadows on the scene when volumetric shadows are on.
@@ -770,6 +858,10 @@ Priority: **P0** = v1 must have, **P1** = should have, **P2** = nice later, **P3
 - Perspective FOV / focal length, ortho size, roll — P0
 - Speed control, invert Y, mouse sensitivity, smooth drag — P0
 - Pick/focus on block under cursor (`F`), jump to spawn/player (`Home`), teleport to coordinates dialog — P0
+- **Find a shot (auto scout):** score clusters of player-placed/interesting blocks (concrete, glass, quartz, planks,
+  bricks, lanterns, copper, …) from the inventory scan; show the best 3–5 as candidate chips with block counts;
+  click → camera placed at a composed 3/4 angle, clip region fitted, suggested look/recipe applied — P1 (M4/M5)
+- **Frame helpers:** "frame clip region", "fit clip region to frame", "auto-frame pivot" — P1
 - Camera bookmarks (named, saved in scene) — P1
 - Camera paths & timeline (keyframes, spline, easing, preview playback, render along path) — P2
 - Tilt-shift, handheld shake noise, auto-orbit (turntable) mode — P2
@@ -839,7 +931,12 @@ Priority: **P0** = v1 must have, **P1** = should have, **P2** = nice later, **P3
 - Depth of field (auto/manual focus, aperture/f-stop, max blur, bokeh blades) — P0
 - Motion blur (camera shutter), vignette, film grain, chromatic aberration, sharpen — P1
 - Before/after compare (hold `V` shows vanilla/no-post reference or previous preset) — P1
-- Save/load look presets; "copy settings from preset"; reset section — P0
+- Save/load look presets; **Featured / Classics rows; hover = live preview, click = commit, `Esc` = revert;
+  "Reset to preset"; "Restore recommended defaults"** — P0
+- **Recipes (style cards):** one-click bundles of look + camera framing + clip region + output frame —
+  `Diorama Card`, `Cinematic Vista`, `Close-up Portrait`, `Night Hub Poster`, `Snow Postcard`, `Ocean View`,
+  `Vertical Story` — P0 (Quick-mode core, M5)
+- `Retro Bloom` modifier (optional 2018-style heavy bloom/pastel stack) — P1
 
 ### 7.7 Overlays: watermark, frame, letterbox, credits
 - (Full detail in §6.6.) Image/text layers, screen-space and world-space placement, gizmos, blend modes, shadows,
@@ -914,9 +1011,9 @@ effects are no longer on this list — they were promoted to planned milestones 
 | **Graphics** | Adapter: `Auto (High performance)` ▾ / per-adapter entries (`NVIDIA GeForce RTX 3060 Laptop GPU — Discrete`; `AMD Radeon(TM) Graphics — Integrated`; `Microsoft Basic Render Driver — Software`); Present mode: `VSync on` / `Off (tearing)` / `Adaptive` (default on); FPS cap: `Off/30/60/75/120/144/240`; Max frame latency: `1`; Quality preset: `High`; Background/occluded FPS limit: `15`; HDR output: `Off` (later) |
 | **Performance** | Worker threads: `Auto (cores−1)` (15 on this machine); Chunk cache: `512 MB`; Section cache: `256 MB`; Upload ring: `64 MB`; VRAM budget hint: `Auto`; Mesh uploads per frame: `16 MB`; Prefetch ring: `2` chunks; Occlusion culling: `On` (when available); Texture streaming: `On` |
 | **World & assets** | Auto-detect `.minecraft`: `On`; Preferred asset version: `Match world (nearest available)`; Resource packs: list + order; Bake cache: `On`; World scan on open: `Index now, inventory in background` |
-| **App** | Reopen last world on start: `On`; Recent worlds: list (max 10); Autosave scene recovery: `On`; Language: `English`; Check for updates: `Off`; Telemetry: none |
+| **App** | Start in Quick mode: `On`; Auto-suggest look from world mood: `On`; Coach marks on first world: `On`; Reopen last world on start: `On`; Recent worlds: list (max 10); Autosave scene recovery: `On`; Language: `English`; Check for updates: `Off`; Telemetry: none |
 | **Keybindings** | Rebindable table (defaults in §9.2) |
-| **Advanced** | D3D12 debug layer: `Off`; Shader hot reload (dev): `Off`; Headless WARP: `Off`; Log level: `Info`; Reset all settings; Open data folder |
+| **Advanced** | **Restore recommended defaults**; Auto-tune quality on first launch: `On`; D3D12 debug layer: `Off`; Shader hot reload (dev): `Off`; Headless WARP: `Off`; Log level: `Info`; Reset all settings; Open data folder |
 
 Adapter switching: changing the adapter recreates the device and uploads (scene state survives; ~0.3–1 s pause),
 then shows the new adapter in the status bar. Auto picks `DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE` (the RTX 3060 here).
@@ -935,34 +1032,76 @@ When the selected adapter is integrated (or VRAM < 2 GB), first-run defaults dro
 the render region (12×12 chunks), disable SSR/planar reflections/volumetric clouds and set resolution scale 75%.
 The user can override anything; a status chip shows "Running on AMD Radeon Graphics (integrated)".
 
+On first launch (and whenever the adapter changes) Voxel runs a short hidden benchmark scene (≈1 s) and picks the
+highest quality preset + resolution scale that holds the frame-time target on that GPU, then remembers it per
+adapter. The result is shown in Settings → Graphics as "Auto-tuned for RTX 3060 Laptop: High". The default look
+(`Golden Hour`) never changes with hardware — only render quality does.
+
 ---
 
 ## 9. UI / UX
 
 ### 9.1 Layout
 
+**Quick mode — the default.** Same top bar, viewport and status bar as Studio; instead of the left rail + panel, a
+floating **Quick bar** sits along the bottom of the viewport (one or two compact rows, collapsible):
+
 ```
 ┌───────────────────────────────────────────────────────────────────────────────────────────┐
-│ ◆ Voxel   [ Winter Wonderland ▾ ]   [ Clear Noon ▾ ]   [◉ Live] [⟳] [⟳ Render Still  F9] │  top bar (48 px)
-├────────────┬──────────────────────────────────────────────────────────────────────────────┤
-│ ◧ World    │                                                                              │
-│ ◑ Look     │                                                                              │
-│ ◉ Camera   │                        3D VIEWPORT  (fills)                                 │
-│ ▣ Overlay  │             overlay: gizmo handles · watermark outline · HUD chip            │
-│ ⤓ Render   │                                                                              │
-│ ⚙ Settings │                                                                              │
-│            │  (left icon rail 48 px + panel 320 px, collapsible with [ )                  │
-├────────────┴──────────────────────────────────────────────────────────────────────────────┤
-│ RTX 3060 Laptop · 2560×1440 · 74 fps (13.5 ms) · GPU 9.8 ms · VRAM 1.8/6.0 GB · 1,204 sections · 2.1M tris │
+│ ◆ Voxel   [ Winter Wonderland ▾ ]   [ Golden Hour ▾ ]   [ Quick | Studio ]   [⟳ Render  F9] │  top bar (48 px)
+├───────────────────────────────────────────────────────────────────────────────────────────┤
+│                                                                                           │
+│                                   3D VIEWPORT (fills)                                      │
+│              overlays: frame guide (crop · border · credits) · gizmo · HUD chip           │
+│                                                                                           │
+│ ┌───────────────────────────────────────────────────────────────────────────────────────┐ │
+│ │ Style  [Diorama Card] [Cinematic Vista] [Close-up] [Night Hub] [Snow] [Ocean]  …  ⌄    │ │  Quick bar
+│ │ Light  (sun/moon dial 17:20 ▶)   Sky [Clear][Snow][Studio]   Camera [Orbit][Fly][Iso]  │ │  (floats over
+│ │ Frame  [1:1][4:5][16:9][2.39:1]   [Gallery][Letterbox][None]   Logo [Add…] ●   Scout ✦ │ │   the viewport)
+│ └───────────────────────────────────────────────────────────────────────────────────────┘ │
+├───────────────────────────────────────────────────────────────────────────────────────────┤
+│ RTX 3060 Laptop · 2560×1440 · 74 fps (13.5 ms) · GPU 9.8 ms · VRAM 1.8/6.0 GB · 1,204 sections │
 └───────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-- **Left rail + panel** with tabbed sections; every control is a compact row (label left, slider/number/dropdown
-  right); collapsible groups; search box in Look/Settings (P1); tooltips with descriptions and reset-to-default on
-  double-click. Panel scrolls; the viewport never scrolls.
-- **Top bar:** world chip (click to switch/recent), look preset dropdown (with save + "Save as…"), Live/Still
-  toggle, quick sun-time scrubber maybe in Look, Render Still button (shows target size), overflow menu (Save scene,
-  Load scene, Screenshot, About).
+- **Style cards** are Recipes (or single Look presets via the `…` drawer). Hover = live preview, click = commit,
+  `Esc` = revert; the active card has a dot; a **"Suggested for this world"** chip may appear first. `Reset`
+  returns to the active card's values.
+- **Light:** draggable 24 h sun/moon dial with a play/pause button for time-lapse. Sky/weather chips are shortcuts
+  to preset values (Clear / Overcast / Snow / Rain / Studio White / Night); they display derived state, nothing is
+  locked.
+- **Camera:** mode chips (Orbit / Fly / Isometric), focal chips (Wide 18 · Natural 35 · Portrait 85 · Macro 135 ·
+  Ortho), **Find a shot** (scout) button, reset-to-follow.
+- **Frame:** aspect chips, frame template chips, `Credits…` popover (title / byline / mark) — the same state as
+  Studio's Overlay tab.
+- **Logo:** adds a watermark image/text layer (same layers as Studio → Overlay) with quick size/opacity.
+- **Render Still:** uses the Render tab's output preset; the button shows the resulting pixel size.
+- The Quick bar folds to a small "Quick ▴" pill during clean view (`H` hides everything) so nothing covers the image.
+
+**Studio mode** (`Quick | Studio` toggle in the top bar or `Ctrl+2`) adds the full editor:
+
+```
+┌───────────────────────────────────────────────────────────────────────────────────────────┐
+│ ◆ Voxel   [ Winter Wonderland ▾ ]   [ Golden Hour ▾ ]   [ Quick | Studio ]  [⟳ Render  F9] │  top bar
+├────────────┬──────────────────────────────────────────────────────────────────────────────┤
+│ ◧ World    │                                                                              │
+│ ◑ Look     │                        3D VIEWPORT  (fills)                                 │
+│ ◉ Camera   │             overlay: gizmo handles · frame guide · HUD chip                  │
+│ ▣ Overlay  │                                                                              │
+│ ⤓ Render   │                                                                              │
+│ ⚙ Settings │  (left icon rail 48 px + panel 320 px, collapsible with [ )                  │
+├────────────┴──────────────────────────────────────────────────────────────────────────────┤
+│ RTX 3060 Laptop · 2560×1440 · 74 fps (13.5 ms) · GPU 9.8 ms · VRAM 1.8/6.0 GB · 1,204 sections │
+└───────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+- **Studio left rail + panel** with tabbed sections; every control is a compact row (label left, slider/number/
+  dropdown right); collapsible groups with an **Advanced** expander per group; search box in Look/Settings (P1);
+  tooltips with descriptions; double-click a slider to reset it to the active preset's value. Panel scrolls; the
+  viewport never scrolls.
+- **Top bar:** world chip (click to switch/recent), look preset dropdown (Featured / Classics / My presets, Save,
+  "Save as…", Reset to preset), `Quick | Studio` toggle, Live/Still toggle, Render Still button (shows target
+  size), overflow menu (Save scene, Load scene, Screenshot, Find a shot, About).
 - **Look tab groups** (collapsible): `Sky & Sun` · `Backdrop` · `Clouds & Mist` · `Particles` · `Water` ·
   `Materials` · `Lighting & Shadows` · `Post & Grade`. `Camera` tab: lens/framing · camera mode · DOF · tilt-shift ·
   bookmarks. `World` tab: info · clip region · assets/resource packs · scan & caches. `Overlay` tab: watermark
@@ -986,6 +1125,9 @@ The user can override anything; a status chip shows "Running on AMD Radeon Graph
 | Mouse wheel | Zoom / dolly (Fly: adjust speed; Ctrl: FOV) |
 | RMB hold (Fly) | Mouse look; `W A S D` move, `Q/E` down/up, `Shift` boost ×4, `Ctrl` slow |
 | `C` / `Tab` | Cycle camera mode (Orbit → Fly → Isometric) |
+| `Ctrl+1` / `Ctrl+2` | Quick mode / Studio mode |
+| `Ctrl+Shift+F` | Find a shot (auto scout) — cycles candidate chips |
+| `Ctrl+R` | Reset current section/layer to the active preset's value |
 | `F` | Focus pivot/camera on the block under the cursor |
 | `Home` | Jump to spawn (first press) / player position (second press) |
 | `Space` (Fly) | Toggle vertical up (or hold) — keep `Q/E` primary to avoid conflicts |
@@ -1154,9 +1296,9 @@ ends with a working, demoable artifact.
 | **M0** | Toolchain + window | Bootstrap Blood on Windows (WSL2 IR → LLVM → `blood.exe` → install); repo skeleton + workspace; `gpu/native` skeleton with Win32 window, DXGI adapter enumeration, D3D12 device + flip swapchain, clear color, event pump, stats; first `dxc` shader build script; "hello" Blood tests | `voxel.exe` opens a window on the chosen GPU (RTX listed and selectable), shows adapter name + FPS, survives resize; `blood check/lint/test/build` green |
 | **M1** | World pipeline | `nbt`, `anvil`: folder resolution, `level.dat`, region index, parallel chunk decode, section store, inventory scan, block-entity records; World tab: info cards, scan progress, top blocks; `tools/scan` CLI + benchmarks; integration tests on CardyCraft | CardyCraft world opens: 65,536 chunks, 4,096×4,096 bounds, 1.20.1/fabric info, 99+ block names, scan < 1.5 s, zero panics on all 65,536 chunks |
 | **M2** | Assets + block gallery | `mcdata`: pack sources (jar/zip/folder + `.minecraft` detect), registry, blockstate/model baker (variants, multipart, parents, rotations, uv, tintindex, cullface), texture array + mips + animation meta, biome colormaps; GPU gallery mode rendering every resolved block state in a grid | All 99 world block types + glass/ice/water/snow/plants resolve; gallery renders on RTX and WARP; unknown-state report works; asset bake cached |
-| **M3** | First world view | `mesh` + `render` core: section mesher (opaque + cutout, culling, vertex AO, biome tint, T1/T2 specials), stream scheduler/priority ring, render region, orbit + fly camera + picking, shadow map, basic sun + sky, first UI panels (World/Look minimal) | Open world → fly around spawn/park area in real time at 1440p 60+ fps on RTX 3060; water/ice/snow/leaves/glass at least shape- and texture-correct |
-| **M4** | Realism pass | Deferred lighting resolve, sky atmosphere + LUTs + time of day + sun/moon (size, glow, phase) + stars, CSM shadows (soft), fog/aerial perspective, clean water (**`Ocean` and `Mirror calm` moods**, SSR/refraction/absorption/caustics), glass, ice, snow, foliage translucency, derived + pack PBR, SSAO, TAA, bloom, DOF (macro close-up + focal presets), tilt-shift, tonemap/grade; **emissive colored local lights + neon boost; backdrop modes (studio white / solid / gradient / image / transparent); diorama clip region; mist band; atmosphere particles (dust motes, embers, petals/sparkles, snow bokeh, ash); 22 look presets incl. both portfolio albums' archetypes; 5 quality presets** | `Snowfall` / `Snow Spires` at spawn plus four archetype stills — **Diorama White**, **Golden Hour**, **Neon Night**, **Noir** (then **Snow Spires**, **Moonlit Hub**, **Mirror Palace**, **Pastel Dream**) — look render-quality; time-lapse scrubs smoothly; preset switching is instant |
-| **M5** | Editor + watermark + frames | Full `ui` toolkit; all panels (World, Look, Camera, Overlay, Render, Settings) with every P0 setting; adapter selector + persistence; watermark layers (image/text, screen + world, gizmos, blend modes) + brand lockups; **output frame: aspect presets, gallery border/mat, letterbox bars, credits slots, frame templates, viewport frame guide**; presets/save/load; `.voxel` scene JSON; diagnostics HUD; keymap; first-run flow | Entire workflow done from the UI only; a corner logo lockup and a world-space logo dragged in the viewport appear identically in a still; one scene exported as an Instagram square card (gallery border) and a 2.39:1 letterboxed banner (credits + cmelvard-style mark) without touching the scene; settings survive restart |
+| **M3** | First world view | `mesh` + `render` core: section mesher (opaque + cutout, culling, vertex AO, biome tint, T1/T2 specials), stream scheduler/priority ring, render region, orbit + fly camera + picking, shadow map, basic sun + sky, first UI panels (World/Look minimal); **camera opens on the player with the `Golden Hour` default look already applied; product-style first-run flow (open world → image)** | Open world → fly around spawn/park area in real time at 1440p 60+ fps on RTX 3060; water/ice/snow/leaves/glass at least shape- and texture-correct; the first frame already looks like a deliberate golden-hour image, not a raw viewport |
+| **M4** | Realism pass | Deferred lighting resolve, sky atmosphere + LUTs + time of day + sun/moon (size, glow, phase) + stars, CSM shadows (soft), fog/aerial perspective, clean water (**`Ocean` and `Mirror calm` moods**, SSR/refraction/absorption/caustics), glass, ice, snow, foliage translucency, derived + pack PBR, SSAO, TAA, bloom, DOF (macro close-up + focal presets), tilt-shift, tonemap/grade; **emissive colored local lights + neon boost; backdrop modes (studio white / solid / gradient / image / transparent); diorama clip region; mist band; atmosphere particles (dust motes, embers, petals/sparkles, snow bokeh, ash); **modern default look `Golden Hour` (AgX, selective bloom, natural grade); 22 look presets in Featured + Classics rows incl. both albums' archetypes; `Retro Bloom` modifier; 5 quality presets; world-mood look suggestion; Find-a-shot scout v0 (candidate chips); auto-tune benchmark per GPU** | The default `Golden Hour` view at spawn looks like a modern 2026 render — clean, crisp, natural — and `Snowfall` / `Snow Spires` fit the winter world; four archetype stills (**Diorama White**, **Neon Night**, **Noir**, **Pastel Dream**) look render-quality; time-lapse scrubs smoothly; preset switching is instant |
+| **M5** | Editor + Quick mode + watermark + frames | Full `ui` toolkit; **Quick mode (default): Style/Recipe cards with hover previews, light dial, camera chips, Frame chips, Logo, Render**; Studio mode with all panels (World, Look, Camera, Overlay, Render, Settings) and every P0 setting + Advanced expanders; **Recipes (`Diorama Card`, `Cinematic Vista`, `Close-up Portrait`, `Night Hub Poster`, `Snow Postcard`, `Ocean View`, `Vertical Story`)**; Find-a-shot chips in the UI; adapter selector + persistence; watermark layers (image/text, screen + world, gizmos, blend modes) + brand lockups; **output frame: aspect presets, gallery border/mat, letterbox bars, credits slots, frame templates, viewport frame guide**; presets (Featured/Classics/My presets, reset to preset), `.voxel` scene JSON; diagnostics HUD; keymap; coach marks | Open world → click `Diorama Card` → Render gives a finished square card with logo in under a minute without opening Studio; a corner logo lockup and a world-space logo dragged in the viewport appear identically in a still; one scene exported as an Instagram square card (gallery border) and a 2.39:1 letterboxed banner (credits + cmelvard-style mark) without touching the scene; settings survive restart |
 | **M6** | Output | Still render (viewport→8K tiled, output aspect/size presets, formats PNG/JPG/WebP, transparent-background PNG), accumulation mode, shots list + batch, clipboard, CLI render, output folder handling | 4K Ultra accumulated still < 15 s; scene saved and re-rendered from CLI bit-comparable; 8K still succeeds; transparent PNG composites cleanly; square/letterbox frame export pixel-exact |
 | **M7** | Octane-class + extras | **DXR 1.1 path-traced still mode** (BVH, PBR, sun/sky/emissives, glass/water transmission, accumulation + denoise, raster fallback); volumetric sun shadows/clouds, weather (snow/rain + wetness), camera paths/timeline + image sequence/video, LUT import, lens flare, bookmarks UI, mini-map, dimensions switcher, Walk mode, HDR/EXR, real-time RT experiments, LOD | A **Neon Night** / **Noir** / **Diorama White** / **Mirror Palace** / **Snow Spires** still in path-traced mode reaches or beats the old C4D+Octane reference look on GI, emissive glow, water reflections and soft shadows; raster benchmark stays within budget |
 
@@ -1186,18 +1328,20 @@ ends with a working, demoable artifact.
 
 ## 14. Open questions for you
 
+**Settled by your feedback:** the tool is easy-first (Quick mode + Recipes + smart defaults, Studio/Advanced on
+demand), the default look is our own modern `Golden Hour` rather than a 2018 recreation, and the 2016–2018 looks
+live on as **Classics**. Realtime-first remains the assumption (GPU viewer at 60+ fps, offline-quality stills on
+top) with the DXR path-traced still mode at M7.
+
+Still open:
+
 1. **Name:** keep `Voxel` / `voxel.exe` as the working title, or pick something else now so it does not bake into paths?
 2. **Bootstrap now?** Ready to install Blood on this machine (WSL2 Ubuntu step, portable LLVM in `.toolchain/`, VS 2022
-   Build Tools already present; ~30–45 min, ~5 GB disk) as the first implementation step?
+   Build Tools already present; ~30–45 min, ~5 GB disk) as the first implementation step (M0)?
 3. **Assets for testing:** OK to use the local `1.20.4` jar (closest available to the 1.20.1 world) while building the
    asset pipeline, with the app also accepting any resource pack/jar you provide?
-4. **Priorities:** the plan assumes realtime-first (GPU viewer at 60+ fps) with offline-quality stills on top, and a
-   DXR path-traced still mode at M7 for true Octane parity. Which portfolio looks are the must-match targets first?
-   My picks from the two albums: `Diorama White` (2016), `Neon Night` close-up (2016), `Noir` (2016), `Snow Spires`
-   and `Moonlit Hub` (2018), `Mirror Palace` (2018), `Pastel Dream` (2018). Should path-traced stills move earlier
-   (e.g. right after M3, before the editor polish)?
-5. **Entities:** mobs/players/item frames are explicitly deferred to stretch. Is that acceptable for v1?
-6. **Style defaults:** dark pro-tool UI (Blender/C4D-like) as described in §9.3 — any preference on accent color?
+4. **Entities:** mobs/players/item frames are explicitly deferred to stretch. Is that acceptable for v1?
+5. **Style defaults:** dark pro-tool UI (Blender/C4D-like) as described in §9.3 — any preference on accent color?
 
 ---
 

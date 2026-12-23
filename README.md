@@ -18,6 +18,10 @@ cinematic, "made in Blender/C4D" style stills and renders without ever leaving t
 
 - **Input:** a Minecraft world folder (Java Edition, Anvil format). The test world is
   `CardyCraft_Winter_Wonderland` (Fabric 1.20.1, 64 regions, 65,536 chunks, 4,096 × 4,096 blocks, ~424 MB).
+- **Easy by default, deep on demand:** open a world → the modern `Golden Hour` default look is already applied →
+  pick a **Recipe** card (`Diorama Card`, `Cinematic Vista`, `Close-up Portrait`, `Night Hub Poster`, `Snow
+  Postcard`, `Ocean View`, `Vertical Story`) or tweak the compact **Quick bar** → Render Still. **Studio** and
+  **Advanced** modes expose every knob; old 2016–2018 looks live on as **Classics**.
 - **Core loop:** pick a world → scan/index it → stream and mesh sections around the camera → light and shade
   them on the GPU (sun + shadows + sky atmosphere, water, glass, ice, leaves, snow, PBR materials) → frame,
   grade, add a watermark → look at it live or render a high-resolution still.
