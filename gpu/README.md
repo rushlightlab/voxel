@@ -50,7 +50,7 @@ image, and a readback to tightly packed RGBA8. No runtime shader compilation and
 | `gpu/shaders/ui2d.hlsl` | 2D UI shader: pixel→NDC VS (`b0` = screen size), texture sample + exact sRGB→linear vertex-color decode, multiplies the sampled RGB (white in the glyph/fill atlas; linear logo color when bound to a still's sRGB image texture) and outputs premultiplied alpha. |
 | `gpu/shaders/build.ps1` | Recompiles all HLSL files with `dxc` and regenerates `first_light_dxil.inc`, `world_dxil.inc`, `sky_dxil.inc`, `shadow_dxil.inc`, `ui2d_dxil.inc`, `water_dxil.inc`, `post_dxil.inc`. |
 | `gpu/package.blood` | FFI manifest: `symbols: ["vx_*"]`, Windows C sources/flags/libs (incl. `dwrite`), dependency on official `abi`. |
-| `gpu/abi.blood` | `@repr(C)` raw records (`AdapterRaw`, `EventRaw`, `StatsRaw`, `WorldVertex`, `SceneParamsRaw` 432 B, `UiVertexRaw`, `LightRaw` 32 B) and `pub extern service Vx`. |
+| `gpu/abi.blood` | `@repr(C)` raw records (`AdapterRaw`, `EventRaw`, `StatsRaw`, `WorldVertex`, `SceneParamsRaw` 464 B, `UiVertexRaw`, `LightRaw` 32 B) and `pub extern service Vx`. |
 | `gpu/gpu.blood` | Safe Blood API: adapters, `App.create` / `create_with_flags`, events, frame loop, gradient draw, mesh/texture upload, shadow + scene draws, `SceneParams` (incl. post/cloud/moon/star, backdrop/mist, camera-filter and DOF/tilt-shift fields) + presets (`golden_hour`, `noon`, `overcast`), `BACKDROP_*` / `STUDIO_WHITE_RGB` constants, 2D UI batch (`UiVertex`, `UiBatch`, `App.ui_draw`, `App.text_size`, `App.batch_text`), relative mouse capture, stats, destroy. |
 
 `gpu/package.blood` compiles `native/vx_win32.c` + `native/vx_gpu.c` + `native/vx_text.c` with
@@ -174,8 +174,7 @@ UPLOAD-heap constant buffer (3 slots of 512 B, one per back buffer; `vx_frame_be
 waited on that slot's fence, so overwriting it is safe). It is bound as a **root CBV**: `b2` in
 the world and water root signatures, `b0` in the sky root signature and `b1` in the post root
 signature (composite reads `inv_view_proj`, `camera_pos`, filter/DOF fields and screen size).
-Layout (float4-aligned, matches the HLSL cbuffers byte-for-byte; bytes 448..511 are reserved
-padding to a 256-byte multiple):
+Layout (float4-aligned, matches the HLSL cbuffers byte-for-byte):
 
 | Offset | Field | HLSL | Meaning |
 |---|---|---|---|
@@ -203,7 +202,8 @@ padding to a 256-byte multiple):
 | 432 | `tilt[4]` | `float4` | x = tilt_shift, yzw reserved |
 | 448 | `extra[4]` | `float4` | x = emissive_gain, y = leaf_translucency, z = godray_intensity, w = godray_decay |
 | 464 | `light_info[4]` | `float4` | x = active local light count (0..64), yzw reserved |
-| 480..511 | `reserved[8]` | `float` | padding to 512 B |
+| 480 | `water[4]` | `float4` | x = micro_pbr (0..1.5), y = water_wave (wave normal strength x), z = water_reflection (SSR/reflection strength x), w = caustics (0..1.5) |
+| 496 | `water2[4]` | `float4` | x = foam (0..1), y = water_level_y (world Y of the water surface, for caustics + underwater tint), z = fxaa (1 on, 0 off), w reserved |
 
 Local lights travel in a separate **2048-byte** per-back-buffer buffer (`VX_LIGHT_CB_BYTES` =
 64 × `VxLight` 32 B, 3 mapped UPLOAD slots, root CBV `b3` in world + water PSOs). `vx_set_lights`
@@ -213,7 +213,7 @@ fence), zero-pads the rest and sets `light_info.x` to the active count (`params.
 when > 0, caps it). Each light is two `float4`s: `(pos.xyz, radius)` then `(color.rgb,
 intensity)`; world.hlsl reads them as `float4 g_lights[128]`.
 
-The ABI record `VxSceneParams` (**432 B**) is the caller-facing input. The original 232 B:
+The ABI record `VxSceneParams` (**464 B**) is the caller-facing input. The original 232 B:
 `view_proj[16]`, `camera_pos[3]`, `sun_dir[3]`, `sun_color[3]`, `sky_zenith[3]`,
 `sky_horizon[3]`, `ground_color[3]`, `fog_color[3]`, `fog_start`, `fog_end`, `exposure`,
 `ambient_strength`, `shadow_strength`, `light_view_proj[16]`; followed by the realism-pass
@@ -226,14 +226,18 @@ the portfolio-pass tail (offsets): `backdrop_kind` u32 @288, `backdrop_a[3]` @29
 `tilt_shift` @388, `pad[2]` @392..399 (16-byte multiple); then the realism-pass-4 tail:
 `light_count` @400 (active-light cap, 0 = all set lights), `emissive_gain` @404 (0..8),
 `leaf_translucency` @408 (0..2), `godray_intensity` @412 (0..1), `godray_decay` @416
-(0.5..0.995), `pad2[3]` @420..431 (432 B total).
+(0.5..0.995), `pad2[3]` @420..431; then the realism-pass-5 tail: `micro_pbr` @432 (0..1.5),
+`water_wave` @436 (0..3, 1.0 = base ripples), `water_reflection` @440 (0..3, 1.0 = base SSR /
+reflection weight), `caustics` @444 (0..1.5), `foam` @448 (0..1), `water_level` @452 (world Y,
+0 = off), `fxaa` @456 (>0.5 on), `pad3` @460..463 (464 B total).
 `vx_scene_begin` copies it into the CB slot, fixes up `inv_view_proj`, `shadow_strength` (0
 when no shadow pass ran this frame), screen size (`sky_extra.zw`), and clamps the post/sky/
 backdrop/mist/filter/DOF ranges (vignette ≤ 0.9, cloud cover 0..1, warmth ±0.5, backdrop_kind
 0..3, mist_density 0..1.2, mist_falloff 0.01..512, mono 0..1, lift 0..0.5, gamma 0.25..4,
 halation/grain 0..1, tint_rgb 0.25..4 with an all-zero triple treated as neutral (1,1,1),
 dof_aperture 0..4, dof_max_blur 0..64, tilt_shift 0..1, emissive_gain 0..8, leaf_translucency
-0..2, godray_intensity 0..1, godray_decay 0.5..0.995, non-negative bloom/moon/stars, etc.).
+0..2, godray_intensity 0..1, godray_decay 0.5..0.995, micro_pbr 0..1.5, water_wave 0..3,
+water_reflection 0..3, caustics 0..1.5, foam 0..1, non-negative bloom/moon/stars, etc.).
 It also projects a far point along `sun_dir` through `view_proj` into `scene_godray` (`sun_uv
 x/y`, `sun_visible`, aspect) for the god-ray pass: `sun_visible` is 0 when `sun_dir.y <= 0.005`
 (sun below horizon), the sun is behind the camera, or its screen uv is outside [-0.8, 1.8].
@@ -321,6 +325,17 @@ x/y`, `sun_visible`, aspect) for the god-ray pass: `sun_visible` is 0 when `sun_
     transmission through self-shadowing canopy), `color += albedo * sun_color * (leaf_t * back
     * trans_shadow)`, plus a small `albedo * sky_horizon * 0.08 * (0.5 + 0.5*back)` ambient
     floor so shadowed leaves stay readable;
+  - **micro-PBR** (`g_water.x` = `micro_pbr`, pass 5, skipped for leaf/translucent): samples the
+    albedo luminance at ±1 texel (texel size from the texture dimensions) to build a tangent
+    basis from the axis-aligned face normal, perturbs it (`MICRO_BUMP = 2.2`: `N' = normalize(N -
+    micro * 2.2 * (hU*T + hV*B))`) for the sun diffuse + ambient, and adds a texture-contrast
+    gated Blinn-Phong micro specular (F0 0.04, lobe 44..110);
+  - **metal family** (`flags & 0x80` = `VERTEX_METAL`, pass 5): diffuse scaled to 0.35,
+    `F0 = albedo`, stronger specular + albedo-tinted sky/env reflection — gold/iron/copper/quartz
+    blocks read as metal;
+  - **caustics** (`g_water.w`, pass 5): below `water_level` the animated shared
+    `caustic_pattern(xz, time)` modulates `albedo * sun_color * shadow * 0.8`, fading with depth
+    below the surface; the water PS boosts the same pattern in its transmitted colour;
   - distance fog toward linear `fog_color` by smoothstepped
   `(length(world_pos - camera_pos) - fog_start) / (fog_end - fog_start)`; then the **mist band**
   (below). **Linear HDR output**
@@ -376,6 +391,18 @@ x/y`, `sun_visible`, aspect) for the god-ray pass: `sun_visible` is 0 when `sun_
     tight Blinn specular `pow(ndh, 160) * 2.2 + pow(ndh, 24) * 0.18` plus a soft diffuse lift
     `saturate(dot(N, L)) * 0.20`, added to `reflection` before the fresnel lerp — lanterns and
     glowstone sparkle on ponds at night.
+  - **SSR** (pass 5): the rippled reflection vector is marched in screen space through the
+    `t3` scene depth (24 steps with a grow step + linear/binary refine), sampling `scene_copy`
+    on hit; hits in front of the water surface are rejected. `reflection = lerp(analytic_sky,
+    ssr, hit_weight * water_reflection)` — trees/buildings/lanterns reflect in ponds. Wave
+    normal strength scales with `water_wave` (0.135 base at 1.0; calm moods use ~0.3–0.5).
+  - **Caustics + foam** (pass 5): submerged geometry (world Y below `water_level`) gets an
+    animated procedural caustic modulation (`caustics`), and the transmitted colour is boosted
+    with it; where `delta` (scene distance − surface distance) is small the water edge gets an
+    animated white-ish foam rim scaled by `foam`. Turbidity/absorption uses the same
+    Beer–Lambert depth term.
+  - **Underwater tint** (pass 5): when the camera Y is below `water_level`, the composite applies
+    a blue-green tint/fog so a submerged camera reads as underwater.
   - `color = lerp(transmitted, reflection, F)` (+ fog toward `fog_color`, then mist band), output alpha 1.
 - **Glass / ice / other translucent branch** (no `WATER` flag): fresnel `F0 = 0.04` sky
   reflection + shadowed specular, screen-space refraction of `scene_copy` offset by the normal
@@ -395,9 +422,9 @@ x/y`, `sun_visible`, aspect) for the god-ray pass: `sun_visible` is 0 when `sun_
   slot 67), `t4` (god-ray target, SRV heap slot 74), static sampler `s0` linear clamp. No input
   layout; fullscreen `SV_VertexID` triangle. Cost 12 + 5 + 2 = 19 DWORDs.
 - PSOs: `post_bright_pso`, `post_down_pso`, `post_blur_pso`, `post_godray_pso` (RTV
-  `R16G16B16A16_FLOAT`), `post_composite_pso` (RTV `B8G8R8A8_UNORM_SRGB`), all blend off /
-  depth off.
-- Passes per scene (`run_post`, 8 fullscreen draws):
+  `R16G16B16A16_FLOAT`), `post_composite_pso` (RTV `B8G8R8A8_UNORM_SRGB`), `post_fxaa_pso`
+  (RTV `B8G8R8A8_UNORM_SRGB`), all blend off / depth off.
+- Passes per scene (`run_post`, 9 fullscreen draws with FXAA, 8 without):
   1. `bright_ps`: `hdr_scene` → half-res bloom A: 4-tap downsample, firefly clamp 16, soft-knee
      threshold (`threshold`, knee = 50 %).
   2. `blur_ps` horizontal + vertical: half A → half B → half A (5-tap linear-sampled gaussian,
@@ -434,8 +461,13 @@ x/y`, `sun_visible`, aspect) for the god-ray pass: `sun_visible` is 0 when `sun_
      - **Warmth + tint**: `r *= 1 + warmth`, `b *= 1 - warmth`, then `c *= tint_rgb`.
      - **Vignette**: `1 - vignette * smoothstep(0.22, 1, length((uv - 0.5) * float2(aspect, 1)))`.
      - **Grain**: animated hash noise at `floor(uv * screen) + floor(time * 24) * (17.13, 31.71)`,
-       `± grain * 0.16 * (1.20 - 0.70 * luma)` (stronger in shadows), saturate, output to the
-       swapchain sRGB RTV.
+       `± grain * 0.16 * (1.20 - 0.70 * luma)` (stronger in shadows), saturate. Output goes to
+       the **LDR intermediate** (`ldr_color`, RTV slot 10, `B8G8R8A8_UNORM_SRGB`; SRV slot 75 as
+       a UNORM view) when `fxaa` is on, else straight to the swapchain sRGB RTV.
+  7. `fxaa_ps` (when `fxaa > 0.5`, live and still): reads the LDR intermediate (raw sRGB bytes
+     via the UNORM SRV) and runs FXAA 3.11-lite (~9 taps: 2×2 luma range check, edge direction,
+     directional blend in encoded space), decodes to linear and writes the swapchain / still
+     sRGB RTV. The 2D UI overlay is drawn afterwards on the swapchain, so text stays crisp.
 - `Stats.post` / `Stats.bloom` (flags `VX_STATS_FLAG_POST = 0x40`,
   `VX_STATS_FLAG_BLOOM = 0x80`) report the HDR pipeline.
 
@@ -459,7 +491,9 @@ x/y`, `sun_visible`, aspect) for the god-ray pass: `sun_visible` is 0 when `sun_
 `vx_scene_end` (or `vx_frame_end` / `vx_ui_draw` if a scene is still open) finishes the scene:
 restores the depth to `DEPTH_WRITE` if the copy flipped it, transitions `hdr_scene` to
 `PIXEL_SHADER_RESOURCE` and runs the post chain (`run_post`: 6 bloom draws into the ping-pong
-targets + the god-ray pass into `godray_target` + the composite onto the swapchain RTV). `vx_frame_end` ensures the overlay pass started
+targets + the god-ray pass into `godray_target` + the composite into the LDR intermediate RTV 10
++ the FXAA pass onto the swapchain RTV, 9 draws; with `fxaa` off the composite writes the
+swapchain directly, 8 draws). `vx_frame_end` ensures the overlay pass started
 (clear for empty frames) and transitions the back buffer `RENDER_TARGET → PRESENT` before
 closing/executing; `vx_scene_begin` waits for nothing itself (the per-back-buffer CB slot and
 UI vertex ring are safe because `vx_frame_begin` waits on that buffer's fence).

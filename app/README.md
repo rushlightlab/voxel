@@ -270,6 +270,32 @@ window; all in `captures\`, gitignored):
   - `captures\m7-lights-ui.png` — live window (1266×760 crop) in Starry Night at elev 16: Quick
     mode UI + glowing emissives + light pools (~177 fps on the RTX 3060).
 
+### Realism pass 5: water depth, micro-PBR, metals, FXAA
+
+- **Water** (`water.hlsl` + params `water_wave`, `water_reflection`, `caustics`, `foam`,
+  `water_level`): screen-space reflections of trees/buildings/lanterns in ponds, animated
+  caustics on submerged blocks (below the loaded region's highest water surface, printed at load
+  as `water: N blocks, level Y ...`), shoreline foam rim, underwater tint when the camera is
+  below the water level, calm/ocean moods per rig.
+- **Surfaces** (`world.hlsl` + `micro_pbr`): derived relief normal + micro specular from
+  neighboured texel luminance; metal family blocks (gold / iron / diamond / emerald / lapis /
+  redstone / coal / netherite / raw blocks / copper + variants / quartz / prismarine / amethyst /
+  beacon → `VERTEX_METAL` in `mesh/mesher.blood`, printed at load as `metal: N blocks (S states)`)
+  get metallic F0 + sky env reflection.
+- **FXAA** (`post.hlsl`): composite writes an LDR intermediate, `fxaa_ps` (3.11-lite, ~9 taps)
+  writes the swapchain/still sRGB target before the UI overlay; `--fxaa on|off` (default on).
+- Rig defaults (water_wave / water_reflection / caustics / foam / micro_pbr): golden_hour
+  0.55/1.0/0.6/0.5/0.65, clean_daylight 0.8/1.0/0.8/0.5/0.6, blue_hour 0.5/1.15/0.3/0.4/0.55,
+  starry_night 0.45/1.25/0.2/0.35/0.5, diorama_white 0.35/1.0/0.3/0.4/0.55, snow_spires
+  0.4/1.0/0.3/0.4/0.65, pastel_dream 0.4/1.0/0.4/0.4/0.5, noir 0.5/1.1/0.2/0.3/0.6.
+- Captures: `m8-water-day.png` (Clean Daylight 12:00, elev 16, foamy pond), `m8-water-golden.png`
+  (Golden Hour 17:36, azimuth 184, god rays + pond + reflections), `m8-surfaces.png`,
+  `m8-water-calm-night.png` (Starry Night elev 15, lights + calm water), `m8-fxaa-on.png` /
+  `m8-fxaa-off.png` (A/B for edges).
+- Per-frame allocations were removed from the interactive loop (text measuring/shaping via
+  length-taking `vx_text_*_n` APIs, stack scratch arrays, hoisted `UiBatch`/sort/light buffers);
+  memory is flat over long sessions and `Esc` clears drags/mouse capture instead of quitting.
+
 ### Quick mode visuals / known gaps
 
 - No popovers/menus, no Studio workspace, no recipe thumbnails, no effect/logo layers, no
@@ -285,12 +311,13 @@ window; all in `captures\`, gitignored):
 - `--frames N` with world mode is the smoke path (`captures\m5-ui.png`,
   `captures\m5-ui-1x1.png`, `captures\m5-water.png`, `captures\m5-sky.png` and
   `captures\m5-night.png` were captured from a 1280×760 outer window → 1264×721 client).
-- Water reflections are analytic sky only (no SSR/planar reflections), clouds are a single
-  procedural fbm deck. Post is bloom + ACES + grade + camera filters + DOF/tilt-shift + film
-  grain (gather/scatter in one pass, 12 golden-angle taps, no bokeh blades / CoC-aware
-  gathering, no TAA). Backdrop override is Sky / StudioWhite / Solid / Gradient (no image or
-  transparent-alpha backdrop), mist is a height-fog band with cheap 2D noise (not volumetric,
-  no sun-lighting/shadowing), and there are no particles/snowflakes, god rays, lens flares,
-  SSR, planar mirror water, clip regions or emissive-block lights yet. Presets are baked rigs
-  in `app/quick_mode.blood` (the 22 scene presets exist in `scene` but only these 8 are wired
-  to the chip/`--preset`); recipe chip is still label-only.
+- Water has screen-space reflections + caustics + foam + calm/ocean moods (no planar mirror
+  pass, no wave geometry); clouds are a single procedural fbm deck (not volumetric). Post is
+  bloom + god rays + ACES + grade + camera filters + DOF/tilt-shift + film grain + FXAA
+  (single-pass 12-tap DOF scatter, no bokeh blades, no TAA/accumulation). Backdrop override is
+  Sky / StudioWhite / Solid / Gradient (no image or transparent-alpha backdrop), mist is a
+  height-fog band with cheap 2D noise (not volumetric, no sun-lighting/shadowing), and there
+  are no particles/snowflakes, lens flares, light leaks, clip regions, camera fly/WASD controls
+  or region streaming yet. Presets are baked rigs in `app/quick_mode.blood` (the 22 scene
+  presets exist in `scene` but only these 8 are wired to the chip/`--preset`); recipe chip is
+  still label-only.

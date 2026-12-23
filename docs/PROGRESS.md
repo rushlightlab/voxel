@@ -1,10 +1,10 @@
 # Voxel — Progress Tracker
 
 Working checklist against [PLAN.md](PLAN.md). Updated as each slice lands; the git log is the source of truth
-for exact code. Latest verified state: **realism pass 5 partial checkpoint** (water SSR/caustics/foam, micro-PBR
-+ metals, FXAA — code complete and green, visual capture review + READMEs pending), 117 workspace tests green,
-`mesh`/`gpu`/`app` lint 0, CardyCraft radius-4 run exit 0 (`607,395` opaque + `4,777` translucent quads, 81
-chunks, 118 layers, 64 local lights, 818 metal blocks / 5 states, RTX 3060 Laptop via own D3D12 device).
+for exact code. Latest verified state: **realism pass 5 complete** (water SSR/caustics/foam/moods, micro-PBR +
+metals, FXAA, capture review + READMEs done), 117 workspace tests green, `mesh`/`gpu`/`app` lint 0, CardyCraft
+radius-5 run exit 0 (`889,845` opaque + `6,920` translucent quads, 121 chunks, 118 layers, 64 local lights,
+1,213 metal blocks / 5 states, water level Y 68, debug layer clean, RTX 3060 Laptop via own D3D12 device).
 
 ## Fixed 2026-12-23: interactive memory leak / crash on Render 4K
 
@@ -55,7 +55,7 @@ is left uncommitted:
 | **M1** World pipeline | Done | `nbt` (7 tests), `anvil` (8 tests; region/chunk/section decode, biome cells), `tools/scan` (65,536 chunks in 3.5 s, 154 block names). |
 | **M2** Assets + gallery | Mostly | `mcdata` (22 tests): 1.20.4 jar → 1060 blockstates, 5856 variants, 6494 models, 0 missing; texture array upload; block-gallery demo mode. No asset bake cache / no PBR pack maps yet. |
 | **M3** First world view | Done (v0) | `mesh` (culling, AO, biome tints, alpha cutout, translucent split, parallel meshing 37 ms), orbit + wheel camera at player, 2048 shadow map, sky, first UI (`m3-world.png`, `m4-look*.png`). |
-| **M4** Realism + core finishing | Partial | HDR RGBA16F pipeline + 7-pass post (bloom ½+¼, exposure, ACES, contrast/saturation/warmth/vignette), water + glass/ice shader (fresnel, analytic sky/sun reflection, depth refraction + Beer-Lambert absorption, rippled normals), sky fbm clouds + moon + stars, `--elev` (`m5-water.png`, `m5-sky.png`, `m5-night.png`). Studio backdrops (StudioWhite/Solid/Gradient) + mist band/cloud sea, 10 camera filters + grain/halation/mono/lift/tint, DOF + tilt-shift, 8 preset rigs wired to chip + `--preset`/`--filter` (`still-diorama-card.png`, `m6-diorama.png`, `m6-noir.png`, `m6-pastel.png`, `m6-snow-spires.png`). Emissive blocks as coloured local lights (658 emissive candidates radius 4, nearest 64 uploaded per frame), backlit foliage translucency, quarter-res god rays, `--azimuth`/`--time`/`--lights` flags (`m7-lights-night.png`, `m7-godrays-golden.png`, `m7-foliage-golden.png`, `m7-lights-ui.png`). Realism pass 5 **code complete, captures/READMEs pending**: water SSR + caustics + foam + moods, derived micro-PBR relief/specular + metal family (`VERTEX_METAL`, 818 metal blocks), FXAA LDR intermediate pass. |
+| **M4** Realism + core finishing | Partial | HDR RGBA16F pipeline + 7-pass post (bloom ½+¼, exposure, ACES, contrast/saturation/warmth/vignette), water + glass/ice shader (fresnel, analytic sky/sun reflection, depth refraction + Beer-Lambert absorption, rippled normals), sky fbm clouds + moon + stars, `--elev` (`m5-water.png`, `m5-sky.png`, `m5-night.png`). Studio backdrops (StudioWhite/Solid/Gradient) + mist band/cloud sea, 10 camera filters + grain/halation/mono/lift/tint, DOF + tilt-shift, 8 preset rigs wired to chip + `--preset`/`--filter` (`still-diorama-card.png`, `m6-diorama.png`, `m6-noir.png`, `m6-pastel.png`, `m6-snow-spires.png`). Emissive blocks as coloured local lights (658 emissive candidates radius 4, nearest 64 uploaded per frame), backlit foliage translucency, quarter-res god rays, `--azimuth`/`--time`/`--lights` flags (`m7-lights-night.png`, `m7-godrays-golden.png`, `m7-foliage-golden.png`, `m7-lights-ui.png`). Realism pass 5 done: water SSR + caustics + foam + underwater tint + calm/ocean moods, derived micro-PBR relief/specular + metal family (`VERTEX_METAL`, 1,213 metal blocks), FXAA LDR intermediate pass (`m8-water-golden.png`, `m8-water-day.png`, `m8-water-calm-night.png`, `m8-fxaa-on/off.png`). |
 | **M5** Editor + Quick + Finishing UI | Partial | Quick mode UI over the live world: top bar, chips, dock, **working Light slider**, preset chip, aspect chip (16:9 ↔ 1:1 guide), hover/press states, DirectWrite Geist text, dark/light themes (`m5-ui.png`, `m5-ui-1x1.png`). **Not yet:** Studio rail + panels, popovers, Finishing stack UI, Recipes, Find-a-shot, watermarks UI, adapter selector, persistence, shortcuts beyond RMB/wheel/F9. |
 | **M6** Output | Partial | Real offscreen still up to 8192, PNG via `pkg/image`, Clean/Gallery/Cinema templates, gallery border + dim, credits + logo image overlays, `Render 4K` + `F9` + toast, CLI `--render/--size/--template/--credits/--logo/--mark/--out`; 4K in ~322 ms (`still-golden.png`, `still-card-1x1.png`, `still-cinema-odd.png`). **Not yet:** accumulation/supersampling, JPG/WebP, transparent bg, shots list/batch, headless windowless path, sticky output presets UI. |
 | **M7** Octane-class + extras | Not started | DXR 1.1 path-traced stills, stylised effect cards / custom HLSL cards, volumetric clouds, weather particles, camera paths/video, EXR, real-time RT experiments, LOD, legacy decoders (1.13–1.17, 1.8–1.12.2), entity rendering. |
@@ -66,11 +66,11 @@ is left uncommitted:
 
 ### Realism (M4 remainder)
 - [x] **Emissive blocks as coloured local lights** — `mcdata/emissive.blood` table, `VERTEX_EMISSIVE`, `vx_set_lights` 64-light buffer (`b3`) in world + water PS, emissive surface glow; nearest-64 selection per frame in `app`.
-- [~] **Water depth**: SSR + caustics + shoreline foam + water moods (`water_wave`, `water_reflection`, `caustics`, `foam`, `water_level`) implemented in pass 5 — needs final capture review; still open: planar reflections, submerged-camera underwater fog/tint.
-- [~] **Surfaces**: derived micro-PBR relief/specular (`micro_pbr`) + metal family (`VERTEX_METAL`) implemented in pass 5 — needs final capture review; still open: LabPBR resource-pack `_n`/`_s`/`_e` maps, per-family roughness tables.
+- [x] **Water depth**: SSR (26-step screen-space march), caustics on submerged blocks, shoreline foam, underwater tint, calm/ocean moods (`water_wave`, `water_reflection`, `caustics`, `foam`, `water_level`). Still open: planar mirror pass, wave geometry/displacement, caustics as shadows on shadow-map receivers.
+- [~] **Surfaces**: derived micro-PBR relief/specular (`micro_pbr`) + metal family (`VERTEX_METAL`) done; still open: LabPBR resource-pack `_n`/`_s`/`_e` maps, per-family roughness tables.
 - [x] **Foliage translucency** — `VERTEX_LEAF` backlit transmission (`leaf_translucency` 0.15–0.6 per rig) + ambient floor in `world.hlsl`.
 - [x] **God rays** — quarter-res 28-tap `godray_ps` from the blurred bright pass, `godray_intensity`/`godray_decay` per rig.
-- [~] **Anti-aliasing**: FXAA pass (LDR intermediate → FXAA → swapchain) implemented in pass 5; TAA / supersample still open.
+- [x] **FXAA**: LDR intermediate → FXAA 3.11-lite → swapchain/still sRGB RTV (`--fxaa on|off`), UI drawn after. Still open: TAA / supersample.
 - [ ] **Volumetric clouds** (ray-marched) + cloud self-shadowing; vanilla cloud layer option.
 - [ ] **Atmosphere particles** (snow, dust motes, embers, petals/sparkles, ash) with DOF bokeh.
 - [ ] **TAA / supersample**: temporal jitter + resolve (beyond FXAA); optional 2× supersample.
