@@ -1,0 +1,58 @@
+/// Raw C ABI for the Voxel GPU shim (`gpu/native/vx_gpu.h`): `@repr(C)` records matching the C
+/// structs byte-for-byte and `Vx`, the `extern service` bound to the `vx_*` symbols. Public
+/// callers use the safe wrappers in `gpu/gpu.blood` instead of these types directly.
+namespace gpu
+
+/// `VxAdapterInfo`: 144 bytes, align 8 (index, flags, dedicated_vram, name[128] at offset 16).
+@repr(C) @derive(Eq, Show, abi.C)
+pub struct AdapterRaw {
+    index: u32
+    flags: u32
+    dedicated_vram: u64
+    name: [u8; 128]
+}
+
+/// `VxEvent`: 32 bytes, align 4.
+@repr(C) @derive(Eq, Show, abi.C, Copy)
+pub struct EventRaw {
+    kind: u32
+    flags: u32
+    a: i32
+    b: i32
+    x: i32
+    y: i32
+    w: u32
+    h: u32
+}
+
+/// `VxStats`: 160 bytes, align 4 (no padding).
+@repr(C) @derive(Eq, Show, abi.C)
+pub struct StatsRaw {
+    adapter_name: [u8; 128]
+    width: u32
+    height: u32
+    frame_count: u32
+    device_removed_count: u32
+    present_mode: u32
+    flags: u32
+    last_frame_cpu_ms: f32
+    last_frame_gpu_ms: f32
+}
+
+/// Native D3D12/Win32 shim (`gpu/native/vx_gpu.c`, `vx_win32.c`). Provided by `main` / tests with
+/// `provide { gpu.Vx }`; the dependency on `gpu` needs `allow_ffi: true`.
+@derive(abi.C)
+pub extern service Vx {
+    fn adapters(@ptr mut out: [AdapterRaw], cap: u32) -> u32 = "vx_adapters"
+    fn app_create(title: std.ffi.CStr, width: u32, height: u32, adapter_index: i32, flags: u32) -> u64 = "vx_app_create"
+    fn app_poll(handle: u64, @ptr mut out: [EventRaw], cap: u32) -> u32 = "vx_app_poll"
+    fn app_should_quit(handle: u64) -> bool = "vx_app_should_quit"
+    fn app_set_title(handle: u64, title: std.ffi.CStr) -> bool = "vx_app_set_title"
+    fn app_resize(handle: u64, width: u32, height: u32) -> bool = "vx_app_resize"
+    fn frame_begin(handle: u64) -> bool = "vx_frame_begin"
+    fn frame_draw(handle: u64, time_seconds: f32) -> bool = "vx_frame_draw"
+    fn frame_end(handle: u64) -> u64 = "vx_frame_end"
+    fn stats(handle: u64, mut out: StatsRaw) -> bool = "vx_stats"
+    fn app_destroy(handle: u64) = "vx_app_destroy"
+    fn last_error() -> std.ffi.CStr = "vx_last_error"
+}

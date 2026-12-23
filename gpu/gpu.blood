@@ -1,2 +1,282 @@
-/// `gpu`: Blood wrapper over the native D3D12/Win32 shim in `gpu/native` (M0/M3).
+/// `gpu`: Blood wrapper over the native D3D12/Win32 shim in `gpu/native` (first-light slice).
+/// Enumerates adapters, owns the window + D3D12 device/swapchain, pumps events, and drives a
+/// minimal frame loop (`frame_begin` / `draw` / `frame_end`) that presents the fullscreen
+/// gradient shader (or a clear-only fallback). Functions that call the shim need `gpu.Vx`.
 namespace gpu
+
+// VxAdapterInfo.flags bits (mirror vx_gpu.h).
+pub const ADAPTER_INTEGRATED: u32 = 1u32
+pub const ADAPTER_SOFTWARE: u32 = 2u32
+pub const ADAPTER_DEFAULT: u32 = 4u32
+
+// vx_app_create flags.
+pub const APP_ALLOW_WARP: u32 = 1u32
+pub const APP_ALLOW_TEARING: u32 = 2u32
+/// Default creation flags: WARP fallback allowed, vsync on.
+pub const APP_FLAGS_DEFAULT: u32 = APP_ALLOW_WARP
+
+// VxEvent.kind values.
+pub const EV_CLOSE: u32 = 1u32
+pub const EV_RESIZE: u32 = 2u32
+pub const EV_KEY_DOWN: u32 = 3u32
+pub const EV_KEY_UP: u32 = 4u32
+pub const EV_MOUSE_MOVE: u32 = 5u32
+pub const EV_MOUSE_DOWN: u32 = 6u32
+pub const EV_MOUSE_UP: u32 = 7u32
+pub const EV_FOCUS: u32 = 8u32
+pub const EV_MOUSE_WHEEL: u32 = 9u32
+
+/// VxEvent.flags bit: held-key auto-repeat on `Event.KeyDown`.
+pub const KEY_REPEAT: u32 = 1u32
+/// Win32 virtual-key code for Escape.
+pub const KEY_ESCAPE: i32 = 27i32
+
+// Packed vx_frame_end bits.
+pub const FRAME_OK: u64 = 1u64
+pub const FRAME_DEVICE_REMOVED: u64 = 2u64
+pub const FRAME_INDEX_SHIFT: u64 = 32u64
+
+// VxStats.flags bit: fullscreen gradient PSO active (otherwise clear only).
+pub const STATS_FLAG_GRADIENT: u32 = 1u32
+
+/// A DXGI adapter discovered by `gpu.adapters()`. `name` is UTF-8; `dedicated_vram` is bytes.
+@derive(Eq, Show)
+pub struct Adapter {
+    pub index: u32,
+    pub flags: u32,
+    pub dedicated_vram: u64,
+    pub name: str,
+}
+
+/// True for shared-memory integrated GPUs.
+pub fn Adapter.is_integrated(a: Adapter) -> bool { (a.flags & ADAPTER_INTEGRATED) != 0u32 }
+/// True for WARP / Microsoft Basic Render Driver.
+pub fn Adapter.is_software(a: Adapter) -> bool { (a.flags & ADAPTER_SOFTWARE) != 0u32 }
+/// True for the adapter `adapter_index = -1` (Auto / high performance) selects.
+pub fn Adapter.is_default(a: Adapter) -> bool { (a.flags & ADAPTER_DEFAULT) != 0u32 }
+
+/// Decoded window/input event (`App.poll`).
+@derive(Eq, Show, Copy)
+pub enum Event {
+    Close,
+    Resize { w: u32, h: u32 },
+    KeyDown { vk: i32, repeat: bool },
+    KeyUp { vk: i32 },
+    MouseMove { x: i32, y: i32 },
+    MouseDown { button: u8, x: i32, y: i32 },
+    MouseUp { button: u8, x: i32, y: i32 },
+    MouseWheel { delta: i32, x: i32, y: i32 },
+    Focus { focused: bool },
+}
+
+/// Result of one `App.frame_end`: whether Present succeeded, whether the device was removed or
+/// reset, and the 1-based presented frame count.
+@derive(Eq, Show, Copy)
+pub struct FrameEnd {
+    pub ok: bool,
+    pub device_removed: bool,
+    pub frame_count: u32,
+}
+
+/// Current app/GPU statistics (`App.stats`).
+@derive(Eq, Show)
+pub struct Stats {
+    pub adapter_name: str,
+    pub width: u32,
+    pub height: u32,
+    pub frame_count: u32,
+    pub device_removed_count: u32,
+    pub present_tearing: bool,
+    pub gradient: bool,
+    pub last_frame_cpu_ms: f32,
+}
+
+/// Errors returned by `App.create` / `App.create_with_flags`.
+@derive(Eq, Show)
+pub enum GpuError {
+    /// Window/device/swapchain creation failed; the message comes from `vx_last_error()`.
+    CreateFailed(str),
+}
+
+/// One Voxel window + D3D12 device + swapchain. Use `App.create`, then poll/begin/draw/end each
+/// frame, and `destroy` before dropping it.
+@derive(Eq, Show, Copy)
+pub struct App {
+    handle: u64,
+}
+
+priv fn raw_event_zero() -> EventRaw {
+    EventRaw { kind: 0u32, flags: 0u32, a: 0i32, b: 0i32, x: 0i32, y: 0i32, w: 0u32, h: 0u32 }
+}
+
+priv fn raw_stats_zero() -> StatsRaw {
+    StatsRaw {
+        adapter_name: [0u8; 128], width: 0u32, height: 0u32, frame_count: 0u32,
+        device_removed_count: 0u32, present_mode: 0u32, flags: 0u32,
+        last_frame_cpu_ms: 0.0f32, last_frame_gpu_ms: 0.0f32,
+    }
+}
+
+priv fn raw_adapter_zero() -> AdapterRaw {
+    AdapterRaw { index: 0u32, flags: 0u32, dedicated_vram: 0u64, name: [0u8; 128] }
+}
+
+/// Decodes a NUL-terminated fixed name buffer as UTF-8 (falls back to `"?"` on malformed bytes).
+priv fn fixed_str(buf: [u8; 128]) -> str {
+    let n: u64 = 0u64
+    while n < 128u64 && buf[n] != 0u8 {
+        n += 1u64
+    }
+    let bytes: [u8] = buf[0u64..n]
+    std.bytes.to_str(bytes) catch { std.Malformed { .. } => { "<invalid UTF-8>" } }
+}
+
+/// Enumerates DXGI adapters: high-performance preference order first (the default adapter is
+/// marked `ADAPTER_DEFAULT`), then any remaining adapters including software/WARP.
+pub fn adapters() -> Vec<Adapter> needs { Vx } {
+    let out: Vec<Adapter> = []
+    let raw: Vec<AdapterRaw> = Vec.filled(16u64, raw_adapter_zero())
+    let total = Vx.adapters(mut raw.slice_mut(0u64, 16u64), 16u32)
+    let n: u64 = if total > 16u32 { 16u64 } else { total.to_u64() }
+    let i: u64 = 0u64
+    while i < n {
+        let r = raw[i]
+        out.push(Adapter {
+            index: r.index,
+            flags: r.flags,
+            dedicated_vram: r.dedicated_vram,
+            name: fixed_str(r.name),
+        })
+        i += 1u64
+    }
+    out
+}
+
+/// Creates a "Voxel" window + D3D12 device/swapchain: `adapter_index` is an index from
+/// `gpu.adapters()` or `-1` for the high-performance default. Allows WARP fallback, vsync on.
+pub fn App.create(title: str, width: u32, height: u32, adapter_index: i32) -> Result<App, GpuError> needs { std.mem.Arena, Vx } {
+    App.create_with_flags(title, width, height, adapter_index, APP_FLAGS_DEFAULT)
+}
+
+/// Like `App.create` but with explicit `APP_*` flags (e.g. `APP_ALLOW_TEARING` for vsync off).
+pub fn App.create_with_flags(
+    title: str, width: u32, height: u32, adapter_index: i32, flags: u32,
+) -> Result<App, GpuError> needs { std.mem.Arena, Vx } {
+    let title_c = std.ffi.CStr.from_str(title) catch {
+        std.Malformed { .. } => { return .Err(GpuError.CreateFailed("title contains a NUL byte")) }
+    }
+    let h = Vx.app_create(title_c, width, height, adapter_index, flags)
+    if h == 0u64 {
+        let msg: str = Vx.last_error().to_str() catch {
+            std.Malformed { .. } => { "app creation failed (error message is not valid UTF-8)" }
+        }
+        return .Err(GpuError.CreateFailed(msg))
+    }
+    .Ok(App { handle: h })
+}
+
+/// Raw opaque handle (0 when destroyed). Exposed for diagnostics and tests.
+pub fn App.raw_handle(a: App) -> u64 { a.handle }
+
+/// Pumps Win32 messages and returns the decoded events received since the last call.
+pub fn App.poll(a: App) -> Vec<Event> needs { Vx } {
+    let out: Vec<Event> = []
+    let raw: Vec<EventRaw> = Vec.filled(64u64, raw_event_zero())
+    let got = Vx.app_poll(a.handle, mut raw.slice_mut(0u64, 64u64), 64u32)
+    let i: u64 = 0u64
+    while i < got.to_u64() {
+        let r = raw[i]
+        if r.kind == EV_CLOSE {
+            out.push(Event.Close)
+        } else if r.kind == EV_RESIZE {
+            out.push(Event.Resize { w: r.w, h: r.h })
+        } else if r.kind == EV_KEY_DOWN {
+            out.push(Event.KeyDown { vk: r.a, repeat: (r.flags & KEY_REPEAT) != 0u32 })
+        } else if r.kind == EV_KEY_UP {
+            out.push(Event.KeyUp { vk: r.a })
+        } else if r.kind == EV_MOUSE_MOVE {
+            out.push(Event.MouseMove { x: r.x, y: r.y })
+        } else if r.kind == EV_MOUSE_DOWN {
+            out.push(Event.MouseDown { button: r.a.to_u8(), x: r.x, y: r.y })
+        } else if r.kind == EV_MOUSE_UP {
+            out.push(Event.MouseUp { button: r.a.to_u8(), x: r.x, y: r.y })
+        } else if r.kind == EV_MOUSE_WHEEL {
+            out.push(Event.MouseWheel { delta: r.a, x: r.x, y: r.y })
+        } else if r.kind == EV_FOCUS {
+            out.push(Event.Focus { focused: r.a != 0i32 })
+        }
+        i += 1u64
+    }
+    out
+}
+
+/// True once a close was requested (WM_CLOSE / WM_QUIT).
+pub fn App.should_quit(a: App) -> bool needs { Vx } { Vx.app_should_quit(a.handle) }
+
+/// Updates the window title (UTF-8).
+pub fn App.set_title(a: App, title: str) -> bool needs { std.mem.Arena, Vx } {
+    let t = std.ffi.CStr.from_str(title) catch { std.Malformed { .. } => { return false } }
+    Vx.app_set_title(a.handle, t)
+}
+
+/// Resizes the swapchain to a new client area in pixels (`w`/`h` must be non-zero).
+pub fn App.resize(a: App, width: u32, height: u32) -> bool needs { Vx } {
+    Vx.app_resize(a.handle, width, height)
+}
+
+/// Frame begin: waits for frame pacing + the back-buffer fence and opens the command list.
+pub fn App.frame_begin(a: App) -> bool needs { Vx } {
+    Vx.frame_begin(a.handle)
+}
+
+/// Records the first-light draw (clear + fullscreen gradient) with `time_seconds` driving
+/// the animation. Call between `frame_begin` and `frame_end`.
+pub fn App.draw(a: App, time_seconds: f32) -> bool needs { Vx } {
+    Vx.frame_draw(a.handle, time_seconds)
+}
+
+/// Frame end: closes/executes the command list, signals the fence, and presents.
+pub fn App.frame_end(a: App) -> FrameEnd needs { Vx } {
+    let packed = Vx.frame_end(a.handle)
+    FrameEnd {
+        ok: (packed & FRAME_OK) != 0u64,
+        device_removed: (packed & FRAME_DEVICE_REMOVED) != 0u64,
+        frame_count: (packed >> FRAME_INDEX_SHIFT).to_u32(),
+    }
+}
+
+/// Snapshot of current statistics (adapter in use, size, frames, last CPU frame time).
+pub fn App.stats(a: App) -> Stats needs { Vx } {
+    let raw = raw_stats_zero()
+    let ok = Vx.stats(a.handle, mut raw)
+    if !ok {
+        return Stats {
+            adapter_name: "", width: 0u32, height: 0u32, frame_count: 0u32,
+            device_removed_count: 0u32, present_tearing: false, gradient: false,
+            last_frame_cpu_ms: 0.0f32,
+        }
+    }
+    Stats {
+        adapter_name: fixed_str(raw.adapter_name),
+        width: raw.width,
+        height: raw.height,
+        frame_count: raw.frame_count,
+        device_removed_count: raw.device_removed_count,
+        present_tearing: raw.present_mode == 1u32,
+        gradient: (raw.flags & STATS_FLAG_GRADIENT) != 0u32,
+        last_frame_cpu_ms: raw.last_frame_cpu_ms,
+    }
+}
+
+/// Waits for GPU idle, destroys the window, and releases all resources (idempotent).
+pub fn App.destroy(mut a: App) needs { Vx } {
+    if a.handle != 0u64 {
+        Vx.app_destroy(a.handle)
+        a.handle = 0u64
+    }
+}
+
+/// Last native error message (empty string when none).
+pub fn last_error() -> str needs { Vx } {
+    Vx.last_error().to_str() catch { std.Malformed { .. } => { "error message is not valid UTF-8" } }
+}

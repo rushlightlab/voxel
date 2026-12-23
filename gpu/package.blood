@@ -1,4 +1,18 @@
+/// `gpu`: Blood wrapper over the native D3D12/Win32 shim in `gpu/native` (first-light slice).
+/// `ffi` compiles the C23 shim with Clang during `blood build` on Windows; the first-light
+/// gradient is offline-compiled SM 6.0 DXIL checked in as `native/first_light_dxil.inc`.
 Package {
     name: "gpu"
     src: "."
+    caps: []
+    deps: [Dep { name: "abi", source: .Blood }]
+    ffi: .Some { value: Ffi {
+        symbols: ["vx_*"]
+        windows: Link {
+            c_sources: ["native/vx_win32.c", "native/vx_gpu.c"]
+            include_dirs: ["native"]
+            c_flags: ["-std=c23", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DUNICODE", "-D_UNICODE", "-DCOBJMACROS"]
+            libs: ["d3d12", "dxgi", "dxguid", "dwmapi", "user32", "gdi32"]
+        }
+    } }
 }

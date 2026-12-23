@@ -2,5 +2,5 @@ Package {
     name: "app"
     src: "."
     entry: "app.main"
-    deps: [Dep { name: "gpu" }]
+    deps: [Dep { name: "gpu", allow_ffi: true }]
 }

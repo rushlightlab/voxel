@@ -1,5 +1,351 @@
+/// `app`: first-light Voxel executable (`voxel.exe`). Enumerates DXGI adapters, opens a "Voxel"
+/// window on the selected (or default high-performance) adapter, renders the animated first-light
+/// gradient until closed (WM_CLOSE / ESC) or `--frames N` elapse, then prints a summary.
+///
+/// Usage: voxel [--adapter N] [--w N] [--h N] [--frames N] [--tearing]
 namespace app
 
+priv const DEFAULT_W: u32 = 1280u32
+priv const DEFAULT_H: u32 = 720u32
+
+priv fn num(v: u64) -> str {
+    let s: str = ""
+    s.push_u64(v)
+    return s
+}
+
+/// Formats tenths (`v / 10`) as "d.d".
+priv fn tenths(v: u64) -> str {
+    let s: str = ""
+    s.push_u64(v / 10u64)
+    s.push(".")
+    s.push_u64(v % 10u64)
+    return s
+}
+
+priv fn pad2(v: u64) -> str {
+    let s: str = ""
+    if v < 10u64 { s.push("0") }
+    s.push_u64(v)
+    return s
+}
+
+/// Formats a byte count as GiB with one decimal (e.g. 6442450944 -> "6.0").
+priv fn vram_gb(bytes: u64) -> str {
+    let ten: u64 = (bytes * 10u64) / 1_073_741_824u64
+    return tenths(ten)
+}
+
+priv fn adapter_kind(flags: u32) -> str {
+    if (flags & gpu.ADAPTER_SOFTWARE) != 0u32 { return "software" }
+    if (flags & gpu.ADAPTER_INTEGRATED) != 0u32 { return "integrated" }
+    return "discrete"
+}
+
+priv fn write_out(s: str) -> bool needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out(std.bytes.of_str(s).view_of()) catch {
+        std.sys.IoError { .. } => { return false }
+    }
+    return true
+}
+
+/// Parses an optional base-10 signed integer (bounded to keep arithmetic safe).
+priv fn parse_i64(s: str) -> Option<i64> {
+    if s.len() == 0u64 { return .None }
+    let b: [u8] = s
+    let i: u64 = 0u64
+    let neg: bool = false
+    if b[0u64] == 45u8 {
+        neg = true
+        i = 1u64
+    }
+    if i >= b.len { return .None }
+    let v: i64 = 0i64
+    while i < b.len {
+        let c: u8 = b[i]
+        if c < 48u8 || c > 57u8 { return .None }
+        v = v * 10i64 + (c - 48u8).to_i64()
+        if v > 10_000_000i64 { return .None }
+        i += 1u64
+    }
+    if neg { v = -v }
+    return .Some(v)
+}
+
+/// Drops a parenthesized suffix from a token ("Radeon(TM)" -> "Radeon", "(TM)" -> "").
+priv fn strip_paren(tok: str) -> str {
+    let segs = std.text.split(tok, "(")
+    if segs.len() == 0u64 { return tok.clone() }
+    return segs[0u64].clone()
+}
+
+/// Short display name for the title bar: "RTX 3060" from "NVIDIA GeForce RTX 3060 Laptop GPU",
+/// "Radeon" from "AMD Radeon(TM) Graphics", "WARP" for the basic render driver.
+priv fn short_adapter(full: str) -> str {
+    let basic: bool = std.text.contains(full, "Basic Render Driver")
+    if basic { return "WARP" }
+    let parts = std.text.split(full, " ")
+    let out: str = ""
+    let i: u64 = 0u64
+    while i < parts.len() {
+        let tok = parts[i]
+        if tok == "NVIDIA" || tok == "AMD" || tok == "Intel" || tok == "Microsoft" || tok == "GeForce"
+            || tok == "Graphics" || tok == "Corporation" {
+            i += 1u64
+            continue
+        }
+        if tok == "Laptop" || tok == "GPU" || tok == "Device" || tok == "Render" {
+            break
+        }
+        let piece = strip_paren(tok)
+        if piece.len() > 0u64 {
+            if out.len() > 0u64 { out.push(" ") }
+            if out.len() + piece.len() > 28u64 { break }
+            out.push(piece)
+        }
+        i += 1u64
+    }
+    if out.len() == 0u64 {
+        return "GPU"
+    }
+    return out
+}
+
+priv fn usage() -> str {
+    let s: str = ""
+    s.push("usage: voxel [--adapter N] [--w N] [--h N] [--frames N] [--tearing] [--help]\n")
+    s.push("  --adapter N   DXGI adapter index from the list (default: Auto / high performance)\n")
+    s.push("  --w N         client width in pixels (default: 1280)\n")
+    s.push("  --h N         client height in pixels (default: 720)\n")
+    s.push("  --frames N    exit after N presented frames (default: 0 = until closed)\n")
+    s.push("  --tearing     present without vsync with ALLOW_TEARING when supported\n")
+    return s
+}
+
+priv fn run() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.mem.Arena, gpu.Vx } {
+    let args = std.os.args()
+    let adapter_index: i32 = -1i32
+    let want_w: u32 = DEFAULT_W
+    let want_h: u32 = DEFAULT_H
+    let max_frames: u64 = 0u64
+    let tearing: bool = false
+    let ai: u64 = 0u64
+    while ai < args.len() {
+        let a: str = args[ai]
+        if a == "--help" || a == "-h" {
+            let _ = write_out(usage())
+            return 0u8
+        } else if a == "--adapter" && ai + 1u64 < args.len() {
+            let v = parse_i64(args[ai + 1u64]) ?? -2i64
+            if v >= -1i64 && v <= 63i64 {
+                adapter_index = v.to_i32()
+            } else {
+                let msg: str = "error: --adapter expects an integer >= -1\n"
+                let _ = write_out(msg)
+                return 2u8
+            }
+            ai += 1u64
+        } else if a == "--w" && ai + 1u64 < args.len() {
+            let v = parse_i64(args[ai + 1u64]) ?? 0i64
+            if v >= 1i64 && v <= 8192i64 {
+                want_w = v.to_u32()
+            } else {
+                let _ = write_out("error: --w expects 1..8192\n")
+                return 2u8
+            }
+            ai += 1u64
+        } else if a == "--h" && ai + 1u64 < args.len() {
+            let v = parse_i64(args[ai + 1u64]) ?? 0i64
+            if v >= 1i64 && v <= 8192i64 {
+                want_h = v.to_u32()
+            } else {
+                let _ = write_out("error: --h expects 1..8192\n")
+                return 2u8
+            }
+            ai += 1u64
+        } else if a == "--frames" && ai + 1u64 < args.len() {
+            let v = parse_i64(args[ai + 1u64]) ?? -1i64
+            if v >= 0i64 {
+                max_frames = v.to_u64()
+            } else {
+                let _ = write_out("error: --frames expects a non-negative integer\n")
+                return 2u8
+            }
+            ai += 1u64
+        } else if a == "--tearing" {
+            tearing = true
+        } else {
+            let msg: str = "error: unknown argument '"
+            msg.push(a)
+            msg.push("'\n")
+            msg.push(usage())
+            let _ = write_out(msg)
+            return 2u8
+        }
+        ai += 1u64
+    }
+
+    // 1. Adapter list.
+    let list = gpu.adapters()
+    let listing: str = "adapters:\n"
+    let li: u64 = 0u64
+    while li < list.len() {
+        let ad = list[li]
+        listing.push("  [")
+        listing.push_u64(ad.index.to_u64())
+        listing.push("] ")
+        listing.push(ad.name)
+        listing.push("  (")
+        listing.push(vram_gb(ad.dedicated_vram))
+        listing.push(" GB VRAM, ")
+        listing.push(adapter_kind(ad.flags))
+        if (ad.flags & gpu.ADAPTER_DEFAULT) != 0u32 {
+            listing.push(", default")
+        }
+        listing.push(")\n")
+        li += 1u64
+    }
+    if !write_out(listing) { return 1u8 }
+
+    // 2. Window + device.
+    let flags: u32 = gpu.APP_ALLOW_WARP
+    if tearing { flags = flags | gpu.APP_ALLOW_TEARING }
+    let app = gpu.App.create_with_flags("Voxel", want_w, want_h, adapter_index, flags) catch {
+        e => {
+            let detail: str = match e {
+                .CreateFailed(m) => m,
+            }
+            let msg: str = "error: could not create the window/GPU device: "
+            msg.push(detail)
+            msg.push("\n")
+            let _ = write_out(msg)
+            return 1u8
+        }
+    }
+
+    let st0 = app.stats()
+    let short_name = short_adapter(st0.adapter_name)
+    let mode_note: str = if tearing && !st0.present_tearing { " (tearing unsupported; vsync)" } else { "" }
+    let open_msg: str = "opened ${st0.width}x${st0.height} on \""
+    open_msg.push(st0.adapter_name)
+    open_msg.push("\"")
+    open_msg.push(mode_note)
+    open_msg.push("\n")
+    let _ = write_out(open_msg)
+
+    // 3. Render loop.
+    let t_start = std.sys.Clock.now()
+    let last_title_ns = t_start
+    let title_window_start = t_start
+    let title_frames: u64 = 0u64
+    let frames_done: u64 = 0u64
+    let running: bool = true
+    let exit_code: u8 = 0u8
+    let fail_msg: str = ""
+
+    while running {
+        let events = app.poll()
+        let ei: u64 = 0u64
+        while ei < events.len() {
+            let ev = events[ei]
+            match ev {
+                .Close => { running = false }
+                .KeyDown { vk, .. } => {
+                    if vk == gpu.KEY_ESCAPE { running = false }
+                }
+                .Resize { w, h } => {
+                    let _ = app.resize(w, h)
+                }
+                _ => {}
+            }
+            ei += 1u64
+        }
+        if app.should_quit() { running = false }
+        if !running { break }
+        if max_frames > 0u64 && frames_done >= max_frames { break }
+
+        if !app.frame_begin() {
+            fail_msg = gpu.last_error()
+            exit_code = 3u8
+            break
+        }
+        let now_ns = std.sys.Clock.now()
+        let elapsed_s: f32 = ((now_ns - t_start).to_f64() / 1_000_000_000.0f64).to_f32()
+        let _ = app.draw(elapsed_s)
+        let fe = app.frame_end()
+        if !fe.ok {
+            if fe.device_removed {
+                fail_msg = "GPU device removed or reset"
+                exit_code = 4u8
+            } else {
+                fail_msg = gpu.last_error()
+                exit_code = 3u8
+            }
+            break
+        }
+        frames_done += 1u64
+        title_frames += 1u64
+
+        // Refresh the title bar about twice a second.
+        let now2 = std.sys.Clock.now()
+        if now2 - last_title_ns >= 500_000_000u64 {
+            let dt: u64 = if now2 > title_window_start { now2 - title_window_start } else { 1u64 }
+            let fps_ten: u64 = (title_frames * 10u64 * 1_000_000_000u64) / dt
+            let title: str = "Voxel · "
+            title.push(short_name)
+            title.push(" · ")
+            title.push(tenths(fps_ten))
+            title.push(" fps")
+            let _ = app.set_title(title)
+            last_title_ns = now2
+            title_window_start = now2
+            title_frames = 0u64
+        }
+    }
+
+    // 4. Summary.
+    let end_ns = std.sys.Clock.now()
+    let total_ns: u64 = if end_ns > t_start { end_ns - t_start } else { 1u64 }
+    let st = app.stats()
+    app.destroy()
+
+    let secs_cs: u64 = total_ns / 10_000_000u64
+    let fps_ten: u64 = if frames_done > 0u64 { (frames_done * 10u64 * 1_000_000_000u64) / total_ns } else { 0u64 }
+    let summary: str = "summary: "
+    summary.push_u64(frames_done)
+    summary.push(" frames in ")
+    summary.push_u64(secs_cs / 100u64)
+    summary.push(".")
+    summary.push(pad2(secs_cs % 100u64))
+    summary.push(" s, avg ")
+    summary.push(tenths(fps_ten))
+    summary.push(" fps, adapter \"")
+    summary.push(st.adapter_name)
+    summary.push("\", ")
+    summary.push_u64(st.width.to_u64())
+    summary.push("x")
+    summary.push_u64(st.height.to_u64())
+    summary.push(", ")
+    if st.gradient { summary.push("gradient shader") } else { summary.push("clear only") }
+    if st.present_tearing { summary.push(", tearing") } else { summary.push(", vsync") }
+    if st.last_frame_cpu_ms > 0.0f32 {
+        summary.push(", last CPU frame ")
+        summary.push("${st.last_frame_cpu_ms}")
+        summary.push(" ms")
+    }
+    summary.push("\n")
+    let _ = write_out(summary)
+    if fail_msg.len() > 0u64 {
+        let err: str = "error: "
+        err.push(fail_msg)
+        err.push("\n")
+        let _ = write_out(err)
+    }
+    return exit_code
+}
+
 pub fn main() -> u8 {
-    0u8
+    provide { std.sys.SystemEnv, std.sys.SystemStdio, std.sys.Clock.Live, std.mem.Arena, gpu.Vx } {
+        run()
+    }
 }
