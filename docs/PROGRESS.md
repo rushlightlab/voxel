@@ -1,0 +1,108 @@
+# Voxel — Progress Tracker
+
+Working checklist against [PLAN.md](PLAN.md). Updated as each slice lands; the git log is the source of truth
+for exact code. Latest verified state: **commit `9a17baa`** (M6 stills), 95 workspace tests green, `gpu`/`app`
+lint 0, CardyCraft radius-4 run exit 0 (`607,395` opaque + `4,777` translucent quads, 81 chunks, 118 layers,
+RTX 3060 Laptop via own D3D12 device).
+
+---
+
+## 1. Milestone status
+
+| Milestone | State | Evidence |
+|---|---|---|
+| **M0** Toolchain + window | Done | Blood 0.0.19 bootstrap on Windows (WSL2 IR → LLVM 23 → `blood.exe`), Win32 + D3D12 device/swapchain, adapter enumeration (RTX 3060 discrete vs AMD iGPU), `dxc` offline shader build. |
+| **M1** World pipeline | Done | `nbt` (7 tests), `anvil` (8 tests; region/chunk/section decode, biome cells), `tools/scan` (65,536 chunks in 3.5 s, 154 block names). |
+| **M2** Assets + gallery | Mostly | `mcdata` (22 tests): 1.20.4 jar → 1060 blockstates, 5856 variants, 6494 models, 0 missing; texture array upload; block-gallery demo mode. No asset bake cache / no PBR pack maps yet. |
+| **M3** First world view | Done (v0) | `mesh` (culling, AO, biome tints, alpha cutout, translucent split, parallel meshing 37 ms), orbit + wheel camera at player, 2048 shadow map, sky, first UI (`m3-world.png`, `m4-look*.png`). |
+| **M4** Realism + core finishing | Partial | HDR RGBA16F pipeline + 7-pass post (bloom ½+¼, exposure, ACES, contrast/saturation/warmth/vignette), water + glass/ice shader (fresnel, analytic sky/sun reflection, depth refraction + Beer-Lambert absorption, rippled normals), sky fbm clouds + moon + stars, `--elev` (`m5-water.png`, `m5-sky.png`, `m5-night.png`). **Running now:** backdrops (StudioWhite/Solid/Gradient), mist band/cloud sea, camera filters (10) + grain/halation/mono/lift/tint, DOF + tilt-shift, 8 preset rigs. |
+| **M5** Editor + Quick + Finishing UI | Partial | Quick mode UI over the live world: top bar, chips, dock, **working Light slider**, preset chip, aspect chip (16:9 ↔ 1:1 guide), hover/press states, DirectWrite Geist text, dark/light themes (`m5-ui.png`, `m5-ui-1x1.png`). **Not yet:** Studio rail + panels, popovers, Finishing stack UI, Recipes, Find-a-shot, watermarks UI, adapter selector, persistence, shortcuts beyond RMB/wheel/F9. |
+| **M6** Output | Partial | Real offscreen still up to 8192, PNG via `pkg/image`, Clean/Gallery/Cinema templates, gallery border + dim, credits + logo image overlays, `Render 4K` + `F9` + toast, CLI `--render/--size/--template/--credits/--logo/--mark/--out`; 4K in ~322 ms (`still-golden.png`, `still-card-1x1.png`, `still-cinema-odd.png`). **Not yet:** accumulation/supersampling, JPG/WebP, transparent bg, shots list/batch, headless windowless path, sticky output presets UI. |
+| **M7** Octane-class + extras | Not started | DXR 1.1 path-traced stills, stylised effect cards / custom HLSL cards, volumetric clouds, weather particles, camera paths/video, EXR, real-time RT experiments, LOD, legacy decoders (1.13–1.17, 1.8–1.12.2), entity rendering. |
+
+---
+
+## 2. Plan items still open (prioritised)
+
+### Realism (M4 remainder)
+- [ ] **Emissive blocks as coloured local lights** (lantern, glowstone, sea_lantern, soul_lantern, end_rod,
+      shroomlight, lava, torches; emissive vertex flag + light list + bloom pickup). Needs `mesh` flag + `mcdata`
+      table + `world.hlsl` light loop + `gpu` light buffer.
+- [ ] **Water depth**: SSR / screen-space + planar reflections, caustics on submerged blocks, shoreline foam,
+      underwater fog/tint when camera is submerged, Ocean vs Mirror calm moods.
+- [ ] **Surfaces**: derived micro-PBR normals/roughness from 16×16 textures (kills plastic sheen), metal/foliage/
+      snow material families; then LabPBR resource-pack `_n`/`_s`/`_e` maps.
+- [ ] **Foliage translucency**: backlit leaf/plant scattering so shadowed leaf sides are not black.
+- [ ] **Volumetric clouds** (ray-marched) + cloud self-shadowing; vanilla cloud layer option.
+- [ ] **Atmosphere particles** (snow, dust motes, embers, petals/sparkles, ash) with DOF bokeh.
+- [ ] **Anti-aliasing**: TAA (or FXAA first) + temporal jitter; optional 2× supersample.
+- [ ] **Tone/grade extras**: AgX option, split toning, curves/HSL, `.cube` LUT; before/after `V`.
+- [ ] **Backdrops**: add Image + Transparent; clamp/mist tuning for studio-white cards.
+
+### Editor / UX (M5 remainder)
+- [ ] **Studio workspace**: left icon rail + 320 px panel, tabbed World · Look · Camera · Finishing · Overlay ·
+      Render · Settings; advanced expanders; scrolling.
+- [ ] **Finishing stack UI**: layers list (visibility, strength, reorder, delete), camera-filter cards with hover
+      preview, light leaks, lens dirt, lens flare, star filter, spark/orb FX emitters placed by gizmo,
+      overlay-image layers.
+- [ ] **Recipes** (`Diorama Card`, `Cinematic Vista`, `Close-up Portrait`, `Night Hub Poster`, `Snow Postcard`,
+      `Ocean View`, `Vertical Story`) as one-click bundles wired to the Quick bar.
+- [ ] **Find a shot** auto-scout chips from the world inventory; world-mood look suggestion.
+- [ ] **Overlay / watermark layers** in UI (title/byline/mark editing, size/opacity, logo path picker) driving
+      the still layout.
+- [ ] **Settings persistence** (`%LOCALAPPDATA%\Voxel\settings.json`), Appearance System/Dark/Light default,
+      recent worlds, adapter selector, output folder picker, open-folder dialogs.
+- [ ] **Keyboard + camera**: Fly mode (WASD + RMB look), `Tab` cycle mode, `H` hide UI, `F11` fullscreen,
+      `[`/`]` time, `P` time-lapse, `V` compare, Home (spawn/player), F focus; pan with Shift+MMB.
+- [ ] **Diorama clip region** (box/cylinder cut) + clip-region frame helper (needed for studio diorama cards).
+- [ ] **Dimensions switcher**, mini-map, bookmarks.
+
+### Output (M6 remainder)
+- [ ] **Accumulation / supersample** still mode (jittered samples, exposure locked).
+- [ ] **JPG / WebP** export + quality; **transparent-background PNG** (alpha matte).
+- [ ] **Shots list + batch render** (named shots, render one/all, queue progress).
+- [ ] **Output presets UI** (aspect × size table: 1080×1080, 1920×1080, 3840×2160, 2160×3840…), remembered target.
+- [ ] Windowless CLI render path (no warm-up window) for automation.
+- [ ] Clipboard copy of last still; open output folder.
+
+### Extras / M7
+- [ ] **DXR 1.1 path-traced still** (BVH over loaded meshes, sun/sky/emissive area lights, GGX, cutouts,
+      accumulation + denoise, raster fallback).
+- [ ] Stylised effect cards (cel/outline, pixelate, posterize, halftone, dither, CRT, RGB split, watercolour).
+- [ ] Custom `.vxshader` HLSL post-effect cards.
+- [ ] Camera paths/timeline + image sequence / MP4 export.
+- [ ] EXR/HDR 16-bit output; layered exports.
+- [ ] Legacy version decoders: 1.13–1.17 (`Palette`/`BlockStates`), then 1.8–1.12.2 (ID+meta + flattening table
+      + legacy asset layout).
+- [ ] Asset bake cache; block-entity detail (signs, skulls, banners); entity rendering (stretch).
+
+---
+
+## 3. Known perf / budget facts (CardyCraft, radius 4, RTX 3060 Laptop)
+
+| Stage | Number |
+|---|---|
+| Region / chunk decode | ~65–100 ms |
+| Asset bake | ~20–26 ms |
+| Meshing | 26–37 ms (81 chunks) |
+| Upload | ~187–250 ms |
+| Opaque quads / verts | 607,395 / 2,429,580 (32 B/vertex) |
+| Translucent quads / meshes | 4,777 / 37 |
+| Texture layers / block states | 118 / 282 |
+| Live frame (uncapped) | 245–271 fps average in `--frames` smoke runs |
+| Still 1920×1080 | ~93–116 ms |
+| Still 3840×2160 | ~322 ms |
+| Still 2048×2048 gallery card | ~168 ms |
+
+VRAM usage readout and pass timings are not instrumented yet (planned in diagnostics HUD).
+
+---
+
+## 4. Integration loop (how slices land)
+
+1. One subagent at a time on `gpu/` + `app/` (plus `mesh/`/`mcdata/` when the slice needs data) with no git access.
+2. Lead verifies: `blood check gpu app`, `blood lint gpu app`, `blood test` (count must not drop), build
+   `target\voxel.exe`, `--frames 60` world smoke, `--render` stills, review captures in `design/screens/`.
+3. Commit integrated files only (never agent work-in-progress from elsewhere), message style
+   `m4/m6 <slice>: …`, include `design/screens/<capture>.png`.
+4. Launch the next non-overlapping slice immediately; keep the user updated with screenshots and numbers.
