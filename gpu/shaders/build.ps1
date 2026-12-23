@@ -1,6 +1,7 @@
 # Compiles the Voxel shaders (first_light.hlsl -> native/first_light_dxil.inc, world.hlsl ->
-# native/world_dxil.inc) to signed Shader Model 6.0 DXIL with dxc. The generated .inc files are
-# checked in and embedded by vx_gpu.c, so runtime compiles 0 shaders.
+# native/world_dxil.inc, sky.hlsl -> native/sky_dxil.inc, shadow.hlsl ->
+# native/shadow_dxil.inc) to signed Shader Model 6.0 DXIL with dxc. The generated .inc files
+# are checked in and embedded by vx_gpu.c, so runtime compiles 0 shaders.
 #
 # Usage (from anywhere):
 #   pwsh -File gpu/shaders/build.ps1
@@ -76,6 +77,19 @@ $targets = @(
         Specs = @(
             @{ Entry = 'world_vs'; Profile = 'vs_6_0' },
             @{ Entry = 'world_ps'; Profile = 'ps_6_0' }
+        )
+    },
+    @{
+        Src = 'sky.hlsl'; Inc = 'sky_dxil.inc'
+        Specs = @(
+            @{ Entry = 'sky_vs'; Profile = 'vs_6_0' },
+            @{ Entry = 'sky_ps'; Profile = 'ps_6_0' }
+        )
+    },
+    @{
+        Src = 'shadow.hlsl'; Inc = 'shadow_dxil.inc'
+        Specs = @(
+            @{ Entry = 'shadow_vs'; Profile = 'vs_6_0' }
         )
     }
 )

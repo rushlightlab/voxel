@@ -1,5 +1,7 @@
 // Voxel world shader (gpu/shaders/world.hlsl): textured block meshes sampled from a
-// Texture2DArray with a simple hemisphere ambient + directional sun (no shadows yet).
+// Texture2DArray with linear-space lighting: directional sun (3x3 PCF shadow map), hemisphere
+// ambient (sky -> ground bounce), distance fog toward the horizon haze color, exposure and
+// ACES filmic tone mapping. The B8G8R8A8_UNORM_SRGB RTV encodes the final linear color to sRGB.
 //
 // Conventions (kept in sync with gpu/native/vx_gpu.c and gpu/README.md):
 //   * Matrices are column-major 4x4: element (row r, col c) lives at float index c*4 + r, so
@@ -7,27 +9,51 @@
 //     cbuffer has the same layout, and `mul(M, v)` computes M * v (column vector).
 //   * Clip space is Direct3D (z in [0, 1]); world space is right-handed, +Y up.
 //   * Front faces are wound counter-clockwise when viewed from outside.
+//   * Color: albedo = _SRGB texture sample (hardware decodes to linear) * linear tints. Fog color
+//     and all light colors in SceneConstants are linear HDR (pre-exposure). Exposure + ACES run
+//     last, and the shader outputs linear 0..1; the sRGB RTV encodes it (no double gamma).
 //
 // Root signature (see create_world_pipeline in vx_gpu.c):
 //   b0 root constants: 20 dwords = view_proj[16] + camera.xyz + time
 //   b1 root constants: 20 dwords = model[16] + tint RGBA (multiplied with vertex tint)
-//   t0 descriptor table: 1 SRV = Texture2DArray (R8G8B8A8_UNORM_SRGB, full mip chain)
+//   b2 root CBV:       256 B SceneConstants (light_view_proj, sun/sky/ground/fog, exposure...)
+//   t0 descriptor table: 1 SRV = Texture2DArray albedo (R8G8B8A8_UNORM_SRGB, full mip chain)
+//   t1 descriptor table: 1 SRV = shadow map (R32_FLOAT view of D32_FLOAT, fixed heap slot 0)
 //   s0 static sampler:  trilinear, wrap UV, clamp W (array slice)
+//   s1 static sampler:  comparison (LESS_EQUAL), border OPAQUE_WHITE (outside map = lit), pixel
 //
 // Compiled offline to signed SM 6.0 DXIL by gpu/shaders/build.ps1 -> gpu/native/world_dxil.inc.
 
 cbuffer WorldCamera : register(b0) {
-    float4x4 g_view_proj;
+    column_major float4x4 g_view_proj;
     float4 g_camera; // xyz = world-space camera position, w = time in seconds
 };
 
 cbuffer WorldModel : register(b1) {
-    float4x4 g_model;
+    column_major float4x4 g_model;
     float4 g_tint; // per-draw linear tint multiplied with the vertex tint
 };
 
+// Must match VxSceneGpu in gpu/native/vx_internal.h (256 bytes, float4-aligned fields).
+cbuffer WorldScene : register(b2) {
+    column_major float4x4 g_light_view_proj; // sun orthographic view-proj (light clip space)
+    column_major float4x4 g_inv_view_proj;   // inverse camera view-proj (sky only)
+    float4 g_camera_pos;  // xyz = eye position (world)
+    float4 g_sun_dir;     // xyz = unit vector pointing TOWARD the sun
+    float4 g_sun_color;   // rgb = linear sun radiance (color * intensity)
+    float4 g_sky_zenith;  // rgb = linear zenith radiance
+    float4 g_sky_horizon; // rgb = linear horizon radiance
+    float4 g_ground_color;// rgb = linear ground-bounce ambient
+    float4 g_fog;         // rgb = linear fog color (pre-tonemap), w = fog start (world blocks)
+    float4 g_params;      // x exposure, y ambient_strength, z shadow_strength, w fog end
+};
+
 Texture2DArray g_albedo : register(t0);
+Texture2D<float> g_shadow : register(t1);
 SamplerState g_sampler : register(s0);
+SamplerComparisonState g_shadow_sampler : register(s1);
+
+static const float SHADOW_MAP_SIZE = 2048.0;
 
 struct WorldVSIn {
     float3 pos   : POSITION;   // f32x3, offset 0
@@ -43,6 +69,7 @@ struct WorldVSOut {
     float2 uv               : TEXCOORD0;
     nointerpolation uint layer : TEXLAYER0;
     float4 tint             : COLOR0;
+    float3 world_pos        : TEXCOORD1;
 };
 
 WorldVSOut world_vs(WorldVSIn i) {
@@ -54,29 +81,72 @@ WorldVSOut world_vs(WorldVSIn i) {
     o.uv = i.uv;
     o.layer = i.layer;
     o.tint = i.tint * g_tint;
+    o.world_pos = world.xyz;
     return o;
 }
 
+// Narkowicz ACES fitted curve: soft highlight rolloff, no crushed blacks after exposure.
+float3 tonemap_aces(float3 x) {
+    const float a = 2.51;
+    const float b = 0.03;
+    const float c = 2.43;
+    const float d = 0.59;
+    const float e = 0.14;
+    return saturate((x * (a * x + b)) / (x * (c * x + d) + e));
+}
+
+// 3x3 PCF shadow lookup (manual taps, hardware comparison filter via SampleCmpLevelZero).
+// Light-space depth is orthographic z in [0,1] (~520 world blocks deep), so bias is expressed
+// in those normalized depth units: a small constant plus a grazing-angle slope term; the
+// lookup point is also nudged along the normal ~half a texel to avoid self-shadow acne.
+float shadow_visibility(float3 world_pos, float3 n, float ndl) {
+    float3 offset_pos = world_pos + n * (0.04 + 0.04 * (1.0 - ndl));
+    float4 lp = mul(g_light_view_proj, float4(offset_pos, 1.0));
+    float3 ndc = lp.xyz / lp.w;
+    float2 uv = ndc.xy * float2(0.5, -0.5) + 0.5;
+    if (any(uv < 0.0) || any(uv > 1.0) || ndc.z < 0.0 || ndc.z > 1.0) {
+        return 1.0; // outside the shadow frustum: fully lit
+    }
+    float bias = 0.00022 + 0.00080 * (1.0 - ndl);
+    float ref_depth = ndc.z - bias;
+    float2 texel = 1.0 / SHADOW_MAP_SIZE;
+    float sum = 0.0;
+    [unroll] for (int y = -1; y <= 1; y++) {
+        [unroll] for (int x = -1; x <= 1; x++) {
+            sum += g_shadow.SampleCmpLevelZero(g_shadow_sampler, uv + float2((float)x, (float)y) * texel, ref_depth);
+        }
+    }
+    return sum * (1.0 / 9.0);
+}
+
 float4 world_ps(WorldVSOut i) : SV_Target {
-    // sRGB texture sampled through an _SRGB SRV -> linear albedo. Output is linear and the
-    // B8G8R8A8_UNORM_SRGB RTV encodes it back to sRGB.
-    float4 albedo = g_albedo.Sample(g_sampler, float3(i.uv, (float)i.layer));
+    // _SRGB texture array sample -> linear albedo; tints are linear multipliers.
+    float3 albedo = g_albedo.Sample(g_sampler, float3(i.uv, (float)i.layer)).rgb * i.tint.rgb;
     float3 n = normalize(i.normal);
 
-    // Sun from the upper front-right (direction TOWARD the sun), warm; sky/ground hemisphere
-    // ambient, cool; a low cool fill from the opposite side so shaded faces keep their form.
-    float3 sun_dir = normalize(float3(0.4, 0.8, 0.3));
+    float3 sun_dir = normalize(g_sun_dir.xyz);
     float ndl = saturate(dot(n, sun_dir));
-    float3 sun_col = float3(1.00, 0.90, 0.74) * 1.15;
 
+    // Shadow factor darkens only the direct sun term; ambient keeps shaded faces readable.
+    float shadow = lerp(1.0, shadow_visibility(i.world_pos, n, ndl), saturate(g_params.z));
+    float3 sun = g_sun_color.rgb * (ndl * shadow);
+
+    // Hemisphere ambient: ground bounce at the bottom, sky dome above. The ambient sky color
+    // leans on the zenith (the horizon is only a thin band), keeping shaded faces cool/blue.
     float hemi = n.y * 0.5 + 0.5;
-    float3 ambient = lerp(float3(0.15, 0.13, 0.12), float3(0.27, 0.34, 0.47), hemi);
+    float3 sky_amb = lerp(g_sky_horizon.rgb, g_sky_zenith.rgb, 0.85);
+    float3 ambient = lerp(g_ground_color.rgb, sky_amb, hemi) * g_params.y;
 
-    float3 fill_dir = normalize(float3(-0.5, 0.25, -0.6));
-    float fill = saturate(dot(n, fill_dir));
-    float3 fill_col = float3(0.30, 0.38, 0.55) * 0.30;
+    float3 color = albedo * (sun + ambient);
 
-    float3 light = ambient + sun_col * ndl + fill_col * fill;
-    float3 lit = albedo.rgb * i.tint.rgb * light;
-    return float4(lit, 1.0);
+    // Distance fog toward the linear (pre-tonemap) haze color so distant terrain melts into the
+    // sky shader's below-horizon color (both are exposure + ACES tone mapped identically).
+    float dist = length(i.world_pos - g_camera_pos.xyz);
+    float fog_t = saturate((dist - g_fog.w) / max(g_params.w - g_fog.w, 0.001));
+    fog_t = fog_t * fog_t * (3.0 - 2.0 * fog_t);
+    color = lerp(color, g_fog.rgb, fog_t);
+
+    // Exposure -> filmic tone map. Output is linear 0..1; the _SRGB RTV encodes sRGB.
+    color = tonemap_aces(color * g_params.x);
+    return float4(color, 1.0);
 }

@@ -15,9 +15,12 @@
 /// Usage: voxel [--world <folder>] [--jar <path>] [--radius N] [--demo mesh|gradient]
 ///              [--adapter N] [--w N] [--h N] [--frames N] [--tearing]
 ///
-/// World-mode simplifications for this slice: white tint (no biome tints), no ambient occlusion
-/// or smooth lighting, no shadows/sky/fog (dark clear background), water/glass/leaves drawn as
-/// opaque textured geometry via the single world PSO, single LOD, synchronous per-chunk uploads.
+/// Look for this slice: Golden Hour preset (warm ~28 deg sun, blue sky + warm horizon haze,
+/// hemisphere sky/ground ambient, 2048x2048 sun shadow map with 3x3 PCF, distance fog, exposure
+/// + ACES tone mapping, procedural sky with sun glow). World-mode simplifications still open:
+/// white tint (no biome tints), no ambient occlusion or smooth lighting, water/glass/leaves
+/// drawn as opaque textured geometry via the single world PSO, single LOD, synchronous
+/// per-chunk uploads, one shadow cascade around the orbit pivot.
 namespace app
 
 priv const DEFAULT_W: u32 = 1280u32
@@ -346,6 +349,34 @@ priv fn mat4_perspective(fov_y_rad: f32, aspect: f32, near: f32, far: f32) -> [f
     m[11u64] = -1.0f32
     m[14u64] = (near * far) / (near - far)
     return m
+}
+
+/// Right-handed orthographic projection with Direct3D depth z in [0, 1]: view-space z in
+/// [-far, -near] maps to clip z 0..1; x/y span [-half_extent, +half_extent].
+priv fn mat4_ortho_rh(half_extent: f32, near: f32, far: f32) -> [f32; 16] {
+    let m: [f32; 16] = [0.0f32; 16]
+    let inv_e: f32 = 1.0f32 / half_extent
+    m[0u64] = inv_e
+    m[5u64] = inv_e
+    m[10u64] = 1.0f32 / (near - far)
+    m[14u64] = near / (near - far)
+    m[15u64] = 1.0f32
+    return m
+}
+
+/// Sun orthographic light view-projection covering `center` +- `half_extent` blocks sideways:
+/// the light eye sits 260 blocks from `center` along `sun_dir` (near 1, far 520).
+priv fn light_view_proj(sun_dir: [f32; 3], center: [f32; 3], half_extent: f32) -> [f32; 16] {
+    let d = vec3_norm(sun_dir)
+    let dist: f32 = 260.0f32
+    let eye: [f32; 3] = [
+        center[0u64] + d[0u64] * dist,
+        center[1u64] + d[1u64] * dist,
+        center[2u64] + d[2u64] * dist,
+    ]
+    let view = mat4_look_at(eye, center, [0.0f32, 1.0f32, 0.0f32])
+    let proj = mat4_ortho_rh(half_extent, 1.0f32, 520.0f32)
+    return mat4_mul(proj, view)
 }
 
 /// Right-handed look-at view matrix (world space, +Y up, camera looks down -Z).
@@ -704,6 +735,8 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     }
 
     let st0 = app.stats()
+    let has_sky: bool = st0.sky
+    let has_shadows: bool = st0.shadows
     let short_name = short_adapter(st0.adapter_name)
     let mode_note: str = if tearing && !st0.present_tearing { " (tearing unsupported; vsync)" } else { "" }
     let open_msg: str = "opened ${st0.width}x${st0.height} on \""
@@ -916,6 +949,11 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         load_msg.push("sections: ${world_sections} total, ${world_nonempty} non-empty\n")
         load_msg.push("geometry: ${world_quads} quads, ${world_verts} vertices, ${world_indices} indices\n")
         load_msg.push("textures: ${world_layers} layers (${world_missing_textures} missing), ${world_missing_models} missing models\n")
+        let post_line: str = "post: golden hour, exposure 0.56, ACES"
+        if has_sky { post_line.push(", sky on") } else { post_line.push(", sky off") }
+        if has_shadows { post_line.push(", shadows: on 2048") } else { post_line.push(", shadows: off") }
+        post_line.push("\n")
+        load_msg.push(post_line)
         if table.missing_model_names.len() > 0u64 {
             load_msg.push("missing models: ")
             let mni: u64 = 0u64
@@ -1031,7 +1069,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         let elapsed_s: f32 = ((now_ns - t_start).to_f64() / 1_000_000_000.0f64).to_f32()
         if world_mode {
             // Slow orbit around the player/spawn pivot: dist 40, elevation 38 degrees.
-            let angle: f32 = 0.72f32 + elapsed_s * 0.12f32
+            let angle: f32 = 0.72f32 + elapsed_s * 0.09f32
             let el: f32 = 38.0f32 * (std.f32.PI / 180.0f32)
             let dist: f32 = 40.0f32
             let ce: f32 = std.f32.cos(el)
@@ -1047,12 +1085,50 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             let view = mat4_look_at(eye, target, up)
             let proj = mat4_perspective(fov_y, aspect, near_plane, 500.0f32)
             let view_proj = mat4_mul(proj, view)
-            if !app.begin_scene(tex_id, view_proj, eye) {
+
+            // Golden-hour sun + orthographic shadow frustum around the orbit pivot: sideways
+            // half-extent 1.25x the loaded chunk radius, centered slightly above the pivot.
+            let sun_dir = gpu.golden_hour_sun_dir()
+            let rad_f: f32 = radius.to_f32()
+            let rad_blocks: f32 = if rad_f > 0.0f32 { rad_f * 16.0f32 } else { 32.0f32 }
+            let half_ext: f32 = rad_blocks * 1.25f32
+            let light_center: [f32; 3] = [world_pivot[0u64], world_pivot[1u64] + 4.0f32, world_pivot[2u64]]
+            let light_vp = light_view_proj(sun_dir, light_center, half_ext)
+
+            let draw_ok: bool = true
+            // Pass 1: depth-only shadow map (all chunk meshes cast).
+            if has_shadows {
+                if !app.shadow_begin(light_vp) {
+                    fail_msg = gpu.last_error()
+                    exit_code = 3u8
+                    break
+                }
+                let si: u64 = 0u64
+                while si < mesh_ids.len() {
+                    let o = mesh_origins.view_of()[si]
+                    let model = mat4_translate(o[0u64], o[1u64], o[2u64])
+                    if !app.shadow_draw_mesh(mesh_ids.view_of()[si], model) {
+                        fail_msg = gpu.last_error()
+                        exit_code = 3u8
+                        draw_ok = false
+                        break
+                    }
+                    si += 1u64
+                }
+                if !draw_ok { break }
+                if !app.shadow_end() {
+                    fail_msg = gpu.last_error()
+                    exit_code = 3u8
+                    break
+                }
+            }
+            // Pass 2: main pass = sky (fullscreen, depth off) -> world meshes.
+            let params = gpu.SceneParams.golden_hour(view_proj, eye, light_vp, rad_blocks)
+            if !app.begin_scene(tex_id, params) {
                 fail_msg = gpu.last_error()
                 exit_code = 3u8
                 break
             }
-            let draw_ok: bool = true
             let mi: u64 = 0u64
             while mi < mesh_ids.len() {
                 let o = mesh_origins.view_of()[mi]
@@ -1084,7 +1160,34 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             let view = mat4_look_at(eye, target, up)
             let proj = mat4_perspective(fov_y, aspect, near_plane, far_plane)
             let view_proj = mat4_mul(proj, view)
-            if !app.begin_scene(tex_id, view_proj, eye) {
+            let bob: f32 = 0.08f32 * std.f32.sin(elapsed_s * 1.6f32)
+            let props_model = mat4_translate(0.0f32, bob, 0.0f32)
+            let sun_dir = gpu.golden_hour_sun_dir()
+            let light_vp = light_view_proj(sun_dir, [2.5f32, 0.5f32, 2.5f32], 14.0f32)
+            if has_shadows {
+                if !app.shadow_begin(light_vp) {
+                    fail_msg = gpu.last_error()
+                    exit_code = 3u8
+                    break
+                }
+                if !app.shadow_draw_mesh(platform_id, identity) {
+                    fail_msg = gpu.last_error()
+                    exit_code = 3u8
+                    break
+                }
+                if !app.shadow_draw_mesh(props_id, props_model) {
+                    fail_msg = gpu.last_error()
+                    exit_code = 3u8
+                    break
+                }
+                if !app.shadow_end() {
+                    fail_msg = gpu.last_error()
+                    exit_code = 3u8
+                    break
+                }
+            }
+            let params = gpu.SceneParams.golden_hour(view_proj, eye, light_vp, 24.0f32)
+            if !app.begin_scene(tex_id, params) {
                 fail_msg = gpu.last_error()
                 exit_code = 3u8
                 break
@@ -1094,8 +1197,6 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 exit_code = 3u8
                 break
             }
-            let bob: f32 = 0.08f32 * std.f32.sin(elapsed_s * 1.6f32)
-            let props_model = mat4_translate(0.0f32, bob, 0.0f32)
             if !app.draw_mesh(props_id, props_model) {
                 fail_msg = gpu.last_error()
                 exit_code = 3u8
@@ -1178,6 +1279,8 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         summary.push_u64(mesh_ids.len())
         summary.push(" meshes")
         if st.world { summary.push(", world PSO") } else { summary.push(", world PSO unavailable") }
+        if st.sky { summary.push(", sky") }
+        if st.shadows { summary.push(", shadows 2048") }
     } else if is_mesh {
         summary.push(", demo mesh, ")
         summary.push_u64(TEX_LAYERS.to_u64())

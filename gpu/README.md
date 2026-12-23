@@ -1,28 +1,34 @@
-# `gpu` — native D3D12 + Win32 slice (stage 2: depth, meshes, texture array, world PSO)
+# `gpu` — native D3D12 + Win32 slice (depth, meshes, texture array, sky, shadows, world PSO)
 
 Blood wrapper (`gpu/abi.blood`, `gpu/gpu.blood`) over a lean C23 shim (`gpu/native/`) that owns
 one Win32 window, a DXGI adapter enumerator, a D3D12 device/queue/flip-model swapchain, a
-D32_FLOAT depth buffer, uploaded vertex/index meshes, an sRGB `Texture2DArray` with a full mip
-chain, and two offline-compiled DXIL pipelines: the original fullscreen gradient and the world
-mesh PSO (depth test/write, `N·L` sun + hemisphere ambient, `Texture2DArray` sampling). No
-runtime shader compilation and no `d3dcompiler` DLL.
+D32_FLOAT depth buffer, a fixed 2048×2048 D32_FLOAT sun shadow map, uploaded vertex/index
+meshes, an sRGB `Texture2DArray` with a full mip chain, and four offline-compiled DXIL
+pipelines: the original fullscreen gradient, the shadow depth-only pass, the procedural sky,
+and the world mesh PSO (depth test/write, linear-space sun with 3×3 PCF shadow map + hemisphere
+ambient, distance fog, exposure + ACES tone mapping, `Texture2DArray` sampling). No runtime
+shader compilation and no `d3dcompiler` DLL.
 
 ## Layout
 
 | Path | Role |
 |---|---|
 | `gpu/native/vx_gpu.h` | Public flat C ABI (structs, flags, functions). Hand-written; keep in sync with `gpu/abi.blood`. |
-| `gpu/native/vx_internal.h` | Shared `VxApp` state (including the mesh/texarray tables and depth/SRV/upload objects) and Win32/D3D12 includes (not public). |
+| `gpu/native/vx_internal.h` | Shared `VxApp` state (including `VxSceneGpu`, mesh/texarray tables, shadow map + sky state, per-frame scene CB, depth/SRV/upload objects) and Win32/D3D12 includes (not public). |
 | `gpu/native/vx_win32.c` | Window class, Per-Monitor-V2 DPI awareness, WndProc → event ring, message pump, `SetWindowTextW`. |
-| `gpu/native/vx_gpu.c` | DXGI adapter enumeration, D3D12 device/queue, swapchain/RTVs, depth/DSV, world + gradient root signatures/PSOs, SRV heap, upload path, mesh/texture-array tables, frame loop. |
+| `gpu/native/vx_gpu.c` | DXGI adapter enumeration, D3D12 device/queue, swapchain/RTVs, depth/DSV, shadow map, scene constants CB, gradient/sky/shadow/world root signatures + PSOs, SRV heap, upload path, mesh/texture-array tables, frame loop. |
 | `gpu/native/first_light_dxil.inc` | Checked-in DXIL byte arrays (`vx_dxil_first_light_vs`, `vx_dxil_first_light_ps`). |
 | `gpu/native/world_dxil.inc` | Checked-in DXIL byte arrays (`vx_dxil_world_vs`, `vx_dxil_world_ps`). |
+| `gpu/native/sky_dxil.inc` | Checked-in DXIL byte arrays (`vx_dxil_sky_vs`, `vx_dxil_sky_ps`). |
+| `gpu/native/shadow_dxil.inc` | Checked-in DXIL byte array (`vx_dxil_shadow_vs`; no pixel shader). |
 | `gpu/shaders/first_light.hlsl` | Full-screen triangle + animated aurora gradient, driven by root constants `b0` (time, width, height, aspect). |
-| `gpu/shaders/world.hlsl` | World mesh shader: camera `b0` root constants, model+tint `b1` root constants, `t0` Texture2DArray SRV, `s0` static sampler. |
-| `gpu/shaders/build.ps1` | Recompiles both HLSL files with `dxc` and regenerates `first_light_dxil.inc` and `world_dxil.inc`. |
+| `gpu/shaders/world.hlsl` | World mesh shader: camera `b0` + model/tint `b1` root constants, `b2` scene-constants CBV, `t0` Texture2DArray SRV, `t1` shadow map SRV, `s0` trilinear + `s1` comparison sampler. |
+| `gpu/shaders/sky.hlsl` | Procedural sky: fullscreen triangle, `b0` scene-constants CBV; horizon→zenith gradient, sun-side warm scatter, sun halo + disc, below-horizon haze blend, faint night stars, exposure + ACES. |
+| `gpu/shaders/shadow.hlsl` | Depth-only shadow caster VS (`b0` light view-proj + `b1` model root constants); position-only input. |
+| `gpu/shaders/build.ps1` | Recompiles all HLSL files with `dxc` and regenerates `first_light_dxil.inc`, `world_dxil.inc`, `sky_dxil.inc`, `shadow_dxil.inc`. |
 | `gpu/package.blood` | FFI manifest: `symbols: ["vx_*"]`, Windows C sources/flags/libs, dependency on official `abi`. |
-| `gpu/abi.blood` | `@repr(C)` raw records (`AdapterRaw`, `EventRaw`, `StatsRaw`, `WorldVertex`) and `pub extern service Vx`. |
-| `gpu/gpu.blood` | Safe Blood API: adapters, `App.create` / `create_with_flags`, events, frame loop, gradient draw, mesh/texture upload, scene draws, stats, destroy. |
+| `gpu/abi.blood` | `@repr(C)` raw records (`AdapterRaw`, `EventRaw`, `StatsRaw`, `WorldVertex`, `SceneParamsRaw`) and `pub extern service Vx`. |
+| `gpu/gpu.blood` | Safe Blood API: adapters, `App.create` / `create_with_flags`, events, frame loop, gradient draw, mesh/texture upload, shadow + scene draws, `SceneParams` + presets (`golden_hour`, `noon`, `overcast`), stats, destroy. |
 
 `gpu/package.blood` compiles `native/vx_win32.c` + `native/vx_gpu.c` with Clang (`-std=c23`)
 and links `d3d12 dxgi dxguid dwmapi user32 gdi32`. `app` depends on `gpu` with
@@ -42,20 +48,29 @@ and links `d3d12 dxgi dxguid dwmapi user32 gdi32`. `app` depends on `gpu` with
   sets `CullMode = BACK`, `FrontCounterClockwise = TRUE` (right-handed CCW world triangles
   appear CCW on the render target, so with `FALSE` they would be culled).
 - **Color space:** swapchain RTVs are `B8G8R8A8_UNORM_SRGB`. The world shader samples an
-  `R8G8B8A8_UNORM_SRGB` texture (linearized albedo), computes lighting in linear space, and
-  outputs linear color; the RTV encodes sRGB. Vertex `tint` and the per-draw tint are linear
-  multipliers.
+  `R8G8B8A8_UNORM_SRGB` texture (linearized albedo), computes lighting in linear space, blends
+  distance fog toward the linear (pre-tonemap) fog/haze color, applies exposure then ACES
+  filmic tone mapping, and outputs linear 0..1; the RTV encodes sRGB (no double gamma). The sky
+  shader uses the same exposure + ACES and outputs linear 0..1 too. Vertex `tint` and the
+  per-draw tint are linear multipliers. All `SceneParams` colors are linear HDR (pre-exposure).
 - **Normals / model matrix:** `model` may rotate, translate, or uniformly scale; the VS
   transforms normals by the model's upper-left 3×3 as-is (no inverse-transpose), so non-uniform
   scale is not supported for correct lighting.
 
-## Depth buffer
+## Depth buffer & shadow map
 
-`D32_FLOAT` texture `width × height` (client/back-buffer size), one-slot DSV heap, created in
-`init_gpu` and recreated on every `vx_app_resize` (after waiting for GPU idle, alongside the
-RTVs). The depth resource stays in `DEPTH_WRITE` state for its lifetime. Every frame's render
-pass clears color (`{0.020, 0.026, 0.045, 1.0}`) and depth (`1.0`).
-The gradient PSO has depth disabled, so it is unaffected; the world PSO tests and writes depth.
+- **Main depth:** `D32_FLOAT` texture `width × height` (client/back-buffer size) in DSV heap
+  slot 0, created in `init_gpu` and recreated on every `vx_app_resize` (after waiting for GPU
+  idle, alongside the RTVs). The depth resource stays in `DEPTH_WRITE` state for its lifetime.
+  Every frame's main render pass clears color (`{0.020, 0.026, 0.045, 1.0}`) and depth (`1.0`).
+  The sky PSO and gradient PSO have depth disabled; the world PSO tests and writes depth.
+- **Shadow map:** fixed `VX_SHADOW_MAP_SIZE = 2048` × 2048 `D32_FLOAT` texture (clear 1.0) in
+  DSV heap slot 1 and SRV heap **slot 0** (format `R32_FLOAT` view of the depth buffer, no
+  mips). Created once in `init_gpu` (not resized). Initial state `DEPTH_WRITE`; `vx_shadow_begin`
+  transitions it to `DEPTH_WRITE` if needed, clears it, and renders casters with the shadow PSO
+  (`vx_shadow_draw_mesh`); `vx_shadow_end` transitions it to `PIXEL_SHADER_RESOURCE` so the
+  world PSO samples it (`t1`). If no shadow pass completes in a frame, `vx_scene_begin` forces
+  `shadow_strength = 0` for that frame, so the sun is simply unshadowed.
 
 ## World vertex format (`VxWorldVertex`, 32 bytes, align 4)
 
@@ -85,11 +100,68 @@ triangle list).
   `(mip, layer)` subresource is copied with `CopyTextureRegion` from an UPLOAD-heap buffer to
   the DEFAULT-heap texture, then transitioned `COPY_DEST → PIXEL_SHADER_RESOURCE`.
 - **SRV:** one `Texture2DArray` SRV (sRGB, `MostDetailedMip = 0`, `MipLevels = mip_count`,
-  `FirstArraySlice = 0`, `ArraySize = layers`) in the app's shader-visible CBV/SRV/UAV heap
-  (64 slots; one slot per texture-array table entry, room for future SRVs).
+  `FirstArraySlice = 0`, `ArraySize = layers`) in the app's shader-visible CBV/SRV/UAV heap.
+  The heap has **65 slots**: slot 0 is the fixed shadow-map SRV (`VX_SRV_SHADOW_SLOT`), and
+  texture-array table slot `i` (0..63) uses SRV slot `1 + i` (`VX_SRV_TEXARRAY_BASE`).
 - **Sampler:** static sampler `s0` in the world root signature — `MIN_MAG_MIP_LINEAR`
   (trilinear), `AddressU/V = WRAP`, `AddressW = CLAMP`, `ComparisonFunc = NEVER`, `MinLOD = 0`,
   `MaxLOD = FLT_MAX`, pixel visibility.
+
+## Scene constants (`VxSceneGpu` / `SceneParams`)
+
+Per-frame look parameters travel in one 256-byte `VxSceneGpu` struct written to a mapped
+UPLOAD-heap constant buffer (3 slots of 256 B, one per back buffer; `vx_frame_begin` already
+waited on that slot's fence, so overwriting it is safe). It is bound as a **root CBV**: `b2` in
+the world root signature and `b0` in the sky root signature. Layout (float4-aligned, matches
+the HLSL cbuffers byte-for-byte):
+
+| Offset | Field | HLSL | Meaning |
+|---|---|---|---|
+| 0 | `light_view_proj[16]` | `float4x4` | sun orthographic world → light clip (D3D z 0..1) |
+| 64 | `inv_view_proj[16]` | `float4x4` | inverse camera view-proj, computed in C (Gauss-Jordan) for sky rays |
+| 128 | `camera_pos[4]` | `float4` | xyz = eye position (world) |
+| 144 | `sun_dir[4]` | `float4` | xyz = unit vector **toward** the sun |
+| 160 | `sun_color[4]` | `float4` | rgb = linear sun radiance (color × intensity) |
+| 176 | `sky_zenith[4]` | `float4` | rgb = linear zenith radiance |
+| 192 | `sky_horizon[4]` | `float4` | rgb = linear horizon radiance |
+| 208 | `ground_color[4]` | `float4` | rgb = linear ground-bounce ambient |
+| 224 | `fog[4]` | `float4` | rgb = linear fog/haze color (pre-tonemap), w = fog start (blocks) |
+| 240 | `params[4]` | `float4` | x = exposure, y = ambient_strength, z = shadow_strength, w = fog end |
+
+The ABI record `VxSceneParams` (232 B) is the caller-facing input: `view_proj[16]`,
+`camera_pos[3]`, `sun_dir[3]`, `sun_color[3]`, `sky_zenith[3]`, `sky_horizon[3]`,
+`ground_color[3]`, `fog_color[3]`, `fog_start`, `fog_end`, `exposure`, `ambient_strength`,
+`shadow_strength`, `light_view_proj[16]`. `vx_scene_begin` copies it into the CB slot and fixes
+up `inv_view_proj` and `shadow_strength` (0 when no shadow pass ran this frame).
+
+## Shadow pass (`shadow.hlsl`)
+
+- Root signature: `b0` root constants, 16 dwords = `light_view_proj`; `b1` root constants, 16
+  dwords = `model`; flag `ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT`; no samplers, no descriptors.
+- PSO: VS only (`shadow_vs`), **no pixel shader**, no render targets (`NumRenderTargets = 0`),
+  DSV `D32_FLOAT`; input layout = `POSITION` only (`R32G32B32_FLOAT` at offset 0 of
+  `VxWorldVertex`); rasterizer solid, `CULL_NONE` (single-sided leaf/plant quads still cast),
+  `DepthClipEnable = TRUE`; depth enable, write all, `LESS`.
+- `vx_shadow_begin` clears the shadow map to 1.0, binds it as DSV-only (viewport/scissor
+  2048×2048) and sets `b0`; `vx_shadow_draw_mesh` sets `b1` + VB/IB and draws;
+  `vx_shadow_end` transitions the map `DEPTH_WRITE → PIXEL_SHADER_RESOURCE`. The shadow pass
+  must run before the main pass (`vx_shadow_begin` rejects a started main pass; `ensure_pass`
+  auto-closes a left-open shadow pass).
+- Light matrix (computed in Blood, `app`): orthographic half-extent = `radius*16*1.25` around
+  the pivot (+4 Y), light eye 260 blocks toward the sun, near 1 / far 520, up `+Y`.
+
+## Sky pass (`sky.hlsl`)
+
+- Root signature: one root CBV `b0` (the scene constants), no samplers/descriptors, no input
+  layout; fullscreen triangle from `SV_VertexID`. PSO: depth test off, depth write zero,
+  `CULL_NONE`, `DepthClipEnable = FALSE`, RTV `B8G8R8A8_UNORM_SRGB`, DSV `D32_FLOAT`.
+- The VS passes NDC; the PS reconstructs the world view ray with `inv_view_proj` + camera
+  position, then shades: horizon→zenith gradient (`pow(saturate(dir.y), 0.32)`), blend below the
+  horizon into the fog/haze color, sun-azimuth warm scatter along the horizon band, broad halo
+  + tight core + soft sun disc, faint hash stars gated to `sun_dir.y < ~0`, then exposure + ACES.
+- `vx_scene_begin` draws the sky first in the main pass (depth off), so it sits behind the world
+  and the old dark clear color no longer shows. If the sky PSO failed to create, the clear color
+  stays visible (`Stats.sky = false`).
 
 ## World PSO / root signature (`world.hlsl`)
 
@@ -98,34 +170,48 @@ triangle list).
 - Parameter 1: root constants `b1`, **20 dwords**: `float4x4 model` (columns) + `float4 tint`
   (per-draw linear RGBA, currently always `(1,1,1,1)` from the shim, multiplied with the vertex
   tint).
-- Parameter 2: descriptor table with **1 SRV** (`t0`), pixel visibility — the active texture
-  array.
-- Static sampler `s0` (pixel visibility), see above.
-- Flags: `ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT`.
-- Shading: `albedo = Texture2DArray.Sample(uv, layer)`, `N·L` sun from
-  `normalize(0.4, 0.8, 0.3)` with warm color `(1.00, 0.90, 0.74) * 1.15`, hemisphere ambient
-  (cool sky `(0.27, 0.34, 0.47)` to warm ground `(0.15, 0.13, 0.12)`), and a low cool fill light
-  from `normalize(-0.5, 0.25, -0.6)` (`(0.30, 0.38, 0.55) * 0.30`).
+- Parameter 2: root CBV `b2` (pixel visibility) — `VxSceneGpu` scene constants.
+- Parameter 3: descriptor table with **1 SRV** (`t0`), pixel visibility — the active texture
+  array (heap slot `1 + i`).
+- Parameter 4: descriptor table with **1 SRV** (`t1`), pixel visibility — the shadow map (heap
+  slot 0). Two separate 1-SRV tables because the slots are not adjacent.
+- Static sampler `s0` (pixel visibility): albedo trilinear, wrap UV, clamp W, as above.
+- Static sampler `s1` (pixel visibility): shadow comparison — `COMPARISON_MIN_MAG_MIP_LINEAR`,
+  address `BORDER`, `ComparisonFunc = LESS_EQUAL`, border `OPAQUE_WHITE` (taps outside the map
+  compare 1.0 and return lit), `MinLOD = MaxLOD = 0`.
+- Flags: `ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT`. Root signature cost: 20 + 20 + 2 + 1 + 1 = 44
+  DWORDs (≤ 64).
+- Shading: `albedo = Texture2DArray.Sample(uv, layer).rgb * vertex tint * draw tint`;
+  `ndl = saturate(dot(N, sun_dir))`; shadow = 3×3 PCF (`SampleCmpLevelZero` at ±1 texel around
+  the light-space lookup, normal-offset lookup + constant/slope depth bias), outside-frustum =
+  1.0, `vis = lerp(1, shadow, shadow_strength)`; `sun = sun_color * ndl * vis`;
+  `ambient = lerp(ground_color, lerp(sky_horizon, sky_zenith, 0.85), N.y*0.5+0.5) *
+  ambient_strength`; `color = albedo * (sun + ambient)`; distance fog toward linear
+  `fog_color` by smoothstepped `(length(world_pos - camera_pos) - fog_start) / (fog_end -
+  fog_start)`; `color = ACES_Narkowicz(color * exposure)`; output linear 0..1.
 - Rasterizer: solid fill, back-face cull, CCW front (`FrontCounterClockwise = TRUE`), depth clip
   on. Depth/stencil: depth enable, write all, `LESS`, stencil off. Blend off, `SampleDesc(1, 0)`,
   RTV `B8G8R8A8_UNORM_SRGB`, DSV `D32_FLOAT`.
 
 ## Render pass ordering
 
-`vx_frame_begin` only opens the command list. The render pass starts lazily on the first draw
-call of the frame (`vx_frame_draw`, `vx_scene_begin`, or `vx_frame_end` if nothing was drawn):
-transition the back buffer `PRESENT → RENDER_TARGET`, clear color + depth, `OMSetRenderTargets`
-with the RTV + DSV, set viewport/scissor. Draws in the same frame reuse it, so nothing is cleared
-over the world. `vx_frame_end` transitions `RENDER_TARGET → PRESENT` before closing/executing.
+`vx_frame_begin` only opens the command list. The main render pass starts lazily on the first
+main-pass call of the frame (`vx_frame_draw`, `vx_scene_begin`, or `vx_frame_end` if nothing was
+drawn): transition the back buffer `PRESENT → RENDER_TARGET`, clear color + depth,
+`OMSetRenderTargets` with the RTV + DSV, set viewport/scissor. Draws in the same frame reuse it,
+so nothing is cleared over the world. `vx_frame_end` transitions `RENDER_TARGET → PRESENT`
+before closing/executing.
 
 Supported frame shapes:
 
 - **gradient only:** `frame_begin` → `draw(time)` → `frame_end`.
-- **world only:** `frame_begin` → `begin_scene` → `draw_mesh`* → `end_scene` → `frame_end`.
-- **background + world:** `frame_begin` → `draw(time)` (gradient, no depth) →
-  `begin_scene`/`draw_mesh`/`end_scene` (world on top, depth-tested) → `frame_end`. Call
-  `draw` before `begin_scene`; the gradient PSO has depth off and would overwrite the world if
-  drawn after.
+- **sky + world, with shadows (world mode / demo mesh):** `frame_begin` →
+  `shadow_begin(light_vp)` → `shadow_draw_mesh`* → `shadow_end` → `begin_scene(tex, params)`
+  (main pass clear → sky fullscreen triangle → bind world PSO/CBV/SRVs) → `draw_mesh`* →
+  `end_scene` → `frame_end`.
+- **sky + world without shadows:** skip the shadow calls; `shadow_strength` is forced to 0.
+- **gradient + world:** `draw(time)` then `begin_scene` still works, but the sky pass in
+  `begin_scene` overwrites the gradient background (sky is the background now).
 
 ## C ABI (`vx_gpu.h`)
 
@@ -143,10 +229,13 @@ Blood `extern service` pass `(ptr, size_t count)`; fixed-size pointer params use
 | `bool vx_app_resize(u64 h, u32 w, u32 h)` | Waits GPU idle, releases back buffers, `ResizeBuffers` with the original flags, recreates RTVs **and the D32_FLOAT depth buffer + DSV**. Zero sizes are ignored. |
 | `bool vx_frame_begin(u64 h)` | Waits the frame-latency waitable object and the back buffer's fence, resets its allocator, opens the command list. |
 | `bool vx_frame_draw(u64 h, f32 time_seconds)` | Starts the render pass if needed, then draws the fullscreen gradient with root constants `b0` (time, width, height, aspect). Should be called before `vx_scene_begin`. |
-| `bool vx_scene_begin(u64 h, u64 tex_id, const f32 *view_proj16, const f32 *camera_pos3)` | Starts the render pass if needed; binds the world PSO/root signature, SRV heap + the texture array's SRV table, camera root constants (`view_proj` + eye), triangle-list topology, depth test/write. Returns false on invalid/stale `tex_id` or a missing world PSO. |
+| `u64 vx_frame_end(u64 h)` | Auto-closes a left-open shadow pass, starts an empty pass if nothing was drawn, transitions the back buffer to `PRESENT`, closes, `ExecuteCommandLists`, fence `Signal`, `Present(sync_interval, flags)`. Returns packed bits: bit 0 `VX_FRAME_OK`, bit 1 `VX_FRAME_DEVICE_REMOVED`, bits 32..63 presented frame count. |
+| `bool vx_shadow_begin(u64 h, const f32 *light_view_proj16)` | Starts the depth-only shadow pass: must run after `frame_begin` and before the main pass; transitions the 2048² shadow map to `DEPTH_WRITE`, clears to 1.0, binds shadow PSO/root sig + light view-proj root constants, sets 2048² viewport/scissor. |
+| `bool vx_shadow_draw_mesh(u64 h, u64 mesh_id, const f32 *model16)` | Inside the shadow pass: sets the model root constants and draws the mesh's indices with the position-only shadow VS. |
+| `bool vx_shadow_end(u64 h)` | Ends the shadow pass: transitions the shadow map to `PIXEL_SHADER_RESOURCE`, marks this frame's shadow map valid for `vx_scene_begin`. |
+| `bool vx_scene_begin(u64 h, u64 tex_id, const VxSceneParams *params)` | Starts the main render pass if needed (clear color + depth), fills the per-frame scene CB slot, draws the sky fullscreen triangle (depth off, `Stats.sky`), then binds the world PSO/root signature, SRV heap, camera root constants, scene CBV, texture-array SRV table, shadow-map SRV table, triangle-list topology, depth test/write. Returns false on invalid/stale `tex_id`, null params, or a missing world PSO. |
 | `bool vx_draw_mesh(u64 h, u64 mesh_id, const f32 *model16)` | Inside a scene: sets model root constants (model matrix + white tint), binds the mesh's VB/IB, issues `DrawIndexedInstanced`. |
 | `bool vx_scene_end(u64 h)` | Ends the active scene (false if none was active). |
-| `u64 vx_frame_end(u64 h)` | Starts an empty pass if nothing was drawn, transitions the back buffer to `PRESENT`, closes, `ExecuteCommandLists`, fence `Signal`, `Present(sync_interval, flags)`. Returns packed bits: bit 0 `VX_FRAME_OK`, bit 1 `VX_FRAME_DEVICE_REMOVED`, bits 32..63 presented frame count. |
 | `u64 vx_mesh_upload(u64 h, const VxWorldVertex *verts, size_t vertex_count, const u32 *indices, size_t index_count)` | Copies into DEFAULT-heap VB/IB via UPLOAD-heap staging + fence wait (VB left in `VERTEX_AND_CONSTANT_BUFFER`, IB in `INDEX_BUFFER`). `vertex_count > 0`, `index_count > 0` and a multiple of 3, every index `< vertex_count`. Must be called between frames. Returns a non-zero id (slot in low 16 bits, 16-bit generation above) or 0 (error set). Table capacity: `VX_MAX_MESHES = 4096`. |
 | `bool vx_mesh_destroy(u64 h, u64 mesh_id)` | Waits GPU idle, releases VB/IB, invalidates the id (generation bump on next reuse). Between frames only. |
 | `u64 vx_texarray_create(u64 h, u32 width, u32 height, u32 layers, const u8 *rgba, size_t rgba_len)` | Creates the sRGB `Texture2DArray` + CPU mip chain + SRV (see above). `1 <= width,height <= 16384`, `1 <= layers <= 2048`, `rgba_len == width*height*4*layers`. Between frames only. Returns a non-zero id or 0. Table capacity: `VX_MAX_TEXARRAYS = 64` (also the SRV slot index). |
@@ -161,8 +250,9 @@ Blood `extern service` pass `(ptr, size_t count)`; fixed-size pointer params use
 |---|---|
 | `VxAdapterInfo` (144 B, align 8) | `index: u32`, `flags: u32`, `dedicated_vram: u64`, `name: [u8; 128]` at offset 16. Flags: `INTEGRATED=1`, `SOFTWARE=2`, `DEFAULT=4`. Integrated is inferred from `DedicatedVideoMemory <= 1 GiB && SharedSystemMemory > DedicatedVideoMemory`; software covers `DXGI_ADAPTER_FLAG_SOFTWARE` and vendor `0x1414` device `0x008C`. |
 | `VxEvent` (32 B, align 4) | `kind`, `flags`, `a`, `b`, `x`, `y`, `w`, `h`. Kinds: `CLOSE=1`, `RESIZE=2`, `KEY_DOWN=3`, `KEY_UP=4`, `MOUSE_MOVE=5`, `MOUSE_DOWN=6`, `MOUSE_UP=7`, `FOCUS=8`, `MOUSE_WHEEL=9`. Key flags bit 0 = repeat. Mouse button `a`: 1 left, 2 right, 3 middle. |
-| `VxStats` (160 B, align 4) | `adapter_name[128]`, `width`, `height`, `frame_count`, `device_removed_count`, `present_mode` (0 vsync, 1 tearing), `flags` (bit 0 `VX_STATS_FLAG_GRADIENT` = gradient PSO active, bit 1 `VX_STATS_FLAG_WORLD` = world PSO active), `last_frame_cpu_ms: f32`, `last_frame_gpu_ms: f32` (reserved 0). |
+| `VxStats` (160 B, align 4) | `adapter_name[128]`, `width`, `height`, `frame_count`, `device_removed_count`, `present_mode` (0 vsync, 1 tearing), `flags` (bit 0 `VX_STATS_FLAG_GRADIENT` = gradient PSO active, bit 1 `VX_STATS_FLAG_WORLD` = world PSO active, bit 2 `VX_STATS_FLAG_SKY` = sky PSO active, bit 3 `VX_STATS_FLAG_SHADOWS` = shadow map + shadow PSO active), `last_frame_cpu_ms: f32`, `last_frame_gpu_ms: f32` (reserved 0). |
 | `VxWorldVertex` (32 B, align 4) | `pos: f32[3]` @0, `normal: i8[3]` @12, `pad: u8` @15, `uv: f32[2]` @16, `layer: u32` @24, `tint: u32` @28. See the vertex format table above. |
+| `VxSceneParams` (232 B, align 4) | `view_proj[16]` @0, `camera_pos[3]` @64, `sun_dir[3]` @76, `sun_color[3]` @88, `sky_zenith[3]` @100, `sky_horizon[3]` @112, `ground_color[3]` @124, `fog_color[3]` @136, `fog_start` @148, `fog_end` @152, `exposure` @156, `ambient_strength` @160, `shadow_strength` @164, `light_view_proj[16]` @168. Linear HDR RGB colors; column-major matrices. |
 
 ### Native behavior
 
@@ -186,9 +276,12 @@ Blood `extern service` pass `(ptr, size_t count)`; fixed-size pointer params use
   memory is copied before returning. Uploads and destroys are rejected while a frame is open;
   destroys wait for GPU idle. Mesh ids and texture-array ids carry a 16-bit generation so stale
   ids are rejected after destroy.
-- **Pipelines:** gradient and world PSOs are created at startup. If the gradient pipeline fails
-  the app keeps a clear-only fallback (`Stats.gradient = false`); if the world pipeline fails
-  the app still runs (`Stats.world = false`, `vx_scene_begin` fails with an error).
+- **Pipelines:** gradient, world, sky, and shadow PSOs are created at startup (plus the shadow
+  map resource and the mapped 3×256 B scene constant buffer). If the gradient pipeline fails the
+  app keeps a clear-only fallback (`Stats.gradient = false`); if the world pipeline fails the app
+  still runs (`Stats.world = false`, `vx_scene_begin` fails with an error); a failed sky or
+  shadow pipeline degrades to the clear background / unshadowed sun (`Stats.sky`,
+  `Stats.shadows`).
 - **Errors / device removal:** every failure sets `vx_last_error()`; Present/Resize/Reset/upload
   failure with `DXGI_ERROR_DEVICE_REMOVED`/`DEVICE_RESET` or a non-`S_OK` `GetDeviceRemovedReason`
   sets the device-removed bit/count. Recovery (recreating device/swapchain) is not implemented.
@@ -223,9 +316,28 @@ pub fn App.mesh_destroy(a: App, id: MeshId) -> bool needs { Vx }
 pub fn App.texarray_create(a: App, width: u32, height: u32, layers: u32, rgba: [u8])
     -> Result<TexArrayId, GpuError> needs { Vx }
 pub fn App.texarray_destroy(a: App, id: TexArrayId) -> bool needs { Vx }
-pub fn App.begin_scene(a: App, tex: TexArrayId, view_proj: [f32; 16], camera_pos: [f32; 3]) -> bool needs { Vx }
+// Shadow pass (depth-only sun map; call between frame_begin and begin_scene).
+pub fn App.shadow_begin(a: App, light_view_proj: [f32; 16]) -> bool needs { Vx }
+pub fn App.shadow_draw_mesh(a: App, id: MeshId, model: [f32; 16]) -> bool needs { Vx }
+pub fn App.shadow_end(a: App) -> bool needs { Vx }
+// Main pass: sky (fullscreen, depth off) then world meshes.
+pub fn App.begin_scene(a: App, tex: TexArrayId, params: SceneParams) -> bool needs { Vx }
 pub fn App.draw_mesh(a: App, id: MeshId, model: [f32; 16]) -> bool needs { Vx }
 pub fn App.end_scene(a: App) -> bool needs { Vx }
+
+// Scene look record + presets (pass radius * 16 as scene_radius).
+pub struct SceneParams {
+    view_proj: [f32; 16], camera_pos: [f32; 3], sun_dir: [f32; 3], sun_color: [f32; 3],
+    sky_zenith: [f32; 3], sky_horizon: [f32; 3], ground_color: [f32; 3], fog_color: [f32; 3],
+    fog_start: f32, fog_end: f32, exposure: f32, ambient_strength: f32, shadow_strength: f32,
+    light_view_proj: [f32; 16],
+}
+pub fn SceneParams.golden_hour(view_proj, camera_pos, light_view_proj, scene_radius: f32) -> SceneParams
+pub fn SceneParams.noon(view_proj, camera_pos, light_view_proj, scene_radius: f32) -> SceneParams
+pub fn SceneParams.overcast(view_proj, camera_pos, light_view_proj, scene_radius: f32) -> SceneParams
+pub fn golden_hour_sun_dir() -> [f32; 3]  // elevation ~28°, toward +X / -Z (front-right)
+pub fn noon_sun_dir() -> [f32; 3]         // elevation ~57°
+pub fn overcast_sun_dir() -> [f32; 3]     // high, diffuse
 
 // Typed vertex record + helpers.
 pub fn WorldVertex.new(pos: [f32; 3], normal: [i8; 3], uv: [f32; 2], layer: u32, tint: u32) -> WorldVertex
@@ -234,14 +346,22 @@ pub fn tint_rgb(r: f32, g: f32, b: f32) -> u32
 pub const TINT_WHITE: u32 = 0xFFFFFFFFu32
 ```
 
+Presets: `golden_hour` (warm sun `(3.10, 2.15, 1.35)` at ~28°, zenith `(0.14, 0.32, 0.70)`,
+horizon `(1.30, 0.78, 0.38)`, ground bounce `(0.46, 0.37, 0.28)`, fog `(1.16, 0.68, 0.32)` from
+`0.65×` to `1.55×` the scene radius, exposure `0.56`, ambient `1.0`, shadow strength `1.0`);
+`noon` (high neutral-warm sun, pale blue sky, exposure `0.50`); `overcast` (cool grey sky,
+dim diffuse sun, shadow strength `0.55`, ambient `1.15`, exposure `0.58`). All colors are
+linear HDR (pre-exposure).
+
 Types: `Adapter { index, flags, dedicated_vram, name }` with `is_integrated()`, `is_software()`,
 `is_default()`; `Event` (`Close`, `Resize`, `KeyDown`, `KeyUp`, `MouseMove`, `MouseDown`,
 `MouseUp`, `MouseWheel`, `Focus`); `FrameEnd { ok, device_removed, frame_count }`;
 `Stats { adapter_name, width, height, frame_count, device_removed_count, present_tearing,
-gradient, world, last_frame_cpu_ms }`; `MeshId { raw: u64 }`, `TexArrayId { raw: u64 }`;
-`WorldVertex { pos, normal, pad, uv, layer, tint }`; `GpuError.CreateFailed(str)` /
-`GpuError.UploadFailed(str)` (messages come from `vx_last_error()`). Constants mirror the C header
-(`ADAPTER_*`, `APP_*`, `EV_*`, `KEY_REPEAT`, `KEY_ESCAPE`, `FRAME_*`, `STATS_FLAG_*`,
+gradient, world, sky, shadows, last_frame_cpu_ms }`; `MeshId { raw: u64 }`,
+`TexArrayId { raw: u64 }`; `WorldVertex { pos, normal, pad, uv, layer, tint }`;
+`SceneParams`; `GpuError.CreateFailed(str)` / `GpuError.UploadFailed(str)` (messages come from
+`vx_last_error()`). Constants mirror the C header (`ADAPTER_*`, `APP_*`, `EV_*`, `KEY_REPEAT`,
+`KEY_ESCAPE`, `FRAME_*`, `STATS_FLAG_GRADIENT/WORLD/SKY/SHADOWS`, `SHADOW_MAP_SIZE = 2048`,
 `TINT_WHITE`).
 
 `app` (`app/app.blood`) is the demo exe: `voxel [--demo mesh|gradient] [--adapter N] [--w N]
@@ -250,6 +370,14 @@ events, resizes the swapchain, closes on `WM_CLOSE`/ESC or after `--frames N`, r
 title bar (`Voxel · <short adapter> · <fps> fps`) ~2×/s, and prints a summary (frames, elapsed,
 average fps, adapter, size, demo mode, layer/mesh info, present mode, last CPU frame ms).
 
+- **World mode (`--world DIR`):** loads chunks around the player/spawn pivot, meshes and uploads
+  them, then each frame builds the orbit camera (radius 40, elevation 38°, angular speed
+  0.09 rad/s), the Golden Hour sun + orthographic light view-projection (half-extent
+  `radius*16*1.25`, centered at pivot + 4 Y, eye 260 blocks toward the sun, near 1 / far 520),
+  and `SceneParams.golden_hour(view_proj, eye, light_vp, radius*16)`. Frame order:
+  `shadow_begin(light_vp)` → `shadow_draw_mesh` for every chunk → `shadow_end` →
+  `begin_scene(tex, params)` → `draw_mesh` for every chunk → `end_scene`. The load report adds
+  `post: golden hour, exposure 0.56, ACES, sky on, shadows: on 2048`.
 - **`--demo mesh` (default):** uploads a procedural 4-layer 16×16 RGBA texture array (layer 0
   grass-green 4×4 checker, layer 1 stone-grey noise with cracks, layer 2 warm amber 2×2 tiles,
   layer 3 dark slate with grid lines) and two meshes: a 5×5 platform of unit cubes (grass top,
@@ -257,16 +385,16 @@ average fps, adapter, size, demo mode, layer/mesh info, present mode, last CPU f
   amber, one dark slate with a cool tint; 72 verts / 108 indices). Per frame it builds a
   45°-FOV right-handed perspective camera (`near 0.1`, `far 100`) slowly orbiting the platform
   (radius 7.8, height 5.6, eye ≈ `(5.8, 5.6, 9.6)` a few seconds in, target `(2.5, 0.9, 2.5)`,
-  angular speed 0.12 rad/s), draws the platform with an identity model and the props with a
-  small vertical bob (`0.08·sin(1.6t)`) to exercise the model root constants.
-- **`--demo gradient`:** the original first-light fullscreen aurora gradient.
-- Frame ordering: `frame_begin` → (gradient or `begin_scene` + `draw_mesh` + `end_scene`) →
-  `frame_end`. Reference capture: `captures/stage2-mesh.png`.
+  angular speed 0.12 rad/s), runs a shadow pass for the platform + props (light frustum around
+  the platform, half-extent 14) and draws them with `SceneParams.golden_hour(..., 24.0)`; the
+  props bob vertically (`0.08·sin(1.6t)`) to exercise the model root constants in both passes.
+- **`--demo gradient`:** the original first-light fullscreen aurora gradient (unchanged path:
+  `frame_begin` → `draw` → `frame_end`).
 
 ## Shader rebuild
 
 The shaders are compiled offline; runtime compiles 0 shaders and loads no `d3dcompiler` DLL.
-To change `first_light.hlsl` or `world.hlsl`:
+To change `first_light.hlsl`, `world.hlsl`, `sky.hlsl`, or `shadow.hlsl`:
 
 ```powershell
 pwsh -File gpu/shaders/build.ps1
@@ -274,12 +402,14 @@ pwsh -File gpu/shaders/build.ps1
 ```
 
 The script finds `dxc.exe` via `DXC`, `PATH`, or `%ProgramFiles(x86)%\Windows Kits\10\bin\*\x64`,
-compiles `first_light_vs`/`first_light_ps` and `world_vs`/`world_ps` (`vs_6_0`/`ps_6_0`) with
-`-O3 -WX -Qstrip_debug -Qstrip_reflect`, verifies each DXBC container header, and rewrites
-`gpu/native/first_light_dxil.inc` and `gpu/native/world_dxil.inc` (LF line endings, source
-SHA-256 in the manifest comment). If the gradient pipeline fails at runtime the shim logs it
-(with `VX_LOG=1`) and keeps rendering the cleared back buffer; `Stats.gradient` reports whether
-the gradient PSO is active (`Stats.world` does the same for the world PSO).
+compiles `first_light_vs`/`first_light_ps`, `world_vs`/`world_ps`, `sky_vs`/`sky_ps`, and
+`shadow_vs` (`vs_6_0`/`ps_6_0`) with `-O3 -WX -Qstrip_debug -Qstrip_reflect`, verifies each DXBC
+container header, and rewrites `gpu/native/first_light_dxil.inc`, `world_dxil.inc`,
+`sky_dxil.inc`, and `shadow_dxil.inc` (LF line endings, source SHA-256 in the manifest comment).
+If a pipeline fails at startup the shim logs it (with `VX_LOG=1`) and degrades gracefully:
+gradient → clear-only fallback; world → `vx_scene_begin` fails; sky → clear color behind the
+world; shadow → sun unshadowed. `Stats.gradient`, `Stats.world`, `Stats.sky`, and
+`Stats.shadows` report which PSOs are active.
 
 ## Known gaps / next steps
 
@@ -292,13 +422,21 @@ the gradient PSO is active (`Stats.world` does the same for the world PSO).
 - **No MSAA, no mip/anisotropic filtering control:** 1× sample count everywhere; static
   trilinear sampler with WRAP UV / CLAMP W. CPU mips are filtered in sRGB-encoded space.
 - **No per-frame CBV ring / descriptor churn:** camera and model data go through root constants
-  (40 of the 64 allowed root-constant dwords across both parameters), so per-draw size is capped
-  at model (64 B) + tint (16 B); larger per-object data will need a root CBV + upload ring.
-  Descriptor heaps are fixed at 64 SRV slots (one per texture-array table entry), single depth
-  buffer, single render target.
-- **Material/shader scope:** one world PSO — single directional sun + hemisphere ambient + fill
-  (no shadows, no sky/atmosphere, no fog, no translucency, no alpha test, no normals maps, no
-  per-block AO/light). Normals assume rigid or uniform-scale model matrices.
+  (40 of the 64 allowed root-constant dwords across both parameters), scene data through one
+  per-back-buffer 256-byte mapped constant buffer (root CBV), so per-draw size stays capped at
+  model (64 B) + tint (16 B) plus the two fixed SRV tables. The SRV heap is fixed at 65 slots
+  (slot 0 shadow map, slots 1..64 one per texture array), single main depth buffer, single
+  render target. `vx_scene_begin` waits for nothing itself; the per-frame CB slot is only safe
+  because `vx_frame_begin` waits on the fence for that back buffer.
+- **Material/shader scope:** one world PSO — single directional sun with one 2048² cascade
+  (3×3 PCF, fixed normal-offset + constant/slope depth bias, no PCSS/variance/cascades), simple
+  hemisphere sky/ground ambient, analytic sky gradient with sun halo/disc (not a physical
+  Rayleigh/Mie atmosphere, no clouds, no moon), linear distance fog (no height fog or aerial
+  perspective LUT), exposure + ACES. No translucency, no alpha test/alpha-to-coverage (cutout
+  leaves/plants show their transparent texels as opaque black), no normal maps, no specular/
+  PBR, no emissive blocks/local lights, no AO/block light, no biome tints, no water/glass
+  shaders. Normals assume rigid or uniform-scale model matrices. The shadow pass draws every
+  mesh as a caster (no culling or caster filtering) into one map covering the orbit pivot only.
 - **Resource lifetime:** `mesh_destroy` / `texarray_destroy` wait for GPU idle and are rejected
   during a frame; there is no deferred-delete queue, so destroying many meshes per frame would
   stall. Mesh/texarray tables are fixed-capacity (4096 / 64) with linear free-slot scan.

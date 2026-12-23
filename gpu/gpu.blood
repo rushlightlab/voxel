@@ -40,6 +40,13 @@ pub const FRAME_INDEX_SHIFT: u64 = 32u64
 pub const STATS_FLAG_GRADIENT: u32 = 1u32
 // VxStats.flags bit: world mesh PSO (depth + Texture2DArray) active.
 pub const STATS_FLAG_WORLD: u32 = 2u32
+// VxStats.flags bit: sky PSO (gradient + sun disc) active.
+pub const STATS_FLAG_SKY: u32 = 4u32
+// VxStats.flags bit: sun shadow map (2048x2048 D32_FLOAT) + shadow PSO active.
+pub const STATS_FLAG_SHADOWS: u32 = 8u32
+
+/// Edge length of the fixed sun shadow map (VX_SHADOW_MAP_SIZE).
+pub const SHADOW_MAP_SIZE: u32 = 2048u32
 
 /// Opaque mesh id returned by `App.mesh_upload` (wraps the native u64 id; 0 is invalid).
 @derive(Eq, Show, Copy)
@@ -118,7 +125,144 @@ pub struct Stats {
     pub present_tearing: bool,
     pub gradient: bool,
     pub world: bool,
+    pub sky: bool,
+    pub shadows: bool,
     pub last_frame_cpu_ms: f32,
+}
+
+/// Lighting/look parameters for `App.begin_scene`: camera + sun matrices and linear HDR colors
+/// (pre-exposure / pre-tonemap). Build one with a preset (`SceneParams.golden_hour`,
+/// `SceneParams.noon`, `SceneParams.overcast`) or construct it directly. Matrices are
+/// column-major 4x4.
+@derive(Eq, Show)
+pub struct SceneParams {
+    /// Camera view-projection (camera -> clip).
+    pub view_proj: [f32; 16],
+    /// World-space eye position.
+    pub camera_pos: [f32; 3],
+    /// Unit vector pointing TOWARD the sun.
+    pub sun_dir: [f32; 3],
+    /// Linear sun radiance (color * intensity).
+    pub sun_color: [f32; 3],
+    /// Linear zenith radiance (sky top; also drives the sky-side hemisphere ambient).
+    pub sky_zenith: [f32; 3],
+    /// Linear horizon radiance (sky band at the horizon).
+    pub sky_horizon: [f32; 3],
+    /// Linear ground-bounce ambient color.
+    pub ground_color: [f32; 3],
+    /// Linear fog/haze color (pre-tonemap; matches the sky's below-horizon haze).
+    pub fog_color: [f32; 3],
+    /// Distance-fog start in world blocks (camera distance).
+    pub fog_start: f32,
+    /// Distance-fog end in world blocks.
+    pub fog_end: f32,
+    /// Exposure multiplier applied before ACES tone mapping.
+    pub exposure: f32,
+    /// Hemisphere ambient scale.
+    pub ambient_strength: f32,
+    /// 0..1 shadow darkening of the sun term (0 = no shadows / fully lit).
+    pub shadow_strength: f32,
+    /// Sun orthographic view-projection (world -> light clip, D3D z in [0,1]).
+    pub light_view_proj: [f32; 16],
+}
+
+/// Unit sun direction for the Golden Hour preset: elevation ~28 deg, azimuth front-right
+/// (+X, -Z). Lit faces are the sun-facing side; shadows fall toward -X / +Z.
+pub fn golden_hour_sun_dir() -> [f32; 3] { [0.6811f32, 0.4707f32, -0.5609f32] }
+
+/// Unit sun direction for the Noon preset: elevation ~57 deg, high front-right.
+pub fn noon_sun_dir() -> [f32; 3] { [0.3500f32, 0.8400f32, -0.4150f32] }
+
+/// Unit sun direction for the Overcast preset: high, diffuse, slightly behind-right.
+pub fn overcast_sun_dir() -> [f32; 3] { [0.2700f32, 0.8900f32, -0.3650f32] }
+
+/// Golden Hour look (default): warm low sun ~28 deg, blue zenith with a golden horizon haze,
+/// cool sky ambient + warm snow bounce, exposure ~0.56 so lit snow keeps texture. Fog runs from
+/// `scene_radius * 0.65` to `scene_radius * 1.55` blocks (pass radius * 16).
+pub fn SceneParams.golden_hour(
+    view_proj: [f32; 16], camera_pos: [f32; 3], light_view_proj: [f32; 16], scene_radius: f32,
+) -> SceneParams {
+    SceneParams {
+        view_proj: view_proj,
+        camera_pos: camera_pos,
+        sun_dir: golden_hour_sun_dir(),
+        sun_color: [3.10f32, 2.15f32, 1.35f32],
+        sky_zenith: [0.14f32, 0.32f32, 0.70f32],
+        sky_horizon: [1.30f32, 0.78f32, 0.38f32],
+        ground_color: [0.46f32, 0.37f32, 0.28f32],
+        fog_color: [1.16f32, 0.68f32, 0.32f32],
+        fog_start: scene_radius * 0.65f32,
+        fog_end: scene_radius * 1.55f32,
+        exposure: 0.56f32,
+        ambient_strength: 1.0f32,
+        shadow_strength: 1.0f32,
+        light_view_proj: light_view_proj,
+    }
+}
+
+/// Clear Noon look: high neutral-warm sun, pale blue sky, softly shadowed snow.
+pub fn SceneParams.noon(
+    view_proj: [f32; 16], camera_pos: [f32; 3], light_view_proj: [f32; 16], scene_radius: f32,
+) -> SceneParams {
+    SceneParams {
+        view_proj: view_proj,
+        camera_pos: camera_pos,
+        sun_dir: noon_sun_dir(),
+        sun_color: [3.20f32, 3.05f32, 2.78f32],
+        sky_zenith: [0.22f32, 0.46f32, 0.95f32],
+        sky_horizon: [0.72f32, 0.84f32, 0.98f32],
+        ground_color: [0.35f32, 0.36f32, 0.38f32],
+        fog_color: [0.68f32, 0.80f32, 0.94f32],
+        fog_start: scene_radius * 0.6f32,
+        fog_end: scene_radius * 1.4f32,
+        exposure: 0.50f32,
+        ambient_strength: 0.90f32,
+        shadow_strength: 1.0f32,
+        light_view_proj: light_view_proj,
+    }
+}
+
+/// Winter Overcast look: cool white-grey sky, soft diffuse sun (half-strength shadows), gentle
+/// cool ambient so snow reads as soft white with texture.
+pub fn SceneParams.overcast(
+    view_proj: [f32; 16], camera_pos: [f32; 3], light_view_proj: [f32; 16], scene_radius: f32,
+) -> SceneParams {
+    SceneParams {
+        view_proj: view_proj,
+        camera_pos: camera_pos,
+        sun_dir: overcast_sun_dir(),
+        sun_color: [0.78f32, 0.80f32, 0.88f32],
+        sky_zenith: [0.66f32, 0.70f32, 0.78f32],
+        sky_horizon: [0.90f32, 0.92f32, 0.95f32],
+        ground_color: [0.42f32, 0.43f32, 0.46f32],
+        fog_color: [0.84f32, 0.87f32, 0.91f32],
+        fog_start: scene_radius * 0.6f32,
+        fog_end: scene_radius * 1.4f32,
+        exposure: 0.58f32,
+        ambient_strength: 1.15f32,
+        shadow_strength: 0.55f32,
+        light_view_proj: light_view_proj,
+    }
+}
+
+/// Converts the public `SceneParams` record to the raw C ABI record field-for-field.
+priv fn scene_params_raw(p: SceneParams) -> SceneParamsRaw {
+    SceneParamsRaw {
+        view_proj: p.view_proj,
+        camera_pos: p.camera_pos,
+        sun_dir: p.sun_dir,
+        sun_color: p.sun_color,
+        sky_zenith: p.sky_zenith,
+        sky_horizon: p.sky_horizon,
+        ground_color: p.ground_color,
+        fog_color: p.fog_color,
+        fog_start: p.fog_start,
+        fog_end: p.fog_end,
+        exposure: p.exposure,
+        ambient_strength: p.ambient_strength,
+        shadow_strength: p.shadow_strength,
+        light_view_proj: p.light_view_proj,
+    }
 }
 
 /// Errors returned by `App.create` / `App.mesh_upload` / `App.texarray_create`.
@@ -302,11 +446,32 @@ pub fn App.texarray_destroy(a: App, id: TexArrayId) -> bool needs { Vx } {
     Vx.texarray_destroy(a.handle, id.raw)
 }
 
-/// Begins the textured 3D scene: binds the world PSO, depth buffer, the texture array's SRV and
-/// the camera root constants. `view_proj` is column-major (element (r,c) at index c*4+r);
-/// `camera_pos` is the world-space eye position. Call between `frame_begin` and `frame_end`.
-pub fn App.begin_scene(a: App, tex: TexArrayId, view_proj: [f32; 16], camera_pos: [f32; 3]) -> bool needs { Vx } {
-    Vx.scene_begin(a.handle, tex.raw, view_proj[0u64..16u64], camera_pos[0u64..3u64])
+/// Begins the depth-only sun shadow pass with `light_view_proj` (column-major orthographic
+/// world -> light clip matrix). Call after `frame_begin` and BEFORE `begin_scene` (the shadow
+/// pass runs first so the main pass can sample the finished shadow map), then `shadow_draw_mesh`
+/// for each caster and `shadow_end`. Skipping the shadow pass makes the sun unshadowed.
+pub fn App.shadow_begin(a: App, light_view_proj: [f32; 16]) -> bool needs { Vx } {
+    Vx.shadow_begin(a.handle, light_view_proj[0u64..16u64])
+}
+
+/// Draws one shadow caster (same `model` matrix as `draw_mesh`). Must be between `shadow_begin`
+/// and `shadow_end`.
+pub fn App.shadow_draw_mesh(a: App, id: MeshId, model: [f32; 16]) -> bool needs { Vx } {
+    Vx.shadow_draw_mesh(a.handle, id.raw, model[0u64..16u64])
+}
+
+/// Ends the shadow pass and makes the shadow map readable by the world shader for this frame.
+pub fn App.shadow_end(a: App) -> bool needs { Vx } {
+    Vx.shadow_end(a.handle)
+}
+
+/// Begins the textured 3D scene: starts the main render pass if needed, draws the sky fullscreen
+/// triangle behind the world (depth off), then binds the world PSO, depth buffer, the texture
+/// array + shadow-map SRVs, the per-frame scene constants (`params`, built from a
+/// `SceneParams` preset) and the camera root constants. Call between `frame_begin` and
+/// `frame_end`, after the shadow pass when one is used.
+pub fn App.begin_scene(a: App, tex: TexArrayId, params: SceneParams) -> bool needs { Vx } {
+    Vx.scene_begin(a.handle, tex.raw, scene_params_raw(params))
 }
 
 /// Draws a mesh with the world PSO using `model` (column-major 4x4; rigid or uniform scale).
@@ -338,7 +503,7 @@ pub fn App.stats(a: App) -> Stats needs { Vx } {
         return Stats {
             adapter_name: "", width: 0u32, height: 0u32, frame_count: 0u32,
             device_removed_count: 0u32, present_tearing: false, gradient: false, world: false,
-            last_frame_cpu_ms: 0.0f32,
+            sky: false, shadows: false, last_frame_cpu_ms: 0.0f32,
         }
     }
     Stats {
@@ -350,6 +515,8 @@ pub fn App.stats(a: App) -> Stats needs { Vx } {
         present_tearing: raw.present_mode == 1u32,
         gradient: (raw.flags & STATS_FLAG_GRADIENT) != 0u32,
         world: (raw.flags & STATS_FLAG_WORLD) != 0u32,
+        sky: (raw.flags & STATS_FLAG_SKY) != 0u32,
+        shadows: (raw.flags & STATS_FLAG_SHADOWS) != 0u32,
         last_frame_cpu_ms: raw.last_frame_cpu_ms,
     }
 }

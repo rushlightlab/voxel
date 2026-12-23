@@ -40,9 +40,15 @@
 #define VX_SWAPCHAIN_BUFFERS 3u
 #define VX_NAME_CAP 128u
 #define VX_ERROR_CAP 512u
-#define VX_SRV_HEAP_CAP 64u
+#define VX_SRV_HEAP_CAP 65u        // slot 0 = shadow map; slots 1..64 = one per texture array
+#define VX_SRV_SHADOW_SLOT 0u      // fixed SRV slot of the sun shadow map
+#define VX_SRV_TEXARRAY_BASE 1u    // texture array table slot i -> SRV slot 1 + i
 #define VX_WORLD_CAMERA_DWORDS 20u // view_proj[16] + camera xyz + reserve
 #define VX_WORLD_MODEL_DWORDS 20u  // model[16] + tint RGBA
+#define VX_SHADOW_LIGHT_DWORDS 16u // light_view_proj[16]
+#define VX_SHADOW_MODEL_DWORDS 16u // model[16]
+#define VX_SCENE_CB_BYTES 256u     // per-frame SceneConstants slot (one per back buffer)
+#define VX_SCENE_CB_SLOTS VX_SWAPCHAIN_BUFFERS
 
 typedef struct VxPendingEvents {
     VxEvent items[VX_MAX_PENDING_EVENTS];
@@ -59,6 +65,22 @@ typedef struct VxMesh {
     uint16_t gen;
     bool alive;
 } VxMesh;
+
+// Per-frame scene constants uploaded to the mapped constant-buffer slot for the current back
+// buffer; read as WorldScene (b2) by world.hlsl and SkyScene (b0) by sky.hlsl. Exactly 256
+// bytes, every field float4-aligned (must match the HLSL cbuffer layouts byte-for-byte).
+typedef struct VxSceneGpu {
+    float light_view_proj[16]; // 0    column-major world -> light clip
+    float inv_view_proj[16];   // 64   column-major inverse of camera view_proj (sky rays)
+    float camera_pos[4];       // 128  xyz = eye
+    float sun_dir[4];          // 144  xyz = unit vector toward the sun
+    float sun_color[4];        // 160  rgb = linear sun radiance
+    float sky_zenith[4];       // 176  rgb = linear zenith radiance
+    float sky_horizon[4];      // 192  rgb = linear horizon radiance
+    float ground_color[4];     // 208  rgb = linear ground bounce
+    float fog[4];              // 224  rgb = linear fog color, w = fog start
+    float params[4];           // 240  x exposure, y ambient, z shadow_strength, w fog end
+} VxSceneGpu;
 
 // One uploaded Texture2DArray: DEFAULT-heap sRGB texture with a full mip chain, SRV in slot
 // `srv_slot` of the app's shader-visible SRV heap.
@@ -116,12 +138,28 @@ typedef struct VxApp {
     ID3D12PipelineState *pso;
     bool has_gradient;
 
-    // --- World pipeline (camera/model root constants, SRV table, static sampler) ---
+    // --- World pipeline (camera/model root constants, scene CBV, SRV tables, 2 static samplers) ---
     ID3D12RootSignature *world_root_sig;
     ID3D12PipelineState *world_pso;
     bool has_world;
 
-    // --- Shader-visible CBV/SRV/UAV heap: one slot per live texture array (+ future SRVs) ---
+    // --- Sky pipeline (fullscreen triangle, root CBV b0, depth off/write off) ---
+    ID3D12RootSignature *sky_root_sig;
+    ID3D12PipelineState *sky_pso;
+    bool has_sky;
+
+    // --- Shadow pass (fixed 2048x2048 D32_FLOAT map, own DSV slot 1 + SRV slot 0) ---
+    ID3D12Resource *shadow_map;
+    ID3D12RootSignature *shadow_root_sig;
+    ID3D12PipelineState *shadow_pso;
+    bool has_shadow;
+    bool shadow_in_psr; // map currently in PIXEL_SHADER_RESOURCE (else DEPTH_WRITE)
+
+    // --- Per-frame scene constants: mapped UPLOAD buffer, VX_SCENE_CB_SLOTS x 256 B ---
+    ID3D12Resource *scene_cb;
+    uint8_t *scene_cb_mapped;
+
+    // --- Shader-visible CBV/SRV/UAV heap: slot 0 shadow map, slots 1..64 texture arrays ---
     ID3D12DescriptorHeap *srv_heap;
     uint32_t srv_inc;
 
@@ -138,6 +176,8 @@ typedef struct VxApp {
     bool in_frame;
     bool frame_pass_started; // back buffer transitioned + cleared for this frame
     bool scene_active;
+    bool shadow_active;      // between vx_shadow_begin and vx_shadow_end
+    bool frame_shadow_valid; // a shadow pass completed in this frame
     uint32_t frame_buffer_index;
     bool frame_drew;
     bool device_removed;

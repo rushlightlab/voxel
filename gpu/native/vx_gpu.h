@@ -48,6 +48,11 @@ extern "C" {
 // VxStats.flags bits.
 #define VX_STATS_FLAG_GRADIENT 0x1u // first-light DXIL gradient PSO is active (else clear only)
 #define VX_STATS_FLAG_WORLD 0x2u    // world mesh PSO (depth + Texture2DArray) is active
+#define VX_STATS_FLAG_SKY 0x4u      // sky PSO (gradient + sun disc) is active
+#define VX_STATS_FLAG_SHADOWS 0x8u  // 2048x2048 sun shadow map + depth-only shadow PSO are active
+
+// Fixed shadow-map edge length (D32_FLOAT, one directional sun cascade around the orbit pivot).
+#define VX_SHADOW_MAP_SIZE 2048u
 
 // VxStats.present_mode values.
 #define VX_PRESENT_VSYNC 0u
@@ -100,6 +105,38 @@ typedef struct VxWorldVertex {
     uint32_t tint;
 } VxWorldVertex;
 
+// Scene look parameters (232 bytes, align 4, no padding), passed to vx_scene_begin. All colors
+// are linear HDR (pre-exposure / pre-tonemap) RGB. Matrices are column-major 4x4.
+//   view_proj[16]      camera view-projection (camera -> clip)
+//   camera_pos[3]      world-space eye position
+//   sun_dir[3]         unit vector pointing TOWARD the sun
+//   sun_color[3]       linear sun radiance (color * intensity)
+//   sky_zenith[3]      linear zenith radiance (sky top; also the sky ambient source)
+//   sky_horizon[3]     linear horizon radiance (sky band at the horizon)
+//   ground_color[3]    linear ground-bounce ambient color
+//   fog_color[3]       linear fog/haze color (pre-tonemap; matches the sky's below-horizon haze)
+//   fog_start/fog_end  distance-fog range in world blocks (camera distance)
+//   exposure           exposure multiplier applied before ACES tone mapping
+//   ambient_strength   hemisphere ambient scale
+//   shadow_strength    0..1: how strongly the shadow map darkens the sun term (0 = lit)
+//   light_view_proj[16] sun orthographic view-projection (world -> light clip, D3D z in [0,1])
+typedef struct VxSceneParams {
+    float view_proj[16];
+    float camera_pos[3];
+    float sun_dir[3];
+    float sun_color[3];
+    float sky_zenith[3];
+    float sky_horizon[3];
+    float ground_color[3];
+    float fog_color[3];
+    float fog_start;
+    float fog_end;
+    float exposure;
+    float ambient_strength;
+    float shadow_strength;
+    float light_view_proj[16];
+} VxSceneParams;
+
 // Mesh table / texture-array table limits (per app).
 #define VX_MAX_MESHES 4096u
 #define VX_MAX_TEXARRAYS 64u
@@ -145,12 +182,30 @@ bool vx_frame_begin(uint64_t handle);
 /// Returns false if no frame is open.
 bool vx_frame_draw(uint64_t handle, float time_seconds);
 
-/// Begins a textured 3D scene: starts the render pass if needed, binds the world PSO, depth
-/// state (D32_FLOAT, LESS, write on), the shader-visible SRV heap + the texture array's SRV
-/// table, and the camera root constants. `view_proj16` is a column-major 4x4 matrix (element
-/// (r,c) at index c*4+r), `camera_pos3` is the world-space eye position. Meshes drawn afterwards
-/// (vx_draw_mesh) are depth-tested against each other and against the cleared depth buffer.
-bool vx_scene_begin(uint64_t handle, uint64_t tex_id, const float *view_proj16, const float *camera_pos3);
+/// Shadow pass: begins the depth-only sun shadow map pass. Must be called after vx_frame_begin
+/// and BEFORE the main pass starts (i.e. before vx_scene_begin / vx_frame_draw). Transitions
+/// the 2048x2048 D32_FLOAT shadow map to DEPTH_WRITE, clears it to 1.0, binds the shadow PSO
+/// and sets the light view-projection root constants (`light_view_proj16`, column-major 4x4,
+/// orthographic with D3D z in [0,1]). Follow with vx_shadow_draw_mesh calls and vx_shadow_end.
+bool vx_shadow_begin(uint64_t handle, const float *light_view_proj16);
+
+/// Draws a shadow caster with the shadow PSO (position-only vertex shader; `model16` is the
+/// same column-major model matrix used by vx_draw_mesh). Must be between shadow_begin/end.
+bool vx_shadow_draw_mesh(uint64_t handle, uint64_t mesh_id, const float *model16);
+
+/// Ends the shadow pass: transitions the shadow map to PIXEL_SHADER_RESOURCE so the world PSO
+/// can sample it in the main pass. Mark the frame's shadow map valid for vx_scene_begin.
+bool vx_shadow_end(uint64_t handle);
+
+/// Begins a textured 3D scene: starts the render pass if needed (color + depth clear), draws
+/// the sky fullscreen triangle first (depth off, behind the world), then binds the world PSO,
+/// depth state (D32_FLOAT, LESS, write on), the shader-visible SRV heap + the texture array and
+/// shadow-map SRV tables, the per-frame SceneConstants CBV (exposure, sun/sky/ground, fog,
+/// light matrix), and the camera root constants. `params` is a VxSceneParams record (232 B).
+/// If no shadow pass ran for this frame, shadow_strength is forced to 0 (fully lit sun) for
+/// this frame. Meshes drawn afterwards (vx_draw_mesh) are depth-tested against each other and
+/// against the cleared depth buffer.
+bool vx_scene_begin(uint64_t handle, uint64_t tex_id, const VxSceneParams *params);
 
 /// Draws a previously uploaded mesh with the world PSO. `model16` is a column-major 4x4 model
 /// matrix (rigid or uniform scale; normals use its 3x3). Must be between vx_scene_begin and
