@@ -194,6 +194,34 @@ pub fn name_is_foliage(name: str) -> bool {
     false
 }
 
+/// Metal / polished-block family rule for the `VERTEX_METAL` flag (bit 7) and the world shader's
+/// metal micro-PBR branch: storage blocks (gold/iron/diamond/emerald/lapis/redstone/coal/
+/// netherite/raw metal blocks), the copper block family (exposed/weathered/oxidized + waxed +
+/// cut variants), quartz blocks, prismarine family, amethyst and the beacon. Ores, stone and
+/// decorative non-metal blocks return false. Namespace prefixes and state suffixes are tolerated
+/// the same way `mcdata` lookup helpers and `name_is_foliage` do.
+pub fn name_is_metal(name: str) -> bool {
+    let path = mcdata.emissive_path(name)
+    if path.len() == 0u64 { return false }
+    let list: [str; 35] = [
+        "gold_block", "iron_block", "diamond_block", "emerald_block", "lapis_block",
+        "redstone_block", "coal_block", "netherite_block", "raw_gold_block", "raw_iron_block",
+        "raw_copper_block", "copper_block", "exposed_copper", "weathered_copper",
+        "oxidized_copper", "waxed_copper_block", "waxed_exposed_copper",
+        "waxed_weathered_copper", "waxed_oxidized_copper", "cut_copper", "exposed_cut_copper",
+        "weathered_cut_copper", "oxidized_cut_copper", "waxed_cut_copper",
+        "waxed_exposed_cut_copper", "waxed_weathered_cut_copper", "waxed_oxidized_cut_copper",
+        "quartz_block", "smooth_quartz", "quartz_pillar", "chiseled_quartz_block",
+        "prismarine", "dark_prismarine", "prismarine_bricks", "amethyst_block",
+    ]
+    let i: u64 = 0u64
+    while i < 35u64 {
+        if path == list[i] { return true }
+        i += 1u64
+    }
+    path == "beacon"
+}
+
 /// True when `quads` are exactly the six full-size 0..1 cube faces (each face once, each with
 /// `cullface == Some(face)`). Used together with the transparent keyword list to derive
 /// `StateMesh.opaque` from the baked model instead of a block-name allowlist.
@@ -1152,6 +1180,10 @@ pub fn mesh_chunk(
             // translucent water/glass quads never get them.
             let flag_emissive: u8 = if !is_trans && name_is_emissive(entry.name) { gpu.VERTEX_EMISSIVE } else { 0u8 }
             let flag_leaf: u8 = if !is_trans && name_is_foliage(entry.name) { gpu.VERTEX_LEAF } else { 0u8 }
+            // Metal family (bit 7): storage blocks / copper / quartz / prismarine get the metal
+            // micro-PBR branch (albedo-tinted F0, env/sun sheen, reduced diffuse). Translucent
+            // water/glass/ice quads never get it.
+            let flag_metal: u8 = if !is_trans && name_is_metal(entry.name) { gpu.VERTEX_METAL } else { 0u8 }
             let tint_kind: u8 = entry.tint_kind
             let group: u32 = sinfo >> 8u32
             let ox: f32 = lx.to_f32()
@@ -1217,9 +1249,9 @@ pub fn mesh_chunk(
                             gpu.VERTEX_TRANSLUCENT
                         }
                     } else if cutout {
-                        gpu.VERTEX_CUTOUT | flag_emissive | flag_leaf
+                        gpu.VERTEX_CUTOUT | flag_emissive | flag_leaf | flag_metal
                     } else {
-                        flag_emissive | flag_leaf
+                        flag_emissive | flag_leaf | flag_metal
                     }
                     let dir = normal_dir(ni)
                     if is_trans {

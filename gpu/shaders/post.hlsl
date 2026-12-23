@@ -13,12 +13,17 @@
 //                   bright quarter bloom source (t0) with 28 decay-weighted jittered taps;
 //                   gated by p2.z (sun visible) and g_extra.z/w (godray_intensity/decay).
 //   5. composite_ps hdr_scene (t0) + half bloom (t1) + quarter bloom (t2) + scene depth (t3)
-//                   + god rays (t4) -> swapchain:
-//                   DOF + tilt-shift scatter blur (depth-reconstructed view distance from the
-//                   scene CB b1: inv_view_proj + camera_pos + g_dof/g_tilt), bloom add tinted by
-//                   halation (warm red-orange), exposure, ACES (Narkowicz), contrast around 0.5,
-//                   lift + gamma, saturation around luma + mono desaturate, warmth + RGB tint,
-//                   vignette, animated film grain (stronger in shadows).
+//                   + god rays (t4) -> LDR intermediate (sRGB RTV 10) or the swapchain when FXAA
+//                   is off: DOF + tilt-shift scatter blur (depth-reconstructed view distance
+//                   from the scene CB b1: inv_view_proj + camera_pos + g_dof/g_tilt), bloom add
+//                   tinted by halation (warm red-orange), exposure, ACES (Narkowicz), contrast
+//                   around 0.5, lift + gamma, saturation around luma + mono desaturate, warmth +
+//                   RGB tint, optional underwater tint (camera below g_water2.y), vignette,
+//                   animated film grain (stronger in shadows).
+//   6. fxaa_ps      LDR intermediate (t0, raw sRGB bytes via a UNORM SRV) -> swapchain/still
+//                   sRGB RTV: FXAA 3.11-lite luma edge detect + directional blur (~9 taps),
+//                   computed in encoded (perceptual) space, then decoded to linear before the
+//                   sRGB RTV re-encodes it. UI overlay draws afterwards on the swapchain.
 //
 // Root signature (see create_post_pipeline in vx_gpu.c):
 //   b0 root constants: 12 dwords = float4 p0, float4 p1, float4 p2
@@ -27,7 +32,8 @@
 //     p2 = (blur dir x, blur dir y, src texel x, src texel y) for bloom passes; for godray_ps:
 //          p2 = (sun_uv.x, sun_uv.y, sun_visible, screen_aspect)
 //   b1 root CBV: 512 B SceneConstants (inv_view_proj, camera_pos, g_filters, g_grade_tint, g_dof,
-//                g_tilt, g_extra = emissive/leaf/godray params, g_sky_extra.zw = screen size)
+//                g_tilt, g_extra = emissive/leaf/godray params, g_sky_extra.zw = screen size,
+//                g_water2.y = water_level for the underwater tint)
 //   t0 / t1 / t2 / t3 / t4 descriptor tables: 1 SRV each (pixel visibility) — HDR scene (or the
 //     quarter bloom source for godray_ps), half bloom, quarter bloom, scene depth (R32_FLOAT
 //     view of D32_FLOAT, heap slot 67), god-ray target (quarter-res RGBA16F)
@@ -67,7 +73,8 @@ cbuffer PostScene : register(b1) {
     float4 g_tilt;    // x tilt_shift, yzw reserved
     float4 g_extra;   // x emissive_gain, y leaf_translucency, z godray_intensity, w godray_decay
     float4 g_light_info; // x active light count (unused here)
-    float4 g_reserved[8];
+    float4 g_water;   // x micro_pbr, y water_wave, z water_reflection, w caustics (unused here)
+    float4 g_water2;  // x foam, y water_level (camera below => underwater tint), z fxaa, w reserved
 };
 
 Texture2D<float4> t_src : register(t0);
@@ -261,6 +268,13 @@ float4 composite_ps(PostVSOut i) : SV_Target {
     c.b *= 1.0 - p1.x;
     c *= g_grade_tint.rgb;
 
+    // --- Underwater tint: when the eye is below the loaded water level (g_water2.y > -900),
+    // cool the frame and lift a faint teal haze (cheap approximation, no fog volume).
+    if (g_water2.y > -900.0 && g_camera_pos.y < g_water2.y) {
+        float uw = saturate((g_water2.y - g_camera_pos.y) * 0.8) * 0.55;
+        c = lerp(c, c * float3(0.64, 0.86, 1.0) + float3(0.0, 0.020, 0.045), uw);
+    }
+
     // --- Vignette: soft falloff from the center, aspect-corrected so it stays circular-ish ---
     float2 q = (i.uv - 0.5) * float2(p1.z, 1.0);
     float r = length(q);
@@ -278,4 +292,57 @@ float4 composite_ps(PostVSOut i) : SV_Target {
     }
 
     return float4(saturate(c), 1.0);
+}
+
+// 5. FXAA (console/quality-lite variant, ~9 taps): operates on the raw sRGB-encoded values of
+// the LDR intermediate (t0 is a UNORM SRV view of the B8G8R8A8_UNORM resource), detects luma
+// edges in the 2x2 neighborhood + center, computes the edge direction and blends along it.
+// The filtered encoded colour is decoded back to linear so the sRGB RTV encodes it exactly once.
+float fxaa_luma(float3 c) {
+    return dot(c, float3(0.299, 0.587, 0.114));
+}
+
+float3 srgb_to_linear(float3 c) {
+    float3 lo = c / 12.92;
+    float3 hi = pow((c + 0.055) / 1.055, 2.4);
+    return lerp(hi, lo, step(c, float3(0.04045, 0.04045, 0.04045)));
+}
+
+float3 fxaa_sample(float2 uv, float2 inv) {
+    float2 lo = inv * 0.5;
+    return t_src.SampleLevel(s_linear, clamp(uv, lo, 1.0 - lo), 0).rgb;
+}
+
+float4 fxaa_ps(PostVSOut i) : SV_Target {
+    float2 inv = max(p2.xy, float2(1e-6, 1e-6));
+    float3 rgbM = t_src.SampleLevel(s_linear, i.uv, 0).rgb;
+    float3 rgbNW = fxaa_sample(i.uv + float2(-1.0, -1.0) * inv, inv);
+    float3 rgbNE = fxaa_sample(i.uv + float2(1.0, -1.0) * inv, inv);
+    float3 rgbSW = fxaa_sample(i.uv + float2(-1.0, 1.0) * inv, inv);
+    float3 rgbSE = fxaa_sample(i.uv + float2(1.0, 1.0) * inv, inv);
+    float lM = fxaa_luma(rgbM);
+    float lNW = fxaa_luma(rgbNW);
+    float lNE = fxaa_luma(rgbNE);
+    float lSW = fxaa_luma(rgbSW);
+    float lSE = fxaa_luma(rgbSE);
+    float lMin = min(lM, min(min(lNW, lNE), min(lSW, lSE)));
+    float lMax = max(lM, max(max(lNW, lNE), max(lSW, lSE)));
+    float range = lMax - lMin;
+    if (range < max(0.0312, lMax * 0.125)) {
+        return float4(srgb_to_linear(rgbM), 1.0);
+    }
+    float2 dir = float2(
+        -((lNW + lNE) - (lSW + lSE)),
+        ((lNW + lSW) - (lNE + lSE))
+    );
+    float dirReduce = max((lNW + lNE + lSW + lSE) * 0.25 * (1.0 / 8.0), 1.0 / 128.0);
+    float rcpDirMin = 1.0 / (min(abs(dir.x), abs(dir.y)) + dirReduce);
+    dir = clamp(dir * rcpDirMin, float2(-8.0, -8.0), float2(8.0, 8.0)) * inv;
+    float3 rgbA = 0.5 * (fxaa_sample(i.uv + dir * (1.0 / 3.0 - 0.5), inv)
+                       + fxaa_sample(i.uv + dir * (2.0 / 3.0 - 0.5), inv));
+    float3 rgbB = rgbA * 0.5 + 0.25 * (fxaa_sample(i.uv + dir * -0.5, inv)
+                                     + fxaa_sample(i.uv + dir * 0.5, inv));
+    float lB = fxaa_luma(rgbB);
+    float3 rgb = (lB < lMin || lB > lMax) ? rgbA : rgbB;
+    return float4(srgb_to_linear(saturate(rgb)), 1.0);
 }

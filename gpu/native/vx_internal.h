@@ -40,7 +40,7 @@
 #define VX_SWAPCHAIN_BUFFERS 3u
 #define VX_NAME_CAP 128u
 #define VX_ERROR_CAP 512u
-#define VX_SRV_HEAP_CAP 75u        // 0 shadow, 1..64 tex arrays, 65 UI, 66..72 HDR/post, 73 still image, 74 god rays
+#define VX_SRV_HEAP_CAP 76u        // 0 shadow, 1..64 tex arrays, 65 UI, 66..72 HDR/post, 73 still image, 74 god rays, 75 LDR (FXAA src)
 #define VX_SRV_SHADOW_SLOT 0u      // fixed SRV slot of the sun shadow map
 #define VX_SRV_TEXARRAY_BASE 1u    // texture array table slot i -> SRV slot 1 + i
 #define VX_SRV_UI_SLOT 65u         // fixed SRV slot of the 2D UI glyph/fill atlas
@@ -53,9 +53,11 @@
 #define VX_SRV_BLOOM_QUARTER_B_SLOT 72u
 #define VX_SRV_UI_IMAGE_SLOT 73u   // still logo image bound to the UI PSO while drawing image quads
 #define VX_SRV_GODRAY_SLOT 74u     // quarter-res RGBA16F god-ray target (post composite t4)
+#define VX_SRV_LDR_COLOR_SLOT 75u  // B8G8R8A8_UNORM LDR intermediate (sRGB bytes, FXAA t0)
 // RTV heap: slots 0..2 = swapchain back buffers, 3 = HDR scene, 4..7 = bloom ping-pong targets,
 // 8 = temporary offscreen still output target (B8G8R8A8_UNORM_SRGB, used while still_active),
-// 9 = quarter-res god-ray target (RGBA16F).
+// 9 = quarter-res god-ray target (RGBA16F), 10 = LDR intermediate for FXAA (B8G8R8A8_UNORM_SRGB
+// view of the B8G8R8A8_UNORM resource; composite writes it, fxaa_ps reads slot 75).
 #define VX_RTV_HDR_SLOT 3u
 #define VX_RTV_BLOOM_HALF_A_SLOT 4u
 #define VX_RTV_BLOOM_HALF_B_SLOT 5u
@@ -63,6 +65,7 @@
 #define VX_RTV_BLOOM_QUARTER_B_SLOT 7u
 #define VX_RTV_STILL_SLOT 8u
 #define VX_RTV_GODRAY_SLOT 9u
+#define VX_RTV_LDR_SLOT 10u
 #define VX_UI_ATLAS_BYTES ((size_t)VX_UI_ATLAS_DIM * (size_t)VX_UI_ATLAS_DIM * 4u)
 #define VX_UI_VERTEX_BYTES 20u     // sizeof(VxUiVertex), asserted in vx_gpu.c
 #define VX_WORLD_CAMERA_DWORDS 20u // view_proj[16] + camera xyz + reserve
@@ -121,7 +124,8 @@ typedef struct VxSceneGpu {
     float tilt[4];             // 432  x tilt_shift, yzw reserved
     float extra[4];            // 448  x emissive_gain, y leaf_translucency, z godray_intensity, w godray_decay
     float light_info[4];       // 464  x active local light count (0..64), yzw reserved
-    float reserved[8];         // 480..511 pad to 512 B
+    float water[4];            // 480  x micro_pbr, y water_wave, z water_reflection, w caustics
+    float water2[4];           // 496  x foam, y water_level, z fxaa, w reserved
 } VxSceneGpu;
 
 // One uploaded Texture2DArray: DEFAULT-heap sRGB texture with a full mip chain, SRV in slot
@@ -186,6 +190,7 @@ typedef struct VxApp {
     ID3D12Resource *scene_depth;
     ID3D12Resource *hdr_scene;   // linear HDR scene color (SRV slot 68), PSR after post
     ID3D12Resource *scene_copy;  // opaque scene copy for refraction (SRV slot 66)
+    ID3D12Resource *ldr_color;   // B8G8R8A8_UNORM LDR intermediate: composite RTV 10, FXAA SRV 75
     ID3D12Resource *bloom_half[2];
     ID3D12Resource *bloom_quarter[2];
     ID3D12Resource *godray_target; // quarter-res RGBA16F god-ray target (RTV 9, SRV 74)
@@ -219,7 +224,8 @@ typedef struct VxApp {
     ID3D12PipelineState *post_down_pso;      // RGBA16F bloom target
     ID3D12PipelineState *post_blur_pso;      // RGBA16F bloom target
     ID3D12PipelineState *post_godray_pso;    // quarter-res RGBA16F god-ray target
-    ID3D12PipelineState *post_composite_pso; // swapchain sRGB RTV
+    ID3D12PipelineState *post_composite_pso; // LDR intermediate (or sRGB target when FXAA off)
+    ID3D12PipelineState *post_fxaa_pso;      // LDR intermediate SRV -> sRGB target (swapchain/still)
     bool has_post;
     bool has_bloom;
 
@@ -292,6 +298,7 @@ typedef struct VxApp {
     float scene_bloom[4]; // post p0: threshold, intensity, saturation, contrast
     float scene_grade[4]; // post p1: warmth, vignette, aspect, exposure
     float scene_godray[4]; // godray_ps p2: sun_uv.x, sun_uv.y, sun_visible, screen_aspect
+    bool scene_fxaa;       // this scene's params.fxaa > 0.5: composite -> ldr_color, then fxaa_ps
     bool device_removed;
     uint32_t device_removed_count;
     LARGE_INTEGER frame_ts;

@@ -1286,6 +1286,144 @@ test "select_lights caps at 64 and orders nearest-first" {
     assert sel_far.view_of()[63u64].pos[0u64] == 36.5f32
 }
 
+// ---------------------------------------------------------------------------
+// Realism pass 5: water mood / micro-PBR rig fields, world scan, FXAA flag
+// ---------------------------------------------------------------------------
+
+test "look rigs: water wave/reflection/caustics/foam, micro-PBR and FXAA per preset" {
+    let golden = look_rig("golden_hour")
+    assert golden.water_wave == 0.55f32 && golden.water_reflection == 1.0f32
+    assert golden.caustics == 0.6f32 && golden.foam == 0.5f32
+    assert golden.micro_pbr == 0.65f32 && golden.fxaa == 1.0f32
+    let clean = look_rig("clean_daylight")
+    assert clean.water_wave == 0.8f32 && clean.water_reflection == 1.0f32
+    assert clean.caustics == 0.8f32 && clean.foam == 0.5f32 && clean.micro_pbr == 0.6f32
+    let blue = look_rig("blue_hour")
+    assert blue.water_wave == 0.5f32 && blue.water_reflection == 1.15f32
+    assert blue.caustics == 0.3f32 && blue.foam == 0.4f32 && blue.micro_pbr == 0.55f32
+    let starry = look_rig("starry_night")
+    assert starry.water_wave == 0.45f32 && starry.water_reflection == 1.25f32
+    assert starry.caustics == 0.2f32 && starry.foam == 0.35f32 && starry.micro_pbr == 0.5f32
+    let dio = look_rig("diorama_white")
+    assert dio.water_wave == 0.35f32 && dio.water_reflection == 1.0f32
+    assert dio.caustics == 0.3f32 && dio.foam == 0.4f32 && dio.micro_pbr == 0.55f32
+    let snow = look_rig("snow_spires")
+    assert snow.water_wave == 0.4f32 && snow.water_reflection == 1.0f32
+    assert snow.caustics == 0.3f32 && snow.foam == 0.4f32 && snow.micro_pbr == 0.65f32
+    let pastel = look_rig("pastel_dream")
+    assert pastel.water_wave == 0.4f32 && pastel.water_reflection == 1.0f32
+    assert pastel.caustics == 0.4f32 && pastel.foam == 0.4f32 && pastel.micro_pbr == 0.5f32
+    let noir = look_rig("noir")
+    assert noir.water_wave == 0.5f32 && noir.water_reflection == 1.1f32
+    assert noir.caustics == 0.2f32 && noir.foam == 0.3f32 && noir.micro_pbr == 0.6f32
+
+    for id in look_cycle() {
+        let r = look_rig(id)
+        assert r.fxaa == 1.0f32
+        assert r.micro_pbr >= 0.3f32 && r.micro_pbr <= 0.8f32
+        assert r.water_wave >= 0.2f32 && r.water_wave <= 1.0f32
+        assert r.water_reflection >= 0.9f32 && r.water_reflection <= 1.3f32
+        assert r.caustics >= 0.1f32 && r.caustics <= 1.0f32
+        assert r.foam >= 0.2f32 && r.foam <= 0.6f32
+        // Less wave energy in the calm/night looks than in clean daylight.
+        assert r.water_wave <= clean.water_wave
+    }
+    assert starry.water_reflection > golden.water_reflection
+    assert starry.water_wave < golden.water_wave
+    assert clean.caustics > starry.caustics
+
+    // rig_to_params copies the pass-5 fields; the app fills water_level (sentinel here).
+    let idmat = [0.0f32; 16]
+    idmat[0u64] = 1.0f32
+    let eye: [f32; 3] = [1.0f32, 2.0f32, 3.0f32]
+    let p = rig_to_params(starry, idmat, eye, idmat, 100.0f32, 3.5f32, 64.0f32, 40.0f32)
+    assert p.micro_pbr == starry.micro_pbr
+    assert p.water_wave == starry.water_wave
+    assert p.water_reflection == starry.water_reflection
+    assert p.caustics == starry.caustics
+    assert p.foam == starry.foam
+    assert p.fxaa == 1.0f32
+    assert p.water_level < -900.0f32
+
+    // Light slider and filters keep the pass-5 look values; time_rig has sane defaults.
+    let timed = time_in_rig(noir, 12.0f32)
+    assert timed.micro_pbr == noir.micro_pbr && timed.water_wave == noir.water_wave
+    assert timed.water_reflection == noir.water_reflection && timed.caustics == noir.caustics
+    assert timed.foam == noir.foam && timed.fxaa == noir.fxaa
+    let filtered = apply_filter(blue, filter_at(filter_index_of("vivid")))
+    assert filtered.micro_pbr == blue.micro_pbr && filtered.water_wave == blue.water_wave
+    assert filtered.water_reflection == blue.water_reflection && filtered.caustics == blue.caustics
+    assert filtered.foam == blue.foam && filtered.fxaa == blue.fxaa
+    let tr = time_rig(12.0f32)
+    assert tr.micro_pbr == 0.6f32 && tr.water_wave == 0.8f32 && tr.water_reflection == 1.0f32
+    assert tr.caustics == 0.5f32 && tr.foam == 0.45f32 && tr.fxaa == 1.0f32
+}
+
+test "apply_world_params: water_level override, no-water disables caustics, fxaa off" {
+    let idmat = [0.0f32; 16]
+    idmat[0u64] = 1.0f32
+    let eye: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
+    let base = rig_to_params(look_rig("golden_hour"), idmat, eye, idmat, 64.0f32, 0.0f32, 64.0f32, 40.0f32)
+    let pw = apply_world_params(base, true, 64.0f32, true)
+    assert near(pw.water_level, 64.0f32)
+    assert pw.caustics == 0.6f32 && pw.fxaa == 1.0f32
+    let pn = apply_world_params(base, false, 64.0f32, true)
+    assert pn.water_level < -900.0f32 && pn.caustics == 0.0f32 && pn.fxaa == 1.0f32
+    let pf = apply_world_params(base, true, 70.5f32, false)
+    assert near(pf.water_level, 70.5f32) && pf.fxaa == 0.0f32 && pf.caustics == 0.6f32
+    let pb = apply_world_params(base, false, 70.5f32, false)
+    assert pb.water_level < -900.0f32 && pb.fxaa == 0.0f32 && pb.caustics == 0.0f32
+}
+
+test "scan_water_metal: water level, water/metal block counts" {
+    let registry = mcdata.BlockStateRegistry.new()
+    let air_id = registry.intern("minecraft:air", Vec.new<mcdata.Property>())
+    let water_id = registry.intern("minecraft:water", Vec.new<mcdata.Property>())
+    let gold_id = registry.intern("minecraft:gold_block", Vec.new<mcdata.Property>())
+    let copper_id = registry.intern("minecraft:copper_block", Vec.new<mcdata.Property>())
+    let cells0: Vec<u32> = Vec.filled(4096u64, air_id)
+    let c0 = cells0.slice_mut(0u64, 4096u64)
+    c0[0u64] = water_id // local (0,0,0): world y 0, top 1
+    c0[5u64] = gold_id
+    let sec0 = mesh.SectionData {
+        y: 0i32, uniform: false, uniform_state: air_id, cells: cells0,
+        biome_palette: Vec.new<str>(), biome_uniform: true, biome_cells: Vec.new<u16>(),
+    }
+    let cells3: Vec<u32> = Vec.filled(4096u64, air_id)
+    let c3 = cells3.slice_mut(0u64, 4096u64)
+    c3[2u64 * 256u64 + 3u64] = water_id // local y=2: world y = 48 + 2 = 50, top 51
+    c3[10u64] = copper_id
+    let sec3 = mesh.SectionData {
+        y: 3i32, uniform: false, uniform_state: air_id, cells: cells3,
+        biome_palette: Vec.new<str>(), biome_uniform: true, biome_cells: Vec.new<u16>(),
+    }
+    let set = mesh.ChunkSet.new()
+    set.insert(mesh.ChunkData { cx: 0i32, cz: 0i32, sections: [sec0, sec3] })
+    let coords: Vec<(i32, i32)> = []
+    coords.push((0i32, 0i32))
+    let s = scan_water_metal(set, coords, registry)
+    assert s.has_water
+    assert near(s.water_level, 51.0f32)
+    assert s.water_blocks == 2u64
+    assert s.metal_blocks == 2u64
+
+    // Uniform water section: its top (5*16 + 16 = 96) wins and all 4096 cells count.
+    let secu = mesh.SectionData {
+        y: 5i32, uniform: true, uniform_state: water_id, cells: Vec.new<u32>(),
+        biome_palette: Vec.new<str>(), biome_uniform: true, biome_cells: Vec.new<u16>(),
+    }
+    let set2 = mesh.ChunkSet.new()
+    set2.insert(mesh.ChunkData { cx: 0i32, cz: 0i32, sections: [secu] })
+    let s2 = scan_water_metal(set2, coords, registry)
+    assert s2.has_water && near(s2.water_level, 96.0f32) && s2.water_blocks == 4096u64
+    assert s2.metal_blocks == 0u64
+
+    // No chunks: no water, sentinel level, zero counts.
+    let s3 = scan_water_metal(mesh.ChunkSet.new(), coords, registry)
+    assert !s3.has_water && s3.water_level < -900.0f32
+    assert s3.water_blocks == 0u64 && s3.metal_blocks == 0u64
+}
+
 test "parse_time_arg: decimal hours and HH:MM with range checks" {
     assert near(parse_time_arg("17.2") ?? -1.0f32, 17.2f32)
     assert near(parse_time_arg("17:20") ?? -1.0f32, 17.333332f32)

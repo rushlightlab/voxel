@@ -209,6 +209,12 @@ pub fn apply_filter(rig: LightRig, spec: FilterSpec) -> LightRig {
         leaf_translucency: rig.leaf_translucency,
         godray_intensity: rig.godray_intensity,
         godray_decay: rig.godray_decay,
+        micro_pbr: rig.micro_pbr,
+        water_wave: rig.water_wave,
+        water_reflection: rig.water_reflection,
+        caustics: rig.caustics,
+        foam: rig.foam,
+        fxaa: rig.fxaa,
         filter_id: rig.filter_id.clone(),
     }
 }

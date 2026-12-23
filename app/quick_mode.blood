@@ -68,6 +68,14 @@ pub struct LightRig {
     pub leaf_translucency: f32,
     pub godray_intensity: f32,
     pub godray_decay: f32,
+    /// Realism pass 5: micro-PBR relief/specular, water wave/reflection/caustics/foam mood
+    /// multipliers and FXAA on/off (1 = on).
+    pub micro_pbr: f32,
+    pub water_wave: f32,
+    pub water_reflection: f32,
+    pub caustics: f32,
+    pub foam: f32,
+    pub fxaa: f32,
     /// Default camera filter id for this rig (reset when the preset is selected).
     pub filter_id: str,
 }
@@ -206,6 +214,12 @@ pub fn time_rig(t: f32) -> LightRig {
         leaf_translucency: 0.5f32,
         godray_intensity: 0.15f32,
         godray_decay: 0.92f32,
+        micro_pbr: 0.6f32,
+        water_wave: 0.8f32,
+        water_reflection: 1.0f32,
+        caustics: 0.5f32,
+        foam: 0.45f32,
+        fxaa: 1.0f32,
         filter_id: "natural",
     }
 }
@@ -358,6 +372,12 @@ priv fn rig_neutral() -> LightRig {
         leaf_translucency: 0.5f32,
         godray_intensity: 0.15f32,
         godray_decay: 0.92f32,
+        micro_pbr: 0.6f32,
+        water_wave: 0.8f32,
+        water_reflection: 1.0f32,
+        caustics: 0.5f32,
+        foam: 0.45f32,
+        fxaa: 1.0f32,
         filter_id: "natural",
     }
 }
@@ -397,6 +417,11 @@ pub fn look_rig(id: str) -> LightRig {
         r.leaf_translucency = 0.45f32
         r.godray_intensity = 0.12f32
         r.godray_decay = 0.94f32
+        r.micro_pbr = 0.6f32
+        r.water_wave = 0.8f32
+        r.water_reflection = 1.0f32
+        r.caustics = 0.8f32
+        r.foam = 0.5f32
         return r
     }
     if id == "blue_hour" {
@@ -426,6 +451,11 @@ pub fn look_rig(id: str) -> LightRig {
         r.leaf_translucency = 0.40f32
         r.godray_intensity = 0.30f32
         r.godray_decay = 0.92f32
+        r.micro_pbr = 0.55f32
+        r.water_wave = 0.5f32
+        r.water_reflection = 1.15f32
+        r.caustics = 0.3f32
+        r.foam = 0.4f32
         return r
     }
     if id == "starry_night" {
@@ -455,6 +485,11 @@ pub fn look_rig(id: str) -> LightRig {
         r.leaf_translucency = 0.15f32
         r.godray_intensity = 0.25f32
         r.godray_decay = 0.92f32
+        r.micro_pbr = 0.5f32
+        r.water_wave = 0.45f32
+        r.water_reflection = 1.25f32
+        r.caustics = 0.2f32
+        r.foam = 0.35f32
         return r
     }
     if id == "diorama_white" {
@@ -495,6 +530,11 @@ pub fn look_rig(id: str) -> LightRig {
         r.leaf_translucency = 0.35f32
         r.godray_intensity = 0.0f32
         r.godray_decay = 0.90f32
+        r.micro_pbr = 0.55f32
+        r.water_wave = 0.35f32
+        r.water_reflection = 1.0f32
+        r.caustics = 0.3f32
+        r.foam = 0.4f32
         return r
     }
     if id == "snow_spires" {
@@ -530,6 +570,11 @@ pub fn look_rig(id: str) -> LightRig {
         r.leaf_translucency = 0.35f32
         r.godray_intensity = 0.10f32
         r.godray_decay = 0.94f32
+        r.micro_pbr = 0.65f32
+        r.water_wave = 0.4f32
+        r.water_reflection = 1.0f32
+        r.caustics = 0.3f32
+        r.foam = 0.4f32
         return r
     }
     if id == "pastel_dream" {
@@ -572,6 +617,11 @@ pub fn look_rig(id: str) -> LightRig {
         r.leaf_translucency = 0.50f32
         r.godray_intensity = 0.20f32
         r.godray_decay = 0.92f32
+        r.micro_pbr = 0.5f32
+        r.water_wave = 0.4f32
+        r.water_reflection = 1.0f32
+        r.caustics = 0.4f32
+        r.foam = 0.4f32
         return r
     }
     if id == "noir" {
@@ -613,6 +663,11 @@ pub fn look_rig(id: str) -> LightRig {
         r.leaf_translucency = 0.30f32
         r.godray_intensity = 0.60f32
         r.godray_decay = 0.94f32
+        r.micro_pbr = 0.6f32
+        r.water_wave = 0.5f32
+        r.water_reflection = 1.1f32
+        r.caustics = 0.2f32
+        r.foam = 0.3f32
         return r
     }
     // Golden Hour (default): matches gpu.SceneParams.golden_hour.
@@ -642,6 +697,11 @@ pub fn look_rig(id: str) -> LightRig {
     r.leaf_translucency = 0.60f32
     r.godray_intensity = 0.45f32
     r.godray_decay = 0.93f32
+    r.micro_pbr = 0.65f32
+    r.water_wave = 0.55f32
+    r.water_reflection = 1.0f32
+    r.caustics = 0.6f32
+    r.foam = 0.5f32
     r
 }
 
@@ -699,6 +759,12 @@ pub fn time_in_rig(base: LightRig, t: f32) -> LightRig {
         leaf_translucency: base.leaf_translucency,
         godray_intensity: base.godray_intensity,
         godray_decay: base.godray_decay,
+        micro_pbr: base.micro_pbr,
+        water_wave: base.water_wave,
+        water_reflection: base.water_reflection,
+        caustics: base.caustics,
+        foam: base.foam,
+        fxaa: base.fxaa,
         filter_id: base.filter_id.clone(),
     }
 }
@@ -761,6 +827,13 @@ pub fn rig_to_params(
         leaf_translucency: rig.leaf_translucency,
         godray_intensity: rig.godray_intensity,
         godray_decay: rig.godray_decay,
+        micro_pbr: rig.micro_pbr,
+        water_wave: rig.water_wave,
+        water_reflection: rig.water_reflection,
+        caustics: rig.caustics,
+        foam: rig.foam,
+        water_level: -1000.0f32,
+        fxaa: rig.fxaa,
     }
 }
 

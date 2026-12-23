@@ -110,7 +110,8 @@ typedef struct VxStats {
 //       (clip alpha < 0.5), bit 3 (0x08) = translucent, bit 4 (0x10) = water (water.hlsl water
 //       branch: ripples/fresnel/refraction/absorption vs the glass/ice branch), bit 5 (0x20) =
 //       emissive block (world.hlsl adds HDR surface emission), bit 6 (0x40) = foliage / plant
-//       (backlit sun translucency + ambient floor), bit 7 = 0
+//       (backlit sun translucency + ambient floor), bit 7 (0x80) = metal family block (storage/
+//       copper/quartz/prismarine; world.hlsl metal micro-PBR branch)
 //   offset 16: uv[2]      f32x2            TEXCOORD0 R32G32_FLOAT
 //   offset 24: layer      u32              TEXLAYER0 R32_UINT (Texture2DArray slice)
 //   offset 28: tint       u32 (RGBA8, UNORM: R = bits 0..7, A = bits 24..31) COLOR0 R8G8B8A8_UNORM
@@ -125,7 +126,7 @@ typedef struct VxWorldVertex {
     uint32_t tint;
 } VxWorldVertex;
 
-// Scene look parameters (432 bytes, align 4, no padding), passed to vx_scene_begin. All colors
+// Scene look parameters (464 bytes, align 4, no padding), passed to vx_scene_begin. All colors
 // are linear HDR (pre-exposure / pre-tonemap) RGB. Matrices are column-major 4x4.
 //   view_proj[16]      camera view-projection (camera -> clip)
 //   camera_pos[3]      world-space eye position
@@ -182,7 +183,16 @@ typedef struct VxWorldVertex {
 //   leaf_translucency  backlit foliage translucency strength (0 = off; default ~0.5)
 //   godray_intensity   screen-space god-ray strength 0..1 (0 = off)
 //   godray_decay       god-ray per-step decay 0.5..0.995 (higher = longer shafts)
-//   pad2[3]            padding to 432 bytes (16-byte multiple)
+//   pad2[3]            padding to 432 bytes (end of the realism-pass-4 record)
+// Realism pass 5 tail (water depth, micro-PBR, FXAA; appended after the 432-byte record):
+//   micro_pbr          derived relief normal + micro specular strength 0..2 (0 = off, default 0.6)
+//   water_wave         water ripple normal strength multiplier (1 = base; ~0.3 = mirror calm)
+//   water_reflection   reflection multiplier: scales SSR hit weight + sky/spec (0.5..1.5)
+//   caustics           underwater caustics strength 0..1.5 (world PS below water_level + water PS)
+//   foam               shoreline foam strength 0..1 (rim where the scene depth is near the surface)
+//   water_level        highest water surface Y in the loaded region (<= -900 = no water)
+//   fxaa               1 = FXAA pass on (default), 0 = composite writes the sRGB target directly
+//   pad3[1]            padding to 464 bytes (16-byte multiple)
 typedef struct VxSceneParams {
     float view_proj[16];
     float camera_pos[3];
@@ -235,6 +245,14 @@ typedef struct VxSceneParams {
     float godray_intensity;  // 412
     float godray_decay;      // 416
     float pad2[3];           // 420..431: pad to 432 bytes (16-byte multiple)
+    float micro_pbr;         // 432
+    float water_wave;        // 436
+    float water_reflection;  // 440
+    float caustics;          // 444
+    float foam;              // 448
+    float water_level;       // 452
+    float fxaa;              // 456
+    float pad3[1];           // 460..463: pad to 464 bytes (16-byte multiple)
 } VxSceneParams;
 
 // World-space coloured local light for vx_set_lights (32 bytes, align 4). `pos` is the world

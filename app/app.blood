@@ -219,6 +219,7 @@ priv fn usage() -> str {
     s.push("  --mark S      mark text drawn bottom-right when no --logo is given\n")
     s.push("  --out DIR     in-app still output directory (default: %USERPROFILE%\\Pictures\\Voxel)\n")
     s.push("  --lights MODE emissive local lights + god rays: on (default) or off (A/B captures)\n")
+    s.push("  --fxaa MODE   FXAA anti-aliasing pass: on (default) or off (A/B captures)\n")
     return s
 }
 
@@ -557,6 +558,120 @@ priv fn collect_emissive_candidates(
         si += 1u64
     }
     (cands, total, type_names, type_counts)
+}
+
+// ---------------------------------------------------------------------------
+// Water level + metal block scan (realism pass 5)
+// ---------------------------------------------------------------------------
+
+/// Result of scanning the loaded sections for water and metal-family blocks: whether any
+/// water exists, the highest water surface Y (block top = block Y + 1; <= -900 means none) used
+/// for caustics + the underwater tint, and placed-block counts for the load report.
+@derive(Copy)
+priv struct WorldScan {
+    has_water: bool,
+    water_level: f32,
+    water_blocks: u64,
+    metal_blocks: u64,
+}
+
+/// Scans every loaded section once: per-state flags from `mesh.name_is_water` /
+/// `mesh.name_is_metal`, then world Y of each water cell and counts. The water level is a
+/// global approximation (highest water block top in the whole loaded region, not per-column);
+/// caustics therefore apply to any geometry below it and the underwater tint to an eye below it.
+priv fn scan_water_metal(
+    set: mesh.ChunkSet, coords: Vec<(i32, i32)>, registry: mcdata.BlockStateRegistry,
+) -> WorldScan {
+    let state_len: u64 = mcdata.BlockStateRegistry.len(registry)
+    let kinds: Vec<u8> = Vec.filled(state_len, 0u8)
+    let kv = kinds.slice_mut(0u64, state_len)
+    let sid: u64 = 0u64
+    while sid < state_len {
+        match registry.get_view(sid.to_u32()) {
+            .Some(st) => {
+                if mesh.name_is_water(st.name) {
+                    kv[sid] = 1u8
+                } else if mesh.name_is_metal(st.name) {
+                    kv[sid] = 2u8
+                }
+            },
+            .None => {}
+        }
+        sid += 1u64
+    }
+    let kview = kinds.view_of()
+    let has_water: bool = false
+    let water_level: f32 = -1000.0f32
+    let water_blocks: u64 = 0u64
+    let metal_blocks: u64 = 0u64
+    let ci: u64 = 0u64
+    while ci < coords.len() {
+        let (cx, cz) = coords.view_of()[ci]
+        match set.chunk_view(cx, cz) {
+            .Some(chunk) => {
+                for sec in chunk.sections {
+                    let wy0: i32 = sec.y * 16i32
+                    if sec.uniform {
+                        let uid = sec.uniform_state.to_u64()
+                        if uid < state_len {
+                            let kd = kview[uid]
+                            if kd == 1u8 {
+                                has_water = true
+                                let top: f32 = (wy0 + 16i32).to_f32()
+                                if top > water_level { water_level = top }
+                                water_blocks += 4096u64
+                            } else if kd == 2u8 {
+                                metal_blocks += 4096u64
+                            }
+                        }
+                    } else {
+                        let cells = sec.cells.view_of()
+                        let k: u64 = 0u64
+                        while k < cells.len() {
+                            let s = cells[k].to_u64()
+                            if s < state_len {
+                                let kd = kview[s]
+                                if kd == 1u8 {
+                                    let ly = ((k >> 8u64) & 15u64).to_i32()
+                                    let top: f32 = (wy0 + ly + 1i32).to_f32()
+                                    if top > water_level { water_level = top }
+                                    has_water = true
+                                    water_blocks += 1u64
+                                } else if kd == 2u8 {
+                                    metal_blocks += 1u64
+                                }
+                            }
+                            k += 1u64
+                        }
+                    }
+                }
+            },
+            .None => {}
+        }
+        ci += 1u64
+    }
+    WorldScan {
+        has_water: has_water, water_level: water_level, water_blocks: water_blocks,
+        metal_blocks: metal_blocks,
+    }
+}
+
+/// Applies the world-dependent pass-5 params: water_level when the region has water (else
+/// caustics off + sentinel level -1000), and the `--fxaa off` override. Pure helper (testable).
+priv fn apply_world_params(
+    p: gpu.SceneParams, has_water: bool, water_level_y: f32, fxaa_on: bool,
+) -> gpu.SceneParams {
+    let out = p
+    if has_water {
+        out.water_level = water_level_y
+    } else {
+        out.water_level = -1000.0f32
+        out.caustics = 0.0f32
+    }
+    if !fxaa_on {
+        out.fxaa = 0.0f32
+    }
+    out
 }
 
 /// Picks the nearest `LIGHT_UPLOAD_MAX` (64) candidates to `eye`, sorted nearest-first, as
@@ -964,6 +1079,7 @@ priv fn render_current_still(
     radius: i64, elapsed_s: f32, lights_on: bool, mesh_ids: [gpu.MeshId], mesh_origins: [[f32; 3]],
     trans_mesh_ids: [gpu.MeshId], trans_origins: [[f32; 3]], template: StillTemplate, credits: str,
     mark: str, has_logo: bool, logo_w: u32, logo_h: u32, logo_rgba: [u8],
+    has_water: bool, water_level_y: f32, fxaa_on: bool,
 ) -> Result<Vec<u8>, str> needs { std.mem.Arena, gpu.Vx } {
     let eye: [f32; 3] = orbit_eye(world_pivot, q.azimuth, q.elevation_deg, q.distance)
     let target: [f32; 3] = world_pivot
@@ -975,7 +1091,10 @@ priv fn render_current_still(
     let half_ext: f32 = rad_blocks * 1.25f32
     let light_center: [f32; 3] = [world_pivot[0u64], world_pivot[1u64] + 4.0f32, world_pivot[2u64]]
     let light_vp = light_view_proj(rig.sun_dir, light_center, half_ext)
-    let params = rig_to_params(rig, view_proj, eye, light_vp, rad_blocks, elapsed_s, world_pivot[1u64], q.distance)
+    let params = apply_world_params(
+        rig_to_params(rig, view_proj, eye, light_vp, rad_blocks, elapsed_s, world_pivot[1u64], q.distance),
+        has_water, water_level_y, fxaa_on,
+    )
     if !lights_on {
         params.godray_intensity = 0.0f32
     }
@@ -1037,6 +1156,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     let out_dir_arg: str = ""
     let has_out_arg: bool = false
     let lights_on: bool = true
+    let fxaa_on: bool = true
     let ai: u64 = 0u64
     while ai < args.len() {
         let a: str = args[ai]
@@ -1235,6 +1355,17 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 return 2u8
             }
             ai += 1u64
+        } else if a == "--fxaa" && ai + 1u64 < args.len() {
+            let fv: str = std.text.lower(args[ai + 1u64])
+            if fv == "off" || fv == "0" || fv == "false" {
+                fxaa_on = false
+            } else if fv == "on" || fv == "1" || fv == "true" {
+                fxaa_on = true
+            } else {
+                let _ = write_out("error: --fxaa expects 'on' or 'off'\n")
+                return 2u8
+            }
+            ai += 1u64
         } else if a == "--tearing" {
             tearing = true
         } else {
@@ -1381,6 +1512,11 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     let world_lights_total: u64 = 0u64
     let world_lights_uploaded: u64 = 0u64
     let world_light_types: str = ""
+    let has_water: bool = false
+    let water_level_y: f32 = -1000.0f32
+    let world_water_blocks: u64 = 0u64
+    let world_metal_blocks: u64 = 0u64
+    let state_metal: u64 = 0u64
 
     // 3a. World mode: load chunks -> intern states -> bake models + textures -> mesh + upload.
     if world_mode {
@@ -1508,6 +1644,14 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         world_light_types = light_types_text(collected.2, collected.3)
         world_lights_uploaded = if light_cands.len() < LIGHT_UPLOAD_MAX { light_cands.len() } else { LIGHT_UPLOAD_MAX }
 
+        // Water / metal scan (realism pass 5): highest water surface Y for caustics + the
+        // underwater tint, plus water and metal-family placed-block counts for the report.
+        let water_scan = scan_water_metal(set, chunk_coords, registry)
+        has_water = water_scan.has_water
+        water_level_y = water_scan.water_level
+        world_water_blocks = water_scan.water_blocks
+        world_metal_blocks = water_scan.metal_blocks
+
         let t_bake = std.sys.Clock.now()
         let table = mesh.bake_registry(pack, registry)
         bake_ms = (std.sys.Clock.now() - t_bake) / 1_000_000u64
@@ -1524,6 +1668,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         for se in table.entries {
             if se.opaque { state_opaque += 1u64 }
             if se.cutout { state_cutout += 1u64 }
+            if mesh.name_is_metal(se.name) { state_metal += 1u64 }
             if se.translucent {
                 state_trans += 1u64
                 if mesh.name_is_water(se.name) { state_water += 1u64 }
@@ -1630,6 +1775,14 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             lights_line.push("0 uploaded (disabled by --lights off)\n")
         }
         load_msg.push(lights_line)
+        let water_line: str = "water: "
+        if has_water {
+            water_line.push("${world_water_blocks} blocks, level Y ${water_level_y} (caustics/foam/SSR)\n")
+        } else {
+            water_line.push("none (caustics off)\n")
+        }
+        load_msg.push(water_line)
+        load_msg.push("metal: ${world_metal_blocks} blocks (${state_metal} states)\n")
         let post_line: str = "post: golden hour, exposure 0.56, ACES"
         if st0.post { post_line.push(", HDR scene") } else { post_line.push(", HDR scene off") }
         if st0.bloom { post_line.push(", bloom 1/2+1/4") } else { post_line.push(", bloom off") }
@@ -1833,7 +1986,10 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 let _ = app.set_lights(Vec.new<gpu.Light>())
             }
             // Pass 2: main pass = sky (fullscreen, depth off) -> world meshes.
-            let params = rig_to_params(rig, view_proj, eye, light_vp, rad_blocks, elapsed_s, world_pivot[1u64], q.distance)
+            let params = apply_world_params(
+                rig_to_params(rig, view_proj, eye, light_vp, rad_blocks, elapsed_s, world_pivot[1u64], q.distance),
+                has_water, water_level_y, fxaa_on,
+            )
             if !lights_on {
                 params.godray_intensity = 0.0f32
             }
@@ -1986,6 +2142,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 app, tex_id, sw, sh, q, world_pivot, radius, elapsed_s, lights_on, mesh_ids.view_of(),
                 mesh_origins.view_of(), trans_mesh_ids.view_of(), trans_origins.view_of(), tpl,
                 credits_arg, mark_arg, has_logo, logo.w, logo.h, logo.rgba.view_of(),
+                has_water, water_level_y, fxaa_on,
             )
             let png_bytes: Vec<u8> = match png_result {
                 .Ok(b) => b,

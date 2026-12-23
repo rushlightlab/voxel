@@ -91,6 +91,9 @@ pub const VERTEX_WATER: u8 = 16u8
 pub const VERTEX_EMISSIVE: u8 = 32u8
 // WorldVertex.flags bit 6: foliage / plant block (backlit translucency + ambient floor).
 pub const VERTEX_LEAF: u8 = 64u8
+// WorldVertex.flags bit 7: metal family block (storage/copper/quartz/prismarine; world shader
+// uses albedo-tinted F0, env/sun sheen and reduced diffuse). Never set on translucent quads.
+pub const VERTEX_METAL: u8 = 128u8
 
 /// Maximum world-space coloured local lights accepted by `App.set_lights` / `vx_set_lights`.
 pub const MAX_LIGHTS: u32 = 64u32
@@ -372,6 +375,20 @@ pub struct SceneParams {
     pub godray_intensity: f32,
     /// God-ray decay per radial step (0.5..0.995; higher = longer shafts).
     pub godray_decay: f32,
+    /// Derived micro-PBR relief + micro-specular strength (0 = off, 1 = full; default 0.6).
+    pub micro_pbr: f32,
+    /// Water wave-normal strength multiplier (1.0 = base ripple; ~0.3 = mirror calm).
+    pub water_wave: f32,
+    /// Water reflection strength multiplier: scales SSR hit weight + analytic sky/spec (0.5..1.5).
+    pub water_reflection: f32,
+    /// Underwater caustics strength 0..1.5 (applied below `water_level` + boosted in water).
+    pub caustics: f32,
+    /// Shoreline foam strength 0..1 (foam rim where scene depth is close behind the surface).
+    pub foam: f32,
+    /// Highest water surface Y in the loaded region (block top); <= -900 means no water body.
+    pub water_level: f32,
+    /// FXAA anti-aliasing: 1 = on (post FXAA pass reads the LDR intermediate), 0 = off.
+    pub fxaa: f32,
 }
 
 /// `SceneParams.backdrop_kind` values.
@@ -449,6 +466,13 @@ pub fn SceneParams.golden_hour(
         leaf_translucency: 0.6f32,
         godray_intensity: 0.45f32,
         godray_decay: 0.93f32,
+        micro_pbr: 0.6f32,
+        water_wave: 0.55f32,
+        water_reflection: 1.0f32,
+        caustics: 0.6f32,
+        foam: 0.5f32,
+        water_level: -1000.0f32,
+        fxaa: 1.0f32,
     }
 }
 
@@ -506,6 +530,13 @@ pub fn SceneParams.noon(
         leaf_translucency: 0.45f32,
         godray_intensity: 0.12f32,
         godray_decay: 0.94f32,
+        micro_pbr: 0.6f32,
+        water_wave: 0.8f32,
+        water_reflection: 1.0f32,
+        caustics: 0.8f32,
+        foam: 0.5f32,
+        water_level: -1000.0f32,
+        fxaa: 1.0f32,
     }
 }
 
@@ -564,6 +595,13 @@ pub fn SceneParams.overcast(
         leaf_translucency: 0.35f32,
         godray_intensity: 0.08f32,
         godray_decay: 0.92f32,
+        micro_pbr: 0.6f32,
+        water_wave: 0.8f32,
+        water_reflection: 1.0f32,
+        caustics: 0.5f32,
+        foam: 0.4f32,
+        water_level: -1000.0f32,
+        fxaa: 1.0f32,
     }
 }
 
@@ -621,6 +659,14 @@ priv fn scene_params_raw(p: SceneParams) -> SceneParamsRaw {
         godray_intensity: p.godray_intensity,
         godray_decay: p.godray_decay,
         pad2: [0.0f32, 0.0f32, 0.0f32],
+        micro_pbr: p.micro_pbr,
+        water_wave: p.water_wave,
+        water_reflection: p.water_reflection,
+        caustics: p.caustics,
+        foam: p.foam,
+        water_level: p.water_level,
+        fxaa: p.fxaa,
+        pad3: [0.0f32],
     }
 }
 

@@ -10,7 +10,11 @@
 //     unoccluded), bit 2 = alpha cutout (clip alpha below 0.5), bit 3 = translucent (PS scales
 //     the sampled alpha for blending), bit 4 = water (used by water.hlsl), bit 5 = emissive
 //     (adds HDR surface emission = albedo * EMISSIVE_SURFACE_GAIN * g_extra.x), bit 6 = foliage
-//     (backlit sun translucency + small sky-ambient floor), bit 7 = 0.
+//     (backlit sun translucency + small sky-ambient floor), bit 7 = metal family (storage /
+//     copper / quartz / prismarine; albedo-tinted F0 + env/sun sheen, diffuse * 0.35).
+//   * Micro-PBR (realism pass 5): derived relief normal from neighbor albedo luminance (texel
+//     step from the texture dimensions), micro Blinn-Phong specular (F0 0.04, gated by texture
+//     contrast), and caustics below g_water2.y (water_level) driven by g_water.w.
 //   * Local lights: cbuffer b3 holds up to 64 world-space coloured point lights (pos.xyz +
 //     radius, color.rgb + intensity); g_light_info.x = active count. Diffuse attenuation
 //     (1 - d^2/r^2)^2 with Lambert ndl, added to the lit colour before fog.
@@ -74,7 +78,8 @@ cbuffer WorldScene : register(b2) {
     float4 g_tilt;        // x tilt_shift, yzw reserved
     float4 g_extra;       // x emissive_gain, y leaf_translucency, z godray_intensity, w godray_decay
     float4 g_light_info;  // x active light count (0..64)
-    float4 g_reserved[8];
+    float4 g_water;       // x micro_pbr, y water_wave, z water_reflection, w caustics
+    float4 g_water2;      // x foam, y water_level (<= -900 = none), z fxaa, w reserved
 };
 
 // 64 world-space local lights: each light is two float4s (pos.xyz + radius, color.rgb + intensity).
@@ -94,7 +99,12 @@ static const uint FLAG_CUTOUT = 4u;
 static const uint FLAG_TRANSLUCENT = 8u;
 static const uint FLAG_EMISSIVE = 32u;
 static const uint FLAG_LEAF = 64u;
+static const uint FLAG_METAL = 128u;
 static const uint MAX_LIGHTS = 64u;
+static const float LUMA_R = 0.2126;
+static const float LUMA_G = 0.7152;
+static const float LUMA_B = 0.0722;
+static const float MICRO_BUMP = 2.2;
 static const float EMISSIVE_SURFACE_GAIN = 3.0;
 static const float LEAF_AMBIENT_FLOOR = 0.08;
 static const float LEAF_TRANSLUCENCY_GAIN = 2.4;
@@ -187,6 +197,20 @@ float3 apply_mist(float3 color, float3 world_pos, float density, float base_y, f
     return lerp(color, mist_col, f);
 }
 
+// Shared procedural caustics (same function in water.hlsl): two domain-warped wave layers
+// whose near-zero contours form a bright web of light filaments on submerged surfaces.
+float caustic_pattern(float2 p, float t) {
+    float2 w1 = float2(sin(p.y * 1.7 + t * 0.85), cos(p.x * 1.5 - t * 0.70)) * 0.45;
+    float2 q1 = p * 1.10 + w1;
+    float a = sin(q1.x * 3.1 + t * 1.10) + sin(q1.y * 2.9 - t * 0.90) + sin((q1.x + q1.y) * 2.3 + t * 0.60);
+    float2 w2 = float2(cos(p.y * 1.9 - t * 0.60), sin(p.x * 2.1 + t * 0.75)) * 0.35;
+    float2 q2 = p * 1.70 + w2;
+    float b = sin(q2.x * 2.7 - t * 0.80) + sin(q2.y * 3.3 + t * 0.95) + sin((q2.x - q2.y) * 2.1 - t * 0.50);
+    float n1 = pow(saturate(1.0 - abs(a) * 0.42), 6.0);
+    float n2 = pow(saturate(1.0 - abs(b) * 0.42), 5.0);
+    return saturate(n1 * 0.9 + n2 * 0.5);
+}
+
 float4 world_ps(WorldVSOut i) : SV_Target {
     // _SRGB texture array sample -> linear albedo. Cutout geometry discards texels below 0.5
     // alpha (leaves, plants, flowers); opaque/cutout/translucent compare alpha exactly here.
@@ -199,13 +223,44 @@ float4 world_ps(WorldVSOut i) : SV_Target {
     // multiplier so the product with the linear albedo matches sRGB-space color multiplication.
     float3 vtint = pow(saturate(i.tint.rgb), 2.2);
     float3 albedo = tex.rgb * vtint;
-    float3 n = normalize(i.normal);
+    float3 ng = normalize(i.normal);
+    float3 n = ng;
+
+    // --- Derived relief normal from neighbor albedo luminance (micro-PBR). Texel step comes
+    // from the texture-array dimensions so 16x16 vanilla and HD packs both work. Foliage and
+    // translucent fallback geometry keep their geometric normal.
+    float micro = clamp(g_water.x, 0.0, 2.0);
+    float metal = (flags & FLAG_METAL) != 0u ? 1.0 : 0.0;
+    bool micro_on = micro > 0.001 && (flags & (FLAG_LEAF | FLAG_TRANSLUCENT)) == 0u;
+    float hU = 0.0;
+    float hV = 0.0;
+    if (micro_on) {
+        uint tw, th, tl;
+        g_albedo.GetDimensions(tw, th, tl);
+        float2 texel = 1.0 / float2((float)max(tw, 1u), (float)max(th, 1u));
+        float2 uv = i.uv;
+        float3 luma3 = float3(LUMA_R, LUMA_G, LUMA_B);
+        float lU1 = dot(g_albedo.Sample(g_sampler, float3(uv + float2(texel.x, 0.0), (float)i.layer)).rgb, luma3);
+        float lU0 = dot(g_albedo.Sample(g_sampler, float3(uv - float2(texel.x, 0.0), (float)i.layer)).rgb, luma3);
+        float lV1 = dot(g_albedo.Sample(g_sampler, float3(uv + float2(0.0, texel.y), (float)i.layer)).rgb, luma3);
+        float lV0 = dot(g_albedo.Sample(g_sampler, float3(uv - float2(0.0, texel.y), (float)i.layer)).rgb, luma3);
+        if (tex.a >= 0.5) {
+            hU = lU1 - lU0;
+            hV = lV1 - lV0;
+        }
+        // Tangent frame from the face normal (voxel faces are axis-aligned in practice).
+        float3 upv = abs(ng.y) < 0.95 ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0);
+        float3 T = normalize(cross(upv, ng));
+        float3 B = cross(ng, T);
+        n = normalize(ng - (micro * MICRO_BUMP) * (hU * T + hV * B));
+    }
 
     float3 sun_dir = normalize(g_sun_dir.xyz);
     float ndl = saturate(dot(n, sun_dir));
+    float ndl_geo = saturate(dot(ng, sun_dir));
 
     // Shadow factor darkens only the direct sun term; ambient keeps shaded faces readable.
-    float shadow = lerp(1.0, shadow_visibility(i.world_pos, n, ndl), saturate(g_params.z));
+    float shadow = lerp(1.0, shadow_visibility(i.world_pos, ng, ndl_geo), saturate(g_params.z));
     float3 sun = g_sun_color.rgb * (ndl * shadow);
 
     // Hemisphere ambient: ground bounce at the bottom, sky dome above. The ambient sky color
@@ -217,7 +272,29 @@ float4 world_ps(WorldVSOut i) : SV_Target {
     // Per-vertex ambient occlusion from the mesher (0 darkest .. 3 unoccluded), applied to
     // both the sun and ambient terms so crevices stay readable.
     float ao = lerp(0.55, 1.0, saturate((float)(flags & FLAG_AO_MASK) / 3.0));
-    float3 color = albedo * (sun + ambient) * ao;
+    // Metals keep only 35% of the diffuse term (the rest is specular/env reflection).
+    float diffuse_scale = lerp(1.0, 0.35, metal);
+    float3 color = albedo * (sun + ambient) * (ao * diffuse_scale);
+
+    // --- Micro specular: soft Blinn-Phong sheen for dielectrics (F0 0.04, lobe width driven
+    // by texture contrast), a strong albedo-tinted sun lobe + sky env reflection for metals.
+    if (micro_on) {
+        float detail = saturate((abs(hU) + abs(hV)) * 2.5);
+        float3 V = normalize(g_camera_pos.xyz - i.world_pos);
+        float3 H = normalize(V + sun_dir);
+        float ndh = saturate(dot(n, H));
+        float ndv = saturate(dot(n, V));
+        float shin = lerp(lerp(44.0, 110.0, detail), 72.0, metal);
+        float lobe = pow(ndh, shin) * ((shin + 8.0) * 0.125);
+        float3 F0 = lerp(float3(0.04, 0.04, 0.04), albedo, metal);
+        float gain = micro * lerp(0.55, 1.05, detail) * lerp(1.0, 2.4, metal);
+        color += F0 * g_sun_color.rgb * (lobe * ndl * shadow * gain);
+        if (metal > 0.5) {
+            float3 Rv = reflect(-V, n);
+            float3 env = lerp(g_sky_horizon.rgb, g_sky_zenith.rgb, saturate(Rv.y * 0.5 + 0.5));
+            color += albedo * env * (0.50 * micro * saturate(0.35 + 0.65 * ndv));
+        }
+    }
 
     // --- Emissive blocks (torches, lanterns, glowstone, sea lanterns, froglights, lava, ...):
     // HDR surface emission on top of the normal lit result. g_extra.x is the rig multiplier
@@ -241,7 +318,20 @@ float4 world_ps(WorldVSOut i) : SV_Target {
         att *= att;
         float3 ldir = ld * rsqrt(max(d2, 1e-4));
         float lndl = saturate(dot(n, ldir));
-        color += albedo * lc.rgb * (lc.w * att * lndl * ao);
+        color += albedo * lc.rgb * (lc.w * att * lndl * (ao * diffuse_scale));
+    }
+
+    // --- Underwater caustics (below the loaded region's highest water surface): animated
+    // caustic web * sun colour * shadow, fading with depth below the water level. g_water.w is
+    // the rig multiplier (0..1.5); g_water2.y is water_level (<= -900 disables the branch).
+    float caustics = clamp(g_water.w, 0.0, 1.5);
+    float water_level = g_water2.y;
+    if (caustics > 0.001 && water_level > -900.0 && i.world_pos.y < water_level - 0.05) {
+        float wdepth = water_level - i.world_pos.y;
+        float dfade = exp(-wdepth * 0.28) * smoothstep(0.0, 0.20, wdepth);
+        float ca = caustic_pattern(i.world_pos.xz, g_sky_extra.y);
+        float facing = 0.35 + 0.65 * saturate(ng.y);
+        color += albedo * g_sun_color.rgb * (ca * caustics * dfade * shadow * facing * 0.8);
     }
 
     // --- Backlit foliage translucency: leaves/plants transmit sun light that hits their back

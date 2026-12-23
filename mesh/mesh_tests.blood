@@ -911,3 +911,111 @@ test "emissive and foliage flags: lantern 32, leaves 64, grass/stone/water neith
     assert lcount == 24u64
     }
 }
+
+// ---------------------------------------------------------------------------
+// Metal family flag (realism pass 5)
+// ---------------------------------------------------------------------------
+
+test "name_is_metal: storage/copper/quartz/prismarine yes, ores/stone/decor no" {
+    assert name_is_metal("minecraft:gold_block")
+    assert name_is_metal("minecraft:iron_block")
+    assert name_is_metal("minecraft:diamond_block")
+    assert name_is_metal("minecraft:emerald_block")
+    assert name_is_metal("minecraft:lapis_block")
+    assert name_is_metal("minecraft:redstone_block")
+    assert name_is_metal("minecraft:coal_block")
+    assert name_is_metal("minecraft:netherite_block")
+    assert name_is_metal("minecraft:raw_gold_block")
+    assert name_is_metal("minecraft:raw_iron_block")
+    assert name_is_metal("minecraft:raw_copper_block")
+    assert name_is_metal("minecraft:copper_block")
+    assert name_is_metal("minecraft:exposed_copper")
+    assert name_is_metal("minecraft:weathered_copper")
+    assert name_is_metal("minecraft:oxidized_copper")
+    assert name_is_metal("minecraft:waxed_copper_block")
+    assert name_is_metal("minecraft:waxed_exposed_copper")
+    assert name_is_metal("minecraft:waxed_weathered_copper")
+    assert name_is_metal("minecraft:waxed_oxidized_copper")
+    assert name_is_metal("minecraft:quartz_block")
+    assert name_is_metal("minecraft:smooth_quartz")
+    assert name_is_metal("minecraft:quartz_pillar")
+    assert name_is_metal("minecraft:chiseled_quartz_block")
+    assert name_is_metal("minecraft:prismarine")
+    assert name_is_metal("minecraft:dark_prismarine")
+    assert name_is_metal("minecraft:prismarine_bricks")
+    assert name_is_metal("minecraft:amethyst_block")
+    assert name_is_metal("minecraft:beacon")
+    assert name_is_metal("gold_block")
+    assert name_is_metal("minecraft:quartz_pillar[axis=y]")
+    // NOT ores, stone, wood, decorative or translucent blocks.
+    assert !name_is_metal("minecraft:gold_ore")
+    assert !name_is_metal("minecraft:deepslate_gold_ore")
+    assert !name_is_metal("minecraft:iron_ore")
+    assert !name_is_metal("minecraft:diamond_ore")
+    assert !name_is_metal("minecraft:coal_ore")
+    assert !name_is_metal("minecraft:lapis_ore")
+    assert !name_is_metal("minecraft:quartz_ore")
+    assert !name_is_metal("minecraft:nether_quartz_ore")
+    assert !name_is_metal("minecraft:stone")
+    assert !name_is_metal("minecraft:cobblestone")
+    assert !name_is_metal("minecraft:oak_planks")
+    assert !name_is_metal("minecraft:iron_bars")
+    assert !name_is_metal("minecraft:glass")
+    assert !name_is_metal("minecraft:water")
+    assert !name_is_metal("minecraft:raw_gold")
+    assert !name_is_metal("")
+}
+
+test "metal flag: gold_block 128, stone neither, water translucent never metal" {
+    provide { std.sys.SystemFs } {
+    let pack = tint_pack()
+    add_cube_model(mut pack, "gold_block", "block/stone", "block/stone", "block/stone", false, false)
+    let registry = mcdata.BlockStateRegistry.new()
+    let air_id = registry.intern("minecraft:air", Vec.new<mcdata.Property>())
+    let stone_id = registry.intern("minecraft:stone", Vec.new<mcdata.Property>())
+    let gold_id = registry.intern("minecraft:gold_block", Vec.new<mcdata.Property>())
+    let water_id = registry.intern("minecraft:water", Vec.new<mcdata.Property>())
+    let table = bake_registry(pack, registry)
+    assert table.missing_models == 0u64
+    // Isolated single blocks: stone x=0, gold_block x=2, water x=4.
+    let sec = make_section(0i32, air_id, [(0u64, stone_id), (2u64, gold_id), (4u64, water_id)])
+    let set = ChunkSet.new()
+    set.insert(ChunkData { cx: 0i32, cz: 0i32, sections: [sec] })
+    let m = mesh_chunk_at(set, 0i32, 0i32, table, TintLookup.none())
+    assert m.vertices.len() == 6u64 * 4u64 * 2u64
+    assert m.translucent_vertices.len() == 24u64
+    let n_stone: u32 = 0u32
+    let n_gold: u32 = 0u32
+    let stone_bad: u32 = 0u32
+    let gold_bad: u32 = 0u32
+    let i: u64 = 0u64
+    while i < m.vertices.len() {
+        let v: view gpu.WorldVertex = m.vertices.view_of()[i]
+        // Cell index order: stone (0..23), gold_block (24..47).
+        if i < 24u64 {
+            n_stone += 1u32
+            if (v.flags & gpu.VERTEX_METAL) != 0u8 { stone_bad += 1u32 }
+        } else {
+            n_gold += 1u32
+            if (v.flags & gpu.VERTEX_METAL) == 0u8 || (v.flags & gpu.VERTEX_CUTOUT) != 0u8
+                || (v.flags & gpu.VERTEX_TRANSLUCENT) != 0u8 {
+                gold_bad += 1u32
+            }
+        }
+        // Metal occupies bit 7 (0x80) and AO bits stay in 0..1.
+        assert (v.flags & gpu.VERTEX_AO_MASK) <= gpu.VERTEX_AO_MAX
+        assert gpu.VERTEX_METAL == 128u8
+        i += 1u64
+    }
+    assert n_stone == 24u32 && stone_bad == 0u32
+    assert n_gold == 24u32 && gold_bad == 0u32
+    let wi: u64 = 0u64
+    while wi < m.translucent_vertices.len() {
+        let v: view gpu.WorldVertex = m.translucent_vertices.view_of()[wi]
+        assert (v.flags & gpu.VERTEX_TRANSLUCENT) != 0u8
+        assert (v.flags & gpu.VERTEX_WATER) != 0u8
+        assert (v.flags & gpu.VERTEX_METAL) == 0u8
+        wi += 1u64
+    }
+    }
+}

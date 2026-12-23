@@ -46,7 +46,8 @@ pub struct StatsRaw {
 /// `flags`: bits 0..1 = AO level (0..3), bit 2 (0x04) = alpha cutout, bit 3 (0x08) = translucent,
 /// bit 4 (0x10) = water (water shader branch; glass/ice/other translucents leave it clear),
 /// bit 5 (0x20) = emissive block (world shader adds surface emission), bit 6 (0x40) = foliage /
-/// plant (backlit translucency + ambient floor in the world shader).
+/// plant (backlit translucency + ambient floor in the world shader), bit 7 (0x80) = metal family
+/// block (storage/copper/quartz/prismarine; albedo-tinted F0 + sheen, reduced diffuse).
 @repr(C) @derive(Eq, Show, abi.C, Copy)
 pub struct WorldVertex {
     pub pos: [f32; 3]
@@ -57,7 +58,7 @@ pub struct WorldVertex {
     pub tint: u32
 }
 
-/// `VxSceneParams`: 400 bytes, align 4 (no padding), mirroring `VxSceneParams` in `vx_gpu.h`.
+/// `VxSceneParams`: 464 bytes, align 4 (no padding), mirroring `VxSceneParams` in `vx_gpu.h`.
 /// Linear HDR RGB colors (pre-exposure / pre-tonemap); column-major 4x4 matrices. The tail after
 /// `light_view_proj` carries the animation clock, HDR post/Bloom + grade controls, cloud deck
 /// settings and the moon/stars sky parameters, followed by the backdrop + mist band fields,
@@ -116,6 +117,15 @@ pub struct SceneParamsRaw {
     godray_intensity: f32
     godray_decay: f32
     pad2: [f32; 3]
+    // Realism pass 5 tail: water depth + micro-PBR + FXAA (464 bytes total).
+    micro_pbr: f32
+    water_wave: f32
+    water_reflection: f32
+    caustics: f32
+    foam: f32
+    water_level: f32
+    fxaa: f32
+    pad3: [f32; 1]
 }
 
 /// `VxLight`: 32 bytes, align 4 — one world-space coloured point light for `vx_set_lights`.
