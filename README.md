@@ -11,7 +11,7 @@ cinematic, "made in Blender/C4D" style stills and renders without ever leaving t
 | Document | What it covers |
 |---|---|
 | [docs/PLAN.md](docs/PLAN.md) | The full plan: architecture, renderer design, every tool/feature, settings, UI, performance, milestones, risks |
-| [docs/art-direction.md](docs/art-direction.md) | The visual target, derived from the [Imagine Creations C4D+Octane portfolio](https://imgur.com/gallery/imagine-creations-portafolio-dK2uY): the seven signatures, what each needs in Voxel, and built-in look presets |
+| [docs/art-direction.md](docs/art-direction.md) | The visual target, derived from the two C4D+Octane portfolios ([Imagine Creations 2016](https://imgur.com/gallery/imagine-creations-portafolio-dK2uY), [Cmelvard Creations 2018](https://imgur.com/a/cmelvard-creations-render-portfolio-2018-yJCP3)): the nine signatures, what each needs in Voxel, and 22 built-in look presets + frame templates |
 | [docs/blood-windows-setup.md](docs/blood-windows-setup.md) | How to get Blood running on this Windows machine (bootstrap from WSL2 + LLVM; no Windows release ZIP exists yet) |
 
 ## The short version
@@ -21,10 +21,12 @@ cinematic, "made in Blender/C4D" style stills and renders without ever leaving t
 - **Core loop:** pick a world → scan/index it → stream and mesh sections around the camera → light and shade
   them on the GPU (sun + shadows + sky atmosphere, water, glass, ice, leaves, snow, PBR materials) → frame,
   grade, add a watermark → look at it live or render a high-resolution still.
-- **Visual target:** the studio look of the old Imagine Creations renders — floating-island dioramas on a white
-  backdrop with mist around the base, Octane-style GI, emissive blocks glowing as colored lights, god rays and
-  dust motes, macro DOF / tilt-shift, dark starry nights, and a logo lockup in the corner. Real-time uses
-  approximations; a DXR path-traced still mode is planned for true Octane-level finals.
+- **Visual target:** the studio look of the old Imagine Creations (2016) and Cmelvard Creations (2018) renders —
+  floating-island dioramas on white backdrops with mist around the base, Octane-style GI, emissive blocks and neon
+  block signs glowing as colored lights, snow with big soft bokeh flakes, rippling ocean vs. mirror-calm water,
+  god rays and dust motes, macro DOF / tilt-shift, huge full-moon nights, and finished-card framing (1:1 gallery
+  border or 2.39:1 letterbox with credits and a corner logo lockup). Real-time uses approximations; a DXR
+  path-traced still mode is planned for true Octane-level finals.
 - **Stack:** Blood for everything above the GPU API boundary (NBT/Anvil, assets, meshing, culling, scene,
   editor UI, render planning); a small C23 shim (`gpu/native/`) owns D3D12, DXGI, Win32 and DirectWrite;
   shaders are HLSL compiled offline with `dxc` to DXIL. This mirrors how Blood's own `pkg/ui` works on Windows.

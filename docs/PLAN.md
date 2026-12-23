@@ -34,29 +34,34 @@ viewport, and the final render happens in the same app.
 **Explicit non-goals for v1:** world editing, gameplay, hosting, mod loading, mob/entity animation, model
 conversion to other formats.
 
-### 1.1 The visual target: the Imagine Creations portfolio (C4D + Octane)
+### 1.1 The visual target: the C4D + Octane portfolios (Imagine Creations 2016, Cmelvard Creations 2018)
 
-The reference is your old portfolio ([Imagine Creations | PORTAFOLIO](https://imgur.com/gallery/imagine-creations-portafolio-dK2uY),
-23 items): Minecraft commissions and projects rendered in Cinema 4D + Octane. Full breakdown in
+The references are your two Imgur portfolios — [Imagine Creations | PORTAFOLIO](https://imgur.com/gallery/imagine-creations-portafolio-dK2uY)
+(2016, 23 items) and [Cmelvard Creations — Render Portfolio — 2018](https://imgur.com/a/cmelvard-creations-render-portfolio-2018-yJCP3)
+(2018, 23 items): Minecraft builds rendered in Cinema 4D + Octane. Full breakdown in
 [art-direction.md](art-direction.md); the short version is that the look is **not** "Minecraft shaders" — it is
-**studio product photography of voxel builds**. Seven signatures recur, and each maps to concrete features:
+**studio product photography of voxel builds, delivered as finished cards**. Nine signatures recur, and each maps
+to concrete features:
 
 | Signature in your renders | What Voxel needs | Milestone |
 |---|---|---|
-| **Diorama on a blown-out white backdrop** (SkyBlock Lobby, Hub, While Time Pass, Survival Games, Lost Island, Render1) — build floating in white, clouds wrapping the base, soft falloff at the edges | **Backdrop override** (Sky / Studio white / Solid color / Gradient / Transparent alpha), **diorama clip region** (box/cylinder cut out of the world), **mist band / cloud sea**, DOF/tilt-shift | M4 |
+| **Diorama on a blown-out white backdrop** (Hub, SkyBlock Lobby, While Time Pass, Lost Island; 2018: *DE1Nc1w* palace, *q43egDl* white palace) — build floating in white/pastel, clouds wrapping the base, soft falloff at the edges | **Backdrop override** (Sky / Studio white / Solid color / Gradient / **Image** / Transparent alpha), **diorama clip region** (box/cylinder cut out of the world), **mist band / cloud sea**, DOF/tilt-shift | M4 |
 | **Octane-style global illumination** — soft shadows, bounce light, warm/cool color bleed, crevice AO | Hemisphere sky/ground ambient, AO (GTAO), optional SSGI in real time; **DXR path-traced still mode** for true path-traced fidelity | M4 (approx.) · M7 (path traced) |
-| **Emissive as the hero** (Scientific Madness magenta pillars + green accents, Artemis' lit windows, SkyBlock's warm doorway) | Emissive material class with per-block **colored local lights**, strong bloom, exposure response | M4 |
-| **Atmosphere in the air** (Death Is Coming's god rays and dust motes, island-base mist, bokeh specks in Scientific Madness) | Volumetric god rays, **atmosphere particles** (dust motes / embers / snow), mist band, volumetric clouds | M4 / M7 |
-| **Cinematic lens** — macro wide-angle close-ups with huge foreground bokeh (Scientific Madness), tilt-shift aerial miniatures (Prision Spawn, SkyBlock), long-lens dioramas | DOF with close near plane + focal length presets (14–200 mm), tilt-shift, bokeh blades | M4 |
-| **Two color worlds** — dark starry indigo night with warm lights (Artemis) vs. high-key white daylight | Night sky with stars + moon, strong grade/LUT pipeline, look presets for both | M4 |
-| **Branding in the corner** ("DROOLIE" logo + icon bottom-right, "Antreial" logo + wordmark, "Necrosys" text bottom-left) | Watermark layers: image + text, anchors, opacity, shadow, blend, drag/resize/rotate gizmo, world placement | M5 |
+| **Emissive as the hero** — neon pillar cores (Scientific Madness), lit windows (Artemis), glowing orb doors (2018 *p6G2aNT*), glowing eyes and magenta blossom branch (*4yKQgPB*), **glowing block signs & billboards** ("MINELEX" *1hx5e66*, "Arcade" *ANaWmxd*, cyberpunk billboard *3SHpOQc*, "MINEPLEX" *eQGIcaI*) | Emissive material class with per-block **colored local lights**, strong bloom, exposure response, "neon boost" | M4 |
+| **Atmosphere in the air** — god rays and dust motes (Death Is Coming), snow with big bokeh flakes (2018 *p6G2aNT*, *9CHaKsI*), floating ash/petals/sparkles | Volumetric god rays, **atmosphere/weather particles** (dust motes, embers, petals, sparkles, snow, ash), mist band, volumetric clouds | M4 / M7 |
+| **Cinematic lens** — macro wide-angle close-ups with huge foreground bokeh (Scientific Madness, *irJpMR4*, *3SHpOQc*), tilt-shift aerial miniatures (Prision Spawn, *7JMYyXj*, *eQGIcaI*), long-lens dioramas | DOF with close near plane + focal length presets (14–200 mm), tilt-shift, bokeh blades | M4 |
+| **Two color worlds** — dark starry indigo night with warm lights (Artemis, *1hx5e66* full-moon hub, *CyNZKap* golden night) vs. high-key pastel daylight (*ANaWmxd*, *q43egDl*) | Night sky with moon size/glow + stars, strong grade/LUT pipeline, look presets for both | M4 |
+| **Water as a scene element** — rippling ocean with glints (*Sx1L0Dw*), mirror-calm water reflecting buildings and neon (*FdYstrN*, *NfnmRZK*, *DE1Nc1w*, *78nVPW8*) | Water moods `Ocean` (wave normals) and `Mirror calm` (planar reflections) + SSR; emissives reflect in water | M4 / M7 |
+| **Branding in the corner** ("DROOLIE" logo + icon bottom-right, "Necrosys" bottom-left; 2018: **cmelvard** mark + year bottom-right on the black bar, "TITLE \| BY AUTHOR" bottom-left) | Watermark layers (image + text, anchors, opacity, shadow, blend, gizmo, world placement) + **brand lockups + credits slots** | M5 |
+| **Presentation frames** — 1:1 "gallery card" with thin white inset border (*irJpMR4*…*Sx1L0Dw*), 2.39:1 letterbox with credits bar (*FdYstrN*, *9CHaKsI*, *CyNZKap*…) | **Output Frame**: aspect presets (1:1, 4:5, 3:2, 16:9, 2.39:1, 9:16), gallery border/mat, letterbox bars, auto-placed credits, safe-area guide in viewport | M5 |
 
 **Implication for the renderer roadmap:** a rasterizer with good approximations (sky ambient + local emissive
 lights + AO + bloom + SSR) gets close in motion, but true Octane parity for stills needs path tracing. The plan
 therefore keeps the real-time GPU renderer as the interactive workhorse and adds a **DXR 1.1 path-traced still
 mode** (RTX 3060 Laptop supports it) as the flagship fidelity tier for final renders — see §6.2, §7.5 and M7.
-The portfolio renders were of isolated lobby builds; the test world is a full 4,096 × 4,096 survival world, so
-the diorama clip region is what lets us frame a castle or island out of a real world the same way.
+The portfolio builds were isolated lobby builds (often shown as square cards or letterboxed banners); the test
+world is a full 4,096 × 4,096 survival world with snowy taiga, frozen water and ocean, so the diorama clip region
+plus the backdrop and frame templates are what let us turn any corner of it into the same kind of image.
 
 ---
 
@@ -570,7 +575,8 @@ Passes in order; each can be disabled by quality preset or debug view.
    darkening, moon with phase, stars (density, twinkle), optional volumetric clouds (ray-marched 3D noise with sun
    shadows), optional vanilla cloud layer, horizon haze; **or a backdrop override** for studio-style shots:
    `Studio white` (blown-out white with bloom spill, like the portfolio's cut-out dioramas), `Solid color`,
-   `Gradient` (two colors + angle), or `Transparent` (alpha 0, for cut-out PNG export). A **mist band / cloud sea**
+   `Gradient` (two colors + angle), `Image` (graphic plate fit/fill, e.g. a flat color card behind the subject),
+   or `Transparent` (alpha 0, for cut-out PNG export). A **mist band / cloud sea**
    (noise-modulated volumetric layer at a chosen base height with sun scattering) can wrap the base of a floating
    build independently of the sky. Depth-aware so sky/backdrop only fills background (or is matted out in alpha mode).
 7. **Translucent forward pass** (sorted back-to-front, per-pixel material branch):
@@ -654,23 +660,29 @@ Additional realism controls:
 - **Sun path:** default Minecraft-like east→west arc; optional advanced overrides: azimuth offset, elevation
   override, "compass" dial widget showing sun/moon position and shadow direction.
 - **Sun/Moon:** sun intensity (lux-like exposure-aware units), color temperature, softness; moon intensity, color,
-  phase texture (from `moon_phases.png`), moon as night key light with shadows.
+  **size** (up to a huge "harvest moon" like *1hx5e66*), glow/halo, phase texture (from `moon_phases.png`), moon
+  as night key light with shadows.
 - **Atmosphere model:** single-scattering Rayleigh + Mie + ozone with LUTs (sky view, transmittance, aerial
   perspective); exposed artistic controls: haze/aerosol, turbidity, ozone, sun size, exposure compensation.
 - **Backdrop (studio mode):** `Sky` (the atmosphere above), `Studio white` (blown-out white page, optional bloom
   spill, for cut-out dioramas like the portfolio's SkyBlock/Hub renders), `Solid color`, `Gradient` (top/bottom
-  colors + angle), `Transparent` (matted alpha for PNG export). Backdrop replaces step 6 above and disables
-  aerial-perspective tinting; fog still applies to geometry if wanted. Independent "backdrop exposure" so the sky
-  can blow out to pure white while the build stays correctly exposed.
+  colors + angle), `Image` (graphic plate: fit/fill/position/opacity — e.g. a flat color card behind a building,
+  like the yellow-backdrop piece in the 2018 album), `Transparent` (matted alpha for PNG export). Backdrop replaces
+  step 6 above and disables aerial-perspective tinting; fog still applies to geometry if wanted. Independent
+  "backdrop exposure" so the sky can blow out to pure white while the build stays correctly exposed.
 - **Mist band / cloud sea:** base height (e.g. world Y of the build's bottom), thickness, density, noise scale,
   speed, brightness, color, sun scattering on/off — the soft cloud layer that wraps floating islands.
-- **Presets** (built in, editable, each sets time, sun/moon, atmosphere, backdrop, clouds, mist, fog, exposure,
+- **Presets** (22 built in, editable, each sets time, sun/moon, atmosphere, backdrop, clouds, mist, fog, exposure,
   grade, weather, particles and water/effect toggles):
   `Clear Noon`, `Vanilla Morning`, `Clean Daylight`, `Golden Hour`, `Golden Aerial` (warm top-down tilt-shift),
-  `Sunset Drama`, `Blue Hour`, `Starry Night`, `Artemis Night` (indigo sky + warm emissive windows), `Aurora Night`,
-  `Dark Peaks` (moody high-contrast daylight), `Winter Overcast`, `Snowfall` (falling snow + mist, for the winter
-  world), `Diorama White` (studio backdrop + mist band + tilt-shift), `Neon Night` (dark starry backdrop, strong
-  emissive lights + bloom), `Noir` (desaturated high-contrast with god rays and dust motes). Save user presets.
+  `Sunset Drama`, `Blue Hour`, `Starry Night`, `Artemis Night` (indigo sky + warm emissive windows), `Moonlit Hub`
+  (huge full moon, dense stars, neon signs, teal/purple night), `Aurora Night`, `Dark Peaks` (moody high-contrast
+  daylight), `Winter Overcast`, `Snowfall` (falling snow + mist), `Snow Spires` (cold sky, big soft snow bokeh,
+  warm glowing windows/doorways), `Ocean Aerial` (ocean waves + glints), `Mirror Palace` (mirror-calm water,
+  warm emissive windows, high-key), `Diorama White` (studio backdrop + mist band + tilt-shift), `Neon Night`
+  (dark starry backdrop, strong emissive lights + bloom), `Neon City` (dusk billboard glow, ash bokeh, wide low
+  angle), `Noir` (desaturated high-contrast with god rays and dust motes), `Pastel Dream` (high-key pastel
+  close-up, blossom/sparkle particles, macro bokeh). Save user presets.
 - **Clouds:** `None`, `Vanilla` (2D layer from `clouds.png`/procedural, height, speed, opacity), `Volumetric`
   (ray-marched density field: coverage, density, altitude/thickness, shape scale, detail/octaves, wind, lighting
   approximation, quality). Clouds cast soft shadows on the scene when volumetric shadows are on.
@@ -693,8 +705,14 @@ Additional realism controls:
 - **Bookmarks & paths (P1):** save named camera positions, later keyframe spline paths with easing and timing.
 - **Presets for framing:** "Spawn", "Player", "Focus selection", "Top-down map".
 
-### 6.6 Watermark & overlay system (detailed)
+### 6.6 Watermark, frame, credits & overlay system (detailed)
 
+- **Output frame (presentation, non-destructive):** separate from the 3D image, applied at the output stage and
+  shown as a guide in the viewport. **Aspect presets** (1:1, 4:5, 3:2, 16:9, 2.39:1, 9:16) crop/pad the render;
+  **Gallery border** (inset line: thickness, inset, color, opacity; optional outer mat with soft blur/edge frame —
+  the 2018 square-card look); **Letterbox bars** (top/bottom or pillarbox, bar color, bar height auto from aspect);
+  **Credits slots** (left: `TITLE | BY AUTHOR`; right: brand mark + year, auto-placed on the bar or safe area, with
+  the text layer styling below). Presets: `Clean Full-bleed`, `Gallery Square`, `Cinema Letterbox`.
 - **Layer types:** `Image` (PNG/JPG/WebP/BMP via `pkg/image`, alpha preserved), `Text` (system font, size, weight,
   color, letter spacing, outline/shadow), `Solid panel` (rounded rect behind text — later).
 - **Image layer properties:** source file, natural size, **size (%)** or explicit pixel height, **anchor**
@@ -760,12 +778,13 @@ Priority: **P0** = v1 must have, **P1** = should have, **P2** = nice later, **P3
 ### 7.3 Sun, sky, time, weather
 - Time-of-day slider + clock readout; time-lapse play/pause/speed; initial time from world — P0
 - Sun: azimuth/elevation (auto from time, manual override), intensity, color temperature, softness, disk size — P0
-- Moon: intensity, color, phase, shadows — P0
-- Look/sky presets (16 built-ins: `Clear Noon`, `Vanilla Morning`, `Clean Daylight`, `Golden Hour`, `Golden Aerial`,
-  `Sunset Drama`, `Blue Hour`, `Starry Night`, `Artemis Night`, `Aurora Night`, `Dark Peaks`, `Winter Overcast`,
-  `Snowfall`, `Diorama White`, `Neon Night`, `Noir`) + save/load user presets — P0
-- **Backdrop override:** `Sky` / `Studio white` / `Solid color` / `Gradient` (2 colors + angle) / `Transparent`
-  (alpha), with independent backdrop exposure and optional bloom spill — P0
+- Moon: intensity, color, **size**, glow/halo, phase, shadows — P0
+- Look/sky presets (22 built-ins: `Clear Noon`, `Vanilla Morning`, `Clean Daylight`, `Golden Hour`, `Golden Aerial`,
+  `Sunset Drama`, `Blue Hour`, `Starry Night`, `Artemis Night`, `Moonlit Hub`, `Aurora Night`, `Dark Peaks`,
+  `Winter Overcast`, `Snowfall`, `Snow Spires`, `Ocean Aerial`, `Mirror Palace`, `Diorama White`, `Neon Night`,
+  `Neon City`, `Noir`, `Pastel Dream`) + save/load user presets — P0
+- **Backdrop override:** `Sky` / `Studio white` / `Solid color` / `Gradient` (2 colors + angle) / `Image` (graphic
+  plate: fit/fill/opacity) / `Transparent` (alpha), with independent backdrop exposure and optional bloom spill — P0
 - Atmosphere: haze/aerosol, turbidity, ozone, aerial perspective strength — P1
 - Stars (density, twinkle), sun/moon glow, horizon tint — P1
 - Clouds: None / Vanilla / Volumetric (coverage, density, altitude, thickness, scale, detail, wind, shadow) — P0
@@ -773,17 +792,19 @@ Priority: **P0** = v1 must have, **P1** = should have, **P2** = nice later, **P3
 - **Mist band / cloud sea:** base height, thickness, density, noise scale, speed, color, brightness, sun
   scattering — P0 (the cloud layer that hugs floating islands)
 - Fog: distance, height fog, color tint, underwater fog — P0
-- Weather: Clear / Snow / Rain, intensity, wind direction/speed — P1
-- **Atmosphere particles:** dust motes / embers / snow bokeh — density, size range, color, brightness, drift,
-  turbulence, "glow when backlit", camera-volume box size, depth-of-field coupling — P1
+- Weather: Clear / Snow / Rain, intensity, wind direction/speed; snow flake size range for big soft bokeh flakes — P1
+- **Atmosphere particles:** 5 presets / types — `dust motes`, `embers`, `petals/sparkles`, `snow bokeh`, `ash` —
+  density, size range, color, brightness, drift, turbulence, fall speed, "glow when backlit", camera-volume box
+  size, depth-of-field coupling — P1
 - Lens flare / sun streak (intensity, ghosts, streak length) — P2
 - Aurora (night sky ribbon effect) — P3
 
 ### 7.4 Materials
 - Global: texture filtering mode, micro-PBR strength, PBR pack on/off, derived normal/roughness detail — P0
-- Water: enabled, wave height/scale/speed/direction, normal map (procedural/pack), reflection strength, SSR quality,
-  refraction strength, clarity/absorption color, depth fade, foam, caustics intensity/speed, planar reflections,
-  vertex displacement, water tint override — P0/P1
+- Water: **mood presets `Ocean` (procedural wave normals + specular glints + optional vertex swell) and `Mirror
+  calm` (planar reflection for water blocks, near-zero waves)**, enabled, wave height/scale/speed/direction, normal
+  map (procedural/pack), reflection strength, SSR quality, refraction strength, clarity/absorption color, depth
+  fade, foam, caustics intensity/speed, planar reflections, vertex displacement, water tint override — P0/P1
 - Glass: IOR, tint, reflection, roughness, refraction offset, pane support — P0
 - Ice: roughness, translucency, subsurface color, clearcoat — P0
 - Leaves: fancy/fast, translucency, wind sway, tint — P0
@@ -820,9 +841,17 @@ Priority: **P0** = v1 must have, **P1** = should have, **P2** = nice later, **P3
 - Before/after compare (hold `V` shows vanilla/no-post reference or previous preset) — P1
 - Save/load look presets; "copy settings from preset"; reset section — P0
 
-### 7.7 Watermark & overlays
+### 7.7 Overlays: watermark, frame, letterbox, credits
 - (Full detail in §6.6.) Image/text layers, screen-space and world-space placement, gizmos, blend modes, shadows,
   layer stack, per-shot enable, export compositing — P0
+- **Output frame:** aspect presets (1:1, 4:5, 3:2, 16:9, 2.39:1, 9:16) + output size presets (1080×1080,
+  1920×1080, 2560×1080, 3840×2160, 2160×3840, …) — P0 (in Render tab)
+- **Gallery border / mat:** inset line (thickness, inset, color, opacity, corner radius), optional outer mat with
+  soft blur/vignette frame; safe-area guides in viewport — P1
+- **Letterbox / pillarbox bars:** auto from aspect, bar color — P1
+- **Credits slots:** left `TITLE | BY AUTHOR`, right brand mark + year, auto-placed on bar/safe area, editable text
+  + optional logo image — P1
+- Frame templates: `Clean Full-bleed`, `Gallery Square`, `Cinema Letterbox`; per-shot saved; preview toggle — P1
 
 ### 7.8 Render & export
 - Snapshot render: current view, 1× viewport to 8K (tiled), supersampling, PNG/JPG/WebP, quality slider, target
@@ -896,8 +925,9 @@ then shows the new adapter in the status bar. Auto picks `DXGI_GPU_PREFERENCE_HI
 
 Camera (mode, position, target, FOV/focal/ortho, roll, near/far, DOF, tilt-shift), sun & moon, sky/atmosphere,
 **backdrop**, clouds, **mist band**, weather, **atmosphere particles**, fog, post, water/glass/ice/leaves/material
-overrides, emissive light settings, **diorama clip region**, watermarks (layers), stream/render region, quality
-overrides, output (resolution, format, samples, alpha). HUD/debug toggles are **not** saved in scenes.
+overrides, emissive light settings, **diorama clip region**, watermarks (layers), **output frame (aspect, gallery
+border, letterbox, credits)**, stream/render region, quality overrides, output (resolution, format, samples,
+alpha). HUD/debug toggles are **not** saved in scenes.
 
 ### 8.4 Defaults for iGPU vs dGPU
 
@@ -936,7 +966,9 @@ The user can override anything; a status chip shows "Running on AMD Radeon Graph
 - **Look tab groups** (collapsible): `Sky & Sun` · `Backdrop` · `Clouds & Mist` · `Particles` · `Water` ·
   `Materials` · `Lighting & Shadows` · `Post & Grade`. `Camera` tab: lens/framing · camera mode · DOF · tilt-shift ·
   bookmarks. `World` tab: info · clip region · assets/resource packs · scan & caches. `Overlay` tab: watermark
-  layers + brand lockups. `Render` tab: output size/format, accumulation samples, shots, batch queue.
+  layers + brand lockups · Frame (aspect, gallery border/mat, letterbox, credits). `Render` tab: aspect + output
+  size presets, format, accumulation samples, shots, batch queue. The viewport draws the frame guide (crop dimming,
+  border line, credits placeholders) as a non-destructive overlay.
 - **Viewport overlays:** top-left small HUD chip (camera mode + hint line: "RMB look · WASD move · Tab cycle mode"),
   bottom-left watermark gizmo hint when a layer is selected, transient toasts ("Saved preset", "Copied to clipboard").
 - **Empty state:** centered card "Open a Minecraft world" with [Choose folder…] [Use .minecraft save (P1)] and
@@ -1123,10 +1155,10 @@ ends with a working, demoable artifact.
 | **M1** | World pipeline | `nbt`, `anvil`: folder resolution, `level.dat`, region index, parallel chunk decode, section store, inventory scan, block-entity records; World tab: info cards, scan progress, top blocks; `tools/scan` CLI + benchmarks; integration tests on CardyCraft | CardyCraft world opens: 65,536 chunks, 4,096×4,096 bounds, 1.20.1/fabric info, 99+ block names, scan < 1.5 s, zero panics on all 65,536 chunks |
 | **M2** | Assets + block gallery | `mcdata`: pack sources (jar/zip/folder + `.minecraft` detect), registry, blockstate/model baker (variants, multipart, parents, rotations, uv, tintindex, cullface), texture array + mips + animation meta, biome colormaps; GPU gallery mode rendering every resolved block state in a grid | All 99 world block types + glass/ice/water/snow/plants resolve; gallery renders on RTX and WARP; unknown-state report works; asset bake cached |
 | **M3** | First world view | `mesh` + `render` core: section mesher (opaque + cutout, culling, vertex AO, biome tint, T1/T2 specials), stream scheduler/priority ring, render region, orbit + fly camera + picking, shadow map, basic sun + sky, first UI panels (World/Look minimal) | Open world → fly around spawn/park area in real time at 1440p 60+ fps on RTX 3060; water/ice/snow/leaves/glass at least shape- and texture-correct |
-| **M4** | Realism pass | Deferred lighting resolve, sky atmosphere + LUTs + time of day + sun/moon + stars, CSM shadows (soft), fog/aerial perspective, clean water (SSR/refraction/absorption/caustics), glass, ice, snow, foliage translucency, derived + pack PBR, SSAO, TAA, bloom, DOF (macro close-up + focal presets), tilt-shift, tonemap/grade; **emissive colored local lights; backdrop modes (studio white / solid / gradient / transparent); diorama clip region; mist band; atmosphere particles (dust motes); 16 look presets incl. the portfolio archetypes; 5 quality presets** | `Snowfall` at spawn plus four portfolio-archetype stills — **Diorama White**, **Golden Hour**, **Neon Night**, **Noir** — look render-quality; time-lapse scrubs smoothly; preset switching is instant |
-| **M5** | Editor + watermark | Full `ui` toolkit; all panels (World, Look, Camera, Overlay, Render, Settings) with every P0 setting; adapter selector + persistence; watermark layers (image/text, screen + world, gizmos, blend modes) + brand lockups; presets/save/load; `.voxel` scene JSON; diagnostics HUD; keymap; first-run flow | Entire workflow done from the UI only; a corner logo lockup and a world-space logo dragged in the viewport appear identically in a still; settings survive restart |
-| **M6** | Output | Still render (viewport→8K tiled, formats PNG/JPG/WebP, transparent-background PNG), accumulation mode, shots list + batch, clipboard, CLI render, output folder handling | 4K Ultra accumulated still < 15 s; scene saved and re-rendered from CLI bit-comparable; 8K still succeeds; transparent PNG composites cleanly |
-| **M7** | Octane-class + extras | **DXR 1.1 path-traced still mode** (BVH, PBR, sun/sky/emissives, glass/water transmission, accumulation + denoise, raster fallback); volumetric sun shadows/clouds, weather (snow/rain + wetness), camera paths/timeline + image sequence/video, LUT import, lens flare, bookmarks UI, mini-map, planar reflections, dimensions switcher, Walk mode, HDR/EXR, real-time RT experiments, LOD | A **Neon Night** / **Noir** / **Diorama White** still in path-traced mode reaches or beats the old C4D+Octane reference look on GI, emissive glow and soft shadows; raster benchmark stays within budget |
+| **M4** | Realism pass | Deferred lighting resolve, sky atmosphere + LUTs + time of day + sun/moon (size, glow, phase) + stars, CSM shadows (soft), fog/aerial perspective, clean water (**`Ocean` and `Mirror calm` moods**, SSR/refraction/absorption/caustics), glass, ice, snow, foliage translucency, derived + pack PBR, SSAO, TAA, bloom, DOF (macro close-up + focal presets), tilt-shift, tonemap/grade; **emissive colored local lights + neon boost; backdrop modes (studio white / solid / gradient / image / transparent); diorama clip region; mist band; atmosphere particles (dust motes, embers, petals/sparkles, snow bokeh, ash); 22 look presets incl. both portfolio albums' archetypes; 5 quality presets** | `Snowfall` / `Snow Spires` at spawn plus four archetype stills — **Diorama White**, **Golden Hour**, **Neon Night**, **Noir** (then **Snow Spires**, **Moonlit Hub**, **Mirror Palace**, **Pastel Dream**) — look render-quality; time-lapse scrubs smoothly; preset switching is instant |
+| **M5** | Editor + watermark + frames | Full `ui` toolkit; all panels (World, Look, Camera, Overlay, Render, Settings) with every P0 setting; adapter selector + persistence; watermark layers (image/text, screen + world, gizmos, blend modes) + brand lockups; **output frame: aspect presets, gallery border/mat, letterbox bars, credits slots, frame templates, viewport frame guide**; presets/save/load; `.voxel` scene JSON; diagnostics HUD; keymap; first-run flow | Entire workflow done from the UI only; a corner logo lockup and a world-space logo dragged in the viewport appear identically in a still; one scene exported as an Instagram square card (gallery border) and a 2.39:1 letterboxed banner (credits + cmelvard-style mark) without touching the scene; settings survive restart |
+| **M6** | Output | Still render (viewport→8K tiled, output aspect/size presets, formats PNG/JPG/WebP, transparent-background PNG), accumulation mode, shots list + batch, clipboard, CLI render, output folder handling | 4K Ultra accumulated still < 15 s; scene saved and re-rendered from CLI bit-comparable; 8K still succeeds; transparent PNG composites cleanly; square/letterbox frame export pixel-exact |
+| **M7** | Octane-class + extras | **DXR 1.1 path-traced still mode** (BVH, PBR, sun/sky/emissives, glass/water transmission, accumulation + denoise, raster fallback); volumetric sun shadows/clouds, weather (snow/rain + wetness), camera paths/timeline + image sequence/video, LUT import, lens flare, bookmarks UI, mini-map, dimensions switcher, Walk mode, HDR/EXR, real-time RT experiments, LOD | A **Neon Night** / **Noir** / **Diorama White** / **Mirror Palace** / **Snow Spires** still in path-traced mode reaches or beats the old C4D+Octane reference look on GI, emissive glow, water reflections and soft shadows; raster benchmark stays within budget |
 
 **Suggested order of attack after approval:** M0 → M1 → M2 → M3, then review the first real image before M4.
 
@@ -1160,8 +1192,9 @@ ends with a working, demoable artifact.
 3. **Assets for testing:** OK to use the local `1.20.4` jar (closest available to the 1.20.1 world) while building the
    asset pipeline, with the app also accepting any resource pack/jar you provide?
 4. **Priorities:** the plan assumes realtime-first (GPU viewer at 60+ fps) with offline-quality stills on top, and a
-   DXR path-traced still mode at M7 for true Octane parity. Which portfolio looks are the must-match targets first
-   (my picks: Diorama White, Neon Night close-up, Noir, Golden Hour aerial)? Should path-traced stills move earlier
+   DXR path-traced still mode at M7 for true Octane parity. Which portfolio looks are the must-match targets first?
+   My picks from the two albums: `Diorama White` (2016), `Neon Night` close-up (2016), `Noir` (2016), `Snow Spires`
+   and `Moonlit Hub` (2018), `Mirror Palace` (2018), `Pastel Dream` (2018). Should path-traced stills move earlier
    (e.g. right after M3, before the editor polish)?
 5. **Entities:** mobs/players/item frames are explicitly deferred to stretch. Is that acceptable for v1?
 6. **Style defaults:** dark pro-tool UI (Blender/C4D-like) as described in §9.3 — any preference on accent color?
@@ -1214,19 +1247,30 @@ SDK; `blood0.exe` then builds the real `blood.exe`, the standard-library store a
 + `install.ps1` install it per-user to `%LOCALAPPDATA%\Programs\Blood`. Details, prerequisites and the exact
 command list: [blood-windows-setup.md](blood-windows-setup.md).
 
-## Appendix D — Portfolio reference (art direction)
+## Appendix D — Portfolio references (art direction)
 
-`https://imgur.com/gallery/imagine-creations-portafolio-dK2uY` — "Imagine Creations | PORTAFOLIO", 23 items (2016),
-Minecraft commissions/projects rendered in Cinema 4D + Octane. 14 Minecraft renders/pieces + logo + covers + 5
-drawings. Recurring visual signatures: floating-island dioramas on a blown-out white backdrop with a mist band
-around the base (Hub, SkyBlock, SkyBlock Lobby, While Time Pass, Survival Games Lobby, Lost Island, Render1);
-Octane-style global illumination with soft shadows, bounce and crevice AO; emissive blocks as colored lights
-(magenta/green pillar cores in Scientific Madness, warm windows in Artemis, glowing doorway in SkyBlock); volumetric
-god rays, dust motes and cloud banks (Death Is Coming, Scientific Madness); macro DOF with foreground bokeh and
-tilt-shift aerial miniatures; dark starry indigo night vs. high-key white daylight grades; corner logo + wordmark
-watermarks ("DROOLIE" bottom-right, "Antreial" bottom-right, "Necrosys" bottom-left).
+**Album 1 —** `https://imgur.com/gallery/imagine-creations-portafolio-dK2uY` — "Imagine Creations | PORTAFOLIO",
+23 items (2016), Minecraft commissions/projects rendered in Cinema 4D + Octane (14 Minecraft pieces + logo, covers,
+5 drawings). Signatures: floating-island dioramas on a blown-out white backdrop with a mist band around the base
+(Hub, SkyBlock, SkyBlock Lobby, While Time Pass, Survival Games Lobby, Lost Island, Render1); Octane-style global
+illumination with soft shadows, bounce and crevice AO; emissive blocks as colored lights (magenta/green pillar
+cores in Scientific Madness, warm windows in Artemis, glowing doorway in SkyBlock); volumetric god rays, dust motes
+and cloud banks (Death Is Coming, Scientific Madness); macro DOF with foreground bokeh and tilt-shift aerial
+miniatures; dark starry indigo night vs. high-key white daylight grades; corner logo + wordmark watermarks
+("DROOLIE" bottom-right, "Antreial" bottom-right, "Necrosys" bottom-left).
 
-Implications folded into this plan: **backdrop override**, **diorama clip region**, **mist band / cloud sea**,
-**atmosphere particles**, **emissive → colored local lights**, **brand lockups**, **look presets** modeled on the
+**Album 2 —** `https://imgur.com/a/cmelvard-creations-render-portfolio-2018-yJCP3` — "Cmelvard Creations — Render
+Portfolio — 2018", 23 items (2017–2018). Adds: finished-card presentation — 1:1 squares with a thin white inset
+"gallery" border, and 2.39:1 letterboxed banners with credits ("TITLE | BY AUTHOR" bottom-left, **cmelvard** mark +
+year bottom-right); glowing block signs and billboards as hero emissives ("MINELEX", "Arcade", "MINEPLEX", cyberpunk
+billboard); winter pieces (Snow Spires, Sumadha Monastery) with falling snow bokeh and warm windows; water as a
+scene element (rippling ocean glints in the island aerial; mirror-calm water reflecting buildings and neon in the
+palace/rotunda pieces); a huge full-moon night hub; high-key pastel portrait close-ups with petal/sparkle bokeh;
+tilt-shift aerials; a graphic color-block backdrop with a cutaway ocean section; grand white high-key architecture.
+
+Implications folded into this plan: **backdrop override** (incl. Image plate), **diorama clip region**, **mist
+band / cloud sea**, **atmosphere particles** (dust, embers, petals/sparkles, snow bokeh, ash), **emissive → colored
+local lights + neon boost**, **water moods (`Ocean`, `Mirror calm`)**, **output frame** (aspect presets, gallery
+border/mat, letterbox, credits slots, frame templates), **brand lockups**, **22 look presets** modeled on the
 archetypes, and a **DXR 1.1 path-traced still mode** for true Octane-level fidelity. Details and preset recipes:
-[art-direction.md](art-direction.md). Images are not committed to the repo; the album stays on Imgur.
+[art-direction.md](art-direction.md). Images are not committed to the repo; both albums stay on Imgur.
