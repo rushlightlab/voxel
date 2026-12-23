@@ -1105,9 +1105,12 @@ pub fn App.set_lights(a: App, lights: [Light]) -> Result<(), GpuError> needs { V
 pub fn App.ui_draw(a: App, batch: UiBatch) -> bool needs { Vx } {
     let n: u64 = batch.verts.len()
     if n == 0u64 { return true }
-    let m: u64 = if n < 4096u64 { n } else { 4096u64 }
+    // Native VX_MAX_UI_VERTICES (== UI_MAX_VERTICES) is 16384; the Studio shell needs the full
+    // budget (the Quick shell used under 4096).
+    let max_v: u64 = UI_MAX_VERTICES.to_u64()
+    let m: u64 = if n < max_v { n } else { max_v }
     let zero = UiVertexRaw { x: 0.0f32, y: 0.0f32, u: 0.0f32, v: 0.0f32, rgba: 0u32 }
-    let raw: [UiVertexRaw; 4096] = [zero; 4096]
+    let raw: [UiVertexRaw; 16384] = [zero; 16384]
     let i: u64 = 0u64
     while i < m {
         let v = batch.verts.view_of()[i]

@@ -1642,9 +1642,9 @@ test "iso ortho projection is finite, centered on the pivot, aspect-aware" {
     assert near(sq[0u64], m[0u64] * (16.0f32 / 9.0f32))
     assert near(sq[5u64], m[5u64])
     // Still view-proj uses the active mode: iso still with 1280x720 matches iso_view_proj 16:9.
-    let ms = camera_still_view_proj(
+    let ms = camera_still_view_proj_fov(
         CameraMode.Iso, pivot, 0.72f32, 38.0f32, 40.0f32, [0.0f32, 0.0f32, 0.0f32], 0.0f32, 0.0f32,
-        60.0f32, 1280u32, 720u32,
+        60.0f32, CAM_FOV_Y_DEG, 1280u32, 720u32,
     )
     let j: u64 = 0u64
     while j < 16u64 {
@@ -1652,16 +1652,16 @@ test "iso ortho projection is finite, centered on the pivot, aspect-aware" {
         j += 1u64
     }
     // Orbit and Fly view-proj match their dedicated helpers.
-    let mo = camera_view_proj(
+    let mo = camera_view_proj_fov(
         CameraMode.Orbit, pivot, 0.72f32, 38.0f32, 40.0f32, [0.0f32, 0.0f32, 0.0f32], 0.0f32, 0.0f32,
-        60.0f32, 1.5f32,
+        60.0f32, CAM_FOV_Y_DEG, 1.5f32,
     )
-    let mo2 = orbit_view_proj(pivot, 0.72f32, 38.0f32, 40.0f32, 1.5f32)
-    let mf = camera_view_proj(
+    let mo2 = orbit_view_proj_fov(pivot, 0.72f32, 38.0f32, 40.0f32, CAM_FOV_Y_DEG, 1.5f32)
+    let mf = camera_view_proj_fov(
         CameraMode.Fly, pivot, 0.72f32, 38.0f32, 40.0f32, [20.0f32, 70.0f32, 30.0f32], 0.9f32, -0.3f32,
-        60.0f32, 1.5f32,
+        60.0f32, CAM_FOV_Y_DEG, 1.5f32,
     )
-    let mf2 = fly_view_proj([20.0f32, 70.0f32, 30.0f32], 0.9f32, -0.3f32, 1.5f32)
+    let mf2 = fly_view_proj_fov([20.0f32, 70.0f32, 30.0f32], 0.9f32, -0.3f32, CAM_FOV_Y_DEG, 1.5f32)
     let k: u64 = 0u64
     while k < 16u64 {
         assert near(mo[k], mo2[k])
@@ -2132,4 +2132,658 @@ test "quick state: + Effect chip cycles FX layers, merges params, preset resets 
     let eye: [f32; 3] = [1.0f32, 2.0f32, 3.0f32]
     let p = rig_to_params(rc, idmat, eye, idmat, 64.0f32, 0.0f32, 64.0f32, 40.0f32)
     assert near(p.lens_flare, 0.75f32) && near(p.star_filter, 0.7f32)
+}
+
+// ---------------------------------------------------------------------------
+// M12 Studio workspace: tweaks, sliders, layout/scroll, settings, theme
+// ---------------------------------------------------------------------------
+
+test "look tweaks: absolute/multiplier overrides apply to the rig and clamp" {
+    let base = look_rig("golden_hour")
+    let q = QuickState.new()
+    assert tweak_count(q.tweaks) == 0u64 && !tweaks_any(q.tweaks)
+    // No overrides: current_rig is unchanged (preset integrity).
+    assert near(q.current_rig().exposure, base.exposure)
+    assert near(q.current_rig().bloom_intensity, base.bloom_intensity)
+
+    let t = LookTweaks.new()
+    t.has_exposure = true
+    t.exposure_mul = 1.5f32
+    t.has_bloom = true
+    t.bloom = 0.9f32
+    t.has_saturation = true
+    t.saturation = 1.25f32
+    t.has_contrast = true
+    t.contrast = 1.2f32
+    t.has_warmth = true
+    t.warmth = -0.2f32
+    t.has_vignette = true
+    t.vignette = 0.4f32
+    t.has_grain = true
+    t.grain = 0.3f32
+    t.has_cloud_cover = true
+    t.cloud_cover = 0.8f32
+    t.has_cloud_altitude = true
+    t.cloud_altitude = 150.0f32
+    t.has_cloud_thickness = true
+    t.cloud_thickness = 90.0f32
+    t.has_particle_kind = true
+    t.particle_kind = 1u32
+    t.has_particle_amount = true
+    t.particle_amount = 0.7f32
+    t.has_mist_density = true
+    t.mist_density = 0.5f32
+    t.has_godray = true
+    t.godray = 0.8f32
+    t.has_emissive = true
+    t.emissive_gain = 1.4f32
+    t.has_leaf = true
+    t.leaf = 0.9f32
+    t.has_water_wave = true
+    t.water_wave = 1.1f32
+    t.has_water_reflection = true
+    t.water_reflection = 1.3f32
+    t.has_caustics = true
+    t.caustics = 0.9f32
+    t.has_foam = true
+    t.foam = 0.75f32
+    t.has_micro_pbr = true
+    t.micro_pbr = 0.95f32
+    t.has_dof_enabled = true
+    t.dof_enabled = true
+    t.has_dof_aperture = true
+    t.dof_aperture = 0.9f32
+    t.has_dof_max_blur = true
+    t.dof_max_blur = 14.0f32
+    t.has_tilt_shift = true
+    t.tilt_shift = 0.4f32
+    t.has_lens_flare = true
+    t.lens_flare = 0.9f32
+    t.has_leak = true
+    t.leak = 0.5f32
+    t.has_star_filter = true
+    t.star_filter = 0.6f32
+    assert tweak_count(t) == 28u64
+    q.tweaks = t.clone()
+    let r = q.current_rig()
+    assert near(r.exposure, base.exposure * 1.5f32)
+    assert near(r.bloom_intensity, 0.9f32)
+    assert near(r.saturation, 1.25f32) && near(r.contrast, 1.2f32)
+    assert near(r.warmth, -0.2f32) && near(r.vignette, 0.4f32) && near(r.grain, 0.3f32)
+    assert near(r.cloud_cover, 0.8f32) && near(r.cloud_altitude, 150.0f32) && near(r.cloud_thickness, 90.0f32)
+    assert r.particle_kind == 1u32 && near(r.particle_amount, 0.7f32)
+    assert near(r.mist_density, 0.5f32) && near(r.godray_intensity, 0.8f32) && near(r.emissive_gain, 1.4f32)
+    assert near(r.leaf_translucency, 0.9f32) && near(r.water_wave, 1.1f32) && near(r.water_reflection, 1.3f32)
+    assert near(r.caustics, 0.9f32) && near(r.foam, 0.75f32) && near(r.micro_pbr, 0.95f32)
+    assert near(r.dof_enabled, 1.0f32) && near(r.dof_aperture, 0.9f32) && near(r.dof_max_blur, 14.0f32)
+    assert near(r.tilt_shift, 0.4f32)
+    assert near(r.lens_flare, 0.9f32) && near(r.leak, 0.5f32) && near(r.star_filter, 0.6f32)
+    // Untouched fields keep the preset values.
+    assert near(r.mono, base.mono) && near(r.halation, base.halation) && near(r.ambient_strength, base.ambient_strength)
+    assert r.filter_id == base.filter_id
+
+    // Out-of-range stored values clamp on application.
+    let t2 = t.clone()
+    t2.exposure_mul = 9.0f32
+    t2.saturation = 9.0f32
+    t2.warmth = -9.0f32
+    t2.cloud_altitude = 999.0f32
+    t2.dof_aperture = 5.0f32
+    q.tweaks = t2
+    let r2 = q.current_rig()
+    assert near(r2.exposure, base.exposure * 1.5f32)
+    assert near(r2.saturation, 1.5f32) && near(r2.warmth, -0.3f32)
+    assert near(r2.cloud_altitude, 200.0f32) && near(r2.dof_aperture, 1.5f32)
+
+    // A particle kind override on a zero-particle rig lifts the amount (like --particles).
+    let presets = scene.builtin_presets()
+    let qd = QuickState.new()
+    qd.set_look("diorama_white", presets.view_of())
+    let td = LookTweaks.new()
+    td.has_particle_kind = true
+    td.particle_kind = 1u32
+    qd.tweaks = td.clone()
+    let rd = qd.current_rig()
+    assert rd.particle_kind == 1u32 && near(rd.particle_amount, 0.45f32)
+}
+
+test "look tweaks reset on preset/reset, survive the Light slider, apply before filter/FX" {
+    let presets = scene.builtin_presets()
+    let q = QuickState.new()
+    q.filter_idx = 4u64 // Vivid
+    q.fx_layer = 4u64 // All
+    let t = LookTweaks.new()
+    t.has_exposure = true
+    t.exposure_mul = 1.3f32
+    t.has_bloom = true
+    t.bloom = 0.5f32
+    t.has_warmth = true
+    t.warmth = 0.1f32
+    t.has_lens_flare = true
+    t.lens_flare = 0.3f32
+    q.tweaks = t.clone()
+    let base = look_rig("golden_hour")
+    let vivid = filter_at(4u64)
+    let r = q.current_rig()
+    // Tweak first, filter on top (bloom x vivid.bloom_mul; warmth additive; exposure x filter).
+    assert near(r.bloom_intensity, 0.5f32 * vivid.bloom_mul)
+    assert near(r.warmth, 0.1f32 + vivid.warmth)
+    assert near(r.exposure, base.exposure * 1.3f32 * vivid.exposure_mul)
+    // FX layer floors are applied after tweaks (flare 0.3 -> 0.75 for All).
+    assert near(r.lens_flare, 0.75f32) && near(r.leak, 0.6f32) && near(r.star_filter, 0.7f32)
+
+    // Light slider: time_in_rig changes the base exposure, tweaks still apply on top.
+    let track = Rect.new(100.0f32, 0.0f32, 240.0f32, 28.0f32)
+    q.set_time_from_slider(220.0f32, track)
+    assert q.time_mode_custom && q.tweaks.has_exposure && q.tweaks.has_bloom
+    let tm = time_rig(q.time_hours)
+    let rt = q.current_rig()
+    assert near(rt.exposure, tm.exposure * 1.3f32 * vivid.exposure_mul)
+    assert near(rt.bloom_intensity, 0.5f32 * vivid.bloom_mul)
+    // Untouched time-driven fields follow time_rig.
+    assert near(rt.ambient_strength, tm.ambient_strength)
+
+    // Reset overrides: tweaks cleared (filter/FX/time stay).
+    q.reset_tweaks()
+    assert !tweaks_any(q.tweaks) && q.time_mode_custom && q.filter_idx == 4u64 && q.fx_layer == 4u64
+    let rr = q.current_rig()
+    assert near(rr.exposure, tm.exposure * vivid.exposure_mul)
+    assert near(rr.bloom_intensity, base.bloom_intensity * vivid.bloom_mul)
+
+    // Selecting a preset clears tweaks (and resets filter/FX/time).
+    q.tweaks = t.clone()
+    q.set_look("noir", presets.view_of())
+    assert !tweaks_any(q.tweaks) && q.look_id == "noir" && q.filter_idx == 0u64 && q.fx_layer == 0u64
+    assert !q.time_mode_custom
+    let rn = q.current_rig()
+    assert near(rn.exposure, look_rig("noir").exposure)
+    assert near(rn.bloom_intensity, look_rig("noir").bloom_intensity)
+}
+
+test "studio tabs, sections, row layout and scroll clamp" {
+    let q = QuickState.new()
+    assert q.studio_tab == 1u64 && !q.studio
+    q.set_studio(true)
+    assert q.studio
+    // Tab index wraps around 0..6 (World..Settings).
+    q.set_studio_tab(2u64)
+    assert q.studio_tab == 2u64
+    q.set_studio_tab(8u64)
+    assert q.studio_tab == 1u64
+    q.set_studio_tab(6u64)
+    assert q.studio_tab == 6u64
+    q.set_studio_tab(1u64)
+    q.studio_scroll = 50.0f32
+    q.set_studio_tab(3u64)
+    assert q.studio_scroll == 0.0f32
+    q.set_studio_tab(1u64)
+
+    // Default collapsed sections: Look → Advanced closed, Essentials open.
+    assert section_open(q, SEC_LOOK_ESSENTIALS)
+    assert !section_open(q, SEC_LOOK_ADVANCED)
+    assert (STUDIO_DEFAULT_COLLAPSED & (1u64 << SEC_LOOK_ADVANCED.to_u64())) != 0u64
+
+    let panel = Rect.new(48.0f32, 48.0f32, 320.0f32, 644.0f32)
+    let view = Rect.new(48.0f32, 88.0f32, 320.0f32, 300.0f32)
+    let closed: StudioRows = studio_build_rows(q, panel, view)
+    assert closed.n > 10u64 && closed.content_h > view.h && closed.max_scroll > 0.0f32
+    assert near(closed.max_scroll, closed.content_h - view.h)
+    // Essentials rows present, Advanced rows absent while collapsed.
+    let has_light: bool = false
+    let has_sat: bool = false
+    let i: u64 = 0u64
+    while i < closed.n {
+        let r = closed.items[i]
+        if r.kind == RK_SLIDER && r.id == CID_T_LIGHT { has_light = true }
+        if r.kind == RK_SLIDER && r.id == CID_T_SATURATION { has_sat = true }
+        i += 1u64
+    }
+    assert has_light && !has_sat
+
+    // Expanding Advanced adds its rows and grows the content.
+    toggle_section(mut q, SEC_LOOK_ADVANCED)
+    assert section_open(q, SEC_LOOK_ADVANCED)
+    let open: StudioRows = studio_build_rows(q, panel, view)
+    assert open.content_h > closed.content_h + 400.0f32
+    let has_sat2: bool = false
+    i = 0u64
+    while i < open.n {
+        let r = open.items[i]
+        if r.kind == RK_SLIDER && r.id == CID_T_SATURATION { has_sat2 = true }
+        i += 1u64
+    }
+    assert has_sat2
+    toggle_section(mut q, SEC_LOOK_ADVANCED)
+    assert !section_open(q, SEC_LOOK_ADVANCED)
+
+    // Row rects shift up by the scroll offset; rows outside the viewport are clipped (vis=false).
+    q.studio_scroll = 0.0f32
+    let top_rows: StudioRows = studio_build_rows(q, panel, view)
+    q.studio_scroll = 120.0f32
+    let scrolled: StudioRows = studio_build_rows(q, panel, view)
+    assert scrolled.items[0u64].vis == false
+    assert near(scrolled.items[1u64].rect.y, top_rows.items[1u64].rect.y - 120.0f32)
+    assert scrolled.items[1u64].vis == false // row rect now above the view top
+    // Rows visible at scroll 0 start at the view top + 8 px content pad.
+    assert near(top_rows.items[0u64].rect.y, view.y + 8.0f32)
+    assert top_rows.items[0u64].vis
+
+    // Scroll clamp helper: 0..max, wheel up/down, never out of range.
+    assert studio_scroll_clamped(-10.0f32, 100.0f32) == 0.0f32
+    assert studio_scroll_clamped(200.0f32, 100.0f32) == 100.0f32
+    assert studio_scroll_clamped(40.0f32, 100.0f32) == 40.0f32
+    assert studio_scroll_clamped(40.0f32, -5.0f32) == 0.0f32
+    assert studio_wheel_scroll(40.0f32, 100.0f32, -120i32) > 40.0f32
+    assert studio_wheel_scroll(40.0f32, 100.0f32, 120i32) < 40.0f32
+    assert studio_wheel_scroll(95.0f32, 100.0f32, -360i32) == 100.0f32
+    assert studio_wheel_scroll(5.0f32, 100.0f32, 360i32) == 0.0f32
+
+    // Every tab builds a non-empty row list with unique-height content; 1280x760 Look fits without scroll.
+    let full_view = Rect.new(48.0f32, 88.0f32, 320.0f32, 605.0f32)
+    q.studio_scroll = 0.0f32
+    let look_full: StudioRows = studio_build_rows(q, panel, full_view)
+    assert look_full.max_scroll == 0.0f32
+    let tab: u64 = 0u64
+    while tab < STUDIO_TAB_COUNT {
+        let qt = QuickState.new()
+        qt.studio_tab = tab
+        let rt = studio_build_rows(qt, panel, view)
+        assert rt.n > 3u64 && rt.content_h > 100.0f32
+        // All rows share the panel content width (minus padding).
+        let k: u64 = 0u64
+        while k < rt.n {
+            let rr = rt.items[k]
+            assert rr.rect.x >= panel.x + STUDIO_PAD - 0.01f32
+            assert rr.rect.right() <= panel.x + panel.w - STUDIO_PAD + 0.01f32
+            k += 1u64
+        }
+        tab += 1u64
+    }
+}
+
+test "studio slider mapping: value from x, set, reset, camera + Light sliders" {
+    let q = QuickState.new()
+    let track = Rect.new(100.0f32, 10.0f32, 200.0f32, 30.0f32)
+    // Exposure multiplier range 0.25..1.5.
+    assert near(studio_slider_value_from_x(CID_T_EXPOSURE, 100.0f32, track), 0.25f32)
+    assert near(studio_slider_value_from_x(CID_T_EXPOSURE, 200.0f32, track), 0.875f32)
+    assert near(studio_slider_value_from_x(CID_T_EXPOSURE, 300.0f32, track), 1.5f32)
+    assert near(studio_slider_value_from_x(CID_T_EXPOSURE, 999.0f32, track), 1.5f32)
+    assert near(studio_slider_value_from_x(CID_T_EXPOSURE, -50.0f32, track), 0.25f32)
+    let base = look_rig("golden_hour")
+    // Default (not overridden) values come from the preset rig / camera state.
+    assert near(studio_slider_value(q, CID_T_EXPOSURE), 1.0f32)
+    assert near(studio_slider_value(q, CID_T_BLOOM), base.bloom_intensity)
+    assert near(studio_slider_value(q, CID_T_CLOUD_COVER), base.cloud_cover)
+    assert near(studio_slider_value(q, CID_T_WARMTH), base.warmth)
+    assert near(studio_slider_value(q, CID_T_FOV), 45.0f32)
+    assert near(studio_slider_value(q, CID_T_ISO_SIZE), 60.0f32)
+
+    studio_slider_set(mut q, CID_T_EXPOSURE, 1.25f32)
+    assert q.tweaks.has_exposure && near(q.tweaks.exposure_mul, 1.25f32)
+    assert near(studio_slider_value(q, CID_T_EXPOSURE), 1.25f32)
+    assert near(studio_slider_t(q, CID_T_EXPOSURE), (1.25f32 - 0.25f32) / 1.25f32)
+    assert near(q.current_rig().exposure, base.exposure * 1.25f32)
+    // Slider track geometry: label left, track middle, value right.
+    let row = Rect.new(60.0f32, 200.0f32, 296.0f32, 30.0f32)
+    let st = slider_track_rect(row)
+    assert near(st.x, 60.0f32 + STUDIO_TRACK_X) && st.w > 100.0f32 && st.x + st.w < 60.0f32 + 296.0f32
+    // Clamping on set.
+    studio_slider_set(mut q, CID_T_SATURATION, 5.0f32)
+    assert near(q.tweaks.saturation, 1.5f32) && near(studio_slider_value(q, CID_T_SATURATION), 1.5f32)
+    // Double-click reset clears only that override.
+    studio_slider_reset(mut q, CID_T_EXPOSURE)
+    assert !q.tweaks.has_exposure && q.tweaks.has_saturation
+    assert near(studio_slider_value(q, CID_T_EXPOSURE), 1.0f32)
+    studio_slider_reset(mut q, CID_T_SATURATION)
+    assert !tweaks_any(q.tweaks)
+
+    // Light slider: sets custom time, keeps tweaks; reset returns to the preset time.
+    studio_slider_set(mut q, CID_T_EXPOSURE, 1.4f32)
+    studio_slider_set(mut q, CID_T_LIGHT, 12.0f32)
+    assert q.time_mode_custom && near(q.time_hours, 12.0f32) && q.tweaks.has_exposure
+    studio_slider_reset(mut q, CID_T_LIGHT)
+    assert !q.time_mode_custom && near(q.time_hours, 17.333f32) && q.tweaks.has_exposure
+    q.reset_tweaks()
+
+    // Camera sliders: FOV, elevation, azimuth (wrapped degrees), iso size, fly speed.
+    studio_slider_set(mut q, CID_T_FOV, 60.0f32)
+    assert near(q.fov_deg, 60.0f32) && near(studio_slider_value(q, CID_T_FOV), 60.0f32)
+    studio_slider_set(mut q, CID_T_FOV, 200.0f32)
+    assert near(q.fov_deg, FOV_MAX_DEG)
+    studio_slider_reset(mut q, CID_T_FOV)
+    assert near(q.fov_deg, 45.0f32)
+    studio_slider_set(mut q, CID_T_ELEV, 12.0f32)
+    assert near(q.elevation_deg, 12.0f32)
+    studio_slider_set(mut q, CID_T_AZIMUTH, 120.0f32)
+    assert near(wrap_deg_180(q.azimuth * (180.0f32 / std.f32.PI)), 120.0f32)
+    studio_slider_set(mut q, CID_T_AZIMUTH, 180.0f32)
+    assert near(wrap_deg_180(q.azimuth * (180.0f32 / std.f32.PI)), -180.0f32)
+    studio_slider_set(mut q, CID_T_AZIMUTH, -90.0f32)
+    assert near(studio_slider_value(q, CID_T_AZIMUTH), -90.0f32)
+    studio_slider_set(mut q, CID_T_ISO_SIZE, 100.0f32)
+    assert near(q.iso_size, 100.0f32)
+    studio_slider_set(mut q, CID_T_FLY_SPEED, 60.0f32)
+    assert near(q.fly_speed, 60.0f32)
+    studio_slider_reset(mut q, CID_T_ISO_SIZE)
+    assert near(q.iso_size, 60.0f32)
+    studio_slider_reset(mut q, CID_T_FLY_SPEED)
+    assert near(q.fly_speed, 20.0f32)
+    // Reset camera restores framing defaults (mode stays).
+    q.azimuth = 1.9f32
+    q.elevation_deg = 70.0f32
+    q.distance = 90.0f32
+    q.fov_deg = 70.0f32
+    q.reset_camera()
+    assert near(q.azimuth, 0.72f32) && near(q.elevation_deg, 38.0f32) && near(q.distance, 40.0f32)
+    assert near(q.fov_deg, 45.0f32) && near(q.iso_size, 60.0f32)
+}
+
+test "studio controls: preset/fx/size/theme/template/particle/dof/home buttons" {
+    let presets = scene.builtin_presets()
+    let q = QuickState.new()
+    // Look preset buttons (8 rigs, 2-col grid ids 60..67, arg = index).
+    studio_control_click(mut q, CID_B_PRESET0 + 7u32, 7u32, false, presets.view_of())
+    assert q.look_id == "noir" && !tweaks_any(q.tweaks)
+    assert studio_button_active(q, CID_B_PRESET0 + 7u32, 7u32)
+    assert !studio_button_active(q, CID_B_PRESET0, 0u32)
+    assert studio_button_label(CID_B_PRESET0 + 4u32, 4u32) == "Diorama White"
+    // Look preset order helper is static (no allocation) and matches the cycle.
+    assert look_id_at(0u64) == "golden_hour" && look_id_at(7u64) == "noir" && look_id_at(8u64) == "golden_hour"
+
+    // Still size presets: clicking sets the still_w/h override and highlights the match.
+    let qs = QuickState.new()
+    assert qs.size_preset_active(2u64) // default 16:9 target is 3840x2160
+    assert qs.target_label() == "3840 × 2160"
+    studio_control_click(mut qs, CID_B_SIZE0 + 3u32, 3u32, false, presets.view_of())
+    assert qs.still_w == 1024u32 && qs.still_h == 1024u32
+    assert qs.size_preset_active(3u64) && !qs.size_preset_active(4u64)
+    let (tw, th) = still_target_size(qs.aspect, qs.still_w > 0u32 && qs.still_h > 0u32, qs.still_w, qs.still_h)
+    assert tw == 1024u32 && th == 1024u32
+    studio_control_click(mut qs, CID_B_SIZE0 + 6u32, 6u32, false, presets.view_of())
+    assert qs.still_w == 7680u32 && qs.still_h == 4320u32 && qs.target_label() == "7680 × 4320"
+    studio_control_click(mut qs, CID_B_SIZE0 + 2u32, 2u32, false, presets.view_of())
+    assert qs.still_w == 3840u32 && qs.still_h == 2160u32
+    assert size_preset_count() == 7u64 && size_preset_label(0u64) == "1920 × 1080"
+    // 1:1 default target is 2048x2048.
+    let q1 = QuickState.new()
+    q1.aspect = FrameAspect.Square1x1
+    assert q1.size_preset_active(4u64) && q1.target_label() == "2048 × 2048"
+    assert q1.size_preset_active(3u64) == false
+
+    // FX layer preset buttons (Off/Flare/Leak/Star/All) + cycle.
+    studio_control_click(mut qs, CID_B_FX0 + 4u32, 4u32, false, presets.view_of())
+    assert qs.fx_layer == 4u64 && studio_button_active(qs, CID_B_FX0 + 4u32, 4u32)
+    assert studio_button_label(CID_B_FX0 + 2u32, 2u32) == "Leak"
+    studio_control_click(mut qs, CID_B_FX0, 0u32, false, presets.view_of())
+    assert qs.fx_layer == 0u64
+    studio_cycle_step(mut qs, CID_C_FX, false)
+    assert qs.fx_layer == 1u64
+    studio_cycle_step(mut qs, CID_C_FX, true)
+    assert qs.fx_layer == 0u64
+    studio_cycle_step(mut qs, CID_C_FX, true)
+    assert qs.fx_layer == 4u64 && qs.current_rig().lens_flare >= 0.75f32
+
+    // Appearance buttons + resolved theme.
+    studio_control_click(mut qs, CID_B_THEME_LIGHT, 0u32, false, presets.view_of())
+    assert qs.appearance == "light" && studio_button_active(qs, CID_B_THEME_LIGHT, 0u32)
+    studio_control_click(mut qs, CID_B_THEME_DARK, 0u32, false, presets.view_of())
+    assert qs.appearance == "dark"
+    studio_control_click(mut qs, CID_B_THEME_SYS, 0u32, false, presets.view_of())
+    assert qs.appearance == "system"
+
+    // Template cycle (Clean -> Gallery -> Cinema) marks an explicit pick; aspect toggles.
+    assert qs.effective_template() is .Clean && !qs.has_template_pick
+    studio_cycle_step(mut qs, CID_C_TEMPLATE, false)
+    assert qs.effective_template() is .Gallery && qs.has_template_pick
+    studio_cycle_step(mut qs, CID_C_TEMPLATE, false)
+    assert qs.effective_template() is .Cinema
+    studio_cycle_step(mut qs, CID_C_TEMPLATE, false)
+    assert qs.effective_template() is .Clean
+    studio_cycle_step(mut qs, CID_C_TEMPLATE, true)
+    assert qs.effective_template() is .Cinema
+    qs.has_template_pick = false
+    qs.still_template = StillTemplate.Clean
+    studio_cycle_step(mut qs, CID_C_ASPECT, false)
+    assert qs.aspect is .Square1x1 && qs.effective_template() is .Gallery
+    assert studio_cycle_value(qs, CID_C_ASPECT) == "1:1" && studio_cycle_active(qs, CID_C_ASPECT)
+    studio_cycle_step(mut qs, CID_C_ASPECT, false)
+    assert qs.aspect is .Wide16x9
+
+    // Filter cycle + particles cycle.
+    studio_cycle_step(mut qs, CID_C_FILTER, false)
+    assert qs.filter_idx == 1u64 && studio_cycle_value(qs, CID_C_FILTER) == "Golden Warm"
+    studio_cycle_step(mut qs, CID_C_FILTER, true)
+    assert qs.filter_idx == 0u64
+    let pk = qs.particle_kind_effective()
+    assert pk == 2u32 // Golden Hour dust
+    studio_cycle_step(mut qs, CID_C_PARTICLES, false)
+    assert qs.tweaks.has_particle_kind && qs.particle_kind_effective() == 3u32
+    assert studio_cycle_value(qs, CID_C_PARTICLES) == "Embers"
+    studio_cycle_step(mut qs, CID_C_PARTICLES, true)
+    assert qs.particle_kind_effective() == 2u32
+    studio_cycle_step(mut qs, CID_C_PARTICLES, true)
+    assert qs.particle_kind_effective() == 1u32 && studio_cycle_value(qs, CID_C_PARTICLES) == "Snow"
+
+    // DOF toggle flips the effective setting via the tweak override.
+    let before = qs.dof_on()
+    assert !before
+    studio_control_click(mut qs, CID_G_DOF, 0u32, false, presets.view_of())
+    assert qs.dof_on() && qs.tweaks.has_dof_enabled && qs.current_rig().dof_enabled > 0.5f32
+    studio_control_click(mut qs, CID_G_DOF, 0u32, false, presets.view_of())
+    assert !qs.dof_on()
+
+    // Render still primary button, reload region, home focus buttons, link filter.
+    assert !qs.render_requested
+    studio_control_click(mut qs, CID_B_RENDER_STILL, 0u32, false, presets.view_of())
+    assert qs.take_render_request() && !qs.take_render_request()
+    studio_control_click(mut qs, CID_B_RELOAD_REGION, 0u32, false, presets.view_of())
+    assert qs.reload_requested
+    qs.has_player = true
+    qs.home_spawn = [10.0f32, 64.0f32, 20.0f32]
+    qs.home_player = [100.0f32, 70.0f32, 200.0f32]
+    qs.pivot_base_y = 64.0f32
+    studio_control_click(mut qs, CID_B_HOME_PLAYER, 0u32, false, presets.view_of())
+    assert near(qs.pivot[0u64], 100.0f32) && near(qs.pivot[1u64], 70.5f32) && near(qs.pivot[2u64], 200.0f32)
+    studio_control_click(mut qs, CID_B_HOME_SPAWN, 0u32, false, presets.view_of())
+    assert near(qs.pivot[0u64], 10.0f32) && near(qs.pivot[2u64], 20.0f32)
+    // Camera mode buttons use the existing set_camera_mode path.
+    studio_control_click(mut qs, CID_B_MODE_FLY, 0u32, false, presets.view_of())
+    assert qs.camera_mode is .Fly
+    studio_control_click(mut qs, CID_B_MODE_ISO, 0u32, false, presets.view_of())
+    assert qs.camera_mode is .Iso
+    studio_control_click(mut qs, CID_B_MODE_ORBIT, 0u32, false, presets.view_of())
+    assert qs.camera_mode is .Orbit
+}
+
+test "settings json: round-trip, defaults, corrupt and partial input" {
+    let s = AppSettings {
+        theme: "light",
+        studio_on: true,
+        look: "noir",
+        filter: "tungsten_800",
+        fx_layer: 2u32,
+        aspect: "1:1",
+        template: "gallery",
+        still_w: 2048u32,
+        still_h: 2048u32,
+        out_dir: "C:\\out\\voxel",
+    }
+    let txt = encode_app_settings(s)
+    let back = decode_app_settings(txt)
+    assert back == s
+    assert back.out_dir == "C:\\out\\voxel" && back.theme == "light" && back.fx_layer == 2u32
+
+    // Corrupt / empty / unknown-key documents fall back to the defaults.
+    let d = decode_app_settings("not json at all {{{")
+    assert d == AppSettings {}
+    assert d.theme == "system" && !d.studio_on && d.look == "golden_hour" && d.filter == "natural"
+    assert d.fx_layer == 0u32 && d.aspect == "16:9" && d.template == "" && d.still_w == 0u32 && d.still_h == 0u32
+    assert decode_app_settings("{}") == AppSettings {}
+    assert decode_app_settings("") == AppSettings {}
+    assert decode_app_settings("[1, 2, 3]") == AppSettings {}
+    let part = decode_app_settings("{\"theme\":\"light\",\"studio_on\":true,\"future_key\":123}")
+    assert part.theme == "light" && part.studio_on && part.look == "golden_hour" && part.filter == "natural"
+    // Wrong field type -> defaults.
+    assert decode_app_settings("{\"theme\":5}") == AppSettings {}
+
+    // Out-of-range / unknown values normalize.
+    let bad = decode_app_settings("{\"theme\":\"neon\",\"look\":\"nope\",\"filter\":\"nope\",\"fx_layer\":9,\"aspect\":\"4:3\",\"template\":\"nope\",\"still_w\":100,\"still_h\":0}")
+    assert bad.theme == "system" && bad.look == "golden_hour" && bad.filter == "natural"
+    assert bad.fx_layer == 4u32 && bad.aspect == "16:9" && bad.template == ""
+    assert bad.still_w == 0u32 && bad.still_h == 0u32
+    let bad2 = decode_app_settings("{\"still_w\":9000,\"still_h\":9000,\"template\":\"cinema\"}")
+    assert bad2.still_w == 0u32 && bad2.still_h == 0u32 && bad2.template == "cinema"
+    let lbl = decode_app_settings("{\"theme\":\"Dark\",\"look\":\"Starry Night\",\"filter\":\"Tungsten 800\",\"aspect\":\"square\",\"template\":\"letterbox\"}")
+    assert lbl.theme == "dark" && lbl.look == "starry_night" && lbl.filter == "tungsten_800"
+    assert lbl.aspect == "1:1" && lbl.template == "cinema"
+
+    // Snapshot from QuickState -> settings -> back.
+    let q = QuickState.new()
+    q.appearance = "light"
+    q.studio = true
+    q.filter_idx = 3u64
+    q.fx_layer = 2u64
+    q.aspect = FrameAspect.Square1x1
+    q.still_template = StillTemplate.Cinema
+    q.has_template_pick = true
+    q.still_w = 1920u32
+    q.still_h = 1080u32
+    q.out_dir = "D:\\shots"
+    let snap: AppSettings = q.to_settings()
+    assert snap.theme == "light" && snap.studio_on && snap.look == "golden_hour"
+    assert snap.filter == "tungsten_800" && snap.fx_layer == 2u32 && snap.aspect == "1:1"
+    assert snap.template == "cinema" && snap.still_w == 1920u32 && snap.still_h == 1080u32 && snap.out_dir == "D:\\shots"
+    let rt = decode_app_settings(encode_app_settings(snap))
+    assert rt == snap
+    // Follow-aspect template snapshots as "".
+    q.has_template_pick = false
+    assert q.to_settings().template == ""
+}
+
+test "theme resolve: System resolves to dark today, Dark/Light explicit" {
+    assert normalize_appearance("System") == "system"
+    assert normalize_appearance("DARK") == "dark"
+    assert normalize_appearance("light") == "light"
+    assert normalize_appearance("neon") == "system"
+    assert resolve_theme_name("system") == "dark"
+    assert resolve_theme_name("dark") == "dark"
+    assert resolve_theme_name("light") == "light"
+    assert resolve_theme_name("garbage") == "dark"
+    assert !theme_for(resolve_theme_name("system")).light
+    assert !theme_for(resolve_theme_name("dark")).light
+    assert theme_for(resolve_theme_name("light")).light
+    assert appearance_summary("system") == "Dark (System)"
+    assert appearance_summary("dark") == "Dark"
+    assert appearance_summary("light") == "Light"
+    // Default appearance on a fresh state is System.
+    let q = QuickState.new()
+    assert q.appearance == "system" && resolve_theme_name(q.appearance) == "dark"
+}
+
+test "fov view-projection: 45 deg matches default, wider fov changes perspective scale" {
+    let pivot: [f32; 3] = [8.0f32, 70.0f32, -4.0f32]
+    let a = camera_view_proj_fov(
+        CameraMode.Orbit, pivot, 0.72f32, 38.0f32, 40.0f32, [0.0f32, 0.0f32, 0.0f32], 0.0f32, 0.0f32,
+        60.0f32, CAM_FOV_Y_DEG, 1.5f32,
+    )
+    let b = orbit_view_proj_fov(pivot, 0.72f32, 38.0f32, 40.0f32, CAM_FOV_Y_DEG, 1.5f32)
+    let i: u64 = 0u64
+    while i < 16u64 {
+        assert near(a[i], b[i])
+        i += 1u64
+    }
+    // Fly: 80 deg vs 45 deg projection y scale ratio = tan(22.5) / tan(40).
+    let pos: [f32; 3] = [20.0f32, 70.0f32, 30.0f32]
+    let m45 = fly_view_proj_fov(pos, 0.9f32, -0.3f32, 45.0f32, 1.5f32)
+    let m80 = fly_view_proj_fov(pos, 0.9f32, -0.3f32, 80.0f32, 1.5f32)
+    let ratio: f32 = std.f32.tan(deg_rad(22.5f32)) / std.f32.tan(deg_rad(40.0f32))
+    assert near_tol(m80[5u64] / m45[5u64], ratio, 0.002f32)
+    assert m80[5u64] < m45[5u64]
+    // Still projection passes the FOV through for Orbit; Iso ignores it.
+    let s45 = camera_still_view_proj_fov(
+        CameraMode.Orbit, pivot, 0.72f32, 38.0f32, 40.0f32, [0.0f32, 0.0f32, 0.0f32], 0.0f32, 0.0f32,
+        60.0f32, 45.0f32, 1280u32, 720u32,
+    )
+    let s80 = camera_still_view_proj_fov(
+        CameraMode.Orbit, pivot, 0.72f32, 38.0f32, 40.0f32, [0.0f32, 0.0f32, 0.0f32], 0.0f32, 0.0f32,
+        60.0f32, 80.0f32, 1280u32, 720u32,
+    )
+    assert s80[5u64] < s45[5u64]
+    let i45 = camera_still_view_proj_fov(
+        CameraMode.Iso, pivot, 0.72f32, 38.0f32, 40.0f32, [0.0f32, 0.0f32, 0.0f32], 0.0f32, 0.0f32,
+        60.0f32, 45.0f32, 1280u32, 720u32,
+    )
+    let i80 = camera_still_view_proj_fov(
+        CameraMode.Iso, pivot, 0.72f32, 38.0f32, 40.0f32, [0.0f32, 0.0f32, 0.0f32], 0.0f32, 0.0f32,
+        60.0f32, 80.0f32, 1280u32, 720u32,
+    )
+    let k: u64 = 0u64
+    while k < 16u64 {
+        assert near(i45[k], i80[k])
+        k += 1u64
+    }
+    assert fov_rad_from_deg(45.0f32) > 0.78f32 && fov_rad_from_deg(45.0f32) < 0.79f32
+    assert fov_rad_from_deg(0.0f32) == fov_rad_from_deg(1.0f32)
+}
+
+test "studio tweaks flow into SceneParams; DOF focus override drives dof_focus" {
+    let q = QuickState.new()
+    let t = LookTweaks.new()
+    t.has_godray = true
+    t.godray = 0.9f32
+    t.has_dof_aperture = true
+    t.dof_aperture = 0.8f32
+    t.has_tilt_shift = true
+    t.tilt_shift = 0.5f32
+    t.has_leak = true
+    t.leak = 0.7f32
+    q.tweaks = t.clone()
+    // Focus distance defaults to the orbit distance (40), then follows the Studio override.
+    assert near(q.focus_dist(), 40.0f32)
+    studio_slider_set(mut q, CID_T_DOF_FOCUS, 12.0f32)
+    assert q.tweaks.has_dof_focus && near(q.focus_dist(), 12.0f32)
+    studio_slider_set(mut q, CID_T_DOF_FOCUS, 9999.0f32)
+    assert near(q.focus_dist(), 200.0f32)
+    studio_slider_reset(mut q, CID_T_DOF_FOCUS)
+    assert near(q.focus_dist(), 40.0f32)
+    let idmat = [0.0f32; 16]
+    idmat[0u64] = 1.0f32
+    let eye: [f32; 3] = [1.0f32, 2.0f32, 3.0f32]
+    let p = rig_to_params(q.current_rig(), idmat, eye, idmat, 64.0f32, 0.0f32, 64.0f32, q.focus_dist())
+    assert near(p.godray_intensity, 0.9f32) && near(p.dof_aperture, 0.8f32)
+    assert near(p.tilt_shift, 0.5f32) && near(p.leak, 0.7f32)
+    assert near(p.dof_focus, 40.0f32)
+}
+
+test "studio path helpers: basename, brief text, block position, reset all settings" {
+    assert path_basename("C:\\Users\\a\\Pictures\\Voxel\\voxel-w-golden-20261223-101010.png") == "voxel-w-golden-20261223-101010.png"
+    assert path_basename("plain.png") == "plain.png"
+    assert brief_text("abcdefghij", 4u64) == "abcd…"
+    assert brief_text("abc", 4u64) == "abc"
+    assert brief_text("abcd", 4u64) == "abcd"
+    assert format_block_pos([1.234f32, 64.0f32, -2.06f32]) == "(1.2, 64.0, -2.1)"
+    assert round_dec(1.2345f32, 2u8) == 1.23f32 || round_dec(1.2345f32, 2u8) == 1.24f32
+    assert round_dec(-0.001f32, 2u8) == 0.0f32
+    assert wrap_deg_180(270.0f32) == -90.0f32
+    assert wrap_deg_180(-190.0f32) == 170.0f32
+    // Reset all settings: System, Golden Hour, no tweaks, 16:9, follow template, default size/out.
+    let presets = scene.builtin_presets()
+    let q = QuickState.new()
+    q.appearance = "light"
+    q.set_studio(true)
+    q.set_look("noir", presets.view_of())
+    q.set_size_preset(6u64)
+    studio_cycle_step(mut q, CID_C_TEMPLATE, false)
+    q.toggle_aspect()
+    q.out_dir = "D:\\shots"
+    q.filter_idx = 2u64
+    q.fx_layer = 4u64
+    studio_control_click(mut q, CID_B_RESET_SETTINGS, 0u32, false, presets.view_of())
+    assert q.appearance == "system" && q.look_id == "golden_hour" && !tweaks_any(q.tweaks)
+    assert q.aspect is .Wide16x9 && !q.has_template_pick && q.aspect is .Wide16x9
+    assert q.still_w == 0u32 && q.still_h == 0u32 && q.out_dir == ""
+    assert q.filter_idx == 0u64 && q.fx_layer == 0u64
+    assert q.studio // Studio mode itself stays as it is
+    assert q.settings_rev > 0u64
 }

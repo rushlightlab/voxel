@@ -1,0 +1,1952 @@
+/// `app.studio`: Studio workspace shell (Quick | Studio toggle, Ctrl+1 / Ctrl+2, `--studio`):
+/// 48 px left icon rail with 7 tabs (World · Look · Camera · Finishing · Overlay · Render ·
+/// Settings) + 320 px scrollable panel to its right, compact row controls (slider, toggle,
+/// cycle, button, info rows), collapsible sections with a Look → Advanced expander, live
+/// per-field look overrides (`LookTweaks`) applied to the preset rig in `current_rig()`, and the
+/// pure layout / hit-test / scroll / value-mapping logic behind them.
+///
+/// Drawing and hit-testing share the same row list (`studio_build_rows` returns a fixed-size
+/// stack array of rows with screen rects computed from the same scroll offset), so clicks,
+/// drags and wheel scrolling always line up with what is drawn. Rows scrolled outside the
+/// panel viewport are skipped manually (the UI batch has no scissor).
+namespace app
+
+// ---------------------------------------------------------------------------
+// Studio shell geometry + tab / section / control ids
+// ---------------------------------------------------------------------------
+
+pub const STUDIO_RAIL_W: f32 = 48.0f32;
+pub const STUDIO_PANEL_W: f32 = 320.0f32;
+pub const STUDIO_HEADER_H: f32 = 40.0f32;
+pub const STUDIO_PAD: f32 = 12.0f32;
+pub const STUDIO_ROW_H: f32 = 30.0f32;
+pub const STUDIO_SECTION_H: f32 = 34.0f32;
+pub const STUDIO_INFO_H: f32 = 26.0f32;
+pub const STUDIO_INFO2_H: f32 = 42.0f32;
+pub const STUDIO_BTN_H: f32 = 28.0f32;
+pub const STUDIO_PRIMARY_H: f32 = 36.0f32;
+/// Wheel scroll step (px per 120-unit notch) over the panel.
+pub const STUDIO_SCROLL_STEP: f32 = 42.0f32;
+/// Slider row track geometry: label left, track in the middle, right-aligned value.
+pub const STUDIO_TRACK_X: f32 = 108.0f32;
+pub const STUDIO_TRACK_R: f32 = 50.0f32;
+/// Panel tab count (World..Settings) and their labels / rail marker letters.
+pub const STUDIO_TAB_COUNT: u64 = 7u64;
+pub const STUDIO_TAB_LABELS: [str; 7] = ["World", "Look", "Camera", "Finishing", "Overlay", "Render", "Settings"];
+pub const STUDIO_TAB_MARKS: [str; 7] = ["W", "L", "C", "F", "O", "R", "S"];
+pub const STUDIO_TAB_TITLES: [str; 7] = ["World", "Look", "Camera", "Finishing", "Overlay", "Render", "Settings"];
+
+// Row kinds.
+pub const RK_SECTION: u32 = 1u32;
+pub const RK_INFO: u32 = 2u32;
+pub const RK_INFO2: u32 = 3u32;
+pub const RK_SLIDER: u32 = 4u32;
+pub const RK_TOGGLE: u32 = 5u32;
+pub const RK_CYCLE: u32 = 6u32;
+pub const RK_BUTTON: u32 = 7u32;
+pub const RK_PRIMARY: u32 = 8u32;
+pub const RK_RIGINFO: u32 = 9u32;
+
+// Section ids (bit positions in `QuickState.studio_collapsed`).
+pub const SEC_LOOK_PRESET: u32 = 1u32;
+pub const SEC_LOOK_ESSENTIALS: u32 = 2u32;
+pub const SEC_LOOK_ADVANCED: u32 = 3u32;
+pub const SEC_CAM_CAMERA: u32 = 10u32;
+pub const SEC_CAM_DOF: u32 = 11u32;
+pub const SEC_CAM_NAV: u32 = 12u32;
+pub const SEC_WORLD_INFO: u32 = 20u32;
+pub const SEC_WORLD_ACTIONS: u32 = 21u32;
+pub const SEC_FIN_FILTER: u32 = 30u32;
+pub const SEC_FIN_ACTIVE: u32 = 31u32;
+pub const SEC_OV_FRAME: u32 = 40u32;
+pub const SEC_OV_BRAND: u32 = 41u32;
+pub const SEC_REN_SIZE: u32 = 50u32;
+pub const SEC_REN_PRESENT: u32 = 51u32;
+pub const SEC_REN_SAVE: u32 = 52u32;
+pub const SEC_SET_APPEARANCE: u32 = 60u32;
+pub const SEC_SET_APP: u32 = 61u32;
+pub const SEC_SET_DATA: u32 = 62u32;
+/// Sections collapsed by default: Look → Advanced.
+pub const STUDIO_DEFAULT_COLLAPSED: u64 = 1u64 << 3u64;
+
+// Control ids — sliders (also used as fmt-cache slots).
+pub const CID_T_LIGHT: u32 = 1u32;
+pub const CID_T_EXPOSURE: u32 = 2u32;
+pub const CID_T_BLOOM: u32 = 3u32;
+pub const CID_T_CLOUD_COVER: u32 = 4u32;
+pub const CID_T_PARTICLE_AMOUNT: u32 = 5u32;
+pub const CID_T_GODRAY: u32 = 6u32;
+pub const CID_T_WATER_WAVE: u32 = 7u32;
+pub const CID_T_SATURATION: u32 = 8u32;
+pub const CID_T_CONTRAST: u32 = 9u32;
+pub const CID_T_WARMTH: u32 = 10u32;
+pub const CID_T_VIGNETTE: u32 = 11u32;
+pub const CID_T_GRAIN: u32 = 12u32;
+pub const CID_T_CLOUD_ALT: u32 = 13u32;
+pub const CID_T_CLOUD_THICK: u32 = 14u32;
+pub const CID_T_MIST: u32 = 15u32;
+pub const CID_T_EMISSIVE: u32 = 16u32;
+pub const CID_T_LEAF: u32 = 17u32;
+pub const CID_T_WATER_REFL: u32 = 18u32;
+pub const CID_T_CAUSTICS: u32 = 19u32;
+pub const CID_T_FOAM: u32 = 20u32;
+pub const CID_T_MICRO_PBR: u32 = 21u32;
+pub const CID_T_DOF_APERTURE: u32 = 22u32;
+pub const CID_T_TILT_SHIFT: u32 = 23u32;
+pub const CID_T_LENS_FLARE: u32 = 24u32;
+pub const CID_T_LEAK: u32 = 25u32;
+pub const CID_T_STAR: u32 = 26u32;
+pub const CID_T_DOF_MAX_BLUR: u32 = 27u32;
+pub const CID_T_DOF_FOCUS: u32 = 28u32;
+pub const CID_T_FOV: u32 = 30u32;
+pub const CID_T_ELEV: u32 = 31u32;
+pub const CID_T_AZIMUTH: u32 = 32u32;
+pub const CID_T_ISO_SIZE: u32 = 33u32;
+pub const CID_T_FLY_SPEED: u32 = 34u32;
+pub const CID_T_FLY_YAW: u32 = 35u32;
+pub const CID_T_FLY_PITCH: u32 = 36u32;
+// Cycles.
+pub const CID_C_FILTER: u32 = 41u32;
+pub const CID_C_PARTICLES: u32 = 42u32;
+pub const CID_C_FX: u32 = 43u32;
+pub const CID_C_ASPECT: u32 = 44u32;
+pub const CID_C_TEMPLATE: u32 = 45u32;
+// Toggles.
+pub const CID_G_DOF: u32 = 50u32;
+// Buttons. Preset / FX / size buttons encode the index in both id + arg.
+pub const CID_B_PRESET0: u32 = 60u32; // +0..7
+pub const CID_B_RESET_TWEAKS: u32 = 68u32;
+pub const CID_B_MODE_ORBIT: u32 = 70u32;
+pub const CID_B_MODE_FLY: u32 = 71u32;
+pub const CID_B_MODE_ISO: u32 = 72u32;
+pub const CID_B_HOME_SPAWN: u32 = 73u32;
+pub const CID_B_HOME_PLAYER: u32 = 74u32;
+pub const CID_B_RESET_CAMERA: u32 = 75u32;
+pub const CID_B_RELOAD_REGION: u32 = 76u32;
+pub const CID_B_BACK_PLAYER: u32 = 77u32;
+pub const CID_B_BACK_SPAWN: u32 = 78u32;
+pub const CID_B_FX0: u32 = 80u32; // +0..4 (layer)
+pub const CID_B_THEME_SYS: u32 = 90u32;
+pub const CID_B_THEME_DARK: u32 = 91u32;
+pub const CID_B_THEME_LIGHT: u32 = 92u32;
+pub const CID_B_SIZE0: u32 = 100u32; // +0..6 (size preset)
+pub const CID_B_RESET_SETTINGS: u32 = 110u32;
+pub const CID_B_RENDER_STILL: u32 = 111u32;
+
+// Info row ids (RK_INFO / RK_INFO2).
+pub const I_WORLD_TITLE: u32 = 1u32;
+pub const I_REGION: u32 = 2u32;
+pub const I_RADIUS: u32 = 3u32;
+pub const I_CHUNKS: u32 = 4u32;
+pub const I_QUADS: u32 = 5u32;
+pub const I_VERTS: u32 = 6u32;
+pub const I_TRANSLUCENT: u32 = 7u32;
+pub const I_LIGHTS: u32 = 8u32;
+pub const I_METAL: u32 = 9u32;
+pub const I_WATER: u32 = 10u32;
+pub const I_CAMERA_POS: u32 = 11u32;
+pub const I_CREDITS: u32 = 12u32;
+pub const I_MARK: u32 = 13u32;
+pub const I_LOGO: u32 = 14u32;
+pub const I_PLACEHOLDER: u32 = 15u32;
+pub const I_OUT_DIR: u32 = 16u32;
+pub const I_TARGET: u32 = 17u32;
+pub const I_LAST_SAVED: u32 = 18u32;
+pub const I_THEME: u32 = 19u32;
+pub const I_QUALITY: u32 = 20u32;
+pub const I_DEVICE: u32 = 21u32;
+pub const I_ACCENT: u32 = 22u32;
+pub const I_DATA_DIR: u32 = 23u32;
+pub const I_SETTINGS_FILE: u32 = 24u32;
+// Rig-info row ids (Finishing → Active effects; RK_RIGINFO).
+pub const R_FILTER: u32 = 1u32;
+pub const R_FX: u32 = 2u32;
+pub const R_GODRAY: u32 = 3u32;
+pub const R_LENS: u32 = 4u32;
+pub const R_LEAK: u32 = 5u32;
+pub const R_STAR: u32 = 6u32;
+pub const R_PARTICLES: u32 = 7u32;
+pub const R_GRAIN: u32 = 8u32;
+pub const R_VIGNETTE: u32 = 9u32;
+
+/// Still output size presets shown as buttons in Studio → Render.
+pub const SIZE_PRESETS: [str; 7] = [
+    "1920 × 1080", "2560 × 1440", "3840 × 2160", "1024 × 1024", "2048 × 2048", "4096 × 4096", "7680 × 4320",
+];
+pub const SIZE_PRESET_W: [u32; 7] = [1920u32, 2560u32, 3840u32, 1024u32, 2048u32, 4096u32, 7680u32];
+pub const SIZE_PRESET_H: [u32; 7] = [1080u32, 1440u32, 2160u32, 1024u32, 2048u32, 4096u32, 4320u32];
+
+pub fn size_preset_count() -> u64 { 7u64 }
+
+pub fn size_preset_label(idx: u64) -> str {
+    SIZE_PRESETS[idx % size_preset_count()]
+}
+
+// ---------------------------------------------------------------------------
+// Live look overrides: LookTweaks
+// ---------------------------------------------------------------------------
+
+/// Per-field live overrides edited in Studio → Look / Camera / Finishing. Every field is
+/// "off" by default (`has_* = false`) so the active preset rig stays authoritative; editing a
+/// control flips only that field's flag and stores an absolute value (Exposure is a multiplier
+/// on the rig's exposure). `apply_tweaks` runs in `current_rig()` AFTER the Light-slider time
+/// merge (`time_in_rig`) and BEFORE the camera filter and FX layer. Selecting a look preset,
+/// pressing "Reset overrides", or double-clicking a slider resets the affected overrides.
+@derive(Eq, Show)
+pub struct LookTweaks {
+    pub has_exposure: bool,
+    pub exposure_mul: f32,
+    pub has_bloom: bool,
+    pub bloom: f32,
+    pub has_saturation: bool,
+    pub saturation: f32,
+    pub has_contrast: bool,
+    pub contrast: f32,
+    pub has_warmth: bool,
+    pub warmth: f32,
+    pub has_vignette: bool,
+    pub vignette: f32,
+    pub has_grain: bool,
+    pub grain: f32,
+    pub has_cloud_cover: bool,
+    pub cloud_cover: f32,
+    pub has_cloud_altitude: bool,
+    pub cloud_altitude: f32,
+    pub has_cloud_thickness: bool,
+    pub cloud_thickness: f32,
+    pub has_particle_kind: bool,
+    pub particle_kind: u32,
+    pub has_particle_amount: bool,
+    pub particle_amount: f32,
+    pub has_mist_density: bool,
+    pub mist_density: f32,
+    pub has_godray: bool,
+    pub godray: f32,
+    pub has_emissive: bool,
+    pub emissive_gain: f32,
+    pub has_leaf: bool,
+    pub leaf: f32,
+    pub has_water_wave: bool,
+    pub water_wave: f32,
+    pub has_water_reflection: bool,
+    pub water_reflection: f32,
+    pub has_caustics: bool,
+    pub caustics: f32,
+    pub has_foam: bool,
+    pub foam: f32,
+    pub has_micro_pbr: bool,
+    pub micro_pbr: f32,
+    pub has_dof_enabled: bool,
+    pub dof_enabled: bool,
+    pub has_dof_aperture: bool,
+    pub dof_aperture: f32,
+    pub has_dof_max_blur: bool,
+    pub dof_max_blur: f32,
+    pub has_dof_focus: bool,
+    pub dof_focus: f32,
+    pub has_tilt_shift: bool,
+    pub tilt_shift: f32,
+    pub has_lens_flare: bool,
+    pub lens_flare: f32,
+    pub has_leak: bool,
+    pub leak: f32,
+    pub has_star_filter: bool,
+    pub star_filter: f32,
+}
+
+pub fn LookTweaks.new() -> LookTweaks {
+    LookTweaks {
+        has_exposure: false, exposure_mul: 1.0f32,
+        has_bloom: false, bloom: 0.0f32,
+        has_saturation: false, saturation: 1.0f32,
+        has_contrast: false, contrast: 1.0f32,
+        has_warmth: false, warmth: 0.0f32,
+        has_vignette: false, vignette: 0.0f32,
+        has_grain: false, grain: 0.0f32,
+        has_cloud_cover: false, cloud_cover: 0.0f32,
+        has_cloud_altitude: false, cloud_altitude: 128.0f32,
+        has_cloud_thickness: false, cloud_thickness: 64.0f32,
+        has_particle_kind: false, particle_kind: 0u32,
+        has_particle_amount: false, particle_amount: 0.0f32,
+        has_mist_density: false, mist_density: 0.0f32,
+        has_godray: false, godray: 0.0f32,
+        has_emissive: false, emissive_gain: 1.0f32,
+        has_leaf: false, leaf: 0.0f32,
+        has_water_wave: false, water_wave: 1.0f32,
+        has_water_reflection: false, water_reflection: 1.0f32,
+        has_caustics: false, caustics: 0.0f32,
+        has_foam: false, foam: 0.0f32,
+        has_micro_pbr: false, micro_pbr: 1.0f32,
+        has_dof_enabled: false, dof_enabled: false,
+        has_dof_aperture: false, dof_aperture: 0.0f32,
+        has_dof_max_blur: false, dof_max_blur: 8.0f32,
+        has_dof_focus: false, dof_focus: 0.0f32,
+        has_tilt_shift: false, tilt_shift: 0.0f32,
+        has_lens_flare: false, lens_flare: 0.0f32,
+        has_leak: false, leak: 0.0f32,
+        has_star_filter: false, star_filter: 0.0f32,
+    }
+}
+
+/// True when any override is active (drives the Reset overrides button highlight).
+pub fn tweak_count(t: LookTweaks) -> u64 {
+    let n: u64 = 0u64
+    if t.has_exposure { n += 1u64 }
+    if t.has_bloom { n += 1u64 }
+    if t.has_saturation { n += 1u64 }
+    if t.has_contrast { n += 1u64 }
+    if t.has_warmth { n += 1u64 }
+    if t.has_vignette { n += 1u64 }
+    if t.has_grain { n += 1u64 }
+    if t.has_cloud_cover { n += 1u64 }
+    if t.has_cloud_altitude { n += 1u64 }
+    if t.has_cloud_thickness { n += 1u64 }
+    if t.has_particle_kind { n += 1u64 }
+    if t.has_particle_amount { n += 1u64 }
+    if t.has_mist_density { n += 1u64 }
+    if t.has_godray { n += 1u64 }
+    if t.has_emissive { n += 1u64 }
+    if t.has_leaf { n += 1u64 }
+    if t.has_water_wave { n += 1u64 }
+    if t.has_water_reflection { n += 1u64 }
+    if t.has_caustics { n += 1u64 }
+    if t.has_foam { n += 1u64 }
+    if t.has_micro_pbr { n += 1u64 }
+    if t.has_dof_enabled { n += 1u64 }
+    if t.has_dof_aperture { n += 1u64 }
+    if t.has_dof_max_blur { n += 1u64 }
+    if t.has_dof_focus { n += 1u64 }
+    if t.has_tilt_shift { n += 1u64 }
+    if t.has_lens_flare { n += 1u64 }
+    if t.has_leak { n += 1u64 }
+    if t.has_star_filter { n += 1u64 }
+    n
+}
+
+pub fn tweaks_any(t: LookTweaks) -> bool {
+    tweak_count(t) > 0u64
+}
+
+priv fn clamp_f(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { return lo }
+    if v > hi { return hi }
+    v
+}
+
+/// Applies active Studio overrides to a rig (pure; a rig with no active override is returned
+/// unchanged). Field ranges mirror the Studio sliders and keep SceneParams values sane.
+pub fn apply_tweaks(rig: LightRig, t: LookTweaks) -> LightRig {
+    if !tweaks_any(t) { return rig.clone() }
+    let out = rig.clone()
+    if t.has_exposure { out.exposure = clamp_f(rig.exposure * clamp_f(t.exposure_mul, 0.25f32, 1.5f32), 0.05f32, 4.0f32) }
+    if t.has_bloom { out.bloom_intensity = clamp_f(t.bloom, 0.0f32, 1.2f32) }
+    if t.has_saturation { out.saturation = clamp_f(t.saturation, 0.5f32, 1.5f32) }
+    if t.has_contrast { out.contrast = clamp_f(t.contrast, 0.6f32, 1.5f32) }
+    if t.has_warmth { out.warmth = clamp_f(t.warmth, -0.3f32, 0.3f32) }
+    if t.has_vignette { out.vignette = clamp_f(t.vignette, 0.0f32, 0.8f32) }
+    if t.has_grain { out.grain = clamp_f(t.grain, 0.0f32, 0.5f32) }
+    if t.has_cloud_cover { out.cloud_cover = clamp_f(t.cloud_cover, 0.0f32, 1.0f32) }
+    if t.has_cloud_altitude { out.cloud_altitude = clamp_f(t.cloud_altitude, 80.0f32, 200.0f32) }
+    if t.has_cloud_thickness { out.cloud_thickness = clamp_f(t.cloud_thickness, 20.0f32, 120.0f32) }
+    if t.has_particle_kind {
+        out.particle_kind = t.particle_kind % 4u32
+        // Switching a zero-particle rig (e.g. Diorama White) to Snow/Dust/Embers lifts the
+        // amount so the change is visible, like the --particles CLI override.
+        if !t.has_particle_amount && out.particle_amount <= 0.001f32 && out.particle_kind != 0u32 {
+            out.particle_amount = 0.45f32
+        }
+    }
+    if t.has_particle_amount { out.particle_amount = clamp_f(t.particle_amount, 0.0f32, 1.0f32) }
+    if t.has_mist_density { out.mist_density = clamp_f(t.mist_density, 0.0f32, 1.2f32) }
+    if t.has_godray { out.godray_intensity = clamp_f(t.godray, 0.0f32, 1.0f32) }
+    if t.has_emissive { out.emissive_gain = clamp_f(t.emissive_gain, 0.4f32, 1.8f32) }
+    if t.has_leaf { out.leaf_translucency = clamp_f(t.leaf, 0.0f32, 1.2f32) }
+    if t.has_water_wave { out.water_wave = clamp_f(t.water_wave, 0.0f32, 1.5f32) }
+    if t.has_water_reflection { out.water_reflection = clamp_f(t.water_reflection, 0.0f32, 1.5f32) }
+    if t.has_caustics { out.caustics = clamp_f(t.caustics, 0.0f32, 1.2f32) }
+    if t.has_foam { out.foam = clamp_f(t.foam, 0.0f32, 1.0f32) }
+    if t.has_micro_pbr { out.micro_pbr = clamp_f(t.micro_pbr, 0.0f32, 1.2f32) }
+    if t.has_dof_enabled { out.dof_enabled = if t.dof_enabled { 1.0f32 } else { 0.0f32 } }
+    if t.has_dof_aperture { out.dof_aperture = clamp_f(t.dof_aperture, 0.0f32, 1.5f32) }
+    if t.has_dof_max_blur { out.dof_max_blur = clamp_f(t.dof_max_blur, 0.0f32, 24.0f32) }
+    if t.has_tilt_shift { out.tilt_shift = clamp_f(t.tilt_shift, 0.0f32, 1.0f32) }
+    if t.has_lens_flare { out.lens_flare = clamp_f(t.lens_flare, 0.0f32, 1.2f32) }
+    if t.has_leak { out.leak = clamp_f(t.leak, 0.0f32, 1.2f32) }
+    if t.has_star_filter { out.star_filter = clamp_f(t.star_filter, 0.0f32, 1.2f32) }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// QuickState helper methods owned by the Studio workspace
+// ---------------------------------------------------------------------------
+
+/// True when section `sec` is expanded (default: everything except Look → Advanced).
+pub fn section_open(q: QuickState, sec: u32) -> bool {
+    (q.studio_collapsed & (1u64 << sec.to_u64())) == 0u64
+}
+
+/// Collapses/expands section `sec` (bit in `studio_collapsed`).
+pub fn toggle_section(mut q: QuickState, sec: u32) {
+    q.studio_collapsed = q.studio_collapsed ^ (1u64 << sec.to_u64())
+}
+
+/// Selects a Studio tab (0..6) and resets the panel scroll to the top.
+pub fn QuickState.set_studio_tab(mut q: QuickState, tab: u64) {
+    let t: u64 = tab % STUDIO_TAB_COUNT
+    if q.studio_tab != t {
+        q.studio_tab = t
+        q.studio_scroll = 0.0f32
+    }
+    q.studio_drag_id = 0u32
+}
+
+/// Clears every live look override (preset defaults return; filter/FX/time stay).
+pub fn QuickState.reset_tweaks(mut q: QuickState) {
+    q.tweaks = LookTweaks.new()
+}
+
+/// True when the effective rig has DOF enabled (preset or Studio override).
+pub fn QuickState.dof_on(q: QuickState) -> bool {
+    if q.tweaks.has_dof_enabled { return q.tweaks.dof_enabled }
+    let base = q.base_rig()
+    base.dof_enabled > 0.5f32
+}
+
+/// DOF focus distance (blocks) passed to rig_to_params: Studio override or the camera default.
+pub fn QuickState.focus_dist(q: QuickState) -> f32 {
+    if q.tweaks.has_dof_focus { return clamp_f(q.tweaks.dof_focus, 0.5f32, 500.0f32) }
+    camera_focus_dist(q.camera_mode, q.distance)
+}
+
+/// Template a still will use: explicit pick (Studio cycle / --template / settings) or the
+/// aspect default (16:9 → Clean, 1:1 → Gallery).
+pub fn QuickState.effective_template(q: QuickState) -> StillTemplate {
+    if q.has_template_pick { return q.still_template }
+    still_template_for(q.aspect)
+}
+
+/// Cycles the still template (Clean → Gallery → Cinema) and marks it as an explicit pick.
+pub fn QuickState.cycle_template(mut q: QuickState, prev: bool) {
+    let cur: StillTemplate = q.effective_template()
+    let next: StillTemplate = if prev { next_template(next_template(cur)) } else { next_template(cur) }
+    q.still_template = next
+    q.has_template_pick = true
+    q.settings_rev += 1u64
+}
+
+/// Selects still size preset `idx` (sets the still_w/still_h override).
+pub fn QuickState.set_size_preset(mut q: QuickState, idx: u64) {
+    let i: u64 = idx % size_preset_count()
+    q.still_w = SIZE_PRESET_W[i]
+    q.still_h = SIZE_PRESET_H[i]
+    q.settings_rev += 1u64
+}
+
+/// True when the effective still target matches size preset `idx` (default size included).
+pub fn QuickState.size_preset_active(q: QuickState, idx: u64) -> bool {
+    let (tw, th) = still_target_size(q.aspect, q.still_w > 0u32 && q.still_h > 0u32, q.still_w, q.still_h)
+    let i: u64 = idx % size_preset_count()
+    tw == SIZE_PRESET_W[i] && th == SIZE_PRESET_H[i]
+}
+
+/// Static label of the effective still target ("3840 × 2160" or a custom "W × H").
+pub fn QuickState.target_label(q: QuickState) -> str {
+    let (tw, th) = still_target_size(q.aspect, q.still_w > 0u32 && q.still_h > 0u32, q.still_w, q.still_h)
+    let i: u64 = 0u64
+    while i < size_preset_count() {
+        if tw == SIZE_PRESET_W[i] && th == SIZE_PRESET_H[i] { return size_preset_label(i) }
+        i += 1u64
+    }
+    if tw == 3840u32 && th == 2160u32 { return "3840 × 2160" }
+    "2048 × 2048"
+}
+
+/// Jumps the camera focus to a Home target (0 = spawn, 1 = player; falls back to spawn when the
+/// level has no embedded player). Fly moves the camera (+1.6 eye height); Orbit/Iso moves the
+/// pivot (+0.5 Y, clamped). The region streams in around the new focus on the next frame.
+pub fn QuickState.home_goto(mut q: QuickState, idx: u64) {
+    let use_player: bool = idx == 1u64 && q.has_player
+    let pos: [f32; 3] = if use_player { q.home_player } else { q.home_spawn }
+    q.home_idx = if use_player { 1u64 } else { 0u64 }
+    if q.camera_mode is .Fly {
+        q.fly_pos = [pos[0u64], pos[1u64] + 1.6f32, pos[2u64]]
+    } else {
+        let p: [f32; 3] = [pos[0u64], pos[1u64] + 0.5f32, pos[2u64]]
+        q.pivot = clamp_pivot_y(p, q.pivot_base_y)
+    }
+}
+
+/// Resets the camera framing to the defaults around the current focus: camera mode stays,
+/// orbit azimuth/elevation/distance, iso size, fly speed, FOV and the fly pose (re-derived from
+/// the current pivot when in Fly mode) return to their starting values.
+pub fn QuickState.reset_camera(mut q: QuickState) {
+    q.azimuth = 0.72f32
+    q.elevation_deg = 38.0f32
+    q.distance = 40.0f32
+    q.iso_size = ISO_SIZE_DEFAULT
+    q.fly_speed = FLY_SPEED_DEFAULT
+    q.fov_deg = CAM_FOV_Y_DEG
+    q.tweaks.has_dof_focus = false
+    q.tweaks.has_dof_max_blur = false
+    if q.camera_mode is .Fly {
+        let (pos, yaw, pitch) = fly_from_orbit(q.pivot, q.azimuth, q.elevation_deg, q.distance)
+        q.fly_pos = pos
+        q.fly_yaw = yaw
+        q.fly_pitch = pitch
+    }
+    keys_clear(mut q.keys)
+}
+
+/// Studio → Settings "Reset all settings": appearance back to System, default look (Golden
+/// Hour, which also clears tweaks/filter/fx/time), aspect 16:9, template follows aspect, still
+/// size default, output folder default. Studio mode itself stays as it is.
+pub fn QuickState.reset_all_settings(mut q: QuickState, presets: [scene.LookPreset]) {
+    q.appearance = "system"
+    q.set_look("golden_hour", presets)
+    q.aspect = FrameAspect.Wide16x9
+    q.has_template_pick = false
+    q.still_template = StillTemplate.Clean
+    q.still_w = 0u32
+    q.still_h = 0u32
+    q.out_dir = ""
+    q.settings_rev += 1u64
+}
+
+/// Snapshot of the persisted Studio/Quick settings held in `QuickState` (written to
+/// settings.json when it changes and on exit).
+pub fn QuickState.to_settings(q: QuickState) -> AppSettings {
+    let tpl: str = if q.has_template_pick { template_name(q.still_template).clone() } else { "" }
+    AppSettings {
+        theme: normalize_appearance(q.appearance).clone(),
+        studio_on: q.studio,
+        look: q.look_id.clone(),
+        filter: filter_id_at(q.filter_idx).clone(),
+        fx_layer: q.fx_layer.to_u32(),
+        aspect: q.aspect.label().clone(),
+        template: tpl,
+        still_w: q.still_w,
+        still_h: q.still_h,
+        out_dir: q.out_dir.clone(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Slider specs, value mapping, reset
+// ---------------------------------------------------------------------------
+
+pub fn wrap_deg_180(deg: f32) -> f32 {
+    let d: f32 = deg
+    while d >= 180.0f32 { d = d - 360.0f32 }
+    while d < -180.0f32 { d = d + 360.0f32 }
+    d
+}
+
+pub fn studio_slider_label(id: u32) -> str {
+    if id == CID_T_LIGHT { return "Light" }
+    if id == CID_T_EXPOSURE { return "Exposure" }
+    if id == CID_T_BLOOM { return "Bloom" }
+    if id == CID_T_CLOUD_COVER { return "Cloud cover" }
+    if id == CID_T_PARTICLE_AMOUNT { return "Particle amount" }
+    if id == CID_T_GODRAY { return "God rays" }
+    if id == CID_T_WATER_WAVE { return "Water wave" }
+    if id == CID_T_SATURATION { return "Saturation" }
+    if id == CID_T_CONTRAST { return "Contrast" }
+    if id == CID_T_WARMTH { return "Warmth" }
+    if id == CID_T_VIGNETTE { return "Vignette" }
+    if id == CID_T_GRAIN { return "Grain" }
+    if id == CID_T_CLOUD_ALT { return "Cloud altitude" }
+    if id == CID_T_CLOUD_THICK { return "Cloud thickness" }
+    if id == CID_T_MIST { return "Mist density" }
+    if id == CID_T_EMISSIVE { return "Emissive gain" }
+    if id == CID_T_LEAF { return "Leaf translucency" }
+    if id == CID_T_WATER_REFL { return "Water reflection" }
+    if id == CID_T_CAUSTICS { return "Caustics" }
+    if id == CID_T_FOAM { return "Foam" }
+    if id == CID_T_MICRO_PBR { return "Micro-PBR" }
+    if id == CID_T_DOF_APERTURE { return "DOF aperture" }
+    if id == CID_T_TILT_SHIFT { return "Tilt-shift" }
+    if id == CID_T_LENS_FLARE { return "Lens flare" }
+    if id == CID_T_LEAK { return "Light leak" }
+    if id == CID_T_STAR { return "Star filter" }
+    if id == CID_T_DOF_MAX_BLUR { return "Max blur" }
+    if id == CID_T_DOF_FOCUS { return "Focus distance" }
+    if id == CID_T_FOV { return "Field of view" }
+    if id == CID_T_ELEV { return "Elevation" }
+    if id == CID_T_AZIMUTH { return "Azimuth" }
+    if id == CID_T_ISO_SIZE { return "Iso size" }
+    if id == CID_T_FLY_SPEED { return "Fly speed" }
+    if id == CID_T_FLY_YAW { return "Fly yaw" }
+    if id == CID_T_FLY_PITCH { return "Fly pitch" }
+    "Value"
+}
+
+pub fn studio_slider_min(id: u32) -> f32 {
+    if id == CID_T_LIGHT { return 0.0f32 }
+    if id == CID_T_EXPOSURE { return 0.25f32 }
+    if id == CID_T_BLOOM { return 0.0f32 }
+    if id == CID_T_CLOUD_COVER { return 0.0f32 }
+    if id == CID_T_PARTICLE_AMOUNT { return 0.0f32 }
+    if id == CID_T_GODRAY { return 0.0f32 }
+    if id == CID_T_WATER_WAVE { return 0.0f32 }
+    if id == CID_T_SATURATION { return 0.5f32 }
+    if id == CID_T_CONTRAST { return 0.6f32 }
+    if id == CID_T_WARMTH { return -0.3f32 }
+    if id == CID_T_VIGNETTE { return 0.0f32 }
+    if id == CID_T_GRAIN { return 0.0f32 }
+    if id == CID_T_CLOUD_ALT { return 80.0f32 }
+    if id == CID_T_CLOUD_THICK { return 20.0f32 }
+    if id == CID_T_MIST { return 0.0f32 }
+    if id == CID_T_EMISSIVE { return 0.4f32 }
+    if id == CID_T_LEAF { return 0.0f32 }
+    if id == CID_T_WATER_REFL { return 0.0f32 }
+    if id == CID_T_CAUSTICS { return 0.0f32 }
+    if id == CID_T_FOAM { return 0.0f32 }
+    if id == CID_T_MICRO_PBR { return 0.0f32 }
+    if id == CID_T_DOF_APERTURE { return 0.0f32 }
+    if id == CID_T_TILT_SHIFT { return 0.0f32 }
+    if id == CID_T_LENS_FLARE { return 0.0f32 }
+    if id == CID_T_LEAK { return 0.0f32 }
+    if id == CID_T_STAR { return 0.0f32 }
+    if id == CID_T_DOF_MAX_BLUR { return 0.0f32 }
+    if id == CID_T_DOF_FOCUS { return 1.0f32 }
+    if id == CID_T_FOV { return FOV_MIN_DEG }
+    if id == CID_T_ELEV { return -5.0f32 }
+    if id == CID_T_AZIMUTH { return -180.0f32 }
+    if id == CID_T_ISO_SIZE { return ISO_SIZE_MIN }
+    if id == CID_T_FLY_SPEED { return FLY_SPEED_MIN }
+    if id == CID_T_FLY_YAW { return -180.0f32 }
+    if id == CID_T_FLY_PITCH { return -FLY_PITCH_MAX_DEG }
+    0.0f32
+}
+
+pub fn studio_slider_max(id: u32) -> f32 {
+    if id == CID_T_LIGHT { return 24.0f32 }
+    if id == CID_T_EXPOSURE { return 1.5f32 }
+    if id == CID_T_BLOOM { return 1.2f32 }
+    if id == CID_T_CLOUD_COVER { return 1.0f32 }
+    if id == CID_T_PARTICLE_AMOUNT { return 1.0f32 }
+    if id == CID_T_GODRAY { return 1.0f32 }
+    if id == CID_T_WATER_WAVE { return 1.5f32 }
+    if id == CID_T_SATURATION { return 1.5f32 }
+    if id == CID_T_CONTRAST { return 1.5f32 }
+    if id == CID_T_WARMTH { return 0.3f32 }
+    if id == CID_T_VIGNETTE { return 0.8f32 }
+    if id == CID_T_GRAIN { return 0.5f32 }
+    if id == CID_T_CLOUD_ALT { return 200.0f32 }
+    if id == CID_T_CLOUD_THICK { return 120.0f32 }
+    if id == CID_T_MIST { return 1.2f32 }
+    if id == CID_T_EMISSIVE { return 1.8f32 }
+    if id == CID_T_LEAF { return 1.2f32 }
+    if id == CID_T_WATER_REFL { return 1.5f32 }
+    if id == CID_T_CAUSTICS { return 1.2f32 }
+    if id == CID_T_FOAM { return 1.0f32 }
+    if id == CID_T_MICRO_PBR { return 1.2f32 }
+    if id == CID_T_DOF_APERTURE { return 1.5f32 }
+    if id == CID_T_TILT_SHIFT { return 1.0f32 }
+    if id == CID_T_LENS_FLARE { return 1.2f32 }
+    if id == CID_T_LEAK { return 1.2f32 }
+    if id == CID_T_STAR { return 1.2f32 }
+    if id == CID_T_DOF_MAX_BLUR { return 24.0f32 }
+    if id == CID_T_DOF_FOCUS { return 200.0f32 }
+    if id == CID_T_FOV { return FOV_MAX_DEG }
+    if id == CID_T_ELEV { return 85.0f32 }
+    if id == CID_T_AZIMUTH { return 180.0f32 }
+    if id == CID_T_ISO_SIZE { return ISO_SIZE_MAX }
+    if id == CID_T_FLY_SPEED { return FLY_SPEED_MAX }
+    if id == CID_T_FLY_YAW { return 180.0f32 }
+    if id == CID_T_FLY_PITCH { return FLY_PITCH_MAX_DEG }
+    1.0f32
+}
+
+pub fn studio_slider_dec(id: u32) -> u8 {
+    if id == CID_T_LIGHT { return 0u8 }
+    if id == CID_T_FOV || id == CID_T_ELEV || id == CID_T_AZIMUTH || id == CID_T_ISO_SIZE || id == CID_T_FLY_SPEED
+        || id == CID_T_FLY_YAW || id == CID_T_FLY_PITCH || id == CID_T_DOF_FOCUS || id == CID_T_DOF_MAX_BLUR
+        || id == CID_T_CLOUD_ALT || id == CID_T_CLOUD_THICK {
+        return 0u8
+    }
+    2u8
+}
+
+pub fn studio_slider_suffix(id: u32) -> str {
+    if id == CID_T_EXPOSURE { return "×" }
+    if id == CID_T_FOV || id == CID_T_ELEV || id == CID_T_AZIMUTH || id == CID_T_FLY_YAW || id == CID_T_FLY_PITCH {
+        return "°"
+    }
+    if id == CID_T_FLY_SPEED { return " b/s" }
+    if id == CID_T_DOF_FOCUS || id == CID_T_ISO_SIZE || id == CID_T_CLOUD_ALT || id == CID_T_CLOUD_THICK {
+        return " b"
+    }
+    if id == CID_T_DOF_MAX_BLUR { return " px" }
+    ""
+}
+
+/// Current displayed value of Studio slider `id`: the active override, or (when not overridden)
+/// the preset rig's effective value clamped into the slider range.
+pub fn studio_slider_value(q: QuickState, id: u32) -> f32 {
+    if id == CID_T_LIGHT { return clamp_time_hours(q.time_hours) }
+    if id == CID_T_FOV { return q.fov_deg }
+    if id == CID_T_ELEV { return q.elevation_deg }
+    if id == CID_T_AZIMUTH { return wrap_deg_180(q.azimuth * (180.0f32 / std.f32.PI)) }
+    if id == CID_T_ISO_SIZE { return q.iso_size }
+    if id == CID_T_FLY_SPEED { return q.fly_speed }
+    if id == CID_T_FLY_YAW { return wrap_deg_180(q.fly_yaw * (180.0f32 / std.f32.PI)) }
+    if id == CID_T_FLY_PITCH { return clamp_f(q.fly_pitch * (180.0f32 / std.f32.PI), -FLY_PITCH_MAX_DEG, FLY_PITCH_MAX_DEG) }
+    if id == CID_T_DOF_FOCUS {
+        if q.tweaks.has_dof_focus { return clamp_f(q.tweaks.dof_focus, studio_slider_min(id), studio_slider_max(id)) }
+        return clamp_f(camera_focus_dist(q.camera_mode, q.distance), studio_slider_min(id), studio_slider_max(id))
+    }
+    let t = q.tweaks.clone()
+    if id == CID_T_EXPOSURE { return if t.has_exposure { t.exposure_mul } else { 1.0f32 } }
+    let base = q.base_rig()
+    if id == CID_T_BLOOM { return if t.has_bloom { t.bloom } else { clamp_f(base.bloom_intensity, 0.0f32, 1.2f32) } }
+    if id == CID_T_CLOUD_COVER { return if t.has_cloud_cover { t.cloud_cover } else { clamp_f(base.cloud_cover, 0.0f32, 1.0f32) } }
+    if id == CID_T_PARTICLE_AMOUNT { return if t.has_particle_amount { t.particle_amount } else { clamp_f(base.particle_amount, 0.0f32, 1.0f32) } }
+    if id == CID_T_GODRAY { return if t.has_godray { t.godray } else { clamp_f(base.godray_intensity, 0.0f32, 1.0f32) } }
+    if id == CID_T_WATER_WAVE { return if t.has_water_wave { t.water_wave } else { clamp_f(base.water_wave, 0.0f32, 1.5f32) } }
+    if id == CID_T_SATURATION { return if t.has_saturation { t.saturation } else { clamp_f(base.saturation, 0.5f32, 1.5f32) } }
+    if id == CID_T_CONTRAST { return if t.has_contrast { t.contrast } else { clamp_f(base.contrast, 0.6f32, 1.5f32) } }
+    if id == CID_T_WARMTH { return if t.has_warmth { t.warmth } else { clamp_f(base.warmth, -0.3f32, 0.3f32) } }
+    if id == CID_T_VIGNETTE { return if t.has_vignette { t.vignette } else { clamp_f(base.vignette, 0.0f32, 0.8f32) } }
+    if id == CID_T_GRAIN { return if t.has_grain { t.grain } else { clamp_f(base.grain, 0.0f32, 0.5f32) } }
+    if id == CID_T_CLOUD_ALT { return if t.has_cloud_altitude { t.cloud_altitude } else { clamp_f(base.cloud_altitude, 80.0f32, 200.0f32) } }
+    if id == CID_T_CLOUD_THICK { return if t.has_cloud_thickness { t.cloud_thickness } else { clamp_f(base.cloud_thickness, 20.0f32, 120.0f32) } }
+    if id == CID_T_MIST { return if t.has_mist_density { t.mist_density } else { clamp_f(base.mist_density, 0.0f32, 1.2f32) } }
+    if id == CID_T_EMISSIVE { return if t.has_emissive { t.emissive_gain } else { clamp_f(base.emissive_gain, 0.4f32, 1.8f32) } }
+    if id == CID_T_LEAF { return if t.has_leaf { t.leaf } else { clamp_f(base.leaf_translucency, 0.0f32, 1.2f32) } }
+    if id == CID_T_WATER_REFL { return if t.has_water_reflection { t.water_reflection } else { clamp_f(base.water_reflection, 0.0f32, 1.5f32) } }
+    if id == CID_T_CAUSTICS { return if t.has_caustics { t.caustics } else { clamp_f(base.caustics, 0.0f32, 1.2f32) } }
+    if id == CID_T_FOAM { return if t.has_foam { t.foam } else { clamp_f(base.foam, 0.0f32, 1.0f32) } }
+    if id == CID_T_MICRO_PBR { return if t.has_micro_pbr { t.micro_pbr } else { clamp_f(base.micro_pbr, 0.0f32, 1.2f32) } }
+    if id == CID_T_DOF_APERTURE { return if t.has_dof_aperture { t.dof_aperture } else { clamp_f(base.dof_aperture, 0.0f32, 1.5f32) } }
+    if id == CID_T_TILT_SHIFT { return if t.has_tilt_shift { t.tilt_shift } else { clamp_f(base.tilt_shift, 0.0f32, 1.0f32) } }
+    if id == CID_T_LENS_FLARE { return if t.has_lens_flare { t.lens_flare } else { clamp_f(base.lens_flare, 0.0f32, 1.2f32) } }
+    if id == CID_T_LEAK { return if t.has_leak { t.leak } else { clamp_f(base.leak, 0.0f32, 1.2f32) } }
+    if id == CID_T_STAR { return if t.has_star_filter { t.star_filter } else { clamp_f(base.star_filter, 0.0f32, 1.2f32) } }
+    if id == CID_T_DOF_MAX_BLUR { return if t.has_dof_max_blur { t.dof_max_blur } else { clamp_f(base.dof_max_blur, 0.0f32, 24.0f32) } }
+    0.0f32
+}
+
+/// Slider position 0..1 for the displayed value of Studio slider `id`.
+pub fn studio_slider_t(q: QuickState, id: u32) -> f32 {
+    let lo: f32 = studio_slider_min(id)
+    let hi: f32 = studio_slider_max(id)
+    if hi <= lo { return 0.0f32 }
+    clamp01((studio_slider_value(q, id) - lo) / (hi - lo))
+}
+
+/// Studio slider value from mouse x over its track: `min + clamp01((mx - track.x) / track.w) *
+/// (max - min)`, clamped to the control range.
+pub fn studio_slider_value_from_x(id: u32, mx: f32, track: Rect) -> f32 {
+    let lo: f32 = studio_slider_min(id)
+    let hi: f32 = studio_slider_max(id)
+    let t: f32 = if track.w > 0.0f32 { clamp01((mx - track.x) / track.w) } else { 0.0f32 }
+    clamp_f(lo + (hi - lo) * t, lo, hi)
+}
+
+/// Sets Studio slider `id` to `v` (clamped), flipping the matching override flag.
+pub fn studio_slider_set(mut q: QuickState, id: u32, v: f32) {
+    let val: f32 = clamp_f(v, studio_slider_min(id), studio_slider_max(id))
+    if id == CID_T_LIGHT {
+        q.time_hours = clamp_time_hours(val)
+        q.time_mode_custom = true
+        return
+    }
+    if id == CID_T_FOV { q.fov_deg = val; return }
+    if id == CID_T_ELEV { q.elevation_deg = val; return }
+    if id == CID_T_AZIMUTH { q.azimuth = val * (std.f32.PI / 180.0f32); return }
+    if id == CID_T_ISO_SIZE { q.iso_size = val; return }
+    if id == CID_T_FLY_SPEED { q.fly_speed = val; return }
+    if id == CID_T_FLY_YAW { q.fly_yaw = val * (std.f32.PI / 180.0f32); return }
+    if id == CID_T_FLY_PITCH { q.fly_pitch = val * (std.f32.PI / 180.0f32); return }
+    let t = q.tweaks.clone()
+    if id == CID_T_EXPOSURE { t.has_exposure = true; t.exposure_mul = val }
+    else if id == CID_T_BLOOM { t.has_bloom = true; t.bloom = val }
+    else if id == CID_T_CLOUD_COVER { t.has_cloud_cover = true; t.cloud_cover = val }
+    else if id == CID_T_PARTICLE_AMOUNT { t.has_particle_amount = true; t.particle_amount = val }
+    else if id == CID_T_GODRAY { t.has_godray = true; t.godray = val }
+    else if id == CID_T_WATER_WAVE { t.has_water_wave = true; t.water_wave = val }
+    else if id == CID_T_SATURATION { t.has_saturation = true; t.saturation = val }
+    else if id == CID_T_CONTRAST { t.has_contrast = true; t.contrast = val }
+    else if id == CID_T_WARMTH { t.has_warmth = true; t.warmth = val }
+    else if id == CID_T_VIGNETTE { t.has_vignette = true; t.vignette = val }
+    else if id == CID_T_GRAIN { t.has_grain = true; t.grain = val }
+    else if id == CID_T_CLOUD_ALT { t.has_cloud_altitude = true; t.cloud_altitude = val }
+    else if id == CID_T_CLOUD_THICK { t.has_cloud_thickness = true; t.cloud_thickness = val }
+    else if id == CID_T_MIST { t.has_mist_density = true; t.mist_density = val }
+    else if id == CID_T_EMISSIVE { t.has_emissive = true; t.emissive_gain = val }
+    else if id == CID_T_LEAF { t.has_leaf = true; t.leaf = val }
+    else if id == CID_T_WATER_REFL { t.has_water_reflection = true; t.water_reflection = val }
+    else if id == CID_T_CAUSTICS { t.has_caustics = true; t.caustics = val }
+    else if id == CID_T_FOAM { t.has_foam = true; t.foam = val }
+    else if id == CID_T_MICRO_PBR { t.has_micro_pbr = true; t.micro_pbr = val }
+    else if id == CID_T_DOF_APERTURE { t.has_dof_aperture = true; t.dof_aperture = val }
+    else if id == CID_T_TILT_SHIFT { t.has_tilt_shift = true; t.tilt_shift = val }
+    else if id == CID_T_LENS_FLARE { t.has_lens_flare = true; t.lens_flare = val }
+    else if id == CID_T_LEAK { t.has_leak = true; t.leak = val }
+    else if id == CID_T_STAR { t.has_star_filter = true; t.star_filter = val }
+    else if id == CID_T_DOF_MAX_BLUR { t.has_dof_max_blur = true; t.dof_max_blur = val }
+    else if id == CID_T_DOF_FOCUS { t.has_dof_focus = true; t.dof_focus = val }
+    q.tweaks = t
+}
+
+/// Double-click reset for Studio slider `id`: tweak sliders clear their override (preset value
+/// returns); camera sliders return to their defaults; Light returns to the preset's time.
+pub fn studio_slider_reset(mut q: QuickState, id: u32) {
+    if id == CID_T_LIGHT {
+        q.time_mode_custom = false
+        q.time_hours = q.preset_time_hours
+        return
+    }
+    if id == CID_T_FOV { q.fov_deg = CAM_FOV_Y_DEG; return }
+    if id == CID_T_ELEV { q.elevation_deg = 38.0f32; return }
+    if id == CID_T_AZIMUTH { q.azimuth = 0.72f32; return }
+    if id == CID_T_ISO_SIZE { q.iso_size = ISO_SIZE_DEFAULT; return }
+    if id == CID_T_FLY_SPEED { q.fly_speed = FLY_SPEED_DEFAULT; return }
+    if id == CID_T_FLY_YAW || id == CID_T_FLY_PITCH {
+        let (yaw, pitch) = fly_look_at(q.fly_pos, q.pivot)
+        q.fly_yaw = yaw
+        q.fly_pitch = pitch
+        return
+    }
+    let t = q.tweaks.clone()
+    if id == CID_T_EXPOSURE { t.has_exposure = false }
+    else if id == CID_T_BLOOM { t.has_bloom = false }
+    else if id == CID_T_CLOUD_COVER { t.has_cloud_cover = false }
+    else if id == CID_T_PARTICLE_AMOUNT { t.has_particle_amount = false }
+    else if id == CID_T_GODRAY { t.has_godray = false }
+    else if id == CID_T_WATER_WAVE { t.has_water_wave = false }
+    else if id == CID_T_SATURATION { t.has_saturation = false }
+    else if id == CID_T_CONTRAST { t.has_contrast = false }
+    else if id == CID_T_WARMTH { t.has_warmth = false }
+    else if id == CID_T_VIGNETTE { t.has_vignette = false }
+    else if id == CID_T_GRAIN { t.has_grain = false }
+    else if id == CID_T_CLOUD_ALT { t.has_cloud_altitude = false }
+    else if id == CID_T_CLOUD_THICK { t.has_cloud_thickness = false }
+    else if id == CID_T_MIST { t.has_mist_density = false }
+    else if id == CID_T_EMISSIVE { t.has_emissive = false }
+    else if id == CID_T_LEAF { t.has_leaf = false }
+    else if id == CID_T_WATER_REFL { t.has_water_reflection = false }
+    else if id == CID_T_CAUSTICS { t.has_caustics = false }
+    else if id == CID_T_FOAM { t.has_foam = false }
+    else if id == CID_T_MICRO_PBR { t.has_micro_pbr = false }
+    else if id == CID_T_DOF_APERTURE { t.has_dof_aperture = false }
+    else if id == CID_T_TILT_SHIFT { t.has_tilt_shift = false }
+    else if id == CID_T_LENS_FLARE { t.has_lens_flare = false }
+    else if id == CID_T_LEAK { t.has_leak = false }
+    else if id == CID_T_STAR { t.has_star_filter = false }
+    else if id == CID_T_DOF_MAX_BLUR { t.has_dof_max_blur = false }
+    else if id == CID_T_DOF_FOCUS { t.has_dof_focus = false }
+    q.tweaks = t
+}
+
+// ---------------------------------------------------------------------------
+// Particle kind + cycle controls + buttons
+// ---------------------------------------------------------------------------
+
+pub fn particle_kind_title(kind: u32) -> str {
+    let k: u32 = kind % 4u32
+    if k == 1u32 { return "Snow" }
+    if k == 2u32 { return "Dust" }
+    if k == 3u32 { return "Embers" }
+    "None"
+}
+
+/// Effective particle kind (Studio override or the effective rig's kind).
+pub fn QuickState.particle_kind_effective(q: QuickState) -> u32 {
+    if q.tweaks.has_particle_kind { return q.tweaks.particle_kind % 4u32 }
+    let base = q.base_rig()
+    base.particle_kind % 4u32
+}
+
+pub fn studio_cycle_label(id: u32) -> str {
+    if id == CID_C_FILTER { return "Filter" }
+    if id == CID_C_PARTICLES { return "Particles" }
+    if id == CID_C_FX { return "FX layer" }
+    if id == CID_C_ASPECT { return "Aspect" }
+    if id == CID_C_TEMPLATE { return "Template" }
+    "Cycle"
+}
+
+pub fn studio_cycle_value(q: QuickState, id: u32) -> str {
+    if id == CID_C_FILTER { return filter_name(q.filter_idx) }
+    if id == CID_C_PARTICLES { return particle_kind_title(q.particle_kind_effective()) }
+    if id == CID_C_FX { return fx_layer_short(q.fx_layer) }
+    if id == CID_C_ASPECT { return q.aspect.label() }
+    if id == CID_C_TEMPLATE { return template_title(q.effective_template()) }
+    ""
+}
+
+pub fn studio_cycle_active(q: QuickState, id: u32) -> bool {
+    if id == CID_C_FILTER { return q.filter_idx != 0u64 }
+    if id == CID_C_PARTICLES { return q.particle_kind_effective() != 0u32 }
+    if id == CID_C_FX { return q.fx_layer != 0u64 }
+    if id == CID_C_ASPECT { return q.aspect is .Square1x1 }
+    if id == CID_C_TEMPLATE { return q.has_template_pick }
+    false
+}
+
+/// Cycle control step (right side / click = next, left arrow zone = previous).
+pub fn studio_cycle_step(mut q: QuickState, id: u32, prev: bool) {
+    if id == CID_C_FILTER {
+        q.filter_idx = if prev { prev_filter(q.filter_idx) } else { next_filter(q.filter_idx) }
+        q.settings_rev += 1u64
+    } else if id == CID_C_PARTICLES {
+        let cur: u32 = q.particle_kind_effective()
+        let next: u32 = if prev { (cur + 3u32) % 4u32 } else { (cur + 1u32) % 4u32 }
+        let t = q.tweaks.clone()
+        t.has_particle_kind = true
+        t.particle_kind = next
+        q.tweaks = t
+    } else if id == CID_C_FX {
+        q.fx_layer = if prev { prev_fx_layer(q.fx_layer) } else { next_fx_layer(q.fx_layer) }
+        q.settings_rev += 1u64
+    } else if id == CID_C_ASPECT {
+        q.toggle_aspect()
+    } else if id == CID_C_TEMPLATE {
+        q.cycle_template(prev)
+    }
+}
+
+pub fn studio_button_label(id: u32, arg: u32) -> str {
+    if id >= CID_B_PRESET0 && id < CID_B_PRESET0 + 8u32 { return look_title(look_id_at(arg.to_u64())) }
+    if id >= CID_B_FX0 && id < CID_B_FX0 + 5u32 { return fx_layer_short(arg.to_u64()) }
+    if id >= CID_B_SIZE0 && id < CID_B_SIZE0 + 7u32 { return size_preset_label(arg.to_u64()) }
+    if id == CID_B_RESET_TWEAKS { return "Reset overrides" }
+    if id == CID_B_MODE_ORBIT { return "Orbit" }
+    if id == CID_B_MODE_FLY { return "Fly" }
+    if id == CID_B_MODE_ISO { return "Iso" }
+    if id == CID_B_HOME_SPAWN { return "Home: spawn" }
+    if id == CID_B_HOME_PLAYER { return "Home: player" }
+    if id == CID_B_RESET_CAMERA { return "Reset camera" }
+    if id == CID_B_RELOAD_REGION { return "Reload region" }
+    if id == CID_B_BACK_PLAYER { return "Back to player" }
+    if id == CID_B_BACK_SPAWN { return "Back to spawn" }
+    if id == CID_B_THEME_SYS { return "System" }
+    if id == CID_B_THEME_DARK { return "Dark" }
+    if id == CID_B_THEME_LIGHT { return "Light" }
+    if id == CID_B_RESET_SETTINGS { return "Reset all settings" }
+    if id == CID_B_RENDER_STILL { return "Render still" }
+    "Button"
+}
+
+pub fn studio_button_active(q: QuickState, id: u32, arg: u32) -> bool {
+    if id >= CID_B_PRESET0 && id < CID_B_PRESET0 + 8u32 { return q.look_id == look_id_at(arg.to_u64()) }
+    if id >= CID_B_FX0 && id < CID_B_FX0 + 5u32 { return q.fx_layer == arg.to_u64() }
+    if id >= CID_B_SIZE0 && id < CID_B_SIZE0 + 7u32 { return q.size_preset_active(arg.to_u64()) }
+    if id == CID_B_MODE_ORBIT { return q.camera_mode is .Orbit }
+    if id == CID_B_MODE_FLY { return q.camera_mode is .Fly }
+    if id == CID_B_MODE_ISO { return q.camera_mode is .Iso }
+    if id == CID_B_THEME_SYS { return normalize_appearance(q.appearance) == "system" }
+    if id == CID_B_THEME_DARK { return normalize_appearance(q.appearance) == "dark" }
+    if id == CID_B_THEME_LIGHT { return normalize_appearance(q.appearance) == "light" }
+    if id == CID_B_RESET_TWEAKS { return tweaks_any(q.tweaks) }
+    false
+}
+
+/// Applies a Studio button/cycle/toggle click (pure state; no GPU). `prev` = left-arrow zone of
+/// a cycle chip. Presets are passed in so a look change can read the preset's time-of-day.
+pub fn studio_control_click(
+    mut q: QuickState, id: u32, arg: u32, prev: bool, presets: [scene.LookPreset],
+) {
+    if id == CID_B_RENDER_STILL {
+        q.request_render()
+        return
+    }
+    if id >= CID_B_PRESET0 && id < CID_B_PRESET0 + 8u32 {
+        q.set_look(look_id_at(arg.to_u64()), presets)
+        return
+    }
+    if id >= CID_B_FX0 && id < CID_B_FX0 + 5u32 {
+        q.fx_layer = arg.to_u64() % fx_layer_count()
+        q.settings_rev += 1u64
+        return
+    }
+    if id >= CID_B_SIZE0 && id < CID_B_SIZE0 + 7u32 {
+        q.set_size_preset(arg.to_u64())
+        return
+    }
+    if id == CID_B_RESET_TWEAKS { q.reset_tweaks(); return }
+    if id == CID_B_MODE_ORBIT { q.set_camera_mode(CameraMode.Orbit); return }
+    if id == CID_B_MODE_FLY { q.set_camera_mode(CameraMode.Fly); return }
+    if id == CID_B_MODE_ISO { q.set_camera_mode(CameraMode.Iso); return }
+    if id == CID_B_HOME_SPAWN || id == CID_B_BACK_SPAWN { q.home_goto(0u64); return }
+    if id == CID_B_HOME_PLAYER || id == CID_B_BACK_PLAYER { q.home_goto(1u64); return }
+    if id == CID_B_RESET_CAMERA { q.reset_camera(); return }
+    if id == CID_B_RELOAD_REGION { q.reload_requested = true; return }
+    if id == CID_B_THEME_SYS { q.appearance = "system"; q.settings_rev += 1u64; return }
+    if id == CID_B_THEME_DARK { q.appearance = "dark"; q.settings_rev += 1u64; return }
+    if id == CID_B_THEME_LIGHT { q.appearance = "light"; q.settings_rev += 1u64; return }
+    if id == CID_B_RESET_SETTINGS { q.reset_all_settings(presets); return }
+    if id == CID_G_DOF {
+        let t = q.tweaks.clone()
+        t.has_dof_enabled = true
+        t.dof_enabled = !q.dof_on()
+        q.tweaks = t
+        return
+    }
+    if id == CID_C_FILTER || id == CID_C_PARTICLES || id == CID_C_FX || id == CID_C_ASPECT || id == CID_C_TEMPLATE {
+        studio_cycle_step(mut q, id, prev)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Value formatting cache (no per-frame string building)
+// ---------------------------------------------------------------------------
+
+/// Rounds `v` to `decimals` decimal places (also turns -0 into 0).
+pub fn round_dec(v: f32, decimals: u8) -> f32 {
+    let scale: f32 = 1.0f32
+    let i: u8 = 0u8
+    while i < decimals {
+        scale = scale * 10.0f32
+        i += 1u8
+    }
+    let scaled: f32 = v * scale
+    let rounded: i32 = if scaled >= 0.0f32 { (scaled + 0.5f32).to_i32() } else { (scaled - 0.5f32).to_i32() }
+    let out: f32 = rounded.to_f32() / scale
+    if out == 0.0f32 { return 0.0f32 }
+    out
+}
+
+/// Slot-cached number text ("1.05", "128 b", "63°"): returns the cached string while the
+/// rounded value is unchanged, otherwise rebuilds that one string.
+pub fn fmt_cached(mut q: QuickState, slot: u32, value: f32, decimals: u8, suffix: str) -> str {
+    let s: u64 = slot.to_u64() % 64u64
+    let r: f32 = round_dec(value, decimals)
+    if q.fmt_key[s] == r && q.fmt_txt[s].len() > 0u64 { return q.fmt_txt[s].clone() }
+    let out: str = ""
+    std.text.push_f32(mut out, r, decimals)
+    if suffix.len() > 0u64 { out.push(suffix) }
+    q.fmt_key[s] = r
+    q.fmt_txt[s] = out.clone()
+    out
+}
+
+/// Display text of Studio slider `id` (slot-cached; Light uses the HH:MM clock formatter).
+pub fn studio_slider_text(mut q: QuickState, id: u32) -> str {
+    if id == CID_T_LIGHT {
+        let s: u64 = CID_T_LIGHT.to_u64()
+        let key: f32 = round_dec(q.time_hours, 2u8)
+        if q.fmt_key[s] != key || q.fmt_txt[s].len() == 0u64 {
+            q.fmt_txt[s] = format_time_hours(q.time_hours)
+            q.fmt_key[s] = key
+        }
+        return q.fmt_txt[s].clone()
+    }
+    let v: f32 = studio_slider_value(q, id)
+    fmt_cached(mut q, id, v, studio_slider_dec(id), studio_slider_suffix(id))
+}
+
+/// Finishing → Active effects value for row `id` from the effective rig (slot-cached numbers).
+pub fn studio_rig_text(mut q: QuickState, id: u32, rig: LightRig) -> str {
+    if id == R_FILTER { return filter_name(q.filter_idx) }
+    if id == R_FX { return fx_layer_short(q.fx_layer) }
+    if id == R_GODRAY { return fmt_cached(mut q, 43u32, rig.godray_intensity, 2u8, "") }
+    if id == R_LENS { return fmt_cached(mut q, 44u32, rig.lens_flare, 2u8, "") }
+    if id == R_LEAK { return fmt_cached(mut q, 45u32, rig.leak, 2u8, "") }
+    if id == R_STAR { return fmt_cached(mut q, 46u32, rig.star_filter, 2u8, "") }
+    if id == R_GRAIN { return fmt_cached(mut q, 48u32, rig.grain, 2u8, "") }
+    if id == R_VIGNETTE { return fmt_cached(mut q, 49u32, rig.vignette, 2u8, "") }
+    if id == R_PARTICLES {
+        let s: u64 = 47u64
+        let key: f32 = rig.particle_kind.to_f32() * 10.0f32 + round_dec(rig.particle_amount, 2u8)
+        if q.fmt_key[s] != key || q.fmt_txt[s].len() == 0u64 {
+            let amt: str = ""
+            std.text.push_f32(mut amt, round_dec(rig.particle_amount, 2u8), 2u8)
+            q.fmt_txt[s] = "${particle_kind_title(rig.particle_kind)} · ${amt}"
+            q.fmt_key[s] = key
+        }
+        return q.fmt_txt[s].clone()
+    }
+    "—"
+}
+
+// ---------------------------------------------------------------------------
+// Studio info (prebuilt strings refreshed by the app loop at the title cadence)
+// ---------------------------------------------------------------------------
+
+/// Read-only strings shown by the World / Overlay / Render / Settings tabs. Rebuilt by
+/// `app.blood` when world/camera/presentation state changes (not per frame).
+@derive(Eq, Show)
+pub struct StudioInfo {
+    pub world_title: str,
+    pub region_center: str,
+    pub radius: str,
+    pub chunks: str,
+    pub quads: str,
+    pub verts: str,
+    pub translucent: str,
+    pub lights: str,
+    pub metal: str,
+    pub water: str,
+    pub camera_pos: str,
+    pub credits: str,
+    pub mark: str,
+    pub logo: str,
+    pub out_dir: str,
+    pub data_dir: str,
+    pub settings_file: str,
+    pub device: str,
+}
+
+/// Static/slow-changing strings for `StudioInfo` (credits, mark, output folder, data folder,
+/// settings path, renderer) grouped so call sites cannot transpose them.
+@derive(Eq, Show)
+pub struct StudioStrings {
+    pub credits: str,
+    pub mark: str,
+    pub out_dir: str,
+    pub data_dir: str,
+    pub settings_file: str,
+    pub device: str,
+}
+
+pub fn StudioInfo.new() -> StudioInfo {
+    StudioInfo {
+        world_title: "",
+        region_center: "",
+        radius: "",
+        chunks: "",
+        quads: "",
+        verts: "",
+        translucent: "",
+        lights: "",
+        metal: "",
+        water: "",
+        camera_pos: "",
+        credits: "",
+        mark: "",
+        logo: "",
+        out_dir: "",
+        data_dir: "",
+        settings_file: "",
+        device: "",
+    }
+}
+
+/// File-name part of `path` (after the last '/' or '\'; the whole path when there is none).
+pub fn path_basename(path: str) -> str {
+    let bytes: [u8] = path
+    let cut: i64 = -1i64
+    let i: u64 = 0u64
+    while i < bytes.len {
+        let c: u8 = bytes[i]
+        if c == 47u8 || c == 92u8 { cut = i.to_i64() }
+        i += 1u64
+    }
+    if cut < 0i64 { return path.clone() }
+    path[cut.to_u64() + 1u64..bytes.len].clone()
+}
+
+/// Shortens `text` to at most `max_bytes` bytes with a trailing ellipsis (used once per still
+/// save for the Studio "Last saved" row; never called per frame).
+pub fn brief_text(text: str, max_bytes: u64) -> str {
+    if text.len() <= max_bytes { return text.clone() }
+    "${text[0u64..max_bytes]}…"
+}
+
+/// Formats a world-space point as "(x.x, y.y, z.z)".
+pub fn format_block_pos(p: [f32; 3]) -> str {
+    let s: str = "("
+    std.text.push_f32(mut s, round_dec(p[0u64], 1u8), 1u8)
+    s.push(", ")
+    std.text.push_f32(mut s, round_dec(p[1u64], 1u8), 1u8)
+    s.push(", ")
+    std.text.push_f32(mut s, round_dec(p[2u64], 1u8), 1u8)
+    s.push(")")
+    s
+}
+
+pub fn studio_info_label(id: u32) -> str {
+    if id == I_WORLD_TITLE { return "World" }
+    if id == I_REGION { return "Region center" }
+    if id == I_RADIUS { return "Radius" }
+    if id == I_CHUNKS { return "Chunks" }
+    if id == I_QUADS { return "Quads" }
+    if id == I_VERTS { return "Vertices" }
+    if id == I_TRANSLUCENT { return "Translucent meshes" }
+    if id == I_LIGHTS { return "Light candidates" }
+    if id == I_METAL { return "Metal blocks" }
+    if id == I_WATER { return "Water level" }
+    if id == I_CAMERA_POS { return "Camera position" }
+    if id == I_CREDITS { return "Credits" }
+    if id == I_MARK { return "Mark" }
+    if id == I_LOGO { return "Logo" }
+    if id == I_PLACEHOLDER { return "Placeholders" }
+    if id == I_OUT_DIR { return "Output folder" }
+    if id == I_TARGET { return "Target" }
+    if id == I_LAST_SAVED { return "Last saved" }
+    if id == I_THEME { return "Resolved theme" }
+    if id == I_QUALITY { return "Quality" }
+    if id == I_DEVICE { return "Renderer" }
+    if id == I_ACCENT { return "Accent" }
+    if id == I_DATA_DIR { return "Data folder" }
+    if id == I_SETTINGS_FILE { return "Settings file" }
+    "Info"
+}
+
+/// Value for info row `id`: static strings or `StudioInfo` fields; `—` when empty.
+pub fn studio_info_value(q: QuickState, info: StudioInfo, id: u32) -> str {
+    if id == I_WORLD_TITLE { return non_empty(info.world_title) }
+    if id == I_REGION { return non_empty(info.region_center) }
+    if id == I_RADIUS { return non_empty(info.radius) }
+    if id == I_CHUNKS { return non_empty(info.chunks) }
+    if id == I_QUADS { return non_empty(info.quads) }
+    if id == I_VERTS { return non_empty(info.verts) }
+    if id == I_TRANSLUCENT { return non_empty(info.translucent) }
+    if id == I_LIGHTS { return non_empty(info.lights) }
+    if id == I_METAL { return non_empty(info.metal) }
+    if id == I_WATER { return non_empty(info.water) }
+    if id == I_CAMERA_POS { return non_empty(info.camera_pos) }
+    if id == I_CREDITS { return non_empty(info.credits) }
+    if id == I_MARK { return non_empty(info.mark) }
+    if id == I_LOGO { return non_empty(info.logo) }
+    if id == I_PLACEHOLDER { return "credits · logo" }
+    if id == I_OUT_DIR { return non_empty(info.out_dir) }
+    if id == I_TARGET { return q.target_label() }
+    if id == I_LAST_SAVED { return non_empty(q.last_saved_name) }
+    if id == I_THEME { return appearance_summary(q.appearance) }
+    if id == I_QUALITY { return "High (auto)" }
+    if id == I_DEVICE { return non_empty(info.device) }
+    if id == I_ACCENT { return "Amber #E6A23C" }
+    if id == I_DATA_DIR { return non_empty(info.data_dir) }
+    if id == I_SETTINGS_FILE { return non_empty(info.settings_file) }
+    "—"
+}
+
+priv fn non_empty(s: str) -> str {
+    if s.len() == 0u64 { return "—" }
+    s.clone()
+}
+
+// ---------------------------------------------------------------------------
+// Row list layout (shared by hit-testing AND drawing)
+// ---------------------------------------------------------------------------
+
+/// One laid-out Studio row: `rect` is already scrolled into screen space; `vis` is true when
+/// the whole row lies inside the panel scroll viewport (rows are clipped manually).
+@derive(Eq, Show, Copy)
+pub struct StudioRow {
+    pub kind: u32,
+    pub id: u32,
+    pub arg: u32,
+    pub rect: Rect,
+    pub vis: bool,
+}
+
+pub const STUDIO_MAX_ROWS: u64 = 96u64;
+
+/// Fixed-size (stack) row list for the active tab: no heap allocation per frame.
+pub struct StudioRows {
+    pub n: u64,
+    pub content_h: f32,
+    pub max_scroll: f32,
+    pub items: [StudioRow; 96u64],
+}
+
+priv struct RowBuilder {
+    rows: StudioRows,
+    x: f32,
+    w: f32,
+    y: f32,
+    view_y: f32,
+    view_bottom: f32,
+    scroll: f32,
+}
+
+priv fn rb_push(
+    mut rb: RowBuilder, kind: u32, id: u32, arg: u32, rx: f32, ry: f32, rw: f32, rh: f32,
+) {
+    let sy: f32 = rb.view_y + ry - rb.scroll
+    let vis: bool = sy >= rb.view_y && sy + rh <= rb.view_bottom + 0.5f32
+    if rb.rows.n < STUDIO_MAX_ROWS {
+        rb.rows.items[rb.rows.n] = StudioRow {
+            kind: kind,
+            id: id,
+            arg: arg,
+            rect: Rect.new(rx, sy, rw, rh),
+            vis: vis,
+        }
+        rb.rows.n += 1u64
+    }
+}
+
+/// Full-width row at the current content y, advancing the cursor by `h`.
+priv fn rb_row(mut rb: RowBuilder, kind: u32, id: u32, arg: u32, h: f32) {
+    let rx: f32 = rb.x
+    let ry: f32 = rb.y
+    let rw: f32 = rb.w
+    rb_push(mut rb, kind, id, arg, rx, ry, rw, h)
+    rb.y = ry + h
+}
+
+/// Collapsible section header row.
+priv fn rb_section(mut rb: RowBuilder, sec: u32) {
+    rb_row(mut rb, RK_SECTION, sec, sec, STUDIO_SECTION_H)
+}
+
+/// Grid of buttons (`cols` columns, `gap` px between cells) starting at the current y.
+priv fn rb_grid(
+    mut rb: RowBuilder, kind: u32, id0: u32, arg0: u32, count: u64, cols: u64, h: f32, gap: f32,
+) {
+    let cw: f32 = (rb.w - gap * (cols - 1u64).to_f32()) / cols.to_f32()
+    let row_count: u64 = (count + cols - 1u64) / cols
+    let base_x: f32 = rb.x
+    let base_y: f32 = rb.y
+    let i: u64 = 0u64
+    while i < count {
+        let col: u64 = i % cols
+        let row: u64 = i / cols
+        let rx: f32 = base_x + col.to_f32() * (cw + gap)
+        let ry: f32 = base_y + row.to_f32() * (h + gap)
+        rb_push(mut rb, kind, id0 + i.to_u32(), arg0 + i.to_u32(), rx, ry, cw, h)
+        i += 1u64
+    }
+    rb.y = base_y + row_count.to_f32() * (h + gap) - gap
+}
+
+/// Section header label ("Preset", "Essentials", "Advanced", …).
+pub fn studio_section_label(sec: u32) -> str {
+    if sec == SEC_LOOK_PRESET { return "Preset" }
+    if sec == SEC_LOOK_ESSENTIALS { return "Essentials" }
+    if sec == SEC_LOOK_ADVANCED { return "Advanced" }
+    if sec == SEC_CAM_CAMERA { return "Camera" }
+    if sec == SEC_CAM_DOF { return "Depth of field" }
+    if sec == SEC_CAM_NAV { return "Navigation" }
+    if sec == SEC_WORLD_INFO { return "World info" }
+    if sec == SEC_WORLD_ACTIONS { return "Actions" }
+    if sec == SEC_FIN_FILTER { return "Camera filter & FX" }
+    if sec == SEC_FIN_ACTIVE { return "Active effects" }
+    if sec == SEC_OV_FRAME { return "Frame" }
+    if sec == SEC_OV_BRAND { return "Branding" }
+    if sec == SEC_REN_SIZE { return "Output size" }
+    if sec == SEC_REN_PRESENT { return "Presentation" }
+    if sec == SEC_REN_SAVE { return "Save" }
+    if sec == SEC_SET_APPEARANCE { return "Appearance" }
+    if sec == SEC_SET_APP { return "Application" }
+    if sec == SEC_SET_DATA { return "Data" }
+    "Section"
+}
+
+pub fn studio_toggle_label(id: u32) -> str {
+    if id == CID_G_DOF { return "Depth of field" }
+    "Toggle"
+}
+
+pub fn studio_riginfo_label(id: u32) -> str {
+    if id == R_FILTER { return "Camera filter" }
+    if id == R_FX { return "FX layer" }
+    if id == R_GODRAY { return "God rays" }
+    if id == R_LENS { return "Lens flare" }
+    if id == R_LEAK { return "Light leak" }
+    if id == R_STAR { return "Star filter" }
+    if id == R_PARTICLES { return "Particles" }
+    if id == R_GRAIN { return "Film grain" }
+    if id == R_VIGNETTE { return "Vignette" }
+    "Effect"
+}
+
+/// Builds the row list of the active Studio tab for panel `panel` and scroll viewport `view`.
+/// Pure and allocation-free: the same call is used for hit-testing (events) and drawing.
+pub fn studio_build_rows(q: QuickState, panel: Rect, view: Rect) -> StudioRows {
+    let zero_row: StudioRow = StudioRow {
+        kind: 0u32, id: 0u32, arg: 0u32, rect: Rect.new(0.0f32, 0.0f32, 0.0f32, 0.0f32), vis: false,
+    }
+    let rb = RowBuilder {
+        rows: StudioRows { n: 0u64, content_h: 0.0f32, max_scroll: 0.0f32, items: [zero_row; 96u64] },
+        x: panel.x + STUDIO_PAD,
+        w: panel.w - 2.0f32 * STUDIO_PAD,
+        y: 8.0f32,
+        view_y: view.y,
+        view_bottom: view.bottom(),
+        scroll: q.studio_scroll,
+    }
+    let tab: u64 = q.studio_tab % STUDIO_TAB_COUNT
+    if tab == 0u64 {
+        // ---- World -------------------------------------------------------
+        rb_section(mut rb, SEC_WORLD_INFO)
+        if section_open(q, SEC_WORLD_INFO) {
+            rb_row(mut rb, RK_INFO2, I_WORLD_TITLE, 0u32, STUDIO_INFO2_H)
+            rb_row(mut rb, RK_INFO, I_REGION, 0u32, STUDIO_INFO_H)
+            rb_row(mut rb, RK_INFO, I_RADIUS, 0u32, STUDIO_INFO_H)
+            rb_row(mut rb, RK_INFO, I_CHUNKS, 0u32, STUDIO_INFO_H)
+            rb_row(mut rb, RK_INFO, I_QUADS, 0u32, STUDIO_INFO_H)
+            rb_row(mut rb, RK_INFO, I_VERTS, 0u32, STUDIO_INFO_H)
+            rb_row(mut rb, RK_INFO, I_TRANSLUCENT, 0u32, STUDIO_INFO_H)
+            rb_row(mut rb, RK_INFO, I_LIGHTS, 0u32, STUDIO_INFO_H)
+            rb_row(mut rb, RK_INFO, I_METAL, 0u32, STUDIO_INFO_H)
+            rb_row(mut rb, RK_INFO, I_WATER, 0u32, STUDIO_INFO_H)
+            rb_row(mut rb, RK_INFO, I_CAMERA_POS, 0u32, STUDIO_INFO_H)
+            rb.y += 6.0f32
+        }
+        rb_section(mut rb, SEC_WORLD_ACTIONS)
+        if section_open(q, SEC_WORLD_ACTIONS) {
+            rb_row(mut rb, RK_BUTTON, CID_B_RELOAD_REGION, 0u32, STUDIO_BTN_H + 2.0f32)
+            rb.y += 6.0f32
+            rb_row(mut rb, RK_BUTTON, CID_B_BACK_PLAYER, 0u32, STUDIO_BTN_H + 2.0f32)
+            rb.y += 6.0f32
+            rb_row(mut rb, RK_BUTTON, CID_B_BACK_SPAWN, 0u32, STUDIO_BTN_H + 2.0f32)
+            rb.y += 6.0f32
+        }
+    } else if tab == 1u64 {
+        // ---- Look --------------------------------------------------------
+        rb_section(mut rb, SEC_LOOK_PRESET)
+        if section_open(q, SEC_LOOK_PRESET) {
+            rb_grid(mut rb, RK_BUTTON, CID_B_PRESET0, 0u32, 8u64, 2u64, 26.0f32, 6.0f32)
+            rb.y += 10.0f32
+        }
+        rb_section(mut rb, SEC_LOOK_ESSENTIALS)
+        if section_open(q, SEC_LOOK_ESSENTIALS) {
+            rb_row(mut rb, RK_SLIDER, CID_T_LIGHT, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_CYCLE, CID_C_FILTER, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_SLIDER, CID_T_EXPOSURE, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_SLIDER, CID_T_BLOOM, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_SLIDER, CID_T_CLOUD_COVER, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_CYCLE, CID_C_PARTICLES, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_SLIDER, CID_T_PARTICLE_AMOUNT, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_SLIDER, CID_T_WATER_WAVE, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_SLIDER, CID_T_GODRAY, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_CYCLE, CID_C_FX, 0u32, STUDIO_ROW_H)
+            rb.y += 6.0f32
+        }
+        rb_section(mut rb, SEC_LOOK_ADVANCED)
+        if section_open(q, SEC_LOOK_ADVANCED) {
+            rb_row(mut rb, RK_SLIDER, CID_T_SATURATION, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_SLIDER, CID_T_CONTRAST, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_SLIDER, CID_T_WARMTH, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_SLIDER, CID_T_VIGNETTE, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_SLIDER, CID_T_GRAIN, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_SLIDER, CID_T_CLOUD_ALT, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_SLIDER, CID_T_CLOUD_THICK, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_SLIDER, CID_T_MIST, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_SLIDER, CID_T_EMISSIVE, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_SLIDER, CID_T_LEAF, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_SLIDER, CID_T_WATER_REFL, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_SLIDER, CID_T_CAUSTICS, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_SLIDER, CID_T_FOAM, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_SLIDER, CID_T_MICRO_PBR, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_TOGGLE, CID_G_DOF, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_SLIDER, CID_T_DOF_APERTURE, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_SLIDER, CID_T_TILT_SHIFT, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_SLIDER, CID_T_LENS_FLARE, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_SLIDER, CID_T_LEAK, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_SLIDER, CID_T_STAR, 0u32, STUDIO_ROW_H)
+            rb.y += 6.0f32
+        }
+        rb_row(mut rb, RK_BUTTON, CID_B_RESET_TWEAKS, 0u32, STUDIO_BTN_H + 2.0f32)
+        rb.y += 6.0f32
+    } else if tab == 2u64 {
+        // ---- Camera ------------------------------------------------------
+        rb_section(mut rb, SEC_CAM_CAMERA)
+        if section_open(q, SEC_CAM_CAMERA) {
+            rb_grid(mut rb, RK_BUTTON, CID_B_MODE_ORBIT, 0u32, 3u64, 3u64, 28.0f32, 6.0f32)
+            rb.y += 8.0f32
+            if q.camera_mode is .Iso {
+                rb_row(mut rb, RK_SLIDER, CID_T_ISO_SIZE, 0u32, STUDIO_ROW_H)
+            } else {
+                rb_row(mut rb, RK_SLIDER, CID_T_FOV, 0u32, STUDIO_ROW_H)
+            }
+            if q.camera_mode is .Fly {
+                rb_row(mut rb, RK_SLIDER, CID_T_FLY_SPEED, 0u32, STUDIO_ROW_H)
+                rb_row(mut rb, RK_SLIDER, CID_T_FLY_YAW, 0u32, STUDIO_ROW_H)
+                rb_row(mut rb, RK_SLIDER, CID_T_FLY_PITCH, 0u32, STUDIO_ROW_H)
+            } else {
+                rb_row(mut rb, RK_SLIDER, CID_T_ELEV, 0u32, STUDIO_ROW_H)
+                rb_row(mut rb, RK_SLIDER, CID_T_AZIMUTH, 0u32, STUDIO_ROW_H)
+                if q.camera_mode is .Iso {
+                    rb_row(mut rb, RK_SLIDER, CID_T_FOV, 0u32, STUDIO_ROW_H)
+                }
+            }
+            rb.y += 6.0f32
+        }
+        rb_section(mut rb, SEC_CAM_DOF)
+        if section_open(q, SEC_CAM_DOF) {
+            rb_row(mut rb, RK_TOGGLE, CID_G_DOF, 0u32, STUDIO_ROW_H)
+            if q.dof_on() {
+                rb_row(mut rb, RK_SLIDER, CID_T_DOF_FOCUS, 0u32, STUDIO_ROW_H)
+            }
+            rb_row(mut rb, RK_SLIDER, CID_T_DOF_APERTURE, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_SLIDER, CID_T_DOF_MAX_BLUR, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_SLIDER, CID_T_TILT_SHIFT, 0u32, STUDIO_ROW_H)
+            rb.y += 6.0f32
+        }
+        rb_section(mut rb, SEC_CAM_NAV)
+        if section_open(q, SEC_CAM_NAV) {
+            rb_row(mut rb, RK_BUTTON, CID_B_HOME_SPAWN, 0u32, STUDIO_BTN_H + 2.0f32)
+            rb.y += 6.0f32
+            rb_row(mut rb, RK_BUTTON, CID_B_HOME_PLAYER, 0u32, STUDIO_BTN_H + 2.0f32)
+            rb.y += 6.0f32
+            rb_row(mut rb, RK_BUTTON, CID_B_RESET_CAMERA, 0u32, STUDIO_BTN_H + 2.0f32)
+            rb.y += 6.0f32
+        }
+    } else if tab == 3u64 {
+        // ---- Finishing ---------------------------------------------------
+        rb_section(mut rb, SEC_FIN_FILTER)
+        if section_open(q, SEC_FIN_FILTER) {
+            rb_row(mut rb, RK_CYCLE, CID_C_FILTER, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_CYCLE, CID_C_FX, 0u32, STUDIO_ROW_H)
+            rb.y += 4.0f32
+            rb_grid(mut rb, RK_BUTTON, CID_B_FX0, 0u32, 5u64, 5u64, 26.0f32, 6.0f32)
+            rb.y += 10.0f32
+            rb_row(mut rb, RK_SLIDER, CID_T_LENS_FLARE, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_SLIDER, CID_T_LEAK, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_SLIDER, CID_T_STAR, 0u32, STUDIO_ROW_H)
+            rb.y += 6.0f32
+        }
+        rb_section(mut rb, SEC_FIN_ACTIVE)
+        if section_open(q, SEC_FIN_ACTIVE) {
+            rb_row(mut rb, RK_RIGINFO, R_FILTER, 0u32, STUDIO_INFO_H)
+            rb_row(mut rb, RK_RIGINFO, R_FX, 0u32, STUDIO_INFO_H)
+            rb_row(mut rb, RK_RIGINFO, R_GODRAY, 0u32, STUDIO_INFO_H)
+            rb_row(mut rb, RK_RIGINFO, R_LENS, 0u32, STUDIO_INFO_H)
+            rb_row(mut rb, RK_RIGINFO, R_LEAK, 0u32, STUDIO_INFO_H)
+            rb_row(mut rb, RK_RIGINFO, R_STAR, 0u32, STUDIO_INFO_H)
+            rb_row(mut rb, RK_RIGINFO, R_PARTICLES, 0u32, STUDIO_INFO_H)
+            rb_row(mut rb, RK_RIGINFO, R_GRAIN, 0u32, STUDIO_INFO_H)
+            rb_row(mut rb, RK_RIGINFO, R_VIGNETTE, 0u32, STUDIO_INFO_H)
+            rb.y += 6.0f32
+        }
+    } else if tab == 4u64 {
+        // ---- Overlay -----------------------------------------------------
+        rb_section(mut rb, SEC_OV_FRAME)
+        if section_open(q, SEC_OV_FRAME) {
+            rb_row(mut rb, RK_CYCLE, CID_C_ASPECT, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_CYCLE, CID_C_TEMPLATE, 0u32, STUDIO_ROW_H)
+            rb.y += 6.0f32
+        }
+        rb_section(mut rb, SEC_OV_BRAND)
+        if section_open(q, SEC_OV_BRAND) {
+            rb_row(mut rb, RK_INFO2, I_CREDITS, 0u32, STUDIO_INFO2_H)
+            rb_row(mut rb, RK_INFO, I_MARK, 0u32, STUDIO_INFO_H)
+            rb_row(mut rb, RK_INFO, I_LOGO, 0u32, STUDIO_INFO_H)
+            rb_row(mut rb, RK_INFO, I_PLACEHOLDER, 0u32, STUDIO_INFO_H)
+            rb.y += 6.0f32
+        }
+    } else if tab == 5u64 {
+        // ---- Render ------------------------------------------------------
+        rb_section(mut rb, SEC_REN_SIZE)
+        if section_open(q, SEC_REN_SIZE) {
+            rb_grid(mut rb, RK_BUTTON, CID_B_SIZE0, 0u32, 7u64, 2u64, 26.0f32, 6.0f32)
+            rb.y += 8.0f32
+            rb_row(mut rb, RK_INFO, I_TARGET, 0u32, STUDIO_INFO_H)
+            rb.y += 4.0f32
+        }
+        rb_section(mut rb, SEC_REN_PRESENT)
+        if section_open(q, SEC_REN_PRESENT) {
+            rb_row(mut rb, RK_CYCLE, CID_C_TEMPLATE, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_CYCLE, CID_C_ASPECT, 0u32, STUDIO_ROW_H)
+            rb.y += 4.0f32
+            rb_row(mut rb, RK_INFO2, I_OUT_DIR, 0u32, STUDIO_INFO2_H)
+            rb.y += 6.0f32
+        }
+        rb_section(mut rb, SEC_REN_SAVE)
+        if section_open(q, SEC_REN_SAVE) {
+            rb_row(mut rb, RK_PRIMARY, CID_B_RENDER_STILL, 0u32, STUDIO_PRIMARY_H + 4.0f32)
+            rb.y += 8.0f32
+            rb_row(mut rb, RK_INFO2, I_LAST_SAVED, 0u32, STUDIO_INFO2_H)
+            rb.y += 6.0f32
+        }
+    } else {
+        // ---- Settings ----------------------------------------------------
+        rb_section(mut rb, SEC_SET_APPEARANCE)
+        if section_open(q, SEC_SET_APPEARANCE) {
+            rb_grid(mut rb, RK_BUTTON, CID_B_THEME_SYS, 0u32, 3u64, 3u64, 28.0f32, 6.0f32)
+            rb.y += 8.0f32
+            rb_row(mut rb, RK_INFO, I_THEME, 0u32, STUDIO_INFO_H)
+            rb.y += 6.0f32
+        }
+        rb_section(mut rb, SEC_SET_APP)
+        if section_open(q, SEC_SET_APP) {
+            rb_row(mut rb, RK_INFO, I_DEVICE, 0u32, STUDIO_INFO_H)
+            rb_row(mut rb, RK_INFO, I_QUALITY, 0u32, STUDIO_INFO_H)
+            rb_row(mut rb, RK_INFO, I_ACCENT, 0u32, STUDIO_INFO_H)
+            rb.y += 6.0f32
+        }
+        rb_section(mut rb, SEC_SET_DATA)
+        if section_open(q, SEC_SET_DATA) {
+            rb_row(mut rb, RK_INFO2, I_DATA_DIR, 0u32, STUDIO_INFO2_H)
+            rb_row(mut rb, RK_INFO2, I_SETTINGS_FILE, 0u32, STUDIO_INFO2_H)
+            rb.y += 8.0f32
+        }
+        rb_row(mut rb, RK_BUTTON, CID_B_RESET_SETTINGS, 0u32, STUDIO_BTN_H + 2.0f32)
+        rb.y += 6.0f32
+    }
+    let content_h: f32 = rb.y + 12.0f32
+    let max_scroll: f32 = if content_h > view.h { content_h - view.h } else { 0.0f32 }
+    rb.rows.content_h = content_h
+    rb.rows.max_scroll = max_scroll
+    rb.rows
+}
+
+// ---------------------------------------------------------------------------
+// Studio widgets (drawn by draw_studio; reusable over gpu.UiBatch)
+// ---------------------------------------------------------------------------
+
+/// Small 10-segment filled circle (40 verts — cheaper than `ui_circle`'s 16-segment fan so a
+/// panel full of sliders stays inside the 16384-vertex UI batch).
+priv fn studio_dot(mut b: gpu.UiBatch, cx: f32, cy: f32, radius: f32, color: u32) {
+    if ((color >> 24u32) & 0xFFu32) == 0u32 { return }
+    let segs: u64 = 10u64
+    let prev_x: f32 = cx + radius
+    let prev_y: f32 = cy
+    let i: u64 = 1u64
+    while i <= segs {
+        let a: f32 = (i.to_f32() / segs.to_f32()) * std.f32.PI * 2.0f32
+        let nx: f32 = cx + radius * std.f32.cos(a)
+        let ny: f32 = cy + radius * std.f32.sin(a)
+        b.tri(cx, cy, prev_x, prev_y, nx, ny, color)
+        prev_x = nx
+        prev_y = ny
+        i += 1u64
+    }
+}
+
+/// Compact slider row: label left, 4 px slider track in the middle (accent fill to `t`, knob
+/// with surface ring that grows on hover/drag), right-aligned value text.
+priv fn panel_slider(
+    app: gpu.App, th: Theme, mut b: gpu.UiBatch, row: Rect, label: str, value_txt: str, t: f32, hovered: bool,
+    dragging: bool,
+) needs { std.mem.Arena, gpu.Vx } {
+    let cy: f32 = row.y + row.h * 0.5f32
+    let fg: u32 = if hovered || dragging { th.text1 } else { th.text2 }
+    ui_text_left_mid(app, mut b, row.x, cy, label, 12.0f32, gpu.TEXT_REGULAR, fg)
+    let tx: f32 = row.x + STUDIO_TRACK_X
+    let tw: f32 = row.w - STUDIO_TRACK_X - STUDIO_TRACK_R
+    let tt: f32 = clamp01(t)
+    ui_rect(mut b, tx, cy - 2.0f32, tw, 4.0f32, th.track)
+    let fill_w: f32 = tw * tt
+    if fill_w > 0.5f32 { ui_rect(mut b, tx, cy - 2.0f32, fill_w, 4.0f32, th.accent) }
+    let kx: f32 = tx + fill_w
+    let ring: f32 = if hovered || dragging { 7.5f32 } else { 7.0f32 }
+    let knob: f32 = if hovered || dragging { 6.0f32 } else { 5.5f32 }
+    studio_dot(mut b, kx, cy, ring, th.surface1)
+    studio_dot(mut b, kx, cy, knob, th.text1)
+    ui_text_right_mid(app, mut b, row.x + row.w, cy, value_txt, 11.5f32, gpu.TEXT_MEDIUM, th.text1)
+}
+
+/// Toggle row: label left, On/Off text + pill switch right (amber track when on).
+priv fn panel_toggle(
+    app: gpu.App, th: Theme, mut b: gpu.UiBatch, row: Rect, label: str, on: bool, hovered: bool,
+) needs { std.mem.Arena, gpu.Vx } {
+    let cy: f32 = row.y + row.h * 0.5f32
+    let fg: u32 = if hovered { th.text1 } else { th.text2 }
+    ui_text_left_mid(app, mut b, row.x, cy, label, 12.0f32, gpu.TEXT_REGULAR, fg)
+    let pw: f32 = 36.0f32
+    let ph: f32 = 20.0f32
+    let px: f32 = row.x + row.w - pw
+    let py: f32 = cy - ph * 0.5f32
+    let st: str = if on { "On" } else { "Off" }
+    ui_text_right_mid(app, mut b, px - 8.0f32, cy, st, 11.5f32, gpu.TEXT_REGULAR, th.text3)
+    let track: u32 = if on { th.accent } else if hovered { th.hairline_strong } else { th.track }
+    ui_round_rect(mut b, px, py, pw, ph, ph * 0.5f32, track)
+    let kx: f32 = if on { px + pw - ph * 0.5f32 } else { px + ph * 0.5f32 }
+    let kn: u32 = if on { th.surface2 } else { if hovered { th.text1 } else { th.text2 } }
+    studio_dot(mut b, kx, cy, 6.5f32, kn)
+}
+
+/// Cycle row: label left, right-aligned chip showing the current value with ‹ / › arrow zones
+/// (left arrow zone = previous, rest of the chip = next). `active` = accent hairline.
+priv fn panel_cycle(
+    app: gpu.App, th: Theme, mut b: gpu.UiBatch, row: Rect, label: str, value_txt: str, hovered: bool, active: bool,
+) needs { std.mem.Arena, gpu.Vx } {
+    let cy: f32 = row.y + row.h * 0.5f32
+    let fg: u32 = if hovered { th.text1 } else { th.text2 }
+    ui_text_left_mid(app, mut b, row.x, cy, label, 12.0f32, gpu.TEXT_REGULAR, fg)
+    let cw: f32 = 140.0f32
+    let ch: f32 = 22.0f32
+    let cx: f32 = row.x + row.w - cw
+    let cyy: f32 = cy - ch * 0.5f32
+    let fill: u32 = if hovered { th.hover } else { th.surface2 }
+    let border: u32 = if active { if th.light { th.accent_ink } else { th.accent } } else { th.hairline }
+    ui_rect(mut b, cx, cyy, cw, ch, fill)
+    ui_outline_rect(mut b, cx, cyy, cw, ch, border)
+    let arrow_fg: u32 = if hovered { th.text2 } else { th.text3 }
+    ui_text_centered(app, mut b, cx + 2.0f32, cyy, 18.0f32, ch, "‹", 13.0f32, gpu.TEXT_MEDIUM, arrow_fg)
+    ui_text_centered(app, mut b, cx + cw - 20.0f32, cyy, 18.0f32, ch, "›", 13.0f32, gpu.TEXT_MEDIUM, arrow_fg)
+    ui_text_centered(app, mut b, cx + 20.0f32, cyy, cw - 40.0f32, ch, value_txt, 11.5f32, gpu.TEXT_MEDIUM, th.text1)
+}
+
+/// Quiet / active / primary button. Quiet: surface2 + hairline (hover `hover`, press `selected`,
+/// active = accent hairline + text1 medium). Primary: amber `primary_button` with press flash.
+priv fn panel_button(
+    app: gpu.App, th: Theme, mut b: gpu.UiBatch, rect: Rect, label: str, primary: bool, hovered: bool,
+    pressed: bool, active: bool,
+) needs { std.mem.Arena, gpu.Vx } {
+    if primary {
+        primary_button(app, th, mut b, rect.x, rect.y, rect.w, rect.h, label, PressState { hovered: hovered, pressed: pressed })
+        return
+    }
+    let fill: u32 = if pressed { th.selected } else if hovered { th.hover } else { th.surface2 }
+    let border: u32 = if active { if th.light { th.accent_ink } else { th.accent } } else { th.hairline }
+    ui_rect(mut b, rect.x, rect.y, rect.w, rect.h, fill)
+    ui_outline_rect(mut b, rect.x, rect.y, rect.w, rect.h, border)
+    let fg: u32 = if active || hovered { th.text1 } else { th.text2 }
+    let wt: u32 = if active { gpu.TEXT_MEDIUM } else { gpu.TEXT_REGULAR }
+    ui_text_centered(app, mut b, rect.x, rect.y, rect.w, rect.h, label, 12.0f32, wt, fg)
+}
+
+/// Collapsible section header: semibold label left, ▾ (open) / ▸ (collapsed) right.
+priv fn section_header(
+    app: gpu.App, th: Theme, mut b: gpu.UiBatch, rect: Rect, label: str, open: bool, hovered: bool,
+) needs { std.mem.Arena, gpu.Vx } {
+    if hovered {
+        ui_rect(mut b, rect.x - 4.0f32, rect.y + 2.0f32, rect.w + 8.0f32, rect.h - 4.0f32, th.hover)
+    }
+    let cy: f32 = rect.y + rect.h * 0.5f32
+    ui_text_left_mid(app, mut b, rect.x, cy, label, 13.0f32, gpu.TEXT_SEMIBOLD, th.text1)
+    let glyph: str = if open { "▾" } else { "▸" }
+    ui_text_right_mid(app, mut b, rect.x + rect.w, cy, glyph, 11.0f32, gpu.TEXT_REGULAR, th.text3)
+}
+
+/// Single-line info row: label left (text2), value right-aligned (text1 medium).
+priv fn info_row(
+    app: gpu.App, th: Theme, mut b: gpu.UiBatch, rect: Rect, label: str, value: str,
+) needs { std.mem.Arena, gpu.Vx } {
+    let cy: f32 = rect.y + rect.h * 0.5f32
+    ui_text_left_mid(app, mut b, rect.x, cy, label, 12.0f32, gpu.TEXT_REGULAR, th.text2)
+    ui_text_right_mid(app, mut b, rect.x + rect.w, cy, value, 11.5f32, gpu.TEXT_MEDIUM, th.text1)
+}
+
+/// Two-line info row for long values (paths, titles, credits): label small text3 on top,
+/// value text1 underneath.
+priv fn info_wide(
+    app: gpu.App, th: Theme, mut b: gpu.UiBatch, rect: Rect, label: str, value: str,
+) needs { std.mem.Arena, gpu.Vx } {
+    ui_text_left_mid(app, mut b, rect.x, rect.y + 12.0f32, label, 11.0f32, gpu.TEXT_REGULAR, th.text3)
+    let v: str = if value.len() == 0u64 { "—" } else { value }
+    ui_text_left_mid(app, mut b, rect.x, rect.y + 29.0f32, v, 12.0f32, gpu.TEXT_REGULAR, th.text1)
+}
+
+// ---------------------------------------------------------------------------
+// Studio shell drawing
+// ---------------------------------------------------------------------------
+
+/// Rail tab `idx` (0..6) rect: 40x46 item inside the 48 px rail, 48 px pitch from the top.
+pub fn studio_rail_item(lo: QuickLayout, idx: u64) -> Rect {
+    Rect.new(4.0f32, lo.rail.y + 8.0f32 + idx.to_f32() * 48.0f32, 40.0f32, 46.0f32)
+}
+
+/// Slider track rect (interactive x-range) inside a Studio slider row rect.
+pub fn slider_track_rect(row: Rect) -> Rect {
+    Rect.new(row.x + STUDIO_TRACK_X, row.y, row.w - STUDIO_TRACK_X - STUDIO_TRACK_R, row.h)
+}
+
+priv fn draw_studio_rail(
+    app: gpu.App, th: Theme, mut b: gpu.UiBatch, q: QuickState, lo: QuickLayout,
+) needs { std.mem.Arena, gpu.Vx } {
+    ui_rect(mut b, lo.rail.x, lo.rail.y, lo.rail.w, lo.rail.h, th.surface0)
+    let i: u64 = 0u64
+    while i < STUDIO_TAB_COUNT {
+        let r: Rect = studio_rail_item(lo, i)
+        let active: bool = (q.studio_tab % STUDIO_TAB_COUNT) == i
+        let hov: bool = q.has_mouse && hit(r, q.mouse_x, q.mouse_y)
+        if active {
+            ui_round_rect(mut b, r.x, r.y, r.w, r.h, 8.0f32, th.selected)
+            ui_round_rect(mut b, 0.0f32, r.y + 12.0f32, 2.0f32, r.h - 24.0f32, 1.0f32, th.accent)
+        } else if hov {
+            ui_round_rect(mut b, r.x, r.y, r.w, r.h, 8.0f32, th.hover)
+        }
+        let mx: f32 = r.x + r.w * 0.5f32
+        let tile_y: f32 = r.y + 7.0f32
+        let tile_fill: u32 = if active { if th.light { th.accent_ink } else { th.accent } } else { th.surface2 }
+        ui_round_rect(mut b, mx - 10.0f32, tile_y, 20.0f32, 20.0f32, 5.0f32, tile_fill)
+        let mark_fg: u32 = if active { th.on_accent } else if hov { th.text1 } else { th.text2 }
+        ui_text_centered(app, mut b, mx - 10.0f32, tile_y, 20.0f32, 20.0f32, STUDIO_TAB_MARKS[i], 10.5f32, gpu.TEXT_SEMIBOLD, mark_fg)
+        let lbl_fg: u32 = if active { th.text1 } else if hov { th.text2 } else { th.text3 }
+        ui_text_centered(app, mut b, r.x, r.y + 28.0f32, r.w, 14.0f32, STUDIO_TAB_LABELS[i], 8.0f32, gpu.TEXT_REGULAR, lbl_fg)
+        i += 1u64
+    }
+    ui_rect(mut b, lo.rail.right() - 1.0f32, lo.rail.y, 1.0f32, lo.rail.h, th.hairline)
+}
+
+priv fn draw_studio_row(
+    app: gpu.App, th: Theme, mut b: gpu.UiBatch, mut q: QuickState, r: StudioRow, hov: bool, info: StudioInfo,
+) needs { std.mem.Arena, gpu.Vx } {
+    if r.kind == RK_SECTION {
+        section_header(app, th, mut b, r.rect, studio_section_label(r.id), section_open(q, r.id), hov)
+    } else if r.kind == RK_INFO {
+        info_row(app, th, mut b, r.rect, studio_info_label(r.id), studio_info_value(q, info, r.id))
+    } else if r.kind == RK_INFO2 {
+        info_wide(app, th, mut b, r.rect, studio_info_label(r.id), studio_info_value(q, info, r.id))
+    } else if r.kind == RK_SLIDER {
+        let id: u32 = r.id
+        let txt: str = studio_slider_text(mut q, id)
+        let t: f32 = studio_slider_t(q, id)
+        let dragging: bool = q.studio_drag_id == id
+        panel_slider(app, th, mut b, r.rect, studio_slider_label(id), txt, t, hov || dragging, dragging)
+    } else if r.kind == RK_TOGGLE {
+        let on: bool = if r.id == CID_G_DOF { q.dof_on() } else { false }
+        panel_toggle(app, th, mut b, r.rect, studio_toggle_label(r.id), on, hov)
+    } else if r.kind == RK_CYCLE {
+        panel_cycle(
+            app, th, mut b, r.rect, studio_cycle_label(r.id), studio_cycle_value(q, r.id), hov,
+            studio_cycle_active(q, r.id),
+        )
+    } else if r.kind == RK_BUTTON {
+        let pressed: bool = q.press_flash > 0.0f32 && q.press_id == r.id
+        panel_button(
+            app, th, mut b, r.rect, studio_button_label(r.id, r.arg), false, hov, pressed,
+            studio_button_active(q, r.id, r.arg),
+        )
+    } else if r.kind == RK_PRIMARY {
+        let pressed: bool = q.render_flash > 0.0f32
+        panel_button(app, th, mut b, r.rect, studio_button_label(r.id, r.arg), true, hov, pressed, true)
+    } else if r.kind == RK_RIGINFO {
+        let rig = q.current_rig()
+        info_row(app, th, mut b, r.rect, studio_riginfo_label(r.id), studio_rig_text(mut q, r.id, rig))
+    }
+}
+
+/// Draws the whole Studio shell into `b`: top bar, canvas chips, 48 px rail, 320 px panel (tab
+/// header, scrolled rows, scrollbar) and the shared status bar. The world keeps rendering
+/// full-window behind; the panel overlays the left side. Call instead of `draw_quick` when
+/// `q.studio` is true.
+pub fn draw_studio(
+    app: gpu.App, th: Theme, mut b: gpu.UiBatch, mut q: QuickState, lo: QuickLayout, status_left: str,
+    status_right: str, info: StudioInfo,
+) needs { std.mem.Arena, gpu.Vx } {
+    draw_topbar(app, th, mut b, q, lo)
+    draw_canvas_chips(app, th, mut b, q, lo)
+    draw_studio_rail(app, th, mut b, q, lo)
+
+    let rows: StudioRows = studio_build_rows(q, lo.panel, lo.panel_view)
+    let clamped_scroll: f32 = studio_scroll_clamped(q.studio_scroll, rows.max_scroll)
+    if clamped_scroll != q.studio_scroll {
+        q.studio_scroll = clamped_scroll
+        rows = studio_build_rows(q, lo.panel, lo.panel_view)
+    }
+    q.studio_scroll_max = rows.max_scroll
+
+    // Opaque themed panel surface (surface1) with hairlines at both edges.
+    ui_rect(mut b, lo.panel.x, lo.panel.y, lo.panel.w, lo.panel.h, th.surface1)
+    ui_rect(mut b, lo.panel.x, lo.panel.y, 1.0f32, lo.panel.h, th.hairline)
+    ui_rect(mut b, lo.panel.right() - 1.0f32, lo.panel.y, 1.0f32, lo.panel.h, th.hairline)
+    let title: str = STUDIO_TAB_TITLES[q.studio_tab % STUDIO_TAB_COUNT]
+    ui_text_left_mid(app, mut b, lo.panel.x + 14.0f32, lo.panel.y + STUDIO_HEADER_H * 0.5f32, title, 14.0f32, gpu.TEXT_SEMIBOLD, th.text1)
+    ui_hline(mut b, lo.panel.x + 1.0f32, lo.panel.y + STUDIO_HEADER_H - 1.0f32, lo.panel.w - 2.0f32, th.hairline)
+
+    let ri: u64 = 0u64
+    while ri < rows.n {
+        let r: StudioRow = rows.items[ri]
+        ri += 1u64
+        if !r.vis { continue }
+        let hov: bool = q.has_mouse && hit(r.rect, q.mouse_x, q.mouse_y)
+        draw_studio_row(app, th, mut b, mut q, r, hov, info)
+    }
+
+    // Slim scrollbar thumb when the tab content overflows the viewport.
+    if rows.max_scroll > 0.0f32 {
+        let view: Rect = lo.panel_view
+        let track_x: f32 = lo.panel.right() - 7.0f32
+        let track_y: f32 = view.y + 4.0f32
+        let track_h: f32 = view.h - 8.0f32
+        ui_round_rect(mut b, track_x, track_y, 3.0f32, track_h, 1.5f32, th.track)
+        let frac: f32 = if rows.content_h > 0.0f32 { view.h / rows.content_h } else { 1.0f32 }
+        let thumb_h: f32 = track_h * frac
+        if thumb_h < 28.0f32 { thumb_h = 28.0f32 }
+        if thumb_h > track_h { thumb_h = track_h }
+        let pos: f32 = clamp01(q.studio_scroll / rows.max_scroll)
+        let thumb_y: f32 = track_y + (track_h - thumb_h) * pos
+        ui_round_rect(mut b, track_x, thumb_y, 3.0f32, thumb_h, 1.5f32, th.text3)
+    }
+
+    draw_statusbar(app, th, mut b, q, lo, status_left, status_right)
+}
+
+// ---------------------------------------------------------------------------
+// Studio interaction (rail/panel clicks, slider drags, wheel scroll)
+// ---------------------------------------------------------------------------
+
+/// Left-button press inside the Studio shell: rail tabs select a tab; panel rows activate
+/// sections, sliders (drag start or double-click reset within 350 ms), toggles, cycles and
+/// buttons. Clicks outside the rail/panel are ignored (top-bar chips are handled by the
+/// caller before this).
+pub fn studio_on_mouse_down(
+    mut q: QuickState, lo: QuickLayout, mx: f32, my: f32, presets: [scene.LookPreset], now_ms: u64,
+) {
+    if hit(lo.rail, mx, my) {
+        let i: u64 = 0u64
+        while i < STUDIO_TAB_COUNT {
+            let r: Rect = studio_rail_item(lo, i)
+            if hit(r, mx, my) {
+                q.set_studio_tab(i)
+                return
+            }
+            i += 1u64
+        }
+        return
+    }
+    if !hit(lo.panel, mx, my) { return }
+    if my < lo.panel_view.y { return }
+    let rows: StudioRows = studio_build_rows(q, lo.panel, lo.panel_view)
+    let ri: u64 = 0u64
+    while ri < rows.n {
+        let r: StudioRow = rows.items[ri]
+        ri += 1u64
+        if !r.vis || !hit(r.rect, mx, my) { continue }
+        if r.kind == RK_SECTION {
+            toggle_section(mut q, r.arg)
+        } else if r.kind == RK_SLIDER {
+            let id: u32 = r.id
+            let track: Rect = slider_track_rect(r.rect)
+            let dbl: bool = q.last_click_id == id && now_ms >= q.last_click_ms && now_ms - q.last_click_ms <= 350u64
+            if dbl {
+                studio_slider_reset(mut q, id)
+                q.studio_drag_id = 0u32
+            } else {
+                q.studio_drag_id = id
+                q.studio_drag_track = track
+                let v: f32 = studio_slider_value_from_x(id, mx, track)
+                studio_slider_set(mut q, id, v)
+            }
+            q.last_click_id = id
+            q.last_click_ms = now_ms
+        } else if r.kind == RK_TOGGLE {
+            q.press_id = r.id
+            q.press_flash = 0.16f32
+            studio_control_click(mut q, r.id, r.arg, false, presets)
+        } else if r.kind == RK_CYCLE {
+            let prev: bool = mx < r.rect.x + 22.0f32
+            studio_control_click(mut q, r.id, r.arg, prev, presets)
+        } else if r.kind == RK_BUTTON || r.kind == RK_PRIMARY {
+            q.press_id = r.id
+            q.press_flash = 0.18f32
+            studio_control_click(mut q, r.id, r.arg, false, presets)
+        }
+        return
+    }
+}
+
+/// Pointer move while a Studio slider is dragged: maps mouse x through the stored track rect.
+pub fn studio_on_mouse_drag(mut q: QuickState, mx: f32) {
+    let id: u32 = q.studio_drag_id
+    if id == 0u32 { return }
+    let v: f32 = studio_slider_value_from_x(id, mx, q.studio_drag_track)
+    studio_slider_set(mut q, id, v)
+}
+
+/// Clamps a panel scroll offset to 0..max_scroll.
+pub fn studio_scroll_clamped(scroll: f32, max_scroll: f32) -> f32 {
+    let mx: f32 = if max_scroll > 0.0f32 { max_scroll } else { 0.0f32 }
+    if scroll < 0.0f32 { return 0.0f32 }
+    if scroll > mx { return mx }
+    scroll
+}
+
+/// Wheel scroll delta for one wheel event (`delta/120 * 42` px; positive delta = scroll up).
+pub fn studio_wheel_scroll(scroll: f32, max_scroll: f32, delta: i32) -> f32 {
+    let step: f32 = (delta.to_f32() / 120.0f32) * STUDIO_SCROLL_STEP
+    studio_scroll_clamped(scroll - step, max_scroll)
+}
+
+/// Wheel over the Studio panel/rail: scrolls the panel content by `delta/120 * 42` px,
+/// clamped to 0..max_scroll. Returns true (consumed) when the wheel was over the shell.
+pub fn studio_on_wheel(mut q: QuickState, lo: QuickLayout, delta: i32) -> bool {
+    let rows: StudioRows = studio_build_rows(q, lo.panel, lo.panel_view)
+    if delta != 0i32 {
+        q.studio_scroll = studio_wheel_scroll(q.studio_scroll, rows.max_scroll, delta)
+    }
+    q.studio_scroll_max = rows.max_scroll
+    true
+}

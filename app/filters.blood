@@ -88,6 +88,36 @@ pub fn filters() -> Vec<FilterSpec> {
 
 pub fn filter_count() -> u64 { 10u64 }
 
+/// Static filter id at `idx` (wraps around `filter_count()`), no allocation.
+pub fn filter_id_at(idx: u64) -> str {
+    let i: u64 = idx % filter_count()
+    if i == 1u64 { return "golden_warm" }
+    if i == 2u64 { return "portrait_400" }
+    if i == 3u64 { return "tungsten_800" }
+    if i == 4u64 { return "vivid" }
+    if i == 5u64 { return "mono_classic" }
+    if i == 6u64 { return "noir" }
+    if i == 7u64 { return "pastel_dream" }
+    if i == 8u64 { return "pro_mist" }
+    if i == 9u64 { return "vintage_90s" }
+    "natural"
+}
+
+/// Static display label of filter `idx` (wraps around `filter_count()`), no allocation.
+pub fn filter_name(idx: u64) -> str {
+    let i: u64 = idx % filter_count()
+    if i == 1u64 { return "Golden Warm" }
+    if i == 2u64 { return "Portrait 400" }
+    if i == 3u64 { return "Tungsten 800" }
+    if i == 4u64 { return "Vivid" }
+    if i == 5u64 { return "Mono Classic" }
+    if i == 6u64 { return "Noir" }
+    if i == 7u64 { return "Pastel Dream" }
+    if i == 8u64 { return "Pro-Mist" }
+    if i == 9u64 { return "Vintage 90s" }
+    "Natural"
+}
+
 /// Filter at `idx` (wraps around `filter_count()`), by value.
 pub fn filter_at(idx: u64) -> FilterSpec {
     let all = filters()
@@ -96,8 +126,7 @@ pub fn filter_at(idx: u64) -> FilterSpec {
 
 /// Display label of filter `idx` ("Natural", "Golden Warm", …).
 pub fn filter_label(idx: u64) -> str {
-    let all = filters()
-    all.view_of()[idx % filter_count()].name.clone()
+    filter_name(idx)
 }
 
 /// Next filter index in the cycle.
@@ -105,12 +134,16 @@ pub fn next_filter(idx: u64) -> u64 {
     (idx + 1u64) % filter_count()
 }
 
+/// Previous filter index in the cycle.
+pub fn prev_filter(idx: u64) -> u64 {
+    (idx + filter_count() - 1u64) % filter_count()
+}
+
 /// Index of a filter by id (falls back to 0 = Natural).
 pub fn filter_index_of(id: str) -> u64 {
-    let all = filters()
     let i: u64 = 0u64
-    while i < all.len() {
-        if all.view_of()[i].id == id { return i }
+    while i < filter_count() {
+        if filter_id_at(i) == id { return i }
         i += 1u64
     }
     0u64

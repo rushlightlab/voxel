@@ -34,6 +34,27 @@ pub fn still_template_for(aspect: FrameAspect) -> StillTemplate {
     .Clean
 }
 
+/// Next template in the Studio Overlay/Render cycle: Clean -> Gallery -> Cinema -> Clean.
+pub fn next_template(t: StillTemplate) -> StillTemplate {
+    if t is .Clean { return .Gallery }
+    if t is .Gallery { return .Cinema }
+    .Clean
+}
+
+/// Settings/CLI id of a template ("clean" / "gallery" / "cinema").
+pub fn template_name(t: StillTemplate) -> str {
+    if t is .Gallery { return "gallery" }
+    if t is .Cinema { return "cinema" }
+    "clean"
+}
+
+/// Display label of a template ("Clean" / "Gallery" / "Cinema").
+pub fn template_title(t: StillTemplate) -> str {
+    if t is .Gallery { return "Gallery" }
+    if t is .Cinema { return "Cinema" }
+    "Clean"
+}
+
 /// Parses `--template`: clean|full|clean_full_bleed, gallery|square|gallery_square,
 /// cinema|letterbox|cinema_letterbox (case-insensitive).
 pub fn resolve_template_arg(arg: str) -> Option<StillTemplate> {

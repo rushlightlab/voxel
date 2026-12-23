@@ -229,9 +229,12 @@ priv fn usage() -> str {
     s.push("  --weather M   alias of --particles (none/clear, snow, dust, embers)\n")
     s.push("  --fx MODE     finishing FX layer override after preset/filter: off (default), flare, leak,\n")
     s.push("                star or all (same strength floors as the Quick '+ Effect' chip)\n")
-    s.push("  controls: Tab/C camera mode, RMB orbit/look, Shift+RMB/MMB pan, wheel zoom,\n")
-    s.push("            Fly WASD + Q/E (+Shift x4, Ctrl x0.25), Home spawn/player focus,\n")
-    s.push("            [ / ] time -/+ 1 h, H hide UI, F9 render still, Esc release mouse\n")
+    s.push("  --studio      start in Studio mode (48 px rail + 320 px panel over the world)\n")
+    s.push("  --no-settings skip loading/saving %LOCALAPPDATA%\\Voxel\\settings.json (deterministic runs)\n")
+    s.push("  controls: Ctrl+1/Ctrl+2 Quick/Studio, Tab/C camera mode, RMB orbit/look,\n")
+    s.push("            Shift+RMB/MMB pan, wheel zoom, Fly WASD + Q/E (+Shift x4, Ctrl x0.25),\n")
+    s.push("            Home spawn/player focus, [ / ] time -/+ 1 h, H hide UI, F9 render still,\n")
+    s.push("            Esc release mouse; Studio: wheel over the panel scrolls, double-click a slider resets\n")
     s.push("  world streaming: the region (radius chunks) reloads around the camera focus when it\n")
     s.push("            moves past (radius*16 - 24) blocks from the region center chunk\n")
     return s
@@ -1459,6 +1462,40 @@ priv fn region_line(rs: RegionState, cx: i32, cz: i32, total_ms: u64) -> str {
     "region: center chunk (${cx}, ${cz}), ${rs.chunks_loaded} chunks, ${rs.quads} quads, ${rs.trans_quads} trans quads, ${rs.water_blocks} water, ${rs.metal_blocks} metal, ${rs.lights_total} emissive, decode ${rs.decode_ms} ms, bake ${rs.bake_ms} ms, mesh ${rs.mesh_ms} ms, upload ${rs.upload_ms} ms (${total_ms} ms)\n"
 }
 
+priv fn fabs_f(v: f32) -> f32 {
+    if v < 0.0f32 { -v } else { v }
+}
+
+/// Builds the read-only Studio info strings (World / Overlay / Render / Settings tabs). Called
+/// at the 0.5 s title cadence when the world/presentation state or camera focus changed.
+priv fn studio_info_build(
+    world_title: str, region_cx: i32, region_cz: i32, radius: i64, rs: RegionState, focus: [f32; 3],
+    has_logo: bool, logo_w: u32, logo_h: u32, move texts: StudioStrings,
+) -> StudioInfo {
+    let info = StudioInfo.new()
+    // Wide two-line values are trimmed once here so they never overflow the 296 px panel text
+    // column (the UI batch has no scissor).
+    info.world_title = brief_text(world_title, 40u64)
+    info.region_center = "chunk (${region_cx}, ${region_cz})"
+    info.radius = "${radius} chunks"
+    info.chunks = "${rs.chunks_loaded} loaded · ${rs.chunks_meshed} meshed"
+    info.quads = "${rs.quads}"
+    info.verts = "${rs.verts}"
+    info.translucent = "${rs.trans_quads} quads · ${rs.trans_mesh_ids.len()} meshes"
+    info.lights = "${rs.lights_total} candidates"
+    info.metal = "${rs.metal_blocks} blocks"
+    info.water = if rs.has_water { "level Y ${rs.water_level_y}" } else { "none" }
+    info.camera_pos = format_block_pos(focus)
+    info.credits = brief_text(texts.credits, 38u64)
+    info.mark = brief_text(texts.mark, 18u64)
+    info.logo = if has_logo { "loaded ${logo_w}×${logo_h}" } else { "none" }
+    info.out_dir = brief_text(texts.out_dir, 40u64)
+    info.data_dir = brief_text(texts.data_dir, 40u64)
+    info.settings_file = brief_text(texts.settings_file, 40u64)
+    info.device = texts.device
+    info
+}
+
 /// Renders one complete offscreen still of the current world view (no editor chrome): same
 /// camera mode / orbit / fly pose / look / time as the live frame, view_proj recomputed for the
 /// still target aspect with the vertical extent kept (so 1:1 is the centered crop of the 16:9
@@ -1474,9 +1511,9 @@ priv fn render_current_still(
     let eye: [f32; 3] = camera_shade_eye(
         q.camera_mode, q.pivot, q.azimuth, q.elevation_deg, q.distance, q.fly_pos,
     )
-    let view_proj = camera_still_view_proj(
+    let view_proj = camera_still_view_proj_fov(
         q.camera_mode, q.pivot, q.azimuth, q.elevation_deg, q.distance, q.fly_pos, q.fly_yaw,
-        q.fly_pitch, q.iso_size, width, height,
+        q.fly_pitch, q.iso_size, q.fov_deg, width, height,
     )
     let rig = q.current_rig()
     let rad_f: f32 = radius.to_f32()
@@ -1488,7 +1525,7 @@ priv fn render_current_still(
         apply_world_params(
             rig_to_params(
                 rig, view_proj, eye, light_vp, rad_blocks, elapsed_s, world_pivot[1u64],
-                camera_focus_dist(q.camera_mode, q.distance),
+                q.focus_dist(),
             ),
             has_water, water_level_y, fxaa_on,
         ),
@@ -1530,6 +1567,9 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     let max_frames: u64 = 0u64
     let tearing: bool = false
     let theme_arg: str = "dark"
+    let has_theme_arg: bool = false
+    let studio_flag: bool = false
+    let no_settings: bool = false
     let aspect_arg: FrameAspect = FrameAspect.Wide16x9
     let has_aspect_arg: bool = false
     let preset_arg: str = ""
@@ -1643,6 +1683,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             let t: str = std.text.lower(args[ai + 1u64])
             if t == "dark" || t == "light" {
                 theme_arg = t
+                has_theme_arg = true
             } else {
                 let _ = write_out("error: --theme expects 'dark' or 'light'\n")
                 return 2u8
@@ -1856,6 +1897,10 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 }
             }
             ai += 1u64
+        } else if a == "--studio" {
+            studio_flag = true
+        } else if a == "--no-settings" {
+            no_settings = true
         } else if a == "--tearing" {
             tearing = true
         } else {
@@ -1885,7 +1930,17 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         }
     }
     let has_logo: bool = logo.w > 0u32
-    let out_dir: str = if has_out_arg { out_dir_arg.clone() } else { default_out_dir() }
+    // App-level settings: %LOCALAPPDATA%\Voxel\settings.json (skipped with --no-settings).
+    // Precedence: CLI flag > loaded settings > built-in default.
+    let settings_path: str = if no_settings { "" } else { settings_file_path() }
+    let loaded_settings: AppSettings = if no_settings { AppSettings {} } else { load_app_settings(settings_path) }
+    let out_dir_arg_override: str = if has_out_arg {
+        out_dir_arg.clone()
+    } else if loaded_settings.out_dir.len() > 0u64 {
+        loaded_settings.out_dir.clone()
+    } else {
+        ""
+    }
     let is_mesh: bool = demo == "mesh"
 
     // 1. Adapter list.
@@ -1946,22 +2001,71 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     open_msg.push("\n")
     let _ = write_out(open_msg)
 
-    // Quick mode UI state: theme tokens, scene look presets, initial look/aspect from flags.
-    let theme: Theme = theme_for(theme_arg)
+    // UI state: scene look presets, then loaded settings.json (unless --no-settings), then CLI
+    // flags on top (CLI > settings > defaults). Look is applied first because set_look resets
+    // the filter/FX/time/tweaks; filter, FX layer, aspect, template, still size, Studio mode,
+    // appearance and the output-folder override follow.
     let presets = scene.builtin_presets()
     let q = QuickState.new()
     if has_preset_arg {
         q.set_look(preset_arg, presets.view_of())
+    } else if !no_settings {
+        match resolve_look_arg(loaded_settings.look) {
+            .Some(id) => { q.set_look(id, presets.view_of()) },
+            .None => {},
+        }
     }
     if has_filter_arg {
         q.filter_idx = filter_index_of(filter_arg)
+    } else if !no_settings {
+        match resolve_filter_arg(loaded_settings.filter) {
+            .Some(id) => { q.filter_idx = filter_index_of(id) },
+            .None => {},
+        }
     }
     if has_fx_arg {
         q.fx_layer = fx_layer_arg
+    } else if !no_settings && loaded_settings.fx_layer <= 4u32 {
+        q.fx_layer = loaded_settings.fx_layer.to_u64()
     }
     if has_aspect_arg {
         q.aspect = aspect_arg
+    } else if !no_settings {
+        match resolve_aspect_arg(loaded_settings.aspect) {
+            .Some(a) => { q.aspect = a },
+            .None => {},
+        }
     }
+    if has_template_arg {
+        q.still_template = template_arg
+        q.has_template_pick = true
+    } else if !no_settings && loaded_settings.template.len() > 0u64 {
+        match resolve_template_arg(loaded_settings.template) {
+            .Some(t) => {
+                q.still_template = t
+                q.has_template_pick = true
+            },
+            .None => {},
+        }
+    }
+    if has_size_arg {
+        q.still_w = still_w
+        q.still_h = still_h
+    } else if !no_settings && loaded_settings.still_w >= 1u32 && loaded_settings.still_h >= 1u32 {
+        q.still_w = loaded_settings.still_w
+        q.still_h = loaded_settings.still_h
+    }
+    if studio_flag {
+        q.studio = true
+    } else if !no_settings {
+        q.studio = loaded_settings.studio_on
+    }
+    if has_theme_arg {
+        q.appearance = theme_arg.clone()
+    } else if !no_settings {
+        q.appearance = normalize_appearance(loaded_settings.theme).clone()
+    }
+    q.out_dir = out_dir_arg_override.clone()
     q.elevation_deg = elev_deg
     if has_azimuth_arg {
         q.azimuth = azimuth_deg * (std.f32.PI / 180.0f32)
@@ -1969,6 +2073,20 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     if has_time_arg {
         q.time_mode_custom = true
         q.time_hours = time_arg
+    }
+    // Settings are written when a persisted value changes from here on (and on exit).
+    let last_settings_rev: u64 = q.settings_rev
+    let studio_info: StudioInfo = StudioInfo.new()
+    let studio_info_dirty: bool = true
+    let studio_info_focus: [f32; 3] = [1.0e9f32, 1.0e9f32, 1.0e9f32]
+    let raw_data_dir: str = app_data_dir()
+    let data_dir_show: str = if raw_data_dir.len() > 0u64 { raw_data_dir.clone() } else { "LOCALAPPDATA not set" }
+    let settings_file_show: str = if no_settings {
+        "disabled (--no-settings)"
+    } else if settings_path.len() > 0u64 {
+        settings_path.clone()
+    } else {
+        "LOCALAPPDATA not set"
     }
 
     let cur_w: u32 = st0.width
@@ -1984,6 +2102,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     let world_dir: str = ""
     let region_dir: str = ""
     let world_name: str = ""
+    let world_title: str = "No world open"
     let world_jar: str = ""
     let pack: mcdata.Pack = mcdata.Pack.new()
     let tint_lookup: mesh.TintLookup = mesh.TintLookup.from_tints(mcdata.Tints.from_pack(pack))
@@ -2011,6 +2130,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             }
         }
         world_name = info.name.clone()
+        world_title = "${info.name} · ${info.version_name}"
         let pivot_x: f64 = if info.has_player { info.player_x } else { info.spawn_x.to_f64() }
         let pivot_y: f64 = if info.has_player { info.player_y } else { info.spawn_y.to_f64() }
         let pivot_z: f64 = if info.has_player { info.player_z } else { info.spawn_z.to_f64() }
@@ -2326,7 +2446,19 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             // Orbit/Iso pivot) leaves the loaded area, synchronously reload the region around
             // its chunk. The camera is not moved; old GPU meshes are destroyed before re-upload.
             let focus = camera_focus(q.camera_mode, q.pivot, q.fly_pos)
-            match recenter_chunk(focus, region_cx, region_cz, radius) {
+            // Studio → World "Reload region" forces a reload around the current focus chunk even
+            // when the distance threshold is not exceeded; otherwise the streaming rule decides.
+            let force_reload: bool = q.reload_requested
+            q.reload_requested = false
+            let reload_to: Option<(i32, i32)> = if force_reload {
+                Option.Some((
+                    floor_div16(floor_to_i32(focus[0u64].to_f64())),
+                    floor_div16(floor_to_i32(focus[2u64].to_f64())),
+                ))
+            } else {
+                recenter_chunk(focus, region_cx, region_cz, radius)
+            }
+            match reload_to {
                 .Some(nc) => {
                     let t_rl = std.sys.Clock.now()
                     let lr = load_region(
@@ -2344,6 +2476,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                                 (region_cz * 16i32 + 8i32).to_f32(),
                             ]
                             let _ = write_out(region_line(rs, region_cx, region_cz, rl_ms))
+                            studio_info_dirty = true
                         },
                         .Err(m) => {
                             let _ = err_line("region reload: ${m}")
@@ -2370,9 +2503,9 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 q.camera_mode, q.pivot, q.azimuth, q.elevation_deg, q.distance, q.fly_pos,
             )
             let aspect: f32 = if cur_h > 0u32 { cur_w.to_f32() / cur_h.to_f32() } else { 1.0f32 }
-            let view_proj = camera_view_proj(
+            let view_proj = camera_view_proj_fov(
                 q.camera_mode, q.pivot, q.azimuth, q.elevation_deg, q.distance, q.fly_pos,
-                q.fly_yaw, q.fly_pitch, q.iso_size, aspect,
+                q.fly_yaw, q.fly_pitch, q.iso_size, q.fov_deg, aspect,
             )
 
             // Look rig (preset or Light-slider time) + orthographic shadow frustum around the
@@ -2427,7 +2560,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 apply_world_params(
                     rig_to_params(
                         rig, view_proj, eye, light_vp, rad_blocks, elapsed_s, world_pivot[1u64],
-                        camera_focus_dist(q.camera_mode, q.distance),
+                        q.focus_dist(),
                     ),
                     rs.has_water, rs.water_level_y, fxaa_on,
                 ),
@@ -2490,12 +2623,18 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             let _ = app.end_scene()
             if !draw_ok { break }
 
-            // Pass 3: Quick mode UI shell drawn on top of the world in the same render pass
-            // (skipped while `H` hides the UI/overlays: world only, title/fps keep updating).
+            // Pass 3: UI shell drawn on top of the world in the same render pass (skipped while
+            // `H` hides the UI/overlays: world only, title/fps keep updating). Quick mode draws
+            // the frame guide + dock; Studio mode draws the rail + panel shell instead.
             if !q.ui_hidden {
                 let lo = QuickLayout.compute(app, q, cur_w.to_f32(), cur_h.to_f32())
                 ui_batch.clear()
-                draw_quick(app, theme, mut ui_batch, q, lo, status_left, "Auto quality: High")
+                let theme: Theme = theme_for(resolve_theme_name(q.appearance))
+                if q.studio {
+                    draw_studio(app, theme, mut ui_batch, mut q, lo, status_left, "Auto quality: High", studio_info)
+                } else {
+                    draw_quick(app, theme, mut ui_batch, q, lo, status_left, "Auto quality: High")
+                }
                 let _ = app.ui_draw(ui_batch)
             }
         } else if !is_mesh {
@@ -2580,8 +2719,8 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         let user_still: bool = world_mode && q.take_render_request()
         let cli_still: bool = world_mode && render_mode && !render_done && frames_done >= warmup_frames
         if user_still || cli_still {
-            let (sw, sh) = still_target_size(q.aspect, has_size_arg, still_w, still_h)
-            let tpl: StillTemplate = if has_template_arg { template_arg } else { still_template_for(q.aspect) }
+            let (sw, sh) = still_target_size(q.aspect, q.still_w > 0u32 && q.still_h > 0u32, q.still_w, q.still_h)
+            let tpl: StillTemplate = q.effective_template()
             let t_still0 = std.sys.Clock.now()
             let png_result = render_current_still(
                 app, rs.tex_id, sw, sh, q, world_pivot, radius, elapsed_s, lights_on,
@@ -2614,7 +2753,8 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                     let stamp = wall_stamp()
                     let preset_slug: str = if q.time_mode_custom { "custom" } else { q.look_id }
                     let sname = StillName.new(world_name, preset_slug, stamp)
-                    dst = unique_output_path(out_dir, sname)
+                    let out_dir_eff: str = if q.out_dir.len() > 0u64 { q.out_dir.clone() } else { default_out_dir() }
+                    dst = unique_output_path(out_dir_eff, sname)
                 }
                 let saved = save_still_png(dst, png_bytes)
                 match saved {
@@ -2627,6 +2767,9 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                         } else {
                             let toast: str = "Saved ${sw}×${sh} PNG"
                             q.show_toast(toast, true, 3.0f32)
+                            q.last_saved_path = path.clone()
+                            q.last_saved_name = brief_text(path_basename(path), 44u64)
+                            studio_info_dirty = true
                         }
                     },
                     .Err(m) => {
@@ -2662,7 +2805,43 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             last_title_ns = now2
             title_window_start = now2
             title_frames = 0u64
+            // Studio read-only info strings: rebuilt only when world/presentation state changed
+            // or the camera focus actually moved (idle = zero string builds).
+            if q.studio {
+                let f = camera_focus(q.camera_mode, q.pivot, q.fly_pos)
+                let moved: bool = studio_info_dirty || fabs_f(f[0u64] - studio_info_focus[0u64]) > 0.02f32
+                    || fabs_f(f[1u64] - studio_info_focus[1u64]) > 0.02f32
+                    || fabs_f(f[2u64] - studio_info_focus[2u64]) > 0.02f32
+                if moved {
+                    let out_dir_now: str = if q.out_dir.len() > 0u64 { q.out_dir.clone() } else { default_out_dir() }
+                    let texts: StudioStrings = StudioStrings {
+                        credits: credits_arg.clone(),
+                        mark: mark_arg.clone(),
+                        out_dir: out_dir_now,
+                        data_dir: data_dir_show.clone(),
+                        settings_file: settings_file_show.clone(),
+                        device: short_name.clone(),
+                    }
+                    studio_info = studio_info_build(
+                        world_title, region_cx, region_cz, radius, rs, f, has_logo, logo.w, logo.h, move texts,
+                    )
+                    studio_info_focus = f
+                    studio_info_dirty = false
+                }
+            }
         }
+        // Persist settings.json as soon as a Studio/Quick control changes a persisted setting.
+        if !no_settings && q.settings_rev != last_settings_rev {
+            let snap: AppSettings = q.to_settings()
+            let _ = save_app_settings(settings_path, snap)
+            last_settings_rev = q.settings_rev
+        }
+    }
+
+    // Save settings on exit too (no-op with --no-settings or when LOCALAPPDATA is unset).
+    if !no_settings {
+        let snap: AppSettings = q.to_settings()
+        let _ = save_app_settings(settings_path, snap)
     }
 
     // 5. Summary (release uploaded resources before destroying the app).

@@ -78,8 +78,33 @@ is left uncommitted:
 - [ ] **Backdrops**: add Image + Transparent; clamp/mist tuning for studio-white cards.
 
 ### Editor / UX (M5 remainder)
-- [ ] **Studio workspace**: left icon rail + 320 px panel, tabbed World · Look · Camera · Finishing · Overlay ·
-      Render · Settings; advanced expanders; scrolling.
+- [x] **Studio workspace** (2026-12-23): functional `Quick | Studio` toggle (click, `Ctrl+1`/`Ctrl+2`,
+      `--studio`) over the live world — 48 px icon rail (7 tabs: World · Look · Camera · Finishing · Overlay ·
+      Render · Settings) + 320 px opaque panel with tab header, collapsible sections, Look → Advanced
+      expander (collapsed by default), scrolling panel with slim scrollbar (wheel over rail/panel scrolls, else
+      zooms camera; rows clipped manually; shared fixed-size row list for draw + hit-test), reusable widgets
+      (`panel_slider` with drag + 350 ms double-click reset, `panel_toggle`, `panel_cycle`, `panel_button`,
+      `section_header`, `info_row`/`info_wide`), hover/press states and 180 ms press flash. Tabs: World info +
+      Reload region / Back to player / Back to spawn; Look 8-preset grid + Essentials (Light, Filter, Exposure,
+      Bloom, Clouds, Particles kind/amount, Water wave, God rays, FX) + Advanced (grade, clouds/mist, emissive/
+      leaf, water/caustics/foam/micro-PBR, DOF, tilt-shift, FX strength) + Reset overrides; Camera Orbit/Fly/Iso
+      buttons, FOV 25–80°, orbit elevation/azimuth, Iso size, Fly speed/yaw/pitch, DOF toggle/focus/aperture/max
+      blur/tilt-shift, Home spawn/player + Reset camera; Finishing filter + FX layer cycle, FX preset buttons,
+      strength sliders, live Active effects summary; Overlay aspect/template cycles + credits/mark/logo rows;
+      Render 7 size presets (1080p→8K incl. 1024/2048/4096 squares), target row, template/aspect, output folder,
+      amber Render still, Last saved; Settings Appearance System/Dark/Light (System → dark today: no registry API
+      in std), resolved theme, renderer/quality/accent rows, data folder + settings file paths, Reset all
+      settings. `LookTweaks` live overrides on `QuickState` (28 has_* fields; exposure multiplier, rest absolute;
+      applied in `current_rig()` after `time_in_rig` and before filter/FX; cleared by preset/reset/double-click,
+      preserved by the Light slider) and camera FOV on state (live + stills). Settings persistence:
+      `%LOCALAPPDATA%\Voxel\settings.json` via std.json (`theme`, `studio_on`, `look`, `filter`, `fx_layer`,
+      `aspect`, `template`, `still_w/h`, `out_dir`; corrupt/partial → defaults; CLI > settings > defaults; saves
+      on change + exit; `--no-settings` skips). `gpu.App.ui_draw` now uses the native 16,384-vertex UI budget
+      (was clamped to 4,096 in the Blood wrapper). 144 tests green (10 new), lint 0, `--frames 60` Quick+Studio
+      exit 0, debug layer clean, demos exit 0, stills unchanged (m11-lens-flare diff 0.003), memory flat over
+      20 s idle in Studio Look tab (425.5 MB private), captures `m12-studio-look/render/light/edit.png`. Still
+      open: popovers/tooltips, text-field editing + pickers for credits/logo, Recipes, Find-a-shot, Finishing
+      layer stack, watermark stack/gizmos, adapter/quality selectors, OS theme detection, search, undo.
 - [x] **Finishing FX layers** (2026-12-23): procedural lens flare (`lens_flare`: warm core glow, halo ring,
       6-ray burst, anamorphic streak, 6 ghost discs along the sun→centre axis, 5-tap depth occlusion at the sun
       pixel), display-space light leaks (`leak`, `leak_phase`: 3 fbm-warped edge blobs, amber/rose, screen-

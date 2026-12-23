@@ -68,6 +68,8 @@ pub const KEY_H: i32 = 72i32
 pub const KEY_Q: i32 = 81i32
 pub const KEY_S: i32 = 83i32
 pub const KEY_W: i32 = 87i32
+pub const KEY_1: i32 = 49i32
+pub const KEY_2: i32 = 50i32
 pub const KEY_LBRACKET: i32 = 219i32
 pub const KEY_RBRACKET: i32 = 221i32
 
@@ -114,6 +116,9 @@ pub fn keys_clear(mut bits: [u64; 4]) {
 
 /// Camera constants shared by live + still projections.
 pub const CAM_FOV_Y_DEG: f32 = 45.0f32
+/// Vertical field of view range (degrees) edited by the Studio Camera tab (-- default 45).
+pub const FOV_MIN_DEG: f32 = 25.0f32
+pub const FOV_MAX_DEG: f32 = 80.0f32
 pub const CAM_NEAR: f32 = 0.1f32
 pub const CAM_FAR: f32 = 500.0f32
 /// Isometric ortho camera sits this far back along the view direction (so nothing clips behind
@@ -322,20 +327,28 @@ pub fn fly_speed_step(speed: f32, wheel_delta: i32) -> f32 {
 // View-projection for each mode (live + still share these; aspect from W/H)
 // ---------------------------------------------------------------------------
 
-/// Orbit perspective view-projection around `pivot`.
-pub fn orbit_view_proj(pivot: [f32; 3], azimuth: f32, elevation_deg: f32, distance: f32, aspect: f32) -> [f32; 16] {
+/// Vertical FOV in radians for a degrees value (clamped 1..179 so the projection stays finite).
+pub fn fov_rad_from_deg(fov_deg: f32) -> f32 {
+    let d: f32 = if fov_deg < 1.0f32 { 1.0f32 } else if fov_deg > 179.0f32 { 179.0f32 } else { fov_deg }
+    d * (std.f32.PI / 180.0f32)
+}
+
+/// Orbit perspective view-projection around `pivot` with an explicit vertical FOV (degrees).
+pub fn orbit_view_proj_fov(
+    pivot: [f32; 3], azimuth: f32, elevation_deg: f32, distance: f32, fov_deg: f32, aspect: f32,
+) -> [f32; 16] {
     let eye: [f32; 3] = orbit_eye(pivot, azimuth, elevation_deg, distance)
     let view = mat4_look_at(eye, pivot, [0.0f32, 1.0f32, 0.0f32])
-    let proj = mat4_perspective(fov_y_rad(), aspect, CAM_NEAR, CAM_FAR)
+    let proj = mat4_perspective(fov_rad_from_deg(fov_deg), aspect, CAM_NEAR, CAM_FAR)
     mat4_mul(proj, view)
 }
 
-/// Fly perspective view-projection: look from `pos` along yaw/pitch.
-pub fn fly_view_proj(pos: [f32; 3], yaw: f32, pitch: f32, aspect: f32) -> [f32; 16] {
+/// Fly perspective view-projection: look from `pos` along yaw/pitch with an explicit FOV.
+pub fn fly_view_proj_fov(pos: [f32; 3], yaw: f32, pitch: f32, fov_deg: f32, aspect: f32) -> [f32; 16] {
     let f = fly_forward(yaw, pitch)
     let target: [f32; 3] = [pos[0u64] + f[0u64], pos[1u64] + f[1u64], pos[2u64] + f[2u64]]
     let view = mat4_look_at(pos, target, [0.0f32, 1.0f32, 0.0f32])
-    let proj = mat4_perspective(fov_y_rad(), aspect, CAM_NEAR, CAM_FAR)
+    let proj = mat4_perspective(fov_rad_from_deg(fov_deg), aspect, CAM_NEAR, CAM_FAR)
     mat4_mul(proj, view)
 }
 
@@ -350,28 +363,31 @@ pub fn iso_view_proj(pivot: [f32; 3], azimuth: f32, elevation_deg: f32, iso_size
     mat4_mul(proj, view)
 }
 
-/// View-projection for the active mode + aspect.
-pub fn camera_view_proj(
+/// View-projection for the active mode + aspect with an explicit vertical FOV (degrees). Iso
+/// is orthographic and ignores FOV.
+pub fn camera_view_proj_fov(
     mode: CameraMode, pivot: [f32; 3], azimuth: f32, elevation_deg: f32, distance: f32, fly_pos: [f32; 3],
-    fly_yaw: f32, fly_pitch: f32, iso_size: f32, aspect: f32,
+    fly_yaw: f32, fly_pitch: f32, iso_size: f32, fov_deg: f32, aspect: f32,
 ) -> [f32; 16] {
-    if mode is .Fly { return fly_view_proj(fly_pos, fly_yaw, fly_pitch, aspect) }
+    if mode is .Fly { return fly_view_proj_fov(fly_pos, fly_yaw, fly_pitch, fov_deg, aspect) }
     if mode is .Iso { return iso_view_proj(pivot, azimuth, elevation_deg, iso_size, aspect) }
-    orbit_view_proj(pivot, azimuth, elevation_deg, distance, aspect)
+    orbit_view_proj_fov(pivot, azimuth, elevation_deg, distance, fov_deg, aspect)
 }
 
-/// View-projection for a still target of `w` x `h`: aspect = W/H, same camera pose as the live
-/// frame (Orbit/Iso keep the orbit angles; Fly keeps pos/yaw/pitch), vertical extent preserved.
-pub fn camera_still_view_proj(
+/// View-projection for a still target of `w` x `h` with an explicit vertical FOV: aspect = W/H,
+/// same camera pose as the live frame, vertical extent preserved.
+pub fn camera_still_view_proj_fov(
     mode: CameraMode, pivot: [f32; 3], azimuth: f32, elevation_deg: f32, distance: f32, fly_pos: [f32; 3],
-    fly_yaw: f32, fly_pitch: f32, iso_size: f32, w: u32, h: u32,
+    fly_yaw: f32, fly_pitch: f32, iso_size: f32, fov_deg: f32, w: u32, h: u32,
 ) -> [f32; 16] {
     let aspect: f32 = if h > 0u32 { w.to_f32() / h.to_f32() } else { 1.0f32 }
     if mode is .Orbit {
         let eye: [f32; 3] = orbit_eye(pivot, azimuth, elevation_deg, distance)
-        return still_view_proj(eye, pivot, fov_y_rad(), CAM_NEAR, CAM_FAR, w, h)
+        return still_view_proj(eye, pivot, fov_rad_from_deg(fov_deg), CAM_NEAR, CAM_FAR, w, h)
     }
-    camera_view_proj(mode, pivot, azimuth, elevation_deg, distance, fly_pos, fly_yaw, fly_pitch, iso_size, aspect)
+    camera_view_proj_fov(
+        mode, pivot, azimuth, elevation_deg, distance, fly_pos, fly_yaw, fly_pitch, iso_size, fov_deg, aspect,
+    )
 }
 
 /// Camera position used for shading (specular, fog, light selection): Orbit/Iso use the orbit

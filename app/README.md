@@ -11,12 +11,14 @@ the render loop, and from M5 the **Quick mode** UI shell over the live world. `m
 |---|---|
 | `package.blood` | Deps: `gpu` (`allow_ffi`), `anvil`, `mcdata`, `mesh`, `scene`, `image` (PNG logo decode + PNG still encode). Entry `app.main`. |
 | `app.blood` | CLI flags, DXGI adapter list, window/device creation, world loading (`RegionState` + `load_region`: chunks → registry → bake → mesh → upload; reusable across streaming reloads, old GPU meshes destroyed before re-upload), the render loop (camera tick + region re-center check → shadow → sky/world → translucent → UI), still triggers (Render 4K / F9 / `--render`), title bar, load report (`lights: ...`, `water: ...`, `metal: ...`, concise `region: center chunk (cx, cz), ...` line on every load/reload), summary, exit codes. Also owns the emissive light collection: `collect_emissive_into` scans loaded sections with `mcdata.emissive_for` (block centers, 512 nearest the camera focus, reusable buffer), `select_lights_into` picks the nearest 64 to the camera each frame and uploads via `gpu.App.set_lights`; `--lights off` uploads none and zeroes god rays. |
-| `camera.blood` | Pure camera model shared by the live loop and stills: `CameraMode` (Orbit / Fly / Iso, `next`, `label`, `hint`, `resolve_camera_arg`, `camera_chip_label`), Orbit/Iso pan + clamping (`orbit_pan`, `iso_pan`, `orbit_blocks_per_px`, `iso_blocks_per_px`, `clamp_pivot_y`), Fly look/move (`fly_forward`, `fly_right`, `fly_look`, `fly_look_at`, `fly_move_vector`, speed step, `fly_from_orbit`, `orbit_from_fly`), iso zoom, view-projections (`orbit_view_proj`, `fly_view_proj`, `iso_view_proj` ortho D3D 0..1 + aspect, `camera_view_proj`, `camera_still_view_proj`), `camera_shade_eye` / `camera_focus` / `camera_focus_dist`, Home focus cycle (`home_step`), time step (`time_step_hours`), region re-center (`recenter_threshold`, `recenter_chunk`), 256-bit held-key helpers (`key_set`, `key_is`, `keys_clear`) and the virtual-key constants. |
+| `camera.blood` | Pure camera model shared by the live loop and stills: `CameraMode` (Orbit / Fly / Iso, `next`, `label`, `hint`, `resolve_camera_arg`, `camera_chip_label`), Orbit/Iso pan + clamping (`orbit_pan`, `iso_pan`, `orbit_blocks_per_px`, `iso_blocks_per_px`, `clamp_pivot_y`), Fly look/move (`fly_forward`, `fly_right`, `fly_look`, `fly_look_at`, `fly_move_vector`, speed step, `fly_from_orbit`, `orbit_from_fly`), iso zoom, view-projections with explicit vertical FOV (`orbit_view_proj_fov`, `fly_view_proj_fov`, `iso_view_proj` ortho D3D 0..1 + aspect, `camera_view_proj_fov`, `camera_still_view_proj_fov`, `fov_rad_from_deg`; `FOV_MIN_DEG` 25 / `FOV_MAX_DEG` 80), `camera_shade_eye` / `camera_focus` / `camera_focus_dist`, Home focus cycle (`home_step`), time step (`time_step_hours`), region re-center (`recenter_threshold`, `recenter_chunk`), 256-bit held-key helpers (`key_set`, `key_is`, `keys_clear`) and the virtual-key constants (incl. `KEY_1`/`KEY_2` for Ctrl+1/Ctrl+2). |
+| `studio.blood` | Studio workspace shell + live overrides + panel widgets: `LookTweaks` (per-field `has_*` flags + absolute values, Exposure as a multiplier; `apply_tweaks`, `tweak_count`, `tweaks_any`), tab/section/control-id constants, `studio_build_rows` (fixed-size stack array of `StudioRow`s with screen rects + `vis` clip flag from the shared scroll offset — same list drives hit-testing and drawing), `QuickState` Studio helpers (`set_studio`, `set_studio_tab`, `toggle_section`, `reset_tweaks`, `dof_on`, `focus_dist`, `effective_template`, `cycle_template`, `set_size_preset`, `size_preset_active`, `target_label`, `home_goto`, `reset_camera`, `reset_all_settings`, `to_settings`), slider specs/value mapping/clamping/reset (`studio_slider_*`, `slider_track_rect`), cycle/toggle/button logic (`studio_control_click`, `studio_cycle_step`, `particle_kind_title`), slot-cached number formatting (`fmt_cached`, `studio_slider_text`, `studio_rig_text` — no per-frame string building), `StudioInfo`/`StudioStrings` read-only info strings, path/format helpers (`path_basename`, `brief_text`, `format_block_pos`, `round_dec`, `wrap_deg_180`), widgets (`panel_slider`, `panel_toggle`, `panel_cycle`, `panel_button`, `section_header`, `info_row`, `info_wide`, `studio_dot`), `draw_studio` + rail/row drawing, and interaction (`studio_on_mouse_down`, `studio_on_mouse_drag`, `studio_on_wheel`, `studio_scroll_clamped`, `studio_wheel_scroll`). |
+| `settings.blood` | App-level `settings.json` (`%LOCALAPPDATA%\Voxel\settings.json`): `AppSettings` (`@derive(std.Json)`: `theme` system/dark/light, `studio_on`, `look`, `filter`, `fx_layer`, `aspect`, `template` ("" = follow aspect), `still_w`/`still_h` (0 = default), `out_dir` override), `normalize_settings`, `normalize_appearance`, `resolve_theme_name` (System → dark today; no OS registry API in std), `appearance_summary`, `encode_app_settings`, `decode_app_settings` (corrupt / wrong-typed JSON → defaults), `app_data_dir`, `settings_file_path`, `load_app_settings`, `save_app_settings`. |
 | `theme.blood` | Design tokens from `docs/ui-drafts.md` ("Colors — dark and light themes"): `Theme.dark()` / `Theme.light()` / `theme_for(name)`, RGBA8 packing helpers (`rgba`, `rgb`, `with_alpha`), `clamp01`, `lerpf`. |
 | `ui.blood` | 2D primitives over `gpu.UiBatch` (rects, rounded rects via CPU triangle fans, circles, panels, outlines, text helpers) and the Voxel widgets: `chip`, `primary_button`, `plain_text_toggle`, `slider`, plus `Rect` + `hit(rect, x, y)`. |
-| `filters.blood` | Camera-filter table (10 film-style filters: `FilterSpec`, `filters()`, `filter_at`, `filter_label`, `next_filter`, `filter_index_of`, `resolve_filter_arg`) and the pure `apply_filter(rig, spec)` merge over a `LightRig` (multiplicative bloom/sat/contrast/exposure/tint/gamma, additive lift/vignette/warmth/halation/grain, mono max; FX fields pass through). |
-| `quick_mode.blood` | Quick mode state, layout, interaction and drawing: light rigs (`time_rig`, `look_rig` with 8 preset rigs, `time_in_rig`, `rig_to_params` incl. `emissive_gain`, `leaf_translucency`, `godray_intensity`, `godray_decay`, `micro_pbr`, water mood fields, cloud slab `cloud_altitude`/`cloud_thickness`/`cloud_cover`/`cloud_speed`, particle `particle_kind`/`particle_amount`/`particle_size`/`particle_speed`/`particle_bokeh` and finishing FX `lens_flare`/`leak`/`leak_phase`/`star_filter` fields), preset/recipe/filter/aspect cycles, FX-layer helpers (`fx_layer_count`, `fx_layer_label`, `next_fx_layer`, `fx_layer_has_flare`/`_leak`/`_star`, `resolve_fx_arg`, `apply_fx` with the chip floors flare ≥0.75 / leak ≥0.6 / star ≥0.7), orbit camera helpers (`orbit_eye`, `orbit_drag`, `zoom_distance`), `QuickState` (looks/time/filter/fx_layer/aspect, camera mode + pivot + fly pose + `iso_size`/`fly_speed`, held keys, Home targets, `ui_hidden`, `render_requested` + toast, `current_rig` = rig/time + filter + FX layer), `QuickState.set_camera_mode`/`cycle_camera`/`cycle_fx`/`home_jump`/`step_time`, `QuickLayout.compute`, `QuickState.on_event` (mouse + Tab/C, Home, `[`/`]`, H), `QuickState.tick` (orbit/look drag, Shift pan, Fly WASD/QE movement), `draw_quick`. |
-| `still.blood` | Still composition/export: `StillTemplate` (clean / gallery / cinema), target-size defaults + `--size` parsing, pure `still_layout` (frame crop, dim strips, gallery border inset, credits/logo boxes, letterbox bars, text scale from the 760 px live reference), `still_view_proj` (vertical-FOV-preserving reprojection, used by the Orbit still path; Fly/Iso stills use `camera_still_view_proj` with the active camera mode), output naming (`StillName`, `still_file_name`, `still_output_path`, `unique_output_path`, `sanitize_slug`, `path_dir`), `LogoImage` + `load_logo` (pkg/image decode + Lanczos cap), `build_still_overlay` (overlay-only UI batches: guide/border/credits/mark + logo image quads, multi-copy soft shadow so credits read on white backdrops), `render_still_png` (gpu still render → PNG encode). |
+| `filters.blood` | Camera-filter table (10 film-style filters: `FilterSpec`, `filters()`, `filter_at`, static allocation-free `filter_label`/`filter_name`/`filter_id_at`, `next_filter`/`prev_filter`, `filter_index_of`, `resolve_filter_arg`) and the pure `apply_filter(rig, spec)` merge over a `LightRig` (multiplicative bloom/sat/contrast/exposure/tint/gamma, additive lift/vignette/warmth/halation/grain, mono max; FX fields pass through). |
+| `quick_mode.blood` | Quick mode state, layout, interaction and drawing, plus the shared QuickState used by Studio: light rigs (`time_rig`, `look_rig` with 8 preset rigs, static `look_id_at`, `time_in_rig`, `rig_to_params` incl. `emissive_gain`, `leaf_translucency`, `godray_intensity`, `godray_decay`, `micro_pbr`, water mood fields, cloud slab `cloud_altitude`/`cloud_thickness`/`cloud_cover`/`cloud_speed`, particle `particle_kind`/`particle_amount`/`particle_size`/`particle_speed`/`particle_bokeh` and finishing FX `lens_flare`/`leak`/`leak_phase`/`star_filter` fields), preset/recipe/filter/aspect cycles, FX-layer helpers (`fx_layer_count`, `fx_layer_label`, `next_fx_layer`, `fx_layer_has_flare`/`_leak`/`_star`, `resolve_fx_arg`, `apply_fx` with the chip floors flare ≥0.75 / leak ≥0.6 / star ≥0.7), orbit camera helpers (`orbit_eye`, `orbit_drag`, `zoom_distance`), `QuickState` (looks/time/filter/fx_layer/aspect, camera mode + pivot + fly pose + `iso_size`/`fly_speed`, held keys, Home targets, `ui_hidden`, `render_requested` + toast, `current_rig` = base rig + Light time + Studio `LookTweaks` + filter + FX layer; Studio tab/scroll/collapse/drag/press state, appearance, `tweaks`, `fov_deg`, still size/template/out_dir overrides, `last_saved_path`/`last_saved_name`, settings revision, reload request, 64-slot format cache), `QuickState.set_camera_mode`/`cycle_camera`/`cycle_fx`/`home_jump`/`step_time`/`set_studio`/`request_render`/`toggle_aspect`, `QuickLayout.compute` (also returns `studio`/`rail`/`panel`/`panel_view`; top bar unchanged; camera chip moves right of the panel in Studio), `QuickState.on_event` (mouse, Studio panel routing, wheel-over-panel scroll, Ctrl+1/Ctrl+2 Quick/Studio, Tab/C, Home, `[`/`]`, H), `QuickState.tick`, `draw_frame_guide`/`draw_topbar`/`draw_canvas_chips`/`draw_statusbar` (shared with `draw_studio`), `draw_quick`. |
+| `still.blood` | Still composition/export: `StillTemplate` (clean / gallery / cinema, `next_template`, `template_name`, `template_title`), target-size defaults + `--size` parsing, pure `still_layout` (frame crop, dim strips, gallery border inset, credits/logo boxes, letterbox bars, text scale from the 760 px live reference), `still_view_proj` (vertical-FOV-preserving reprojection, used by the Orbit still path; Fly/Iso stills use `camera_still_view_proj` with the active camera mode), output naming (`StillName`, `still_file_name`, `still_output_path`, `unique_output_path`, `sanitize_slug`, `path_dir`), `LogoImage` + `load_logo` (pkg/image decode + Lanczos cap), `build_still_overlay` (overlay-only UI batches: guide/border/credits/mark + logo image quads, multi-copy soft shadow so credits read on white backdrops), `render_still_png` (gpu still render → PNG encode). |
 | `app_tests.blood` | Pure-logic tests (tokens, hit testing, time→sun arc, time/preset rigs incl. HDR post/cloud/moon/star values, 8 preset rigs / backdrop / mist / DOF / tilt-shift expectations, 10-filter table + `apply_filter` merge + `--filter` parsing, `SceneParams` mapping, clock formatting, slider mapping, aspect + frame-guide geometry, orbit drag / zoom clamps, recipe/filter cycles, `QuickState` transitions incl. filter reset + custom time keeping rig defaults; still target sizes + `--size`/template parsing, gallery/clean/cinema layout geometry, output naming + paths, 1:1 vertical-FOV projection, render request + toast; M9: camera mode cycle/hints/`--camera` parsing, orbit/iso pan math + distance scaling + Y clamp, iso zoom and fly speed steps, Fly look/pitch clamp/move vector/boost/slow, orbit↔fly view-direction preservation, iso ortho projection finite/centered/aspect-aware + still view-proj per mode, Home spawn/player alternation, re-center threshold inside/outside + chunk guard, `[`/`]` time step wrap + Custom chip, held-key bitset helpers; finishing FX: rig `lens_flare`/`leak`/`leak_phase`/`star_filter` values per look, `rig_to_params`/`time_in_rig`/`apply_filter`/`apply_world_params` passthrough, FX layer labels/cycle/`--fx` parsing, chip floor merge + preset reset + still params, `+ Effect` / `FX: …` QuickState cycle). |
 
 ## Flags
@@ -28,16 +30,21 @@ voxel [--world <folder>] [--jar <path>] [--radius N] [--demo mesh|gradient]
       [--azimuth DEG] [--camera orbit|fly|iso] [--center X Z] [--center-chunk CX CZ]
       [--fly X Y Z] [--time H] [--lights on|off] [--fxaa on|off]
       [--particles on|off|snow|dust|embers] [--weather none|snow|dust|embers]
-      [--fx off|flare|leak|star|all]
+      [--fx off|flare|leak|star|all] [--studio] [--no-settings]
       [--render <out.png>] [--size WxH] [--template clean|gallery|cinema]
       [--credits "TITLE | BY AUTHOR"] [--logo <path.png>] [--mark "text"] [--out <dir>]
 ```
 
 - `--world DIR` — render a Minecraft Java world around the player/spawn (the only mode with the
-  Quick mode UI shell). `--jar`, `--radius` (0..8, default 4) as before.
+  Quick/Studio UI shell). `--jar`, `--radius` (0..8, default 4) as before.
+- `--studio` — start in Studio mode (48 px rail + 320 px panel over the world) instead of Quick.
+- `--no-settings` — skip loading and saving `%LOCALAPPDATA%\Voxel\settings.json` (deterministic
+  captures/smoke runs). Without it the app loads `settings.json` on startup and writes it when a
+  persisted setting changes and on exit; CLI flags override loaded settings.
 - `--demo mesh|gradient` — demo modes, unchanged (no UI drawn; mesh demo renders through the
   HDR/post chain).
-- `--theme dark|light` — Quick mode tokens (default dark).
+- `--theme dark|light` — UI theme tokens (default: settings `theme`, which defaults to `system`
+  → dark today); overrides the loaded setting for this run.
 - `--aspect 16:9|1:1` — initial output frame; `1:1` shows the square gallery frame guide and
   selects the gallery still template + 2048×2048 default target.
 - `--preset ID` — initial look (8 rigs): `golden_hour` (default), `clean_daylight`, `blue_hour`,
@@ -268,7 +275,9 @@ Layout follows `docs/ui-drafts.md` "Draft 1 — Quick mode", scaled to the live 
 - **Render 4K** — renders the current view as an offscreen PNG still (see below), saves it to
   the output directory and shows a transient `Saved 3840×2160 PNG` toast in the status bar
   (~3 s, green; red error pill on failure). **F9** (world mode) does the same. **Quick / Studio**
-  — display state only (Studio shows as inactive text3; hover lightens it). **FX chip
+  — clicking `Studio` enters Studio mode (active text1 medium); clicking `Quick` returns;
+  `Ctrl+2` / `Ctrl+1` do the same from the keyboard. Both modes share the same `QuickState`, so
+  switching loses nothing (see "Studio mode" below). **FX chip
   (`+ Effect` / `FX: …`)** — click cycles the finishing FX layer Off → Flare → Leak → Star →
   All → Off; on states raise the matching params to the chip floors and the chip shows active
   accent styling; a preset selection resets it to Off. **World chip / Find a shot / Logo / ⋯ /
@@ -276,6 +285,141 @@ Layout follows `docs/ui-drafts.md` "Draft 1 — Quick mode", scaled to the live 
   `Tab`/`C`, not by clicking the chip).
 - All chips lighten on hover (`hover` fill, text1); primary button hover is `accent_hover`;
   slider knob grows slightly on hover/drag.
+
+## Studio mode
+
+Studio mode (`Quick | Studio` toggle in the top bar, `Ctrl+2` / `Ctrl+1`, or `--studio`) is a
+view over the same `QuickState` as Quick mode: the world keeps rendering full-window behind the
+shell, and every Quick chip/slider/keystroke keeps working (Camera modes, Home, `[`/`]`, `H`,
+F9, wheel zoom over the viewport, RMB orbit/pan). Stills and `--frames` work unchanged.
+
+### Shell & layout
+
+- **Top bar (48 px) / status bar (28 px):** identical rects to Quick mode (`QuickLayout.compute`
+  returns the same top-bar rects plus `studio`, `rail`, `panel`, `panel_view`), so nothing jumps
+  when switching. The frame guide is skipped in Studio mode (Quick mode unchanged).
+- **Left icon rail (48 px, surface0):** 7 tabs — `W` World, `L` Look, `C` Camera, `F` Finishing,
+  `O` Overlay, `R` Render, `S` Settings — each a 40×46 item (20 px rounded letter tile + 8 px
+  label); active tab = `selected` fill + 2 px amber bar on the left edge + amber tile + text1
+  label; hover = `hover` fill. Clicking selects the tab and resets the scroll.
+- **Panel (`x = 48..368`, 320 px, surface1, 1 px hairlines on both vertical edges, 40 px tab
+  header + hairline):** opaque themed surface; compact rows 30 px (sliders/cycles/toggles),
+  26 px info rows, 42 px two-line info rows for paths/titles, 34 px collapsible section headers,
+  28/36 px buttons. Panel padding 12 px → 296 px content column. The canvas camera HUD chip moves
+  right of the panel (`x = 380`) in Studio mode.
+- **Row list + clipping:** `studio_build_rows` walks the active tab with a cursor and returns a
+  fixed-size stack array `StudioRows` (up to 96 `StudioRow { kind, id, arg, rect, vis }`,
+  allocation-free). Row rects already include the scroll offset; `vis` is true only when the
+  whole row lies inside the scroll viewport, and both drawing and hit-testing skip `!vis` rows —
+  so click/drag rects always match what is on screen. Rows are never emitted for collapsed
+  sections. A slim 3 px scrollbar thumb (`track` track, `text3` thumb, min 28 px) is drawn on
+  the panel's right edge whenever content overflows the viewport.
+- **Scrolling:** wheel over the rail/panel scrolls the panel by `delta/120 × 42 px`, clamped to
+  `0..max_scroll` (`studio_wheel_scroll`/`studio_scroll_clamped`); the camera is not zoomed. The
+  scroll offset is clamped in `draw_studio` if the content shrinks (e.g. collapsing a section).
+- **Mouse semantics:** Studio panel/rail consume left clicks before the Quick dock (the dock is
+  not drawn in Studio); slider drags (`studio_drag_id` + stored track rect) continue while the
+  pointer moves anywhere and never start a camera orbit; RMB/MMB over the rail/panel is ignored
+  while RMB/MMB over the viewport still orbits/pans/looks. `Esc`/focus loss clear drags/capture.
+- **Sliders:** label left, 138 px track in the middle (accent fill, knob ring grows when
+  hovered/dragged), right-aligned value text (font 12/11.5 px Geist). Click jumps to the value
+  under the cursor; drag updates live; **double-click** (same slider within 350 ms) resets it to
+  the preset/default value. Formatted value strings are slot-cached in `QuickState.fmt_key`/
+  `fmt_txt` (rebuilt only when the rounded value changes); idle frames build no strings (the
+  read-only `StudioInfo` strings are rebuilt only on state/focus change).
+- **Cycles:** value chip with `‹` / `›` arrow zones (click the left 22 px zone = previous, rest
+  = next), accent hairline when non-default. **Toggles:** On/Off text + pill switch (amber track
+  when on). **Buttons:** quiet (surface2 fill + hairline; hover `hover`, press `selected`, active
+  = accent hairline + text1 medium; 180 ms press flash) and amber primary (Render still).
+- **Shadow/vertex budget:** Studio widgets use rectangular fills + 1 px outline hairlines and
+  10-segment knobs to stay inside the shim's 16,384-vertex UI batch per frame; `gpu.App.ui_draw`
+  now copies up to `UI_MAX_VERTICES` (16,384, the native `VX_MAX_UI_VERTICES`) instead of
+  clamping at 4,096 (a panel full of sliders exceeded 4,096).
+
+### Tabs & controls
+
+- **World:** collapsible World info (read-only, refreshed at most 2×/s when the focus moves or
+  after a load/reload/still): World `name · version`, Region center, Radius, Chunks `loaded ·
+  meshed`, Quads, Vertices, Translucent `quads · meshes`, Light candidates, Metal blocks, Water
+  `level Y`/none, Camera position; Actions: `Reload region` (forces a synchronous re-center
+  reload at the current focus chunk, even inside the streaming threshold), `Back to player`,
+  `Back to spawn`.
+- **Look:** sections `Preset` (grid of the 8 look rigs using `set_look`; active = accent
+  hairline), `Essentials` (Light time slider 0..24 h, Filter cycle, Exposure `0.25..1.5 × rig
+  exposure`, Bloom `0..1.2`, Cloud cover `0..1`, Particles kind cycle None/Snow/Dust/Embers,
+  Particle amount `0..1`, Water wave `0..1.5`, God rays `0..1`, FX layer cycle), `Advanced`
+  (collapsed by default: Saturation `0.5..1.5`, Contrast `0.6..1.5`, Warmth `−0.3..0.3`,
+  Vignette `0..0.8`, Grain `0..0.5`, Cloud altitude `80..200 b`, Cloud thickness `20..120 b`,
+  Mist density `0..1.2`, Emissive gain `0.4..1.8`, Leaf translucency `0..1.2`, Water reflection
+  `0..1.5`, Caustics `0..1.2`, Foam `0..1`, Micro-PBR `0..1.2`, Depth of field toggle, DOF
+  aperture `0..1.5`, Tilt-shift `0..1`, Lens flare / Light leak / Star filter `0..1.2`), and
+  `Reset overrides` (accent hairline while any override is active).
+- **Camera:** section `Camera` — Orbit / Fly / Iso buttons (`set_camera_mode`, state-preserving),
+  Field of view `25..80°` (applies to live `fov_y` and stills; default 45), Elevation `−5..85°`
+  and Azimuth `−180..180°` (Orbit/Iso; drives the orbit camera), Iso size `20..200 b` (Iso),
+  Fly speed `2..120 b/s` + Fly yaw `−180..180°` + Fly pitch `−89..89°` (Fly). Section `Depth of
+  field` — DOF toggle, Focus distance `1..200 b` (shown while DOF is on; overrides the mode's
+  default focus distance, `camera_focus_dist`), DOF aperture, Max blur `0..24 px`, Tilt-shift.
+  Section `Navigation` — `Home: spawn`, `Home: player`, `Reset camera` (azimuth 0.72 rad,
+  elevation 38°, distance 40, iso 60, fly speed 20, FOV 45, fly pose re-derived from the pivot).
+- **Finishing:** Filter cycle, FX layer cycle, `Off / Flare / Leak / Star / All` preset buttons,
+  Lens flare / Light leak / Star filter sliders (0..1.2), and a read-only `Active effects` list
+  computed from the effective rig (camera filter, FX layer, god rays, lens flare, light leak,
+  star filter, particles `kind · amount`, film grain, vignette).
+- **Overlay:** Frame — Aspect cycle (16:9 ↔ 1:1), Template cycle (Clean / Gallery / Cinema;
+  cycling marks an explicit template pick); Branding — read-only Credits (wide), Mark, Logo
+  (`loaded W×H` or `none`), Placeholders (`credits · logo`).
+- **Render:** Output size — 7 preset buttons (`1920×1080`, `2560×1440`, `3840×2160`,
+  `1024×1024`, `2048×2048`, `4096×4096`, `7680×4320`; click sets `still_w`/`still_h`, active
+  highlight matches the effective target incl. the aspect default), Target row (effective
+  `W × H`); Presentation — Template cycle, Aspect cycle, Output folder (wide); Save — amber
+  `Render still` primary button (same request path as Render 4K / F9, uses the chosen size /
+  template / aspect / folder), Last saved (wide; file name of the last in-app still, set after
+  a save; also printed to stdout and shown in the status-bar toast).
+- **Settings:** Appearance `System / Dark / Light` buttons (instant; `System` resolves to dark
+  today — the std library exposes no Windows registry API for `AppsUseLightTheme`, so the OS
+  setting is not read yet), Resolved theme row (`Dark (System)` / `Dark` / `Light`), Application
+  (Renderer = short adapter, Quality `High (auto)`, Accent `Amber #E6A23C`), Data (Data folder
+  `%LOCALAPPDATA%\Voxel` wide, Settings file wide or `disabled (--no-settings)`), and
+  `Reset all settings` (System theme, Golden Hour look → clears tweaks/filter/FX/time, 16:9,
+  template follows aspect, default still size, default output folder; Studio mode and the active
+  tab stay).
+
+### Live overrides (`LookTweaks`)
+
+- `QuickState.tweaks` holds 28 fields (all `has_* = false` by default) with `apply_tweaks(rig, t)`
+  applied in `current_rig()` **after** `time_in_rig` and **before** `apply_filter` and
+  `apply_fx`: `exposure` is a multiplier on the rig exposure; the other look fields are absolute
+  overrides (bloom, saturation, contrast, warmth, vignette, grain, cloud cover/altitude/thickness,
+  particle kind/amount, mist density, godray, emissive, leaf, water wave/reflection, caustics,
+  foam, micro-PBR, DOF on/aperture/max blur/focus, tilt-shift, lens flare/leak/star) clamped to
+  the slider ranges. With no flag set the rig is returned unchanged (presets never drift).
+- Slider rows show the active override, or the preset rig's clamped effective value when not
+  overridden (so the panel always reflects the current look). Selecting a look preset, pressing
+  `Reset overrides`, or double-clicking a slider clears its override(s); the Light slider
+  (`time_in_rig`) preserves tweaks because they are applied afterwards. Particle-kind overrides on
+  a zero-particle rig (e.g. Diorama White) lift the amount to 0.45 so the change is visible.
+- Camera FOV lives on `QuickState.fov_deg` (default 45) and is passed to both live and still
+  view-projections (`camera_view_proj_fov` / `camera_still_view_proj_fov`); DOF focus override
+  lives in `tweaks.dof_focus` and is read through `QuickState.focus_dist()` (used by the live
+  loop and `render_current_still`).
+
+### Settings persistence (`%LOCALAPPDATA%\Voxel\settings.json`)
+
+- On startup (unless `--no-settings`) the app reads `%LOCALAPPDATA%\Voxel\settings.json` via
+  `std.json` (`AppSettings`); missing files, missing keys and corrupt/wrong-typed documents fall
+  back to defaults, and every field is normalized after decoding (unknown theme/look/filter/
+  aspect/template values → defaults, FX layer wraps 0..4, half-set or out-of-range still size →
+  0/0). Precedence: **CLI flag > loaded settings > built-in default**.
+- Persisted fields: `theme` (`system|dark|light`), `studio_on`, `look` (preset id), `filter`
+  (filter id), `fx_layer` (0..4), `aspect` (`16:9|1:1`), `template` (`clean|gallery|cinema`, `""`
+  = follow aspect), `still_w`/`still_h` (0 = aspect default), `out_dir` (override; `--out` takes
+  precedence and the effective folder is written). Live slider tweaks, time-of-day and last-saved
+  path are not persisted.
+- Saves happen on change (whenever a persisted control bumps `settings_rev`: Quick/Studio toggle,
+  look/filter/FX/aspect/template/size/theme/reset, Ctrl+1/Ctrl+2) and on exit; the folder is
+  created on demand. `--no-settings` disables both load and save. `Reset all settings` writes
+  defaults (except Studio mode) immediately.
 
 ## Stills: Render 4K, F9 and CLI `--render`
 
@@ -556,9 +700,65 @@ window; all in `captures\`, gitignored):
   colour/angle controls beyond `leak_phase`/`leak`, and the FX chip only cycles preset layers
   rather than opening an `FX +` menu.
 
+### M12: Studio workspace + panels + settings persistence
+
+- **Captures** (CardyCraft radius 5/4, 1280×760 outer → 1264×721 client unless noted):
+  - `captures\m12-studio-look.png` — Studio mode dark theme, Look tab over the live world:
+    48 px rail with 7 tabs, 320 px panel (Preset 2×4 grid with Golden Hour active, Essentials
+    sliders/cycles, collapsed Advanced, Reset overrides), camera chip moved right of the panel,
+    status bar unchanged.
+  - `captures\m12-studio-render.png` — Render tab: 7 output-size presets with 3840×2160 active,
+    Target row, Template/Aspect cycles, Output folder, amber `Render still` button, Last saved.
+  - `captures\m12-studio-light.png` — Light theme (Settings tab, Appearance → Light active,
+    Resolved theme Light) with rail/panel/top bar/status bar all re-themed instantly.
+  - `captures\m12-studio-edit.png` — 3840×2160 still saved by the Studio `Render still` button
+    after panel edits: Exposure dragged to 1.40×, Cloud cover to 0.88, Particles cycled to Snow
+    and FX layer to Flare (visible brighter grade, denser clouds, snow and flare floor; clean
+    full-frame template, no UI).
+- **Scripted verification** (`PostMessage` clicks/drags/wheel/keys + client-area captures):
+  Studio toggle → Look tab; exposure slider drag (1.46×, image brighter, camera not orbited) and
+  double-click reset (1.00×); Advanced expand + wheel over panel (content scrolled, scrollbar
+  thumb y 92..391 → 175..475, camera unchanged) vs wheel over viewport (zoomed); `Ctrl+1` →
+  Quick (dock restored), `Ctrl+2` → Studio; `H` hides/shows both modes; Camera tab Fly/Iso
+  buttons (`Fly speed 20 b/s`, `Iso size 60 b`, HUD chip updates), FOV drag (45° → 38° with the
+  view narrowing), DOF toggle on (Focus distance row appears, live blur visible); World tab
+  `Reload region` prints a second `region:` line (428 ms), `Back to spawn` streams to chunk
+  (37, −16); Settings Light/System + `Reset all settings`; Render tab 1024×1024 + Gallery + 1:1 +
+  F9 still (`Saved 1024×1024 PNG`, 1,047,411 B gallery still); Quick toggle click from Studio.
+- **Persistence relaunch:** with settings enabled, changed Studio settings (Light theme, Snow
+  Spires preset, Golden Warm filter, FX Flare, 1:1 aspect, Gallery template, 1024×1024 size,
+  `--out <temp>` override) → `settings.json`:
+  `{"theme":"light","studio_on":true,"look":"snow_spires","filter":"golden_warm","fx_layer":1,"aspect":"1:1","template":"gallery","still_w":1024,"still_h":1024,"out_dir":"..."}`.
+  Relaunching with no flags opened Studio in Light theme with Snow Spires active, Golden Warm
+  filter, FX Flare, 1:1/Gallery/1024×1024 restored, settings file row showing the path (the
+  test file was removed afterwards; no `settings.json` existed before the test).
+- **Checks:** `blood check gpu app` ok, `blood lint gpu app` 0 findings, `blood test` 144 green
+  (10 new: LookTweaks apply/clamp/reset/Light-preservation, tabs/sections/row layout/scroll
+  clamp, slider mapping/reset, Studio button/cycle/toggle logic, settings JSON round-trip +
+  corrupt/partial/unknown-key fallback + normalization, theme resolve, FOV projections,
+  tweaks→SceneParams + DOF focus override, path helpers/reset-all), `--frames 60` smoke exit 0 in
+  Quick and Studio (129 / 124 fps), `VX_D3D12_DEBUG=1 --frames 20` clean in both, `--demo
+  gradient`/`--demo mesh` exit 0, stills unchanged (`m11-lens-flare` setup mean abs diff 0.003
+  vs the existing capture), memory flat over 20 s idle in Studio with Look open: private bytes
+  `425.5 MB` at 0/5/10/15/20 s (working set 265.0 → 264.0 MB), no leftover `voxel.exe`.
+- **Shared helper change:** `gpu.App.ui_draw` now copies up to `UI_MAX_VERTICES` (16,384, the
+  native `VX_MAX_UI_VERTICES`) instead of clamping to 4,096 vertices; the native ring/PSO were
+  already sized for 16,384, the Studio panel simply exceeded the old Blood-side cap.
+- **Known gaps:** no popovers/menus/tooltips, no text-field editing for credits/mark/logo or
+  logo visibility toggle (read-only rows from CLI args), no image/logo path picker or open-folder
+  shell action (rows show the paths only), no Recipes or Find-a-shot cards, no watermark layer
+  stack or placement gizmos, no Finishing layer stack (reorder/delete/visibility) or camera-filter
+  preview cards, no adapter/quality/present-mode selectors or keybinding editor, no recent worlds
+  / reopen-last-world, no `System` OS light/dark detection (resolves to dark), no search box,
+  no undo/redo, no `Tab` between Studio tabs, no preset "Save as…"/custom presets, and live
+  tweaks/time-of-day aren't persisted in `settings.json` (only the fields listed above).
+- **Locked-but-visible:** tab/panel content is clipped manually per row (no scissor), so a row
+  that only partially fits the viewport is hidden until fully visible; very narrow windows keep
+  the fixed 368 px shell width.
+
 ### Quick mode visuals / known gaps
 
-- No popovers/menus, no Studio workspace, no recipe thumbnails, no effect/logo layers beyond the
+- No popovers/menus, no recipe thumbnails, no effect/logo layers beyond the
   `+ Effect` FX layer cycle (lens flare / light leak / star filter), no watermarks beyond one
   credits line + one logo/mark, no batch shots, no JPEG/WebP output and no
   accumulated/supersampled still mode (one sample per pixel through the live post chain; stills

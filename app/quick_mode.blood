@@ -265,6 +265,19 @@ pub fn look_cycle() -> Vec<str> {
     out
 }
 
+/// Static look id at index `idx` in the 8-preset cycle order (wraps around), no allocation.
+pub fn look_id_at(idx: u64) -> str {
+    let i: u64 = idx % 8u64
+    if i == 1u64 { return "clean_daylight" }
+    if i == 2u64 { return "blue_hour" }
+    if i == 3u64 { return "starry_night" }
+    if i == 4u64 { return "diorama_white" }
+    if i == 5u64 { return "snow_spires" }
+    if i == 6u64 { return "pastel_dream" }
+    if i == 7u64 { return "noir" }
+    "golden_hour"
+}
+
 /// Human label for a look id in the Quick cycle (falls back to "Golden Hour").
 pub fn look_title(id: str) -> str {
     if id == "clean_daylight" { return "Clean Daylight" }
@@ -1112,6 +1125,20 @@ pub fn next_fx_layer(layer: u64) -> u64 {
     (layer + 1u64) % fx_layer_count()
 }
 
+/// Previous FX layer in the cycle (Off <- Flare <- Leak <- Star <- All <- Off).
+pub fn prev_fx_layer(layer: u64) -> u64 {
+    (layer + fx_layer_count() - 1u64) % fx_layer_count()
+}
+
+/// Short FX layer name for Studio cycle rows/preset buttons ("Off"/"Flare"/"Leak"/"Star"/"All").
+pub fn fx_layer_short(layer: u64) -> str {
+    if layer == 1u64 { return "Flare" }
+    if layer == 2u64 { return "Leak" }
+    if layer == 3u64 { return "Star" }
+    if layer >= 4u64 { return "All" }
+    "Off"
+}
+
 /// Chip label for an FX layer ("+ Effect" when off, "FX: Flare", "FX: Leak", "FX: Star",
 /// "FX: All").
 pub fn fx_layer_label(layer: u64) -> str {
@@ -1208,6 +1235,49 @@ pub struct QuickState {
     pub toast_text: str,
     pub toast_ok: bool,
     pub toast_secs: f32,
+    // --- Studio workspace state (app/studio.blood) ---
+    /// Active Studio tab: 0 World, 1 Look, 2 Camera, 3 Finishing, 4 Overlay, 5 Render, 6 Settings.
+    pub studio_tab: u64,
+    /// Panel content scroll offset in px (clamped 0..studio_scroll_max).
+    pub studio_scroll: f32,
+    /// Max scroll offset of the current tab (computed from the row layout).
+    pub studio_scroll_max: f32,
+    /// Bitmask of collapsed Studio sections (bit = section id; default: Look → Advanced).
+    pub studio_collapsed: u64,
+    /// Control id of the Studio slider currently being dragged (0 = none) and its screen track.
+    pub studio_drag_id: u32,
+    pub studio_drag_track: Rect,
+    /// Last pressed Studio control id + press-flash seconds left.
+    pub press_id: u32,
+    pub press_flash: f32,
+    /// Appearance mode: "system" (default; resolves to dark today), "dark" or "light".
+    pub appearance: str,
+    /// Live per-field overrides applied in `current_rig()` after time and before filter/FX.
+    pub tweaks: LookTweaks,
+    /// Vertical field of view in degrees (25..80, default 45) used by live + still projection.
+    pub fov_deg: f32,
+    /// Still size override (0/0 = aspect default), template pick and output folder override.
+    pub still_w: u32,
+    pub still_h: u32,
+    pub still_template: StillTemplate,
+    pub has_template_pick: bool,
+    pub out_dir: str,
+    /// Output path of the last still saved in-app ("Last saved" row in Studio → Render) and its
+    /// short display form (file name, trimmed to fit the panel row).
+    pub last_saved_path: str,
+    pub last_saved_name: str,
+    /// Time-of-day of the active look preset (Light slider double-click reset target).
+    pub preset_time_hours: f32,
+    /// Bumped whenever a persisted setting changes (drives settings.json saves).
+    pub settings_rev: u64,
+    /// Set by Studio → World "Reload region" (drained by the loop, which force-reloads).
+    pub reload_requested: bool,
+    /// Last Studio control clicked + timestamp (ms) for double-click slider resets.
+    pub last_click_id: u32,
+    pub last_click_ms: u64,
+    /// Formatted-value cache for Studio sliders/info (slot-keyed; rebuilt only on change).
+    pub fmt_key: [f32; 64],
+    pub fmt_txt: [str; 64],
 }
 
 pub fn QuickState.new() -> QuickState {
@@ -1247,6 +1317,31 @@ pub fn QuickState.new() -> QuickState {
         toast_text: "",
         toast_ok: true,
         toast_secs: 0.0f32,
+        studio_tab: 1u64,
+        studio_scroll: 0.0f32,
+        studio_scroll_max: 0.0f32,
+        studio_collapsed: STUDIO_DEFAULT_COLLAPSED,
+        studio_drag_id: 0u32,
+        studio_drag_track: Rect.new(0.0f32, 0.0f32, 1.0f32, 1.0f32),
+        press_id: 0u32,
+        press_flash: 0.0f32,
+        appearance: "system",
+        tweaks: LookTweaks.new(),
+        fov_deg: CAM_FOV_Y_DEG,
+        still_w: 0u32,
+        still_h: 0u32,
+        still_template: StillTemplate.Clean,
+        has_template_pick: false,
+        out_dir: "",
+        last_saved_path: "",
+        last_saved_name: "",
+        preset_time_hours: 17.333f32,
+        settings_rev: 0u64,
+        reload_requested: false,
+        last_click_id: 0u32,
+        last_click_ms: 0u64,
+        fmt_key: [0.0f32; 64],
+        fmt_txt: ["", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", ""],
     }
 }
 
@@ -1275,8 +1370,12 @@ pub fn QuickState.set_look(mut q: QuickState, id: str, presets: [scene.LookPrese
     q.look_id = id.clone()
     q.time_mode_custom = false
     q.time_hours = look_time_hours(presets, id)
+    q.preset_time_hours = q.time_hours
     q.filter_idx = filter_index_of(look_default_filter(id))
     q.fx_layer = 0u64
+    // Studio live overrides belong to the previous look: selecting a preset clears them.
+    q.tweaks = LookTweaks.new()
+    q.settings_rev += 1u64
 }
 
 /// Cycles the look chip through the 8 preset rigs (Golden Hour → … → Noir → Golden Hour).
@@ -1288,11 +1387,19 @@ pub fn QuickState.next_look(mut q: QuickState, presets: [scene.LookPreset]) {
 /// Cycles the camera filter chip through the 10 filters (leaves the preset rig unchanged).
 pub fn QuickState.cycle_filter(mut q: QuickState) {
     q.filter_idx = next_filter(q.filter_idx)
+    q.settings_rev += 1u64
 }
 
 /// Cycles the `+ Effect` chip: Off -> Flare -> Leak -> Star -> All -> Off.
 pub fn QuickState.cycle_fx(mut q: QuickState) {
     q.fx_layer = next_fx_layer(q.fx_layer)
+    q.settings_rev += 1u64
+}
+
+/// Toggles the output aspect (16:9 <-> 1:1) and marks settings dirty.
+pub fn QuickState.toggle_aspect(mut q: QuickState) {
+    q.aspect = q.aspect.toggled()
+    q.settings_rev += 1u64
 }
 
 /// Slider position (0..1) for the current time.
@@ -1306,13 +1413,20 @@ pub fn QuickState.set_time_from_slider(mut q: QuickState, mx: f32, track: Rect) 
     q.time_mode_custom = true
 }
 
-/// The rig currently in effect: the look preset (with its backdrop/mist/DOF defaults), or after
-/// a Light-slider drag the time-of-day light merged into that preset, with the selected camera
-/// filter applied on top and the selected FX layer override merged last (in both cases).
-pub fn QuickState.current_rig(q: QuickState) -> LightRig {
+/// Preset rig after the Light-slider time merge but BEFORE Studio tweaks, filter and FX layer.
+pub fn QuickState.base_rig(q: QuickState) -> LightRig {
     let base = look_rig(q.look_id)
-    let merged = if q.time_mode_custom { time_in_rig(base, q.time_hours) } else { base }
-    apply_fx(apply_filter(merged, filter_at(q.filter_idx)), q.fx_layer)
+    if q.time_mode_custom { time_in_rig(base, q.time_hours) } else { base }
+}
+
+/// The rig currently in effect: the look preset (with its backdrop/mist/DOF defaults), or after
+/// a Light-slider drag the time-of-day light merged into that preset, then Studio live overrides
+/// (`LookTweaks`, applied after the time merge so the Light slider preserves them), then the
+/// selected camera filter and finally the selected FX layer override.
+pub fn QuickState.current_rig(q: QuickState) -> LightRig {
+    let merged = q.base_rig()
+    let tweaked = apply_tweaks(merged, q.tweaks)
+    apply_fx(apply_filter(tweaked, filter_at(q.filter_idx)), q.fx_layer)
 }
 
 /// UI time readout "HH:MM".
@@ -1442,6 +1556,12 @@ pub struct QuickLayout {
     pub logo_chip: Rect,
     pub statusbar: Rect,
     pub frame: Rect,
+    // Studio workspace shell (always computed; drawn only when q.studio): 48 px icon rail +
+    // 320 px panel from below the top bar to above the status bar, scroll viewport and flag.
+    pub studio: bool,
+    pub rail: Rect,
+    pub panel: Rect,
+    pub panel_view: Rect,
 }
 
 /// Computes the full Quick-mode layout for a client area of `w` x `h` pixels. Chip widths are
@@ -1476,7 +1596,14 @@ pub fn QuickLayout.compute(app: gpu.App, q: QuickState, w: f32, h: f32) -> Quick
     let orbit_label: str = camera_chip_label(q.camera_mode, q.fly_speed)
     let orbit_w: f32 = chip_width(app, orbit_label)
     // (camera mode hint + fly speed, measured so labels never clip)
-    let orbit_chip = Rect.new(16.0f32, TOPBAR_H + 12.0f32, orbit_w, CHIP_H)
+    // Studio shell rects: rail (48) + panel (320) occupy the left edge of the canvas; the
+    // camera HUD chip moves right of the panel in Studio mode so it never sits under the panel.
+    let rail = Rect.new(0.0f32, TOPBAR_H, STUDIO_RAIL_W, canvas_h)
+    let panel = Rect.new(STUDIO_RAIL_W, TOPBAR_H, STUDIO_PANEL_W, canvas_h)
+    let view_h: f32 = if canvas_h - STUDIO_HEADER_H > 0.0f32 { canvas_h - STUDIO_HEADER_H } else { 0.0f32 }
+    let panel_view = Rect.new(panel.x, panel.y + STUDIO_HEADER_H, panel.w, view_h)
+    let orbit_x: f32 = if q.studio { panel.right() + 12.0f32 } else { 16.0f32 }
+    let orbit_chip = Rect.new(orbit_x, TOPBAR_H + 12.0f32, orbit_w, CHIP_H)
     let shot_label: str = "Find a shot"
     let shot_w: f32 = chip_width(app, shot_label)
     let shot_chip = Rect.new(w - 16.0f32 - shot_w, TOPBAR_H + 12.0f32, shot_w, CHIP_H)
@@ -1554,6 +1681,10 @@ pub fn QuickLayout.compute(app: gpu.App, q: QuickState, w: f32, h: f32) -> Quick
         logo_chip: logo_chip,
         statusbar: statusbar,
         frame: frame,
+        studio: q.studio,
+        rail: rail,
+        panel: panel,
+        panel_view: panel_view,
     }
 }
 
@@ -1567,12 +1698,30 @@ pub fn look_chip_label(q: QuickState) -> str {
 // Interaction (events + per-frame tick)
 // ---------------------------------------------------------------------------
 
+/// Requests one in-app still (Render 4K / Render still / F9): press flash + render flag drained
+/// by the app loop after the frame.
+pub fn QuickState.request_render(mut q: QuickState) {
+    q.render_flash = 0.45f32
+    q.render_requested = true
+}
+
+/// Enters/leaves Studio mode (`Quick | Studio` toggle, Ctrl+1 / Ctrl+2, `--studio`).
+pub fn QuickState.set_studio(mut q: QuickState, on: bool) {
+    if q.studio != on {
+        q.studio = on
+        q.studio_drag_id = 0u32
+        q.dragging_slider = false
+        q.settings_rev += 1u64
+    }
+}
+
 /// Handles one input event against the current layout: hover position, look/recipe/filter/
-/// aspect/Render clicks, Light slider drag, RMB/MMB drag-orbit, Shift drag pan, Fly mouse look,
-/// and the keyboard shortcuts (Tab/C mode, Home focus, `[`/`]` time, H hide UI).
+/// aspect/Render clicks, Light slider drag, Studio panel clicks/drags/scroll, RMB/MMB drag-orbit,
+/// Shift drag pan, Fly mouse look, and the keyboard shortcuts (Ctrl+1/Ctrl+2 Quick/Studio, Tab/C
+/// mode, Home focus, `[`/`]` time, H hide UI).
 pub fn QuickState.on_event(
     mut q: QuickState, app: gpu.App, ev: gpu.Event, lo: QuickLayout, presets: [scene.LookPreset],
-) needs { std.mem.Arena, gpu.Vx } {
+) needs { std.mem.Arena, gpu.Vx, std.sys.Clock } {
     match ev {
         gpu.Event.KeyDown { vk, repeat } => {
             key_set(mut q.keys, vk, true)
@@ -1580,13 +1729,23 @@ pub fn QuickState.on_event(
                 // Esc clears interaction state: held keys, drags, mouse capture.
                 keys_clear(mut q.keys)
                 q.dragging_slider = false
+                q.studio_drag_id = 0u32
                 if q.orbit_drag {
                     q.orbit_drag = false
                     let _ = app.set_mouse_capture(false)
                 }
             } else if !repeat {
-                if vk == KEY_TAB || vk == KEY_C {
-                    q.cycle_camera()
+                let ctrl: bool = key_is(q.keys, KEY_CTRL)
+                if ctrl && vk == KEY_2 {
+                    // Ctrl+2 -> Studio (does not also cycle the camera).
+                    q.set_studio(true)
+                } else if ctrl && vk == KEY_1 {
+                    // Ctrl+1 -> Quick.
+                    q.set_studio(false)
+                } else if vk == KEY_TAB || vk == KEY_C {
+                    if !ctrl {
+                        q.cycle_camera()
+                    }
                 } else if vk == KEY_HOME {
                     q.home_jump()
                 } else if vk == KEY_LBRACKET {
@@ -1597,6 +1756,7 @@ pub fn QuickState.on_event(
                     q.step_time(step)
                 } else if vk == KEY_H {
                     q.ui_hidden = !q.ui_hidden
+                    q.studio_drag_id = 0u32
                 }
             }
         }
@@ -1610,35 +1770,50 @@ pub fn QuickState.on_event(
             if q.dragging_slider {
                 q.set_time_from_slider(q.mouse_x, lo.slider)
             }
+            if q.studio_drag_id != 0u32 && !q.ui_hidden {
+                studio_on_mouse_drag(mut q, q.mouse_x)
+            }
         }
         gpu.Event.MouseDown { button, x, y } => {
             q.mouse_x = x.to_f32()
             q.mouse_y = y.to_f32()
             q.has_mouse = true
             if button == gpu.MOUSE_RIGHT || button == gpu.MOUSE_MIDDLE {
-                if app.set_mouse_capture(true) {
-                    q.orbit_drag = true
-                    q.has_mouse = false
+                // In Studio a right/middle drag over the rail/panel must not orbit the camera:
+                // only the viewport area starts RMB look/orbit/pan.
+                let over_shell: bool = !q.ui_hidden && q.studio
+                    && (hit(lo.rail, q.mouse_x, q.mouse_y) || hit(lo.panel, q.mouse_x, q.mouse_y))
+                if !over_shell {
+                    if app.set_mouse_capture(true) {
+                        q.orbit_drag = true
+                        q.has_mouse = false
+                    }
                 }
             } else if button == gpu.MOUSE_LEFT {
                 if q.ui_hidden {
                     // UI is hidden: no invisible hit targets.
+                } else if hit(lo.quick_toggle, q.mouse_x, q.mouse_y) {
+                    q.set_studio(false)
+                } else if hit(lo.studio_toggle, q.mouse_x, q.mouse_y) {
+                    q.set_studio(true)
+                } else if hit(lo.look_chip, q.mouse_x, q.mouse_y) {
+                    q.next_look(presets)
+                } else if hit(lo.render_btn, q.mouse_x, q.mouse_y) {
+                    q.request_render()
+                } else if q.studio {
+                    let now_ms: u64 = std.sys.Clock.now() / 1_000_000u64
+                    let _ = studio_on_mouse_down(mut q, lo, q.mouse_x, q.mouse_y, presets, now_ms)
                 } else if hit(lo.slider, q.mouse_x, q.mouse_y) {
                     q.dragging_slider = true
                     q.set_time_from_slider(q.mouse_x, lo.slider)
-                } else if hit(lo.look_chip, q.mouse_x, q.mouse_y) {
-                    q.next_look(presets)
                 } else if hit(lo.recipe_chip, q.mouse_x, q.mouse_y) {
                     q.recipe_idx = next_recipe(q.recipe_idx)
                 } else if hit(lo.filter_chip, q.mouse_x, q.mouse_y) {
                     q.cycle_filter()
                 } else if hit(lo.aspect_chip, q.mouse_x, q.mouse_y) {
-                    q.aspect = q.aspect.toggled()
+                    q.toggle_aspect()
                 } else if hit(lo.effect_chip, q.mouse_x, q.mouse_y) {
                     q.cycle_fx()
-                } else if hit(lo.render_btn, q.mouse_x, q.mouse_y) {
-                    q.render_flash = 0.45f32
-                    q.render_requested = true
                 }
             }
         }
@@ -1652,24 +1827,33 @@ pub fn QuickState.on_event(
             }
             if button == gpu.MOUSE_LEFT {
                 q.dragging_slider = false
+                q.studio_drag_id = 0u32
             }
         }
         gpu.Event.MouseWheel { delta, x, y } => {
             q.mouse_x = x.to_f32()
             q.mouse_y = y.to_f32()
             q.has_mouse = true
-            if q.camera_mode is .Fly {
-                q.fly_speed = fly_speed_step(q.fly_speed, delta)
-            } else if q.camera_mode is .Iso {
-                q.iso_size = iso_zoom(q.iso_size, delta)
-            } else {
-                q.distance = zoom_distance(q.distance, delta)
+            // Studio: wheel over the rail/panel scrolls the panel instead of zooming the camera.
+            let scrolled: bool = false
+            if q.studio && !q.ui_hidden && (hit(lo.panel, q.mouse_x, q.mouse_y) || hit(lo.rail, q.mouse_x, q.mouse_y)) {
+                scrolled = studio_on_wheel(mut q, lo, delta)
+            }
+            if !scrolled {
+                if q.camera_mode is .Fly {
+                    q.fly_speed = fly_speed_step(q.fly_speed, delta)
+                } else if q.camera_mode is .Iso {
+                    q.iso_size = iso_zoom(q.iso_size, delta)
+                } else {
+                    q.distance = zoom_distance(q.distance, delta)
+                }
             }
         }
         gpu.Event.Focus { focused } => {
             if !focused {
                 keys_clear(mut q.keys)
                 q.dragging_slider = false
+                q.studio_drag_id = 0u32
                 if q.orbit_drag {
                     q.orbit_drag = false
                     let _ = app.set_mouse_capture(false)
@@ -1731,6 +1915,13 @@ pub fn QuickState.tick(mut q: QuickState, app: gpu.App, dt: f32) needs { std.mem
         q.render_flash -= dt
         if q.render_flash < 0.0f32 { q.render_flash = 0.0f32 }
     }
+    if q.press_flash > 0.0f32 {
+        q.press_flash -= dt
+        if q.press_flash < 0.0f32 {
+            q.press_flash = 0.0f32
+            q.press_id = 0u32
+        }
+    }
     if q.toast_secs > 0.0f32 {
         q.toast_secs -= dt
         if q.toast_secs < 0.0f32 { q.toast_secs = 0.0f32 }
@@ -1745,13 +1936,11 @@ priv fn hovered(q: QuickState, r: Rect) -> bool {
     q.has_mouse && hit(r, q.mouse_x, q.mouse_y)
 }
 
-/// Draws the whole Quick-mode shell into `b` (in order: frame guide, top bar, canvas chips,
-/// dock, status bar). Call after the world scene and before `App.ui_draw`.
-pub fn draw_quick(
-    app: gpu.App, th: Theme, mut b: gpu.UiBatch, q: QuickState, lo: QuickLayout, status_left: str,
-    status_right: str,
+/// Frame guide for 1:1 crops (Quick mode only): dims the canvas outside the centered square
+/// crop, draws the 1 px gallery border inset 3% and the credits/logo placeholders.
+pub fn draw_frame_guide(
+    app: gpu.App, th: Theme, mut b: gpu.UiBatch, q: QuickState, lo: QuickLayout,
 ) needs { std.mem.Arena, gpu.Vx } {
-    // --- 1. Frame guide (for 1:1 crops): dim outside, 1px gallery border inset 3%, placeholders ---
     if q.aspect is .Square1x1 {
         let c = lo.canvas
         let f = lo.frame
@@ -1769,8 +1958,13 @@ pub fn draw_quick(
         ui_text_left_mid(app, mut b, f.x + margin, cy, "credits", 12.0f32, gpu.TEXT_MEDIUM, soft)
         ui_text_right_mid(app, mut b, f.right() - margin, cy, "logo", 12.0f32, gpu.TEXT_MEDIUM, soft)
     }
+}
 
-    // --- 2. Top bar ---
+/// Top bar (48 px, surface1 + bottom hairline): mark, wordmark, world chip, look chip,
+/// Quick | Studio switch (active item = q.studio), Render 4K primary button, overflow glyph.
+pub fn draw_topbar(
+    app: gpu.App, th: Theme, mut b: gpu.UiBatch, q: QuickState, lo: QuickLayout,
+) needs { std.mem.Arena, gpu.Vx } {
     ui_rect(mut b, 0.0f32, 0.0f32, lo.w, TOPBAR_H, th.surface1)
     ui_hline(mut b, 0.0f32, TOPBAR_H - 1.0f32, lo.w, th.hairline)
 
@@ -1791,31 +1985,22 @@ pub fn draw_quick(
     primary_button(app, th, mut b, lo.render_btn.x, lo.render_btn.y, lo.render_btn.w, lo.render_btn.h, "Render 4K", PressState { hovered: hovered(q, lo.render_btn), pressed: q.render_flash > 0.0f32 })
     let ov_fg: u32 = if hovered(q, lo.overflow) { th.text1 } else { th.text2 }
     ui_text_centered(app, mut b, lo.overflow.x, lo.overflow.y, lo.overflow.w, lo.overflow.h, "⋯", 15.0f32, gpu.TEXT_MEDIUM, ov_fg)
+}
 
-    // --- 3. Canvas chips: surface2 at 90% alpha, 28px tall, radius 6, quiet ---
+/// Two quiet canvas chips: camera mode + hint (top-left; right of the Studio panel in Studio
+/// mode — `lo.orbit_chip` already carries that x) and "Find a shot" (top-right).
+pub fn draw_canvas_chips(
+    app: gpu.App, th: Theme, mut b: gpu.UiBatch, q: QuickState, lo: QuickLayout,
+) needs { std.mem.Arena, gpu.Vx } {
     draw_canvas_chip(app, th, mut b, lo.orbit_chip, camera_chip_label(q.camera_mode, q.fly_speed), hovered(q, lo.orbit_chip))
     draw_canvas_chip(app, th, mut b, lo.shot_chip, "Find a shot", false)
+}
 
-    // --- 4. Bottom dock: flat surface1, hairline, radius 14, no shadow ---
-    ui_panel(mut b, lo.dock.x, lo.dock.y, lo.dock.w, lo.dock.h, PANEL_RADIUS, th.surface1, th.hairline)
-    chip(app, th, mut b, lo.recipe_chip.x, lo.recipe_chip.y, lo.recipe_chip.w, lo.recipe_chip.h, recipe_label(q.recipe_idx), ChipState { hovered: hovered(q, lo.recipe_chip), active: false })
-
-    // Light label + slider + time readout.
-    ui_text_left_mid(app, mut b, lo.light_label_x, lo.slider_cy, "Light", LABEL_TEXT_PX, gpu.TEXT_REGULAR, th.text2)
-    let slider_hot: bool = q.dragging_slider || hovered(q, lo.slider)
-    slider(th, mut b, lo.slider.x, lo.slider_cy, lo.slider.w, q.slider_t(), slider_hot)
-    let time_str: str = q.time_text()
-    ui_text_right_mid(app, mut b, lo.time_right_x, lo.slider_cy, time_str, LABEL_TEXT_PX, gpu.TEXT_MEDIUM, th.text1)
-
-    let filter_lbl: str = "${filter_label(q.filter_idx)} ▾"
-    let aspect_lbl: str = "${q.aspect.label()} ▾"
-    chip(app, th, mut b, lo.filter_chip.x, lo.filter_chip.y, lo.filter_chip.w, lo.filter_chip.h, filter_lbl, ChipState { hovered: hovered(q, lo.filter_chip), active: false })
-    chip(app, th, mut b, lo.aspect_chip.x, lo.aspect_chip.y, lo.aspect_chip.w, lo.aspect_chip.h, aspect_lbl, ChipState { hovered: hovered(q, lo.aspect_chip), active: q.aspect is .Square1x1 })
-    let fx_lbl: str = fx_layer_label(q.fx_layer)
-    chip(app, th, mut b, lo.effect_chip.x, lo.effect_chip.y, lo.effect_chip.w, lo.effect_chip.h, fx_lbl, ChipState { hovered: hovered(q, lo.effect_chip), active: q.fx_layer != 0u64 })
-    chip(app, th, mut b, lo.logo_chip.x, lo.logo_chip.y, lo.logo_chip.w, lo.logo_chip.h, "Logo", ChipState { hovered: hovered(q, lo.logo_chip), active: false })
-
-    // --- 5. Status bar ---
+/// Status bar (28 px, surface1 + top hairline): adapter/size/fps left, Auto quality or the
+/// still-save toast pill right. Shared by Quick and Studio modes.
+pub fn draw_statusbar(
+    app: gpu.App, th: Theme, mut b: gpu.UiBatch, q: QuickState, lo: QuickLayout, status_left: str, status_right: str,
+) needs { std.mem.Arena, gpu.Vx } {
     ui_rect(mut b, 0.0f32, lo.statusbar.y, lo.w, STATUSBAR_H, th.surface1)
     ui_hline(mut b, 0.0f32, lo.statusbar.y, lo.w, th.hairline)
     let status_cy: f32 = lo.statusbar.y + STATUSBAR_H * 0.5f32
@@ -1837,6 +2022,44 @@ pub fn draw_quick(
     } else {
         ui_text_right_mid(app, mut b, lo.w - 16.0f32, status_cy, status_right, STATUS_TEXT_PX, gpu.TEXT_REGULAR, th.text3)
     }
+}
+
+/// Draws the whole Quick-mode shell into `b` (in order: frame guide, top bar, canvas chips,
+/// dock, status bar). Call after the world scene and before `App.ui_draw`.
+pub fn draw_quick(
+    app: gpu.App, th: Theme, mut b: gpu.UiBatch, q: QuickState, lo: QuickLayout, status_left: str,
+    status_right: str,
+) needs { std.mem.Arena, gpu.Vx } {
+    // --- 1. Frame guide (for 1:1 crops) ---
+    draw_frame_guide(app, th, mut b, q, lo)
+
+    // --- 2. Top bar ---
+    draw_topbar(app, th, mut b, q, lo)
+
+    // --- 3. Canvas chips ---
+    draw_canvas_chips(app, th, mut b, q, lo)
+
+    // --- 4. Bottom dock: flat surface1, hairline, radius 14, no shadow ---
+    ui_panel(mut b, lo.dock.x, lo.dock.y, lo.dock.w, lo.dock.h, PANEL_RADIUS, th.surface1, th.hairline)
+    chip(app, th, mut b, lo.recipe_chip.x, lo.recipe_chip.y, lo.recipe_chip.w, lo.recipe_chip.h, recipe_label(q.recipe_idx), ChipState { hovered: hovered(q, lo.recipe_chip), active: false })
+
+    // Light label + slider + time readout.
+    ui_text_left_mid(app, mut b, lo.light_label_x, lo.slider_cy, "Light", LABEL_TEXT_PX, gpu.TEXT_REGULAR, th.text2)
+    let slider_hot: bool = q.dragging_slider || hovered(q, lo.slider)
+    slider(th, mut b, lo.slider.x, lo.slider_cy, lo.slider.w, q.slider_t(), slider_hot)
+    let time_str: str = q.time_text()
+    ui_text_right_mid(app, mut b, lo.time_right_x, lo.slider_cy, time_str, LABEL_TEXT_PX, gpu.TEXT_MEDIUM, th.text1)
+
+    let filter_lbl: str = "${filter_label(q.filter_idx)} ▾"
+    let aspect_lbl: str = "${q.aspect.label()} ▾"
+    chip(app, th, mut b, lo.filter_chip.x, lo.filter_chip.y, lo.filter_chip.w, lo.filter_chip.h, filter_lbl, ChipState { hovered: hovered(q, lo.filter_chip), active: false })
+    chip(app, th, mut b, lo.aspect_chip.x, lo.aspect_chip.y, lo.aspect_chip.w, lo.aspect_chip.h, aspect_lbl, ChipState { hovered: hovered(q, lo.aspect_chip), active: q.aspect is .Square1x1 })
+    let fx_lbl: str = fx_layer_label(q.fx_layer)
+    chip(app, th, mut b, lo.effect_chip.x, lo.effect_chip.y, lo.effect_chip.w, lo.effect_chip.h, fx_lbl, ChipState { hovered: hovered(q, lo.effect_chip), active: q.fx_layer != 0u64 })
+    chip(app, th, mut b, lo.logo_chip.x, lo.logo_chip.y, lo.logo_chip.w, lo.logo_chip.h, "Logo", ChipState { hovered: hovered(q, lo.logo_chip), active: false })
+
+    // --- 5. Status bar ---
+    draw_statusbar(app, th, mut b, q, lo, status_left, status_right)
 }
 
 /// Quiet chip over the viewport: surface2 at 90% alpha, 1px hairline, 12px text2 (text1 when

@@ -1,0 +1,156 @@
+/// `app.settings`: app-level Studio/Quick settings persisted to
+/// `%LOCALAPPDATA%\Voxel\settings.json` (PLAN §8.2). Pure encode/decode/normalize helpers are
+/// unit-tested in `app_tests.blood`; the file helpers read/write the JSON text through
+/// `std.json` (missing keys take the struct defaults, corrupt/wrong-typed documents fall back
+/// to defaults, and every field is clamped/normalized after decoding).
+namespace app
+
+/// Persisted app-level settings. Every field carries a default so a partial or older
+/// `settings.json` still decodes; unknown keys are ignored by `std.json`.
+///   theme     "system" (follow Windows; resolves to dark today) | "dark" | "light"
+///   studio_on true when the app was left in Studio mode
+///   look      look preset id ("golden_hour", …)
+///   filter    camera filter id ("natural", …)
+///   fx_layer  0 Off / 1 Flare / 2 Leak / 3 Star / 4 All
+///   aspect    "16:9" | "1:1"
+///   template  "" = follow aspect, else "clean" | "gallery" | "cinema"
+///   still_w/h still size override (0/0 = aspect default)
+///   out_dir   still output folder override ("" = %USERPROFILE%\Pictures\Voxel)
+@derive(std.Json, std.Eq, std.Show)
+pub struct AppSettings {
+    pub theme: str = "system",
+    pub studio_on: bool = false,
+    pub look: str = "golden_hour",
+    pub filter: str = "natural",
+    pub fx_layer: u32 = 0u32,
+    pub aspect: str = "16:9",
+    pub template: str = "",
+    pub still_w: u32 = 0u32,
+    pub still_h: u32 = 0u32,
+    pub out_dir: str = "",
+}
+
+/// Normalized appearance mode: "system", "dark" or "light" (anything else -> "system").
+pub fn normalize_appearance(name: str) -> str {
+    let low = std.text.lower(name)
+    if low == "dark" { return "dark" }
+    if low == "light" { return "light" }
+    "system"
+}
+
+/// Resolves an appearance mode to the concrete theme name ("dark" or "light"). "System" reads
+/// no OS setting yet (the std library exposes no registry API), so it resolves to "dark" today.
+pub fn resolve_theme_name(appearance: str) -> str {
+    if normalize_appearance(appearance) == "light" { return "light" }
+    "dark"
+}
+
+/// Human label for the resolved appearance ("Dark (System)" for System).
+pub fn appearance_summary(appearance: str) -> str {
+    let a: str = normalize_appearance(appearance)
+    if a == "light" { return "Light" }
+    if a == "dark" { return "Dark" }
+    "Dark (System)"
+}
+
+/// Normalizes decoded settings: invalid enum-ish strings fall back to defaults, the FX layer
+/// wraps to 0..4, and a half-set or out-of-range still size falls back to the aspect default.
+pub fn normalize_settings(s: AppSettings) -> AppSettings {
+    let out = AppSettings {
+        theme: s.theme.clone(),
+        studio_on: s.studio_on,
+        look: s.look.clone(),
+        filter: s.filter.clone(),
+        fx_layer: s.fx_layer,
+        aspect: s.aspect.clone(),
+        template: s.template.clone(),
+        still_w: s.still_w,
+        still_h: s.still_h,
+        out_dir: s.out_dir.clone(),
+    }
+    out.theme = normalize_appearance(s.theme).clone()
+    match resolve_look_arg(s.look) {
+        .Some(id) => { out.look = id },
+        .None => { out.look = "golden_hour" },
+    }
+    match resolve_filter_arg(s.filter) {
+        .Some(id) => { out.filter = id },
+        .None => { out.filter = "natural" },
+    }
+    if s.fx_layer > 4u32 {
+        out.fx_layer = s.fx_layer % fx_layer_count().to_u32()
+    }
+    match resolve_aspect_arg(s.aspect) {
+        .Some(a) => { out.aspect = a.label().clone() },
+        .None => { out.aspect = "16:9" },
+    }
+    if s.template.len() == 0u64 {
+        out.template = ""
+    } else {
+        match resolve_template_arg(s.template) {
+            .Some(t) => { out.template = template_name(t).clone() },
+            .None => { out.template = "" },
+        }
+    }
+    let bad_size: bool = s.still_w < 1u32 || s.still_h < 1u32 || s.still_w > 8192u32 || s.still_h > 8192u32
+    if bad_size {
+        out.still_w = 0u32
+        out.still_h = 0u32
+    }
+    out
+}
+
+/// Encodes settings as compact JSON text (`settings.json`).
+pub fn encode_app_settings(s: AppSettings) -> str {
+    std.json.encode<AppSettings>(s)
+}
+
+/// Decodes `settings.json` text: malformed documents (or wrong field types) return the
+/// defaults; valid documents are normalized. Never fails.
+pub fn decode_app_settings(text: str) -> AppSettings {
+    let parsed: AppSettings = std.json.decode<AppSettings>(text) ?? AppSettings {}
+    normalize_settings(parsed)
+}
+
+/// `%LOCALAPPDATA%\Voxel` (the data folder), or "" when LOCALAPPDATA is not set.
+pub fn app_data_dir() -> str needs { std.sys.Env } {
+    match std.sys.Env.var("LOCALAPPDATA") {
+        .Some(p) => "${p}\\Voxel",
+        .None => "",
+    }
+}
+
+/// `%LOCALAPPDATA%\Voxel\settings.json`, or "" when LOCALAPPDATA is not set.
+pub fn settings_file_path() -> str needs { std.sys.Env } {
+    match std.sys.Env.var("LOCALAPPDATA") {
+        .Some(p) => "${p}\\Voxel\\settings.json",
+        .None => "",
+    }
+}
+
+/// Loads settings from `path`: missing/unreadable files and corrupt JSON give the defaults.
+pub fn load_app_settings(path: str) -> AppSettings needs { std.sys.Fs } {
+    if path.len() == 0u64 { return AppSettings {} }
+    let text: str = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => { return AppSettings {} },
+        std.Malformed { .. } => { return AppSettings {} },
+    }
+    decode_app_settings(text)
+}
+
+/// Writes settings to `path` (creating `%LOCALAPPDATA%\Voxel` when needed). Returns false
+/// when `path` is empty or the write fails.
+pub fn save_app_settings(path: str, s: AppSettings) -> bool needs { std.sys.Fs } {
+    if path.len() == 0u64 { return false }
+    let dir: str = path_dir(path)
+    if dir.len() > 0u64 {
+        std.sys.Fs.make_dir_all(dir) catch {
+            std.sys.IoError { .. } => { return false },
+        }
+    }
+    let text: str = encode_app_settings(normalize_settings(s))
+    std.sys.write_text(path, text) catch {
+        std.sys.IoError { .. } => { return false },
+    }
+    true
+}
