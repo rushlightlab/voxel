@@ -23,7 +23,7 @@ _Static_assert(offsetof(VxWorldVertex, flags) == 15u, "VxWorldVertex.flags offse
 _Static_assert(offsetof(VxWorldVertex, uv) == 16u, "VxWorldVertex.uv offset");
 _Static_assert(offsetof(VxWorldVertex, layer) == 24u, "VxWorldVertex.layer offset");
 _Static_assert(offsetof(VxWorldVertex, tint) == 28u, "VxWorldVertex.tint offset");
-_Static_assert(sizeof(VxSceneParams) == 496u, "VxSceneParams ABI size");
+_Static_assert(sizeof(VxSceneParams) == 512u, "VxSceneParams ABI size");
 _Static_assert(offsetof(VxSceneParams, light_view_proj) == 168u, "VxSceneParams.light_view_proj offset");
 _Static_assert(offsetof(VxSceneParams, time_seconds) == 232u, "VxSceneParams.time_seconds offset");
 _Static_assert(offsetof(VxSceneParams, moon_dir) == 268u, "VxSceneParams.moon_dir offset");
@@ -37,7 +37,7 @@ _Static_assert(offsetof(VxSceneParams, tint_rgb) == 352u, "VxSceneParams.tint_rg
 _Static_assert(offsetof(VxSceneParams, halation) == 364u, "VxSceneParams.halation offset");
 _Static_assert(offsetof(VxSceneParams, dof_enabled) == 372u, "VxSceneParams.dof_enabled offset");
 _Static_assert(offsetof(VxSceneParams, tilt_shift) == 388u, "VxSceneParams.tilt_shift offset");
-_Static_assert(sizeof(VxSceneGpu) == 544u, "VxSceneGpu matches 544-byte cbuffer struct");
+_Static_assert(sizeof(VxSceneGpu) == 576u, "VxSceneGpu matches 576-byte cbuffer struct");
 _Static_assert(VX_SCENE_CB_BYTES >= sizeof(VxSceneGpu) && (VX_SCENE_CB_BYTES % 256u) == 0u,
                "VxSceneGpu fits its 256-byte-aligned cbuffer slot");
 _Static_assert(offsetof(VxSceneGpu, camera_pos) == 128u, "VxSceneGpu.camera_pos offset");
@@ -59,6 +59,8 @@ _Static_assert(offsetof(VxSceneGpu, water) == 480u, "VxSceneGpu.water offset");
 _Static_assert(offsetof(VxSceneGpu, water2) == 496u, "VxSceneGpu.water2 offset");
 _Static_assert(offsetof(VxSceneGpu, clouds) == 512u, "VxSceneGpu.clouds offset");
 _Static_assert(offsetof(VxSceneGpu, particles) == 528u, "VxSceneGpu.particles offset");
+_Static_assert(offsetof(VxSceneGpu, lens_sun) == 544u, "VxSceneGpu.lens_sun offset");
+_Static_assert(offsetof(VxSceneGpu, fx) == 560u, "VxSceneGpu.fx offset");
 _Static_assert(offsetof(VxSceneParams, light_count) == 400u, "VxSceneParams.light_count offset");
 _Static_assert(offsetof(VxSceneParams, emissive_gain) == 404u, "VxSceneParams.emissive_gain offset");
 _Static_assert(offsetof(VxSceneParams, leaf_translucency) == 408u, "VxSceneParams.leaf_translucency offset");
@@ -79,6 +81,10 @@ _Static_assert(offsetof(VxSceneParams, particle_size) == 480u, "VxSceneParams.pa
 _Static_assert(offsetof(VxSceneParams, particle_speed) == 484u, "VxSceneParams.particle_speed offset");
 _Static_assert(offsetof(VxSceneParams, particle_bokeh) == 488u, "VxSceneParams.particle_bokeh offset");
 _Static_assert(offsetof(VxSceneParams, pad4) == 492u, "VxSceneParams.pad4 offset");
+_Static_assert(offsetof(VxSceneParams, lens_flare) == 496u, "VxSceneParams.lens_flare offset");
+_Static_assert(offsetof(VxSceneParams, leak) == 500u, "VxSceneParams.leak offset");
+_Static_assert(offsetof(VxSceneParams, leak_phase) == 504u, "VxSceneParams.leak_phase offset");
+_Static_assert(offsetof(VxSceneParams, star_filter) == 508u, "VxSceneParams.star_filter offset");
 _Static_assert(sizeof(VxLight) == 32u, "VxLight ABI size");
 _Static_assert(VX_MAX_LIGHTS * sizeof(VxLight) == VX_LIGHT_CB_BYTES, "light buffer holds VX_MAX_LIGHTS");
 _Static_assert(VX_SWAPCHAIN_BUFFERS == 3u, "RTV slots 3..7 assume 3 swapchain buffers");
@@ -3421,7 +3427,7 @@ bool vx_scene_begin(uint64_t handle, uint64_t tex_id, const VxSceneParams *param
     }
     if (!begin_scene_pass(a)) return false;
 
-    // Pack the per-frame SceneConstants into this back buffer's 768-byte CB slot (544-byte
+    // Pack the per-frame SceneConstants into this back buffer's 768-byte CB slot (576-byte
     // struct, zero-padded). frame_begin already waited on this slot's fence.
     uint32_t bi = a->frame_buffer_index;
     if (bi >= VX_SCENE_CB_SLOTS) bi = 0u;
@@ -3564,6 +3570,38 @@ bool vx_scene_begin(uint64_t handle, uint64_t tex_id, const VxSceneParams *param
     g.particles[1] = clampf(params->particle_speed, 0.05f, 4.0f);
     g.particles[2] = clampf(params->particle_bokeh, 0.0f, 1.0f);
     g.particles[3] = 0.0f;
+    // Finishing FX tail: lens flare, light leak (+ phase) and star filter (0..1.5, phase 0..1).
+    g.fx[0] = clampf(params->lens_flare, 0.0f, 1.5f);
+    g.fx[1] = clampf(params->leak, 0.0f, 1.5f);
+    g.fx[2] = clampf(params->leak_phase, 0.0f, 1.0f);
+    g.fx[3] = clampf(params->star_filter, 0.0f, 1.5f);
+
+    // Sun screen projection, shared by the god-ray pass (p2) and the lens flare (g.lens_sun):
+    // project a far point along sun_dir through view_proj into uv. ok stays 0 when the sun is
+    // below the horizon (sun_dir.y <= 0.005), behind the camera, or outside [-0.8, 1.8] uv.
+    // The flare gates on ok alone; the god-ray pass additionally requires godray_intensity > 0
+    // (scene_godray[2] = 0 when god rays are off).
+    float gsu = 0.5f;
+    float gsv = 0.5f;
+    float gok = 0.0f;
+    if (params->sun_dir[1] > 0.005f) {
+        float px = params->camera_pos[0] + params->sun_dir[0] * 500.0f;
+        float py = params->camera_pos[1] + params->sun_dir[1] * 500.0f;
+        float pz = params->camera_pos[2] + params->sun_dir[2] * 500.0f;
+        const float *vp = params->view_proj;
+        float cx = vp[0] * px + vp[4] * py + vp[8] * pz + vp[12];
+        float cy = vp[1] * px + vp[5] * py + vp[9] * pz + vp[13];
+        float cw = vp[3] * px + vp[7] * py + vp[11] * pz + vp[15];
+        if (cw > 1e-4f) {
+            gsu = (cx / cw) * 0.5f + 0.5f;
+            gsv = 0.5f - (cy / cw) * 0.5f;
+            if (gsu > -0.8f && gsu < 1.8f && gsv > -0.8f && gsv < 1.8f) gok = 1.0f;
+        }
+    }
+    g.lens_sun[0] = gsu;
+    g.lens_sun[1] = gsv;
+    g.lens_sun[2] = gok;
+    g.lens_sun[3] = aspect;
     // Local lights: copy the pending list into this back buffer's light slot (frame_begin
     // already waited on that slot's fence). params->light_count, when > 0, caps the active count.
     uint32_t lc = a->pending_light_count;
@@ -3607,28 +3645,11 @@ bool vx_scene_begin(uint64_t handle, uint64_t tex_id, const VxSceneParams *param
     a->scene_grade[2] = aspect;
     a->scene_grade[3] = params->exposure;
 
-    // God rays: project a far point toward the sun into screen uv; sun_ok stays 0 when the sun
-    // is below the horizon, behind the camera, or way outside the frame -> zero contribution.
-    float gsu = 0.5f;
-    float gsv = 0.5f;
-    float gok = 0.0f;
-    if (params->sun_dir[1] > 0.005f && g.extra[2] > 0.0005f) {
-        float px = params->camera_pos[0] + params->sun_dir[0] * 500.0f;
-        float py = params->camera_pos[1] + params->sun_dir[1] * 500.0f;
-        float pz = params->camera_pos[2] + params->sun_dir[2] * 500.0f;
-        const float *vp = params->view_proj;
-        float cx = vp[0] * px + vp[4] * py + vp[8] * pz + vp[12];
-        float cy = vp[1] * px + vp[5] * py + vp[9] * pz + vp[13];
-        float cw = vp[3] * px + vp[7] * py + vp[11] * pz + vp[15];
-        if (cw > 1e-4f) {
-            gsu = (cx / cw) * 0.5f + 0.5f;
-            gsv = 0.5f - (cy / cw) * 0.5f;
-            if (gsu > -0.8f && gsu < 1.8f && gsv > -0.8f && gsv < 1.8f) gok = 1.0f;
-        }
-    }
+    // God rays: reuse the sun projection computed above; zero visibility when god-ray intensity
+    // is off so the pass returns 0 without changing the flare's own sun gate.
     a->scene_godray[0] = gsu;
     a->scene_godray[1] = gsv;
-    a->scene_godray[2] = gok;
+    a->scene_godray[2] = g.extra[2] > 0.0005f ? gok : 0.0f;
     a->scene_godray[3] = aspect;
 
     ID3D12GraphicsCommandList *cmd = a->cmd;

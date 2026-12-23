@@ -403,6 +403,15 @@ pub struct SceneParams {
     pub particle_speed: f32,
     /// 0..1 fraction/size of big soft bokeh discs / glow halos (snow uses high bokeh).
     pub particle_bokeh: f32,
+    /// 0..1.5 sun lens flare strength (core glow, halo ring, 6-ray burst, anamorphic streak,
+    /// ghost discs; depth-occluded behind terrain, gated by the sun being in frame; 0 = off).
+    pub lens_flare: f32,
+    /// 0..1.5 procedural light-leak strength (display-space edge blobs; 0 = off).
+    pub leak: f32,
+    /// 0..1 light-leak placement/animation phase (default 0.37).
+    pub leak_phase: f32,
+    /// 0..1.5 6-point star-filter strength on bright highlights (half-res bloom streaks; 0 = off).
+    pub star_filter: f32,
 }
 
 /// `SceneParams.particle_kind` values.
@@ -419,6 +428,9 @@ pub const BACKDROP_GRADIENT: u32 = 3u32
 
 /// Linear HDR studio-white backdrop colour (after exposure + ACES it reads as clean near-white).
 pub const STUDIO_WHITE_RGB: [f32; 3] = [2.05f32, 2.05f32, 2.10f32]
+
+/// Default light-leak phase (`SceneParams.leak_phase`, 0..1).
+pub const LEAK_PHASE_DEFAULT: f32 = 0.37f32
 
 /// Unit sun direction for the Golden Hour preset: elevation ~28 deg, azimuth front-right
 /// (+X, -Z). Lit faces are the sun-facing side; shadows fall toward -X / +Z.
@@ -500,6 +512,10 @@ pub fn SceneParams.golden_hour(
         particle_size: 1.0f32,
         particle_speed: 0.7f32,
         particle_bokeh: 0.2f32,
+        lens_flare: 0.50f32,
+        leak: 0.12f32,
+        leak_phase: LEAK_PHASE_DEFAULT,
+        star_filter: 0.15f32,
     }
 }
 
@@ -571,6 +587,10 @@ pub fn SceneParams.noon(
         particle_size: 0.9f32,
         particle_speed: 0.6f32,
         particle_bokeh: 0.1f32,
+        lens_flare: 0.35f32,
+        leak: 0.04f32,
+        leak_phase: LEAK_PHASE_DEFAULT,
+        star_filter: 0.10f32,
     }
 }
 
@@ -643,6 +663,10 @@ pub fn SceneParams.overcast(
         particle_size: 1.1f32,
         particle_speed: 0.9f32,
         particle_bokeh: 0.75f32,
+        lens_flare: 0.15f32,
+        leak: 0.06f32,
+        leak_phase: 0.62f32,
+        star_filter: 0.12f32,
     }
 }
 
@@ -716,6 +740,10 @@ priv fn scene_params_raw(p: SceneParams) -> SceneParamsRaw {
         particle_speed: p.particle_speed,
         particle_bokeh: p.particle_bokeh,
         pad4: [0.0f32],
+        lens_flare: p.lens_flare,
+        leak: p.leak,
+        leak_phase: p.leak_phase,
+        star_filter: p.star_filter,
     }
 }
 

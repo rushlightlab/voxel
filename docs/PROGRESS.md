@@ -80,9 +80,19 @@ is left uncommitted:
 ### Editor / UX (M5 remainder)
 - [ ] **Studio workspace**: left icon rail + 320 px panel, tabbed World · Look · Camera · Finishing · Overlay ·
       Render · Settings; advanced expanders; scrolling.
+- [x] **Finishing FX layers** (2026-12-23): procedural lens flare (`lens_flare`: warm core glow, halo ring,
+      6-ray burst, anamorphic streak, 6 ghost discs along the sun→centre axis, 5-tap depth occlusion at the sun
+      pixel), display-space light leaks (`leak`, `leak_phase`: 3 fbm-warped edge blobs, amber/rose, screen-
+      weighted add before grain), star filter (`star_filter`: soft half-bloom base + 6-point rays from selective
+      HDR highlight taps along 0/60/120°, 16 taps/side, exposure-normalized gate); `SceneParams` 496 → 512 B,
+      `VxSceneGpu` 544 → 576 B (`lens_sun`, `fx`); rig values for all 8 presets (Diorama White all 0);
+      functional `+ Effect` chip (Off → Flare → Leak → Star → All → Off, `+ Effect`/`FX: Flare/Leak/Star/All`
+      labels, floors 0.75/0.6/0.7, preset resets) and `--fx off|flare|leak|star|all`; `m11-lens-flare.png`,
+      `m11-star-filter.png`, `m11-light-leak.png`, `m11-fx-all.png`, `m11-ui-fx.png`; 134 tests green, lint 0,
+      memory flat over 20 s idle with FX live. Still open: lens dirt, overlay-image layers, 3D spark/orb
+      emitters, per-layer stack UI (visibility/strength/reorder/delete), stylised effect cards.
 - [ ] **Finishing stack UI**: layers list (visibility, strength, reorder, delete), camera-filter cards with hover
-      preview, light leaks, lens dirt, lens flare, star filter, spark/orb FX emitters placed by gizmo,
-      overlay-image layers.
+      preview, lens dirt, spark/orb FX emitters placed by gizmo, overlay-image layers.
 - [ ] **Recipes** (`Diorama Card`, `Cinematic Vista`, `Close-up Portrait`, `Night Hub Poster`, `Snow Postcard`,
       `Ocean View`, `Vertical Story`) as one-click bundles wired to the Quick bar.
 - [ ] **Find a shot** auto-scout chips from the world inventory; world-mood look suggestion.

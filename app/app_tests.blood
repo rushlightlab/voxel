@@ -1956,3 +1956,180 @@ test "held-key bitset helpers: set, clear, word boundary, range guards" {
     assert !key_is(bits, KEY_SHIFT) && !key_is(bits, 63i32) && !key_is(bits, 64i32)
     assert bits[0u64] == 0u64 && bits[1u64] == 0u64 && bits[2u64] == 0u64 && bits[3u64] == 0u64
 }
+
+// ---------------------------------------------------------------------------
+// Finishing FX: lens flare, light leak, star filter + Quick "+ Effect" layer / --fx
+// ---------------------------------------------------------------------------
+
+test "finishing FX rigs: lens flare, light leak (+ phase) and star filter per look" {
+    let golden = look_rig("golden_hour")
+    assert near(golden.lens_flare, 0.50f32) && near(golden.leak, 0.12f32)
+    assert near(golden.leak_phase, 0.37f32) && near(golden.star_filter, 0.15f32)
+    let clean = look_rig("clean_daylight")
+    assert near(clean.lens_flare, 0.35f32) && near(clean.leak, 0.04f32)
+    assert near(clean.leak_phase, 0.37f32) && near(clean.star_filter, 0.10f32)
+    let blue = look_rig("blue_hour")
+    assert near(blue.lens_flare, 0.25f32) && near(blue.leak, 0.10f32)
+    assert near(blue.leak_phase, 0.55f32) && near(blue.star_filter, 0.30f32)
+    let starry = look_rig("starry_night")
+    assert near(starry.lens_flare, 0.20f32) && near(starry.leak, 0.06f32)
+    assert near(starry.leak_phase, 0.37f32) && near(starry.star_filter, 0.55f32)
+    // Diorama White: every FX off, leak phase still the default -> card stays pixel-identical.
+    let dio = look_rig("diorama_white")
+    assert dio.lens_flare == 0.0f32 && dio.leak == 0.0f32 && dio.star_filter == 0.0f32
+    assert near(dio.leak_phase, 0.37f32)
+    let snow = look_rig("snow_spires")
+    assert near(snow.lens_flare, 0.15f32) && near(snow.leak, 0.08f32)
+    assert near(snow.leak_phase, 0.62f32) && near(snow.star_filter, 0.12f32)
+    let pastel = look_rig("pastel_dream")
+    assert near(pastel.lens_flare, 0.45f32) && near(pastel.leak, 0.45f32)
+    assert near(pastel.leak_phase, 0.18f32) && near(pastel.star_filter, 0.35f32)
+    let noir = look_rig("noir")
+    assert near(noir.lens_flare, 0.40f32) && near(noir.leak, 0.25f32)
+    assert near(noir.leak_phase, 0.75f32) && near(noir.star_filter, 0.25f32)
+    // Every rig stays in the documented ranges.
+    for id in look_cycle() {
+        let r = look_rig(id)
+        assert r.lens_flare >= 0.0f32 && r.lens_flare <= 1.5f32
+        assert r.leak >= 0.0f32 && r.leak <= 1.5f32
+        assert r.leak_phase >= 0.0f32 && r.leak_phase <= 1.0f32
+        assert r.star_filter >= 0.0f32 && r.star_filter <= 1.5f32
+    }
+    // time_rig defaults are sane.
+    let tr = time_rig(12.0f32)
+    assert tr.lens_flare > 0.0f32 && tr.leak > 0.0f32 && near(tr.leak_phase, 0.37f32) && tr.star_filter > 0.0f32
+}
+
+test "rig_to_params copies FX fields; time_in_rig, apply_filter and apply_world_params preserve them" {
+    let idmat = [0.0f32; 16]
+    idmat[0u64] = 1.0f32
+    let eye: [f32; 3] = [1.0f32, 2.0f32, 3.0f32]
+    let pastel = look_rig("pastel_dream")
+    let p = rig_to_params(pastel, idmat, eye, idmat, 100.0f32, 3.5f32, 64.0f32, 40.0f32)
+    assert p.lens_flare == pastel.lens_flare && p.leak == pastel.leak
+    assert p.leak_phase == pastel.leak_phase && p.star_filter == pastel.star_filter
+    // Light slider keeps the preset's FX values across the day.
+    let timed = time_in_rig(pastel, 22.0f32)
+    assert timed.lens_flare == pastel.lens_flare && timed.leak == pastel.leak
+    assert timed.leak_phase == pastel.leak_phase && timed.star_filter == pastel.star_filter
+    // Camera filters keep FX untouched.
+    let filtered = apply_filter(pastel, filter_at(filter_index_of("vivid")))
+    assert filtered.lens_flare == pastel.lens_flare && filtered.leak == pastel.leak
+    assert filtered.leak_phase == pastel.leak_phase && filtered.star_filter == pastel.star_filter
+    // World params (water/fxaa overrides) keep FX untouched too.
+    let world = apply_world_params(p, true, 66.0f32, false)
+    assert world.lens_flare == pastel.lens_flare && world.leak == pastel.leak
+    assert world.leak_phase == pastel.leak_phase && world.star_filter == pastel.star_filter
+}
+
+test "FX layer helpers: labels, cycle, --fx parsing and param merge floors" {
+    assert fx_layer_count() == 5u64
+    assert fx_layer_label(0u64) == "+ Effect"
+    assert fx_layer_label(1u64) == "FX: Flare"
+    assert fx_layer_label(2u64) == "FX: Leak"
+    assert fx_layer_label(3u64) == "FX: Star"
+    assert fx_layer_label(4u64) == "FX: All"
+    assert next_fx_layer(0u64) == 1u64 && next_fx_layer(3u64) == 4u64 && next_fx_layer(4u64) == 0u64
+    assert fx_layer_has_flare(1u64) && !fx_layer_has_flare(2u64) && fx_layer_has_flare(4u64)
+    assert fx_layer_has_leak(2u64) && !fx_layer_has_leak(1u64) && fx_layer_has_leak(4u64)
+    assert fx_layer_has_star(3u64) && !fx_layer_has_star(1u64) && fx_layer_has_star(4u64)
+
+    assert resolve_fx_arg("off") == .Some(0u64)
+    assert resolve_fx_arg("NONE") == .Some(0u64)
+    assert resolve_fx_arg("flare") == .Some(1u64)
+    assert resolve_fx_arg("Lens Flare") == .Some(1u64)
+    assert resolve_fx_arg("leak") == .Some(2u64)
+    assert resolve_fx_arg("Light Leak") == .Some(2u64)
+    assert resolve_fx_arg("star") == .Some(3u64)
+    assert resolve_fx_arg("star filter") == .Some(3u64)
+    assert resolve_fx_arg("all") == .Some(4u64)
+    assert resolve_fx_arg("on") == .Some(4u64)
+    assert resolve_fx_arg("bogus").is_none()
+
+    // Override floors: flare 0.75, leak 0.6, star 0.7; values above the floor stay; others pass.
+    let golden = look_rig("golden_hour")
+    let off = apply_fx(golden, 0u64)
+    assert off.lens_flare == golden.lens_flare && off.leak == golden.leak && off.star_filter == golden.star_filter
+    let fl = apply_fx(golden, 1u64)
+    assert near(fl.lens_flare, 0.75f32) && fl.leak == golden.leak && fl.star_filter == golden.star_filter
+    let lk = apply_fx(golden, 2u64)
+    assert lk.lens_flare == golden.lens_flare && near(lk.leak, 0.6f32) && lk.star_filter == golden.star_filter
+    let st = apply_fx(golden, 3u64)
+    assert st.lens_flare == golden.lens_flare && st.leak == golden.leak && near(st.star_filter, 0.7f32)
+    let all = apply_fx(golden, 4u64)
+    assert near(all.lens_flare, 0.75f32) && near(all.leak, 0.6f32) && near(all.star_filter, 0.7f32)
+    assert all.leak_phase == golden.leak_phase
+    // Diorama White (all FX 0) lifts to the chip floors without touching anything else.
+    let dio = look_rig("diorama_white")
+    let dio_all = apply_fx(dio, 4u64)
+    assert near(dio_all.lens_flare, 0.75f32) && near(dio_all.leak, 0.6f32) && near(dio_all.star_filter, 0.7f32)
+    assert dio_all.backdrop_kind == dio.backdrop_kind && dio_all.mist_density == dio.mist_density
+    // A rig already above the floor keeps its own value.
+    let over = look_rig("golden_hour")
+    over.star_filter = 1.1f32
+    assert near(apply_fx(over, 3u64).star_filter, 1.1f32)
+}
+
+test "quick state: + Effect chip cycles FX layers, merges params, preset resets FX off" {
+    let presets = scene.builtin_presets()
+    let q = QuickState.new()
+    assert q.fx_layer == 0u64
+    assert fx_layer_label(q.fx_layer) == "+ Effect"
+    let base = look_rig("golden_hour")
+    // Off: rig keeps its base FX values.
+    assert q.current_rig().lens_flare == base.lens_flare
+    assert q.current_rig().leak == base.leak && q.current_rig().star_filter == base.star_filter
+    // Flare: only lens flare is lifted to the chip floor.
+    q.cycle_fx()
+    assert q.fx_layer == 1u64 && fx_layer_label(q.fx_layer) == "FX: Flare"
+    let r1 = q.current_rig()
+    assert near(r1.lens_flare, 0.75f32) && r1.leak == base.leak && r1.star_filter == base.star_filter
+    // Leak: leak floored to 0.6, flare back to base.
+    q.cycle_fx()
+    assert q.fx_layer == 2u64 && fx_layer_label(q.fx_layer) == "FX: Leak"
+    let r2 = q.current_rig()
+    assert r2.lens_flare == base.lens_flare && near(r2.leak, 0.6f32) && r2.star_filter == base.star_filter
+    // Star: star floored to 0.7.
+    q.cycle_fx()
+    assert q.fx_layer == 3u64 && fx_layer_label(q.fx_layer) == "FX: Star"
+    let r3 = q.current_rig()
+    assert r3.lens_flare == base.lens_flare && r3.leak == base.leak && near(r3.star_filter, 0.7f32)
+    // All: all three floors at once.
+    q.cycle_fx()
+    assert q.fx_layer == 4u64 && fx_layer_label(q.fx_layer) == "FX: All"
+    let r4 = q.current_rig()
+    assert near(r4.lens_flare, 0.75f32) && near(r4.leak, 0.6f32) && near(r4.star_filter, 0.7f32)
+    // Cycle wraps back to Off.
+    q.cycle_fx()
+    assert q.fx_layer == 0u64 && fx_layer_label(q.fx_layer) == "+ Effect"
+
+    // FX layer stacks on top of a camera filter (grade changes, FX floors still applied).
+    q.cycle_filter()
+    q.cycle_fx()
+    q.cycle_fx()
+    let rl = q.current_rig()
+    assert near(rl.warmth, base.warmth + filter_at(1u64).warmth)
+    assert rl.lens_flare == base.lens_flare && near(rl.leak, 0.6f32) && rl.star_filter == base.star_filter
+
+    // Selecting a preset resets the FX layer off (like the filter).
+    q.set_look("diorama_white", presets.view_of())
+    assert q.fx_layer == 0u64 && fx_layer_label(q.fx_layer) == "+ Effect"
+    assert q.current_rig().lens_flare == 0.0f32 && q.current_rig().leak == 0.0f32
+    assert q.current_rig().star_filter == 0.0f32
+    // Light-slider custom time keeps the FX override (time_in_rig keeps base, apply_fx overrides).
+    q.cycle_fx()
+    q.cycle_fx()
+    q.cycle_fx()
+    q.cycle_fx()
+    let track = Rect.new(100.0f32, 0.0f32, 240.0f32, 28.0f32)
+    q.set_time_from_slider(220.0f32, track)
+    assert q.time_mode_custom && q.fx_layer == 4u64
+    let rc = q.current_rig()
+    assert near(rc.lens_flare, 0.75f32) && near(rc.leak, 0.6f32) && near(rc.star_filter, 0.7f32)
+    // Still params flow through rig_to_params with the FX override applied.
+    let idmat = [0.0f32; 16]
+    idmat[0u64] = 1.0f32
+    let eye: [f32; 3] = [1.0f32, 2.0f32, 3.0f32]
+    let p = rig_to_params(rc, idmat, eye, idmat, 64.0f32, 0.0f32, 64.0f32, 40.0f32)
+    assert near(p.lens_flare, 0.75f32) && near(p.star_filter, 0.7f32)
+}

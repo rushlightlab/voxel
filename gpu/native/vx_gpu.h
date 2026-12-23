@@ -126,7 +126,7 @@ typedef struct VxWorldVertex {
     uint32_t tint;
 } VxWorldVertex;
 
-// Scene look parameters (496 bytes, align 4, no padding), passed to vx_scene_begin. All colors
+// Scene look parameters (512 bytes, align 4, no padding), passed to vx_scene_begin. All colors
 // are linear HDR (pre-exposure / pre-tonemap) RGB. Matrices are column-major 4x4.
 //   view_proj[16]      camera view-projection (camera -> clip)
 //   camera_pos[3]      world-space eye position
@@ -202,6 +202,12 @@ typedef struct VxWorldVertex {
 //   particle_speed     0.2..2 animation speed scale (clamped 0.05..4)
 //   particle_bokeh     0..1 fraction/size of big soft bokeh discs / glow halos (snow uses high bokeh)
 //   pad4[1]            padding to 496 bytes (16-byte multiple)
+// Finishing FX tail (post.hlsl composite; appended after the 496-byte record -> 512 bytes):
+//   lens_flare         0..1.5 sun lens flare strength (core glow, halo, 6-ray burst, anamorphic
+//                      streak, ghost discs; depth-occluded at the sun pixel; 0 = off)
+//   leak               0..1.5 procedural light-leak strength (display-space edge blobs)
+//   leak_phase         0..1 leak placement/animation phase (default 0.37)
+//   star_filter        0..1.5 6-point star filter strength on bright highlights (half bloom)
 typedef struct VxSceneParams {
     float view_proj[16];
     float camera_pos[3];
@@ -269,7 +275,11 @@ typedef struct VxSceneParams {
     float particle_size;     // 480
     float particle_speed;    // 484
     float particle_bokeh;    // 488
-    float pad4[1];           // 492..495: pad to 496 bytes (16-byte multiple)
+    float pad4[1];           // 492..495: pad to 496 bytes (start of the finishing FX tail)
+    float lens_flare;        // 496
+    float leak;              // 500
+    float leak_phase;        // 504
+    float star_filter;       // 508..511: 512 bytes total
 } VxSceneParams;
 
 // World-space coloured local light for vx_set_lights (32 bytes, align 4). `pos` is the world
@@ -376,7 +386,7 @@ bool vx_shadow_end(uint64_t handle);
 /// the sky fullscreen triangle first (depth off, behind the world), then binds the world PSO,
 /// depth state (D32_FLOAT, LESS, write on), the shader-visible SRV heap + the texture array and
 /// shadow-map SRV tables, the per-frame SceneConstants CBV (exposure, sun/sky/ground, fog,
-/// light matrix), and the camera root constants. `params` is a VxSceneParams record (432 B);
+/// light matrix), and the camera root constants. `params` is a VxSceneParams record (512 B);
 /// pending local lights from vx_set_lights are copied into the per-frame light buffer here.
 /// If no shadow pass ran for this frame, shadow_strength is forced to 0 (fully lit sun) for
 /// this frame. Meshes drawn afterwards (vx_draw_mesh) are depth-tested against each other and

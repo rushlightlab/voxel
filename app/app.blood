@@ -227,6 +227,8 @@ priv fn usage() -> str {
     s.push("  --fxaa MODE   FXAA anti-aliasing pass: on (default) or off (A/B captures)\n")
     s.push("  --particles M atmosphere particles: on/rig (default), off/none, snow, dust, embers\n")
     s.push("  --weather M   alias of --particles (none/clear, snow, dust, embers)\n")
+    s.push("  --fx MODE     finishing FX layer override after preset/filter: off (default), flare, leak,\n")
+    s.push("                star or all (same strength floors as the Quick '+ Effect' chip)\n")
     s.push("  controls: Tab/C camera mode, RMB orbit/look, Shift+RMB/MMB pan, wheel zoom,\n")
     s.push("            Fly WASD + Q/E (+Shift x4, Ctrl x0.25), Home spawn/player focus,\n")
     s.push("            [ / ] time -/+ 1 h, H hide UI, F9 render still, Esc release mouse\n")
@@ -1567,6 +1569,8 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     let lights_on: bool = true
     let fxaa_on: bool = true
     let particle_mode: i32 = 4i32
+    let fx_layer_arg: u64 = 0u64
+    let has_fx_arg: bool = false
     let ai: u64 = 0u64
     while ai < args.len() {
         let a: str = args[ai]
@@ -1840,6 +1844,18 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             }
             particle_mode = pm
             ai += 1u64
+        } else if a == "--fx" && ai + 1u64 < args.len() {
+            match resolve_fx_arg(args[ai + 1u64]) {
+                .Some(layer) => {
+                    fx_layer_arg = layer
+                    has_fx_arg = true
+                }
+                .None => {
+                    let _ = write_out("error: --fx expects off, flare, leak, star or all\n")
+                    return 2u8
+                }
+            }
+            ai += 1u64
         } else if a == "--tearing" {
             tearing = true
         } else {
@@ -1939,6 +1955,9 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     }
     if has_filter_arg {
         q.filter_idx = filter_index_of(filter_arg)
+    }
+    if has_fx_arg {
+        q.fx_layer = fx_layer_arg
     }
     if has_aspect_arg {
         q.aspect = aspect_arg

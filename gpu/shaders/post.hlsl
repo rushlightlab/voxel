@@ -25,10 +25,15 @@
 //                   + god rays (t4) -> LDR intermediate (sRGB RTV 10) or the swapchain when FXAA
 //                   is off: DOF + tilt-shift scatter blur (depth-reconstructed view distance
 //                   from the scene CB b1: inv_view_proj + camera_pos + g_dof/g_tilt), particles,
+//                   finishing HDR FX (lens flare: core glow + halo ring + 6-ray burst +
+//                   anamorphic streak + ghost discs, depth-occluded at the sun pixel; star
+//                   filter: soft half-bloom base + 6-point streaks from selective HDR
+//                   highlight taps along 0/60/120 deg),
 //                   bloom add tinted by halation (warm red-orange), exposure, ACES (Narkowicz),
 //                   contrast around 0.5, lift + gamma, saturation around luma + mono desaturate,
 //                   warmth + RGB tint, optional underwater tint (camera below g_water2.y),
-//                   vignette, animated film grain (stronger in shadows).
+//                   vignette, display-space light leaks (3 edge-anchored procedural colour
+//                   blobs, screen-weighted add), animated film grain (stronger in shadows).
 //   6. fxaa_ps      LDR intermediate (t0, raw sRGB bytes via a UNORM SRV) -> swapchain/still
 //                   sRGB RTV: FXAA 3.11-lite luma edge detect + directional blur (~9 taps),
 //                   computed in encoded (perceptual) space, then decoded to linear before the
@@ -40,10 +45,11 @@
 //     p1 = (warmth, vignette, aspect, exposure)
 //     p2 = (blur dir x, blur dir y, src texel x, src texel y) for bloom passes; for godray_ps:
 //          p2 = (sun_uv.x, sun_uv.y, sun_visible, screen_aspect)
-//   b1 root CBV: 544 B SceneConstants (inv_view_proj, camera_pos, g_filters, g_grade_tint, g_dof,
+//   b1 root CBV: 576 B SceneConstants (inv_view_proj, camera_pos, g_filters, g_grade_tint, g_dof,
 //                g_tilt, g_extra = emissive/leaf/godray params, g_sky_extra.zw = screen size,
 //                g_water2.y = water_level for the underwater tint, g_clouds/g_particles for the
-//                particles pass)
+//                particles pass, g_lens_sun = sun_uv.x/sun_uv.y/sun_visible/aspect,
+//                g_fx = lens_flare/leak/leak_phase/star_filter)
 //   t0 / t1 / t2 / t3 / t4 descriptor tables: 1 SRV each (pixel visibility) — HDR scene (or the
 //     quarter bloom source for godray_ps), half bloom, quarter bloom, scene depth (R32_FLOAT
 //     view of D32_FLOAT, heap slot 67), god-ray target (quarter-res RGBA16F)
@@ -57,7 +63,7 @@ cbuffer PostConstants : register(b0) {
     float4 p2; // blur dir x/y, source texel x/y
 };
 
-// Must match VxSceneGpu in gpu/native/vx_internal.h (544 bytes, float4-aligned fields).
+// Must match VxSceneGpu in gpu/native/vx_internal.h (576 bytes, float4-aligned fields).
 cbuffer PostScene : register(b1) {
     column_major float4x4 g_light_view_proj;
     column_major float4x4 g_inv_view_proj;
@@ -87,6 +93,8 @@ cbuffer PostScene : register(b1) {
     float4 g_water2;  // x foam, y water_level (camera below => underwater tint), z fxaa, w reserved
     float4 g_clouds;  // x cloud_altitude, y cloud_thickness, z particle_kind, w particle_amount
     float4 g_particles; // x particle_size, y particle_speed, z particle_bokeh, w reserved
+    float4 g_lens_sun; // x sun_uv.x, y sun_uv.y, z sun_visible (above horizon/in front/in frame), w aspect
+    float4 g_fx;       // x lens_flare, y leak, z leak_phase, w star_filter
 };
 
 Texture2D<float4> t_src : register(t0);
@@ -429,12 +437,247 @@ float4 particles_at(PostVSOut i) {
     return acc;
 }
 
+// ---------------------------------------------------------------------------
+// 4c. Finishing FX helpers: lens flare, star filter (HDR, pre-exposure) + light leaks (display)
+// ---------------------------------------------------------------------------
+// Driven by g_fx = (lens_flare, leak, leak_phase, star_filter), all clamped in C to 0..1.5 (phase
+// 0..1). Every helper returns 0 immediately when its own strength is <= 0.0005 so a frame with
+// FX off (e.g. Diorama White) executes no extra taps and stays pixel-identical.
+
+float fx_hash21(float2 p) {
+    float3 p3 = frac(float3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return frac((p3.x + p3.y) * p3.z);
+}
+
+float fx_value_noise(float2 p) {
+    float2 i = floor(p);
+    float2 f = frac(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = fx_hash21(i);
+    float b = fx_hash21(i + float2(1.0, 0.0));
+    float c = fx_hash21(i + float2(0.0, 1.0));
+    float d = fx_hash21(i + float2(1.0, 1.0));
+    return lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y);
+}
+
+// 3-octave value-noise fbm normalized to ~0..1 (organic leak edges).
+float fx_fbm(float2 p) {
+    float s = 0.0;
+    float amp = 0.5;
+    [unroll] for (int k = 0; k < 3; k++) {
+        s += amp * fx_value_noise(p);
+        p = p * 2.03 + float2(17.1, 9.2);
+        amp *= 0.5;
+    }
+    return s / 0.875;
+}
+
+// View-ray distance to the scene at uv (sky depth = 1e6), reconstructed with
+// inv_view_proj + camera_pos (same convention as the DOF/particles paths).
+float fx_scene_dist(float2 uv, float2 screen_sz) {
+    float2 px = clamp(uv * screen_sz, float2(0.0, 0.0), screen_sz - float2(1.0, 1.0));
+    float dz = t_depth.Load(int3(int2(px), 0));
+    if (dz >= 0.99999) return 1e6;
+    float2 ndc = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+    float4 wph = mul(g_inv_view_proj, float4(ndc, dz, 1.0));
+    float3 wp = wph.xyz / max(abs(wph.w), 1e-5) * (wph.w < 0.0 ? -1.0 : 1.0);
+    return length(wp - g_camera_pos.xyz);
+}
+
+// One soft ghost disc: t < 0 places the disc between the sun and the screen centre, t > 0
+// mirrors it beyond the centre (the classic sun -> centre lens-element chain). Coordinates are
+// aspect-corrected so discs stay round on any output aspect.
+float3 lens_ghost(float2 uv, float2 sun, float aspect, float t, float radius, float soft, float3 tint) {
+    float2 c = float2(0.5, 0.5) + (float2(0.5, 0.5) - sun) * t;
+    float2 gd = (uv - c) * float2(aspect, 1.0);
+    float rr = length(gd) / radius;
+    if (rr >= 1.0) return float3(0.0, 0.0, 0.0);
+    float edge = 1.0 - smoothstep(soft, 1.0, rr);
+    float body = 0.70 + 0.30 * smoothstep(0.0, 0.78, rr);
+    float rim = smoothstep(soft - 0.14, soft, rr) * edge * 0.40;
+    return tint * (edge * body + rim) * 0.5;
+}
+
+// Lens flare (linear HDR, pre-exposure): warm core glow, faint halo ring, restrained 6-ray
+// star burst, cool-white anamorphic horizontal streak and a chain of 5 low-alpha tinted ghost
+// discs along the sun -> centre axis. Gated by g_lens_sun.z (sun above horizon, in front of the
+// camera, uv in frame) and faded by a 5-tap depth occlusion at the sun pixel so the flare goes
+// away behind a tree / mountain silhouette.
+float3 lens_flare_at(float2 uv, float2 screen_sz) {
+    float strength = g_fx.x;
+    if (strength <= 0.0005 || g_lens_sun.z <= 0.0005) return float3(0.0, 0.0, 0.0);
+    float2 sun = g_lens_sun.xy;
+    float aspect = max(g_lens_sun.w, 0.2);
+
+    // Depth occlusion: 5 taps (centre + 4 neighbours, 3 px @720p) -> average scene distance.
+    float px = max(screen_sz.y, 1.0) / 720.0;
+    float2 tx = float2(px, px) / screen_sz * 3.0;
+    float dist_sum = fx_scene_dist(sun, screen_sz);
+    dist_sum += fx_scene_dist(sun + float2(tx.x, 0.0), screen_sz);
+    dist_sum += fx_scene_dist(sun - float2(tx.x, 0.0), screen_sz);
+    dist_sum += fx_scene_dist(sun + float2(0.0, tx.y), screen_sz);
+    dist_sum += fx_scene_dist(sun - float2(0.0, tx.y), screen_sz);
+    float occ = dist_sum * 0.2;
+    // Sky (1e6) or terrain farther than ~420 blocks = fully visible; occluder nearer than
+    // ~110 blocks = hidden; smooth fade in between (soft silhouette edge).
+    float vis = smoothstep(110.0, 420.0, occ);
+    if (vis <= 0.001) return float3(0.0, 0.0, 0.0);
+
+    float2 d = (uv - sun) * float2(aspect, 1.0);
+    float r2 = dot(d, d);
+    float r = sqrt(r2);
+    float3 col = float3(0.0, 0.0, 0.0);
+
+    // 1) Warm core glow (three radial scales: tight core, mid bloom, wide veil).
+    float core = exp(-r2 * 140.0) * 1.00 + exp(-r2 * 14.0) * 0.34 + exp(-r2 * 2.6) * 0.08;
+    col += float3(1.0, 0.80, 0.52) * core;
+
+    // 2) Faint halo ring (slight per-channel radius offset for a subtle chromatic edge).
+    float ring_r = exp(-pow((r - 0.295) / 0.034, 2.0));
+    float ring_g = exp(-pow((r - 0.300) / 0.034, 2.0));
+    float ring_b = exp(-pow((r - 0.306) / 0.034, 2.0));
+    col += float3(ring_r, ring_g * 0.86, ring_b * 0.72) * 0.045;
+
+    // 3) Subtle 6-ray star burst (cos(3a) has 6 lobes; thin sharp + wider soft terms).
+    float ang = atan2(d.y, d.x);
+    float c3 = abs(cos(3.0 * ang));
+    float rays = pow(c3, 44.0) * exp(-r * 22.0) * 0.75 + pow(c3, 8.0) * exp(-r * 9.0) * 0.11;
+    col += float3(1.0, 0.88, 0.66) * rays;
+
+    // 4) Anamorphic horizontal streak: tight gaussian in y + exponential falloff in x, plus a
+    //    wider soft veil (cool blue-white).
+    float sy1 = d.y / 0.0070;
+    float streak_core = exp(-sy1 * sy1) * exp(-abs(d.x) * 5.5) * 0.75;
+    float sy2 = d.y / 0.021;
+    float streak_wide = exp(-sy2 * sy2) * exp(-abs(d.x) * 3.0) * 0.20;
+    col += float3(0.72, 0.84, 1.0) * (streak_core + streak_wide);
+
+    // 5) Ghost discs along the sun -> centre axis (amber, teal, warm white, rose, amber, blue).
+    col += lens_ghost(uv, sun, aspect, -0.22, 0.052, 0.70, float3(1.00, 0.72, 0.34)) * 0.34;
+    col += lens_ghost(uv, sun, aspect, -0.48, 0.100, 0.78, float3(0.35, 0.80, 0.72)) * 0.22;
+    col += lens_ghost(uv, sun, aspect, -0.86, 0.038, 0.68, float3(1.00, 0.90, 0.74)) * 0.36;
+    col += lens_ghost(uv, sun, aspect, 0.36, 0.080, 0.80, float3(0.95, 0.42, 0.52)) * 0.22;
+    col += lens_ghost(uv, sun, aspect, 0.62, 0.128, 0.84, float3(1.00, 0.66, 0.30)) * 0.15;
+    col += lens_ghost(uv, sun, aspect, 0.94, 0.056, 0.74, float3(0.50, 0.78, 0.95)) * 0.24;
+
+    col *= strength * vis;
+    return clamp(col, float3(0.0, 0.0, 0.0), float3(6.0, 6.0, 6.0));
+}
+
+// One star-filter tap: a sharp HDR highlight sample gated above the bloom threshold (so bright
+// sky does not smear into haze), clamped so the sun disc does not explode. The blurred half
+// bloom is too wide (sigma ~3.3 px) to trace thin rays past a few pixels, so the ray taps read
+// the crisp HDR scene highlights directly with the same highlight threshold semantics.
+#define STAR_TAPS 16
+#define STAR_SPACING_PX 3.2
+
+float3 star_tap(float2 uv) {
+    float3 s = t_src.SampleLevel(s_linear, clamp(uv, float2(0.001, 0.001), float2(0.999, 0.999)), 0).rgb;
+    float l = max(max(s.r, s.g), s.b);
+    // Selective threshold in exposure-normalized units: pre-ACES luminance above ~1.3 (which
+    // tone-maps to near white). Lit snow/flat sky stay below it (so a sunlit snowfield does not
+    // turn into one giant star), while lanterns, the moon, the sun disc and specular glints pass.
+    float thr = clamp(1.3 / max(p1.w, 0.05), 0.9, 6.0);
+    float g = smoothstep(thr, thr * 1.7, l);
+    float cap = thr * 4.0;
+    return min(s, float3(cap, cap, cap)) * g;
+}
+
+// Star filter (linear HDR, pre-exposure): 6-point sparkle on bright points. A soft centre base
+// comes from the bright-pass half bloom (t1); the rays sample HDR highlights along 3 axes at
+// 0/60/120 deg (-> 0/60/120/180/240/300 deg) with STAR_TAPS taps per side at STAR_SPACING_PX
+// (scaled by height/720) and weights exp(-k * 0.24), plus the centre tap. Axis 0 is warm-white,
+// the diagonal axes slightly cool. Only lanterns, the moon, sun glints and snow speculars exceed
+// the selective threshold, so the streaks stay thin and readable.
+float3 star_filter_at(float2 uv, float2 screen_sz) {
+    float strength = g_fx.w;
+    if (strength <= 0.0005) return float3(0.0, 0.0, 0.0);
+    float px = max(screen_sz.y, 1.0) / 720.0;
+    float step_px = STAR_SPACING_PX * px;
+    float2 step_uv = float2(step_px / max(screen_sz.x, 1.0), step_px / max(screen_sz.y, 1.0));
+    float2 axes[3];
+    axes[0] = float2(1.0, 0.0);
+    axes[1] = float2(0.5, 0.8660254);
+    axes[2] = float2(-0.5, 0.8660254);
+    float3 warm = float3(1.0, 0.93, 0.80);
+    float3 cool = float3(0.80, 0.90, 1.0);
+    float3 acc = float3(0.0, 0.0, 0.0);
+
+    // Soft bloom base at the pixel (t1, bright-pass half bloom) keeps the highlight cores
+    // reading as glow; the crisp rays below carry the 6-point star.
+    float3 bh = t_bloom_half.SampleLevel(s_linear, clamp(uv, float2(0.001, 0.001), float2(0.999, 0.999)), 0).rgb;
+    acc += bh * 0.55 * warm;
+    acc += star_tap(uv) * 0.5 * warm;
+
+    [unroll] for (int a = 0; a < 3; a++) {
+        float3 tint = (a == 0) ? warm : cool;
+        [unroll] for (int k = 1; k <= STAR_TAPS; k++) {
+            float w = exp(-(float)k * 0.24);
+            float2 off = axes[a] * step_uv * (float)k;
+            float3 s1 = star_tap(uv + off);
+            float3 s2 = star_tap(uv - off);
+            acc += (s1 + s2) * (w * tint);
+        }
+    }
+    // No average across taps: at a highlight many taps hit the bright source (bright core),
+    // while along a ray only the taps that land back on the highlight contribute.
+    acc *= strength * 0.105;
+    return clamp(acc, float3(0.0, 0.0, 0.0), float3(8.0, 8.0, 8.0));
+}
+
+// One procedural light-leak blob: a soft radial patch in aspect-corrected space whose radius and
+// edges are warped by drifting fbm noise (organic creeping-light edge) and shaped by a
+// noise-modulated falloff. Returns 0..1 coverage.
+float leak_mask(float2 uv, float2 c, float radius, float aspect, float t, float seed) {
+    float2 p = (uv - c) * float2(aspect, 1.0) / radius;
+    float2 q = p * 1.6 + float2(seed * 5.3, seed * 2.7) + float2(t * 0.022, -t * 0.016);
+    float n1 = fx_fbm(q);
+    float n2 = fx_fbm(q * 1.9 + float2(4.7, 9.1));
+    float2 warp = float2(n1 - 0.5, n2 - 0.5) * 0.95;
+    float rr = length(p + warp);
+    float body = 1.0 - smoothstep(0.18, 0.92, rr);
+    float edge = smoothstep(0.34, 0.68, n1 * 0.55 + body * 0.60);
+    float m = body * (0.30 + 0.70 * edge);
+    return m * m * (3.0 - 2.0 * m);
+}
+
+// Light leaks (display space, after tonemap/grade/vignette, before grain): three overlapping
+// edge-anchored colour blobs (amber/orange left & top, rose/magenta bottom-right) that slide
+// and breathe subtly with time_seconds and leak_phase (0..1, periodic). Returns additive leak
+// colour peaking around (1.0, 0.52, 0.16) * 0.88 * leak * ~0.9 in the corners.
+float3 light_leak_at(float2 uv, float aspect) {
+    float strength = g_fx.y;
+    if (strength <= 0.0005) return float3(0.0, 0.0, 0.0);
+    float phase = frac(g_fx.z);
+    float t = g_sky_extra.y;
+    float ph = phase * 6.28318;
+    float breath = 0.92 + 0.08 * sin(t * 0.45 + ph);
+
+    // Anchors sit just outside the frame edges/corners and slide a little with leak_phase.
+    float2 cA = float2(-0.07 + 0.09 * sin(ph), 0.10 + 0.26 * (0.5 + 0.5 * sin(ph + 0.9)));
+    float2 cB = float2(1.07 - 0.10 * sin(ph + 2.1), 0.94 - 0.26 * (0.5 + 0.5 * sin(ph + 3.0)));
+    float2 cC = float2(0.88 + 0.12 * cos(ph + 0.4), 0.02 + 0.14 * (0.5 + 0.5 * cos(ph + 1.7)));
+
+    float mA = leak_mask(uv, cA, 0.72, aspect, t, 1.3);
+    float mB = leak_mask(uv, cB, 0.80, aspect, t, 2.7);
+    float mC = leak_mask(uv, cC, 0.55, aspect, t, 4.1);
+    float3 leak = float3(0.0, 0.0, 0.0);
+    leak += float3(1.00, 0.52, 0.16) * (mA * 0.95);
+    leak += float3(0.94, 0.22, 0.40) * (mB * 0.85);
+    float3 cTint = lerp(float3(1.00, 0.62, 0.22), float3(0.95, 0.34, 0.52), 0.5 + 0.5 * sin(ph + 0.4));
+    leak += cTint * (mC * 0.70);
+    leak *= strength * 0.88 * breath;
+    return saturate(leak);
+}
+
 static const float GOLDEN_ANGLE = 2.39996323;
 static const int DOF_TAPS = 12;
 
-// 4. Composite: DOF/tilt-shift -> bloom + halation -> exposure -> ACES -> contrast -> lift/gamma
-// -> saturation/mono -> warmth/tint -> vignette -> grain. Output is display-linear 0..1; the
-// _SRGB RTV encodes it.
+// 4. Composite: DOF/tilt-shift -> particles -> finishing HDR FX (lens flare + star filter) ->
+// bloom + halation -> exposure -> ACES -> contrast -> lift/gamma -> saturation/mono ->
+// warmth/tint -> underwater tint -> vignette -> light leaks -> grain. Output is display-linear
+// 0..1; the _SRGB RTV encodes it.
 float4 composite_ps(PostVSOut i) : SV_Target {
     float3 hdr = t_src.SampleLevel(s_linear, i.uv, 0).rgb;
 
@@ -476,6 +719,13 @@ float4 composite_ps(PostVSOut i) : SV_Target {
     if (g_clouds.z > 0.5 && g_clouds.w > 0.001) {
         float4 parts = particles_at(i);
         hdr = hdr * (1.0 - parts.a) + parts.rgb;
+    }
+
+    // --- Finishing HDR FX (linear HDR, pre-exposure): lens flare (sun glow/ghosts/streak/rays,
+    //     depth-occluded behind terrain) + star filter (6-point streaks from bright highlights
+    //     in the half-res bloom). Skipped entirely when both are off. ---
+    if (g_fx.x > 0.0005 || g_fx.w > 0.0005) {
+        hdr += lens_flare_at(i.uv, screen_sz) + star_filter_at(i.uv, screen_sz);
     }
 
     // --- Bloom (halation tints the bloom warm red-orange before adding) ---
@@ -523,6 +773,17 @@ float4 composite_ps(PostVSOut i) : SV_Target {
     float2 q = (i.uv - 0.5) * float2(p1.z, 1.0);
     float r = length(q);
     c *= 1.0 - p1.y * smoothstep(0.22, 1.0, r);
+
+    // --- Light leaks (display space, after grade + vignette, before grain): screen-weighted
+    //     additive blend of the procedural edge blobs; attenuated a little in deep blacks so
+    //     shadows keep their weight. Skipped entirely when leak is off. ---
+    float leak_amt = g_fx.y;
+    if (leak_amt > 0.0005) {
+        float3 leak = light_leak_at(i.uv, max(p1.z, 0.2));
+        float lmax = max(max(c.r, c.g), c.b);
+        leak *= 0.72 + 0.28 * smoothstep(0.0, 0.22, lmax);
+        c = saturate(c + leak * (1.0 - c * 0.30));
+    }
 
     // --- Film grain: animated hash noise at pixel + time, stronger in shadows ---
     float grain = saturate(g_grade_tint.w);

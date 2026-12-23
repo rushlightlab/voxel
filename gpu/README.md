@@ -12,8 +12,9 @@ translucent PSO (fresnel sky reflection, screen-space refraction with depth-base
 absorption, animated ripples, shadowed sun glint), the translucent world blend PSO fallback,
 the eight-pass HDR post chain (bright-pass + downsample, separable blur at 1/2 and 1/4 res,
 quarter-res screen-space god rays, composite with DOF/tilt-shift + procedural snow/dust/ember
-particles + bloom + god rays + exposure, ACES, contrast/saturation/warmth/vignette to the
-swapchain sRGB RTV), a per-back-buffer 2048 B local
+particles + finishing FX [lens flare, star filter, display-space light leaks] + bloom + god
+rays + exposure, ACES, contrast/saturation/warmth/vignette to the swapchain sRGB RTV), a
+per-back-buffer 2048 B local
 light buffer for up to 64 world-space coloured point lights (root CBV `b3` in the world and
 water PSOs), and the 2D UI batch PSO (pixel-space quads + atlas, premultiplied alpha, depth
 off). World, sky and water shaders render linear HDR; the post pass owns exposure, bloom, god
@@ -46,13 +47,13 @@ image, and a readback to tightly packed RGBA8. No runtime shader compilation and
 | `gpu/shaders/world.hlsl` | World mesh shader: camera `b0` + model/tint `b1` root constants, `b2` scene-constants CBV, `b3` local-light CBV (64 lights), `t0` Texture2DArray SRV, `t1` shadow map SRV, `s0` trilinear + `s1` comparison sampler; `TEXFLAGS0` AO/cutout/translucent/emissive/leaf flags, sRGB tint decode, `clip(alpha - 0.5)` on cutout vertices, emissive surface emission, 64-light coloured diffuse loop, backlit foliage translucency + ambient floor, distance fog, linear HDR output (no exposure/tonemap). |
 | `gpu/shaders/sky.hlsl` | Procedural sky: fullscreen triangle, `b0` scene-constants CBV; horizon→zenith gradient, sun-side warm scatter, sun halo + disc, below-horizon haze blend, moon disc + glow, two-tier hash starfield with twinkle, and a **ray-marched volumetric cloud slab** (3D value-noise fbm density shaped by cover/height, wind drift `time * cloud_speed`, 20 jittered steps, 3 sun-transmittance taps per sample with Beer-Lambert + powder + ambient + silver lining, front-to-back transmittance; fast path for cover ≤ 0.01 / thickness ≤ 1); linear HDR output. |
 | `gpu/shaders/water.hlsl` | Translucent water/glass shader: `WATER` flag selects animated ripple normals, fresnel sky reflection, shadowed sun glint/specular, screen-space refraction of `scene_copy` + depth-reconstructed Beer-Lambert absorption, plus coloured local-light specular glints/diffuse lift from the `b3` light buffer; other translucents use fresnel reflection + tinted/frosted transmission. Linear HDR output. |
-| `gpu/shaders/post.hlsl` | HDR post chain: bright-pass + half downsample, separable gaussian blur, quarter downsample/blur, quarter-res god-ray pass (`godray_ps`: 28-tap radial march from each pixel toward the sun's screen position through the selective quarter bright source, decay + radial falloff, zero when sun below horizon/behind camera), composite (DOF/tilt-shift scatter blur, procedural camera-volume atmosphere particles after DOF and pre-exposure via `particles_at`: snow flakes + big soft bokeh discs, dust motes/sparkles, embers; halation-tinted bloom add, god-ray add, exposure, ACES, contrast, lift/gamma, saturation/mono, warmth/tint, vignette, animated grain) to the swapchain sRGB RTV. |
+| `gpu/shaders/post.hlsl` | HDR post chain: bright-pass + half downsample, separable gaussian blur, quarter downsample/blur, quarter-res god-ray pass (`godray_ps`: 28-tap radial march from each pixel toward the sun's screen position through the selective quarter bright source, decay + radial falloff, zero when sun below horizon/behind camera), composite (DOF/tilt-shift scatter blur, procedural camera-volume atmosphere particles after DOF and pre-exposure via `particles_at`: snow flakes + big soft bokeh discs, dust motes/sparkles, embers; finishing HDR FX via `lens_flare_at` [warm core glow, chromatic halo ring, 6-ray burst, cool anamorphic streak, ghost disc chain along the sun→centre axis, 5-tap depth occlusion at the sun pixel] and `star_filter_at` [soft half-bloom base + 6-point streaks from selective HDR highlight taps along 0/60/120°]; halation-tinted bloom add, god-ray add, exposure, ACES, contrast, lift/gamma, saturation/mono, warmth/tint; display-space `light_leak_at` [3 edge-anchored fbm-warped colour blobs, screen-weighted add] after vignette; animated grain) to the swapchain sRGB RTV. |
 | `gpu/shaders/shadow.hlsl` | Depth-only shadow caster VS (`b0` light view-proj + `b1` model root constants); position-only input. |
 | `gpu/shaders/ui2d.hlsl` | 2D UI shader: pixel→NDC VS (`b0` = screen size), texture sample + exact sRGB→linear vertex-color decode, multiplies the sampled RGB (white in the glyph/fill atlas; linear logo color when bound to a still's sRGB image texture) and outputs premultiplied alpha. |
 | `gpu/shaders/build.ps1` | Recompiles all HLSL files with `dxc` and regenerates `first_light_dxil.inc`, `world_dxil.inc`, `sky_dxil.inc`, `shadow_dxil.inc`, `ui2d_dxil.inc`, `water_dxil.inc`, `post_dxil.inc`. |
 | `gpu/package.blood` | FFI manifest: `symbols: ["vx_*"]`, Windows C sources/flags/libs (incl. `dwrite`), dependency on official `abi`. |
-| `gpu/abi.blood` | `@repr(C)` raw records (`AdapterRaw`, `EventRaw`, `StatsRaw`, `WorldVertex`, `SceneParamsRaw` 496 B, `UiVertexRaw`, `LightRaw` 32 B) and `pub extern service Vx`. |
-| `gpu/gpu.blood` | Safe Blood API: adapters, `App.create` / `create_with_flags`, events, frame loop, gradient draw, mesh/texture upload, shadow + scene draws, `SceneParams` (incl. HDR post/cloud slab altitude/thickness/cover/speed, particle kind/amount/size/speed/bokeh, moon/star, backdrop/mist, camera-filter and DOF/tilt-shift fields) + presets (`golden_hour`, `noon`, `overcast`), `BACKDROP_*` / `PARTICLE_*` / `STUDIO_WHITE_RGB` constants, 2D UI batch (`UiVertex`, `UiBatch`, `App.ui_draw`, `App.text_size`, `App.batch_text`), relative mouse capture, stats, destroy. |
+| `gpu/abi.blood` | `@repr(C)` raw records (`AdapterRaw`, `EventRaw`, `StatsRaw`, `WorldVertex`, `SceneParamsRaw` 512 B, `UiVertexRaw`, `LightRaw` 32 B) and `pub extern service Vx`. |
+| `gpu/gpu.blood` | Safe Blood API: adapters, `App.create` / `create_with_flags`, events, frame loop, gradient draw, mesh/texture upload, shadow + scene draws, `SceneParams` (incl. HDR post/cloud slab altitude/thickness/cover/speed, particle kind/amount/size/speed/bokeh, finishing FX `lens_flare`/`leak`/`leak_phase`/`star_filter`, moon/star, backdrop/mist, camera-filter and DOF/tilt-shift fields) + presets (`golden_hour`, `noon`, `overcast`), `BACKDROP_*` / `PARTICLE_*` / `STUDIO_WHITE_RGB` / `LEAK_PHASE_DEFAULT` constants, 2D UI batch (`UiVertex`, `UiBatch`, `App.ui_draw`, `App.text_size`, `App.batch_text`), relative mouse capture, stats, destroy. |
 
 `gpu/package.blood` compiles `native/vx_win32.c` + `native/vx_gpu.c` + `native/vx_text.c` with
 Clang (`-std=c23`) and links `d3d12 dxgi dxguid dwmapi user32 gdi32 dwrite`. `app` depends on
@@ -170,7 +171,7 @@ translucent quads). Indices are `uint32` (`DXGI_FORMAT_R32_UINT`, triangle list)
 
 ## Scene constants (`VxSceneGpu` / `SceneParams`)
 
-Per-frame look parameters travel in one **544-byte** `VxSceneGpu` struct written to a mapped
+Per-frame look parameters travel in one **576-byte** `VxSceneGpu` struct written to a mapped
 UPLOAD-heap constant buffer (3 slots of **768 B**, 256-byte aligned, one per back buffer; the
 struct is zero-padded into the slot; `vx_frame_begin` already waited on that slot's fence, so
 overwriting it is safe). It is bound as a **root CBV**: `b2` in the world and water root
@@ -208,6 +209,8 @@ Layout (float4-aligned, matches the HLSL cbuffers byte-for-byte):
 | 496 | `water2[4]` | `float4` | x = foam (0..1), y = water_level_y (world Y of the water surface, for caustics + underwater tint), z = fxaa (1 on, 0 off), w reserved |
 | 512 | `clouds[4]` | `float4` | x = cloud_altitude (slab base world Y), y = cloud_thickness (blocks), z = particle_kind (0 none, 1 snow, 2 dust motes/sparkles, 3 embers), w = particle_amount (0..1) |
 | 528 | `particles[4]` | `float4` | x = particle_size (scale), y = particle_speed (scale), z = particle_bokeh (0..1), w reserved |
+| 544 | `lens_sun[4]` | `float4` | x = sun_uv.x, y = sun_uv.y, z = sun_visible (sun above horizon, in front of camera, uv in [-0.8, 1.8]), w = screen_aspect (lens flare gate/position) |
+| 560 | `fx[4]` | `float4` | x = lens_flare (0..1.5), y = leak (0..1.5), z = leak_phase (0..1), w = star_filter (0..1.5) |
 
 Local lights travel in a separate **2048-byte** per-back-buffer buffer (`VX_LIGHT_CB_BYTES` =
 64 × `VxLight` 32 B, 3 mapped UPLOAD slots, root CBV `b3` in world + water PSOs). `vx_set_lights`
@@ -217,7 +220,7 @@ fence), zero-pads the rest and sets `light_info.x` to the active count (`params.
 when > 0, caps it). Each light is two `float4`s: `(pos.xyz, radius)` then `(color.rgb,
 intensity)`; world.hlsl reads them as `float4 g_lights[128]`.
 
-The ABI record `VxSceneParams` (**496 B**) is the caller-facing input. The original 232 B:
+The ABI record `VxSceneParams` (**512 B**) is the caller-facing input. The original 232 B:
 `view_proj[16]`, `camera_pos[3]`, `sun_dir[3]`, `sun_color[3]`, `sky_zenith[3]`,
 `sky_horizon[3]`, `ground_color[3]`, `fog_color[3]`, `fog_start`, `fog_end`, `exposure`,
 `ambient_strength`, `shadow_strength`, `light_view_proj[16]`; followed by the realism-pass
@@ -237,7 +240,9 @@ reflection weight), `caustics` @444 (0..1.5), `foam` @448 (0..1), `water_level` 
 `cloud_altitude` @464 (world Y of cloud slab base, e.g. 110..140), `cloud_thickness` @468
 (blocks, e.g. 40..90), `particle_kind` @472 (0 none, 1 snow, 2 dust motes/sparkles, 3 embers),
 `particle_amount` @476 (0..1), `particle_size` @480 (scale), `particle_speed` @484 (scale),
-`particle_bokeh` @488 (0..1), `pad4` @492..495 (496 B total).
+`particle_bokeh` @488 (0..1), `pad4` @492..495 (496 B at the start of the FX tail); then the
+finishing-FX tail: `lens_flare` @496 (0..1.5), `leak` @500 (0..1.5), `leak_phase` @504 (0..1,
+default 0.37), `star_filter` @508 (0..1.5) (512 B total).
 `vx_scene_begin` copies it into the 768 B CB slot (struct zero-padded), fixes up
 `inv_view_proj`, `shadow_strength` (0 when no shadow pass ran this frame), screen size
 (`sky_extra.zw`), and clamps the post/sky/backdrop/mist/filter/DOF ranges (vignette ≤ 0.9,
@@ -248,10 +253,14 @@ lift 0..0.5, gamma 0.25..4, halation/grain 0..1, tint_rgb 0.25..4 with an all-ze
 treated as neutral (1,1,1), dof_aperture 0..4, dof_max_blur 0..64, tilt_shift 0..1,
 emissive_gain 0..8, leaf_translucency 0..2, godray_intensity 0..1, godray_decay 0.5..0.995,
 micro_pbr 0..1.5, water_wave 0..3, water_reflection 0..3, caustics 0..1.5, foam 0..1,
-non-negative bloom/moon/stars, etc.).
-It also projects a far point along `sun_dir` through `view_proj` into `scene_godray` (`sun_uv
-x/y`, `sun_visible`, aspect) for the god-ray pass: `sun_visible` is 0 when `sun_dir.y <= 0.005`
-(sun below horizon), the sun is behind the camera, or its screen uv is outside [-0.8, 1.8].
+lens_flare 0..1.5, leak 0..1.5, leak_phase 0..1, star_filter 0..1.5, non-negative
+bloom/moon/stars, etc.).
+It also projects a far point along `sun_dir` through `view_proj` into `g.lens_sun` (`sun_uv
+x/y`, `sun_visible`, aspect) for the lens flare, and copies it into `scene_godray` for the
+god-ray pass (`p2`): `sun_visible` is 0 when `sun_dir.y <= 0.005` (sun below horizon), the sun
+is behind the camera, or its screen uv is outside [-0.8, 1.8]; `scene_godray[2]` is additionally
+zeroed when `godray_intensity <= 0.0005` (god rays can be off while the flare still follows the
+sun).
 
 ## Shadow pass (`shadow.hlsl`)
 
@@ -323,7 +332,7 @@ x/y`, `sun_visible`, aspect) for the god-ray pass: `sun_visible` is 0 when `sun_
 - Parameter 1: root constants `b1`, **20 dwords**: `float4x4 model` (columns) + `float4 tint`
   (per-draw linear RGBA, currently always `(1,1,1,1)` from the shim, multiplied with the vertex
   tint).
-- Parameter 2: root CBV `b2` (pixel visibility) — `VxSceneGpu` scene constants (544 B struct in a 768 B slot).
+- Parameter 2: root CBV `b2` (pixel visibility) — `VxSceneGpu` scene constants (576 B struct in a 768 B slot).
 - Parameter 3: descriptor table with **1 SRV** (`t0`), pixel visibility — the active texture
   array (heap slot `1 + i`).
 - Parameter 4: descriptor table with **1 SRV** (`t1`), pixel visibility — the shadow map (heap
@@ -444,9 +453,10 @@ x/y`, `sun_visible`, aspect) for the god-ray pass: `sun_visible` is 0 when `sun_
 - Root signature: `b0` root constants 12 dwords (`p0 = threshold, intensity, saturation,
   contrast`; `p1 = warmth, vignette, aspect, exposure`; `p2 = blur dir x/y, source texel x/y`
   for bloom, or `(sun_uv.x, sun_uv.y, sun_visible, screen_aspect)` for `godray_ps`),
-  `b1` root CBV = the 544 B scene constants (composite reads `inv_view_proj`, `camera_pos`,
+  `b1` root CBV = the 576 B scene constants (composite reads `inv_view_proj`, `camera_pos`,
   `filters`, `grade_tint`, `dof`, `tilt`, `extra`, `sky_extra.zw` = screen size, `g_clouds`/
-  `g_particles` = particle kind/amount/size/speed/bokeh), five 1-SRV
+  `g_particles` = particle kind/amount/size/speed/bokeh, `g_lens_sun` = sun_uv/visible/aspect,
+  `g_fx` = lens_flare/leak/leak_phase/star_filter), five 1-SRV
   tables `t0` (source), `t1` (half bloom), `t2` (quarter bloom), `t3` (scene depth, SRV heap
   slot 67), `t4` (god-ray target, SRV heap slot 74), static sampler `s0` linear clamp. No input
   layout; fullscreen `SV_VertexID` triangle. Cost 12 + 5 + 2 = 19 DWORDs.
@@ -506,6 +516,37 @@ x/y`, `sun_visible`, aspect) for the god-ray pass: `sun_visible` is 0 when `sun_
        0.018/0.030, depth 3.5/2.5, density amount × bokeh × 0.80/0.66); embers 3 speck layers
        (cells 0.050/0.080/0.120, depths 6/10/15, densities amount × 0.22/0.20/0.14, rising) +
        2 glow layers (cells 0.16/0.23, density amount × bokeh × 0.50/0.42).
+     - **Finishing HDR FX** (linear HDR, pre-exposure, after particles; the whole block is skipped
+       when `g_fx.x <= 0.0005 && g_fx.w <= 0.0005`, so an FX-off frame runs no extra taps):
+       - **Lens flare** (`lens_flare_at`, strength `g_fx.x`, gated by `g_lens_sun.z`): depth
+         occlusion takes 5 scene-distance taps at the sun pixel (centre + ±3 px @720p in x/y,
+         reconstructed with `inv_view_proj` + `camera_pos`), averages them and maps
+         `vis = smoothstep(110, 420, dist_avg)` (sky/far terrain = 1, near terrain = 0, soft
+         silhouette fade). With `d = (uv - sun_uv) * float2(aspect, 1)`, `r = length(d)`:
+         (1) warm core glow `(1, 0.80, 0.52) * (exp(-r²*140) + 0.34*exp(-r²*14) + 0.08*exp(-r²*2.6))`;
+         (2) faint chromatic halo ring `exp(-((r - 0.295..0.306)/0.034)²)` × 0.045;
+         (3) 6-ray burst `(1, 0.88, 0.66) * (|cos 3θ|^44 * exp(-r*22) * 0.75 + |cos 3θ|^8 *
+         exp(-r*9) * 0.11)`;
+         (4) cool anamorphic streak `(0.72, 0.84, 1) * (exp(-(dy/0.007)²) * exp(-|dx|*5.5) * 0.75
+         + exp(-(dy/0.021)²) * exp(-|dx|*3.0) * 0.20)`;
+         (5) 6 soft ghost discs at `c = 0.5 + (0.5 - sun_uv) * t` for `t = -0.22, -0.48, -0.86,
+         0.36, 0.62, 0.94` (between the sun and centre / mirrored beyond the centre), radii
+         0.052/0.100/0.038/0.080/0.128/0.056, amber/teal/warm-white/rose/amber/blue tints,
+         layered rim + body (`lens_ghost`), weights 0.34/0.22/0.36/0.22/0.15/0.24. The sum is
+         multiplied by `lens_flare * vis` and clamped to 6.
+       - **Star filter** (`star_filter_at`, strength `g_fx.w`): soft base from the bright-pass
+         half bloom (`t1 * 0.55` + centre tap `* 0.5`, warm-white) plus 6-point ray taps from
+         `star_tap` along 3 axes at 0°/60°/120° (`(1,0)`, `(0.5, ±0.866)`), 16 taps per side at
+         `3.2 px @720p * height/720` spacing with weights `exp(-k * 0.24)`; axis 0 is warm-white
+         `(1, 0.93, 0.80)`, the diagonal axes cool `(0.80, 0.90, 1.0)`. `star_tap` samples the
+         crisp HDR scene (`t0`) with a selective highlight gate in exposure-normalized units:
+         `thr = clamp(1.3 / exposure, 0.9, 6.0)`, `g = smoothstep(thr, thr * 1.7, maxc)`, sample
+         clamped to `4 * thr` — lit snow/flat sky and bright clouds stay below the gate while
+         lanterns, the moon, the sun disc and specular glints feed thin rays. Not averaged
+         across taps (many taps hit the highlight at the core, one/few taps hit along a ray);
+         scaled by `star_filter * 0.105`, clamped to 8. (The half-bloom source alone is too
+         blurred — σ ≈ 3.3 px — to trace thin rays beyond a few pixels, so it supplies the soft
+         core while the ray taps read crisp HDR highlights.)
      - **Bloom + halation**: `bloom = (0.5 * half + 0.7 * quarter) * lerp(white,
        (1.0, 0.35, 0.12), halation)`; `c = hdr + intensity * bloom + godray` (`godray` = `t4`
        linear sample, already scaled by intensity/radial mask).
@@ -517,6 +558,19 @@ x/y`, `sun_visible`, aspect) for the god-ray pass: `sun_visible` is 0 when `sun_
        `lerp(c, luma, mono)`.
      - **Warmth + tint**: `r *= 1 + warmth`, `b *= 1 - warmth`, then `c *= tint_rgb`.
      - **Vignette**: `1 - vignette * smoothstep(0.22, 1, length((uv - 0.5) * float2(aspect, 1)))`.
+     - **Light leaks** (`light_leak_at`, display space after grade + vignette, skipped when
+       `g_fx.y <= 0.0005`): 3 overlapping edge-anchored blobs whose anchors slide periodically
+       with `leak_phase` (`ph = frac(leak_phase) * 2π`): A amber-orange `(1, 0.52, 0.16)` at the
+       left/top-left, B rose-magenta `(0.94, 0.22, 0.40)` at the bottom-right, C an
+       amber↔rose-mix at the top-right; centres sit just outside the frame (radius 0.72 / 0.80
+       / 0.55 in aspect-corrected units) and move slightly with `sin/cos(ph)`. Each blob
+       (`leak_mask`) maps aspect-corrected distance to `p`, warps the radius by drifting 3-octave
+       value-noise fbm (`warp = (n1, n2) - 0.5 * 0.95`, slow drift `time * (0.022, -0.016)`),
+       shapes `body = 1 - smoothstep(0.18, 0.92, |p + warp|)` and modulates the edge with noise
+       (`edge = smoothstep(0.34, 0.68, 0.55*n1 + 0.60*body)`), `m = body * (0.30 + 0.70*edge)`,
+       smoothstepped. Sum × `0.88 * leak * breath` (`breath = 0.92 + 0.08*sin(time*0.45 + ph)`),
+       saturated; attenuated in deep blacks (`0.72 + 0.28 * smoothstep(0, 0.22, maxc)`) and
+       blended as a screen-weighted add `c = saturate(c + leak * (1 - 0.30 * c))`.
      - **Grain**: animated hash noise at `floor(uv * screen) + floor(time * 24) * (17.13, 31.71)`,
        `± grain * 0.16 * (1.20 - 0.70 * luma)` (stronger in shadows), saturate. Output goes to
        the **LDR intermediate** (`ldr_color`, RTV slot 10, `B8G8R8A8_UNORM_SRGB`; SRV slot 75 as
@@ -729,7 +783,7 @@ Blood `extern service` pass `(ptr, size_t count)`; fixed-size pointer params use
 | `bool vx_shadow_begin(u64 h, const f32 *light_view_proj16)` | Starts the depth-only shadow pass: must run after `frame_begin` and before the main pass; transitions the 2048² shadow map to `DEPTH_WRITE`, clears to 1.0, binds shadow PSO/root sig + light view-proj root constants, sets 2048² viewport/scissor. |
 | `bool vx_shadow_draw_mesh(u64 h, u64 mesh_id, const f32 *model16)` | Inside the shadow pass: sets the model root constants and draws the mesh's indices with the position-only shadow VS. |
 | `bool vx_shadow_end(u64 h)` | Ends the shadow pass: transitions the shadow map to `PIXEL_SHADER_RESOURCE`, marks this frame's shadow map valid for `vx_scene_begin`. |
-| `bool vx_scene_begin(u64 h, u64 tex_id, const VxSceneParams *params)` | Starts the HDR scene pass (linear clear + depth clear, HDR RTV + writable DSV), fills the per-frame 768-byte scene CB slot (544-byte struct zero-padded; incl. `inv_view_proj`, shadow fixup, screen size, clamped post/sky/cloud/particle extras), draws the sky fullscreen triangle (depth off, `Stats.sky`), then binds the world PSO/root state. Returns false on invalid/stale `tex_id`, null params, missing world PSO, or HDR/post targets unavailable. |
+| `bool vx_scene_begin(u64 h, u64 tex_id, const VxSceneParams *params)` | Starts the HDR scene pass (linear clear + depth clear, HDR RTV + writable DSV), fills the per-frame 768-byte scene CB slot (576-byte struct zero-padded; incl. `inv_view_proj`, shadow fixup, screen size, clamped post/sky/cloud/particle/FX extras, `lens_sun` sun projection), draws the sky fullscreen triangle (depth off, `Stats.sky`), then binds the world PSO/root state. Returns false on invalid/stale `tex_id`, null params, missing world PSO, or HDR/post targets unavailable. |
 | `bool vx_draw_mesh(u64 h, u64 mesh_id, const f32 *model16)` | Inside a scene: binds the opaque/cutout world PSO + root state, model root constants (model matrix + white tint), mesh VB/IB, issues `DrawIndexedInstanced`. |
 | `bool vx_draw_mesh_blend(u64 h, u64 mesh_id, const f32 *model16)` | Inside a scene: on the first call copies `hdr_scene → scene_copy` and flips the depth to read-only PSR state; binds the water/glass PSO (t2 scene_copy, t3 scene depth) + root state, alpha blend, depth write off. Falls back to the translucent world blend PSO (or opaque PSO) if the water pipeline is unavailable. Call after opaque draws, sorted back-to-front. |
 | `bool vx_scene_end(u64 h)` | Ends the active scene: restores the depth state, runs the bloom + god-ray + composite post chain onto the swapchain (starting the overlay pass), leaves the back buffer ready for `vx_ui_draw`. False if none was active. |
@@ -758,7 +812,7 @@ Blood `extern service` pass `(ptr, size_t count)`; fixed-size pointer params use
 | `VxUiVertex` (20 B, align 4) | `x, y: f32` @0, `u, v: f32` @8, `rgba: u32` @16 (R low byte, A high byte; RGB sRGB-encoded, A linear). See the UI section above. |
 | `VxStillDraw` (72 B, align 8) | `mesh_id: u64` @0, `model: f32[16]` @8 (column-major 4×4 model matrix, same as `vx_draw_mesh`). One mesh draw in a still's opaque / translucent list. |
 | `VxWorldVertex` (32 B, align 4) | `pos: f32[3]` @0, `normal: i8[3]` @12, `flags: u8` @15, `uv: f32[2]` @16, `layer: u32` @24, `tint: u32` @28. See the vertex format table above. |
-| `VxSceneParams` (496 B, align 4) | `view_proj[16]` @0, `camera_pos[3]` @64, `sun_dir[3]` @76, `sun_color[3]` @88, `sky_zenith[3]` @100, `sky_horizon[3]` @112, `ground_color[3]` @124, `fog_color[3]` @136, `fog_start` @148, `fog_end` @152, `exposure` @156, `ambient_strength` @160, `shadow_strength` @164, `light_view_proj[16]` @168, `time_seconds` @232, `bloom_threshold` @236, `bloom_intensity` @240, `saturation` @244, `contrast` @248, `warmth` @252, `vignette` @256, `cloud_cover` @260, `cloud_speed` @264, `moon_dir[3]` @268, `moon_intensity` @280, `stars` @284, `backdrop_kind` @288, `backdrop_a[3]` @292, `backdrop_b[3]` @304, `mist_color[3]` @316, `mist_density` @328, `mist_base_y` @332, `mist_falloff` @336, `mono` @340, `lift` @344, `gamma` @348, `tint_rgb[3]` @352, `halation` @364, `grain` @368, `dof_enabled` @372, `dof_focus` @376, `dof_aperture` @380, `dof_max_blur` @384, `tilt_shift` @388, `pad[2]` @392, `light_count` @400, `emissive_gain` @404, `leaf_translucency` @408, `godray_intensity` @412, `godray_decay` @416, `pad2[3]` @420, `micro_pbr` @432, `water_wave` @436, `water_reflection` @440, `caustics` @444, `foam` @448, `water_level` @452, `fxaa` @456, `pad3` @460, `cloud_altitude` @464, `cloud_thickness` @468, `particle_kind` @472, `particle_amount` @476, `particle_size` @480, `particle_speed` @484, `particle_bokeh` @488, `pad4` @492. Linear HDR RGB colors; column-major matrices. |
+| `VxSceneParams` (512 B, align 4) | `view_proj[16]` @0, `camera_pos[3]` @64, `sun_dir[3]` @76, `sun_color[3]` @88, `sky_zenith[3]` @100, `sky_horizon[3]` @112, `ground_color[3]` @124, `fog_color[3]` @136, `fog_start` @148, `fog_end` @152, `exposure` @156, `ambient_strength` @160, `shadow_strength` @164, `light_view_proj[16]` @168, `time_seconds` @232, `bloom_threshold` @236, `bloom_intensity` @240, `saturation` @244, `contrast` @248, `warmth` @252, `vignette` @256, `cloud_cover` @260, `cloud_speed` @264, `moon_dir[3]` @268, `moon_intensity` @280, `stars` @284, `backdrop_kind` @288, `backdrop_a[3]` @292, `backdrop_b[3]` @304, `mist_color[3]` @316, `mist_density` @328, `mist_base_y` @332, `mist_falloff` @336, `mono` @340, `lift` @344, `gamma` @348, `tint_rgb[3]` @352, `halation` @364, `grain` @368, `dof_enabled` @372, `dof_focus` @376, `dof_aperture` @380, `dof_max_blur` @384, `tilt_shift` @388, `pad[2]` @392, `light_count` @400, `emissive_gain` @404, `leaf_translucency` @408, `godray_intensity` @412, `godray_decay` @416, `pad2[3]` @420, `micro_pbr` @432, `water_wave` @436, `water_reflection` @440, `caustics` @444, `foam` @448, `water_level` @452, `fxaa` @456, `pad3` @460, `cloud_altitude` @464, `cloud_thickness` @468, `particle_kind` @472, `particle_amount` @476, `particle_size` @480, `particle_speed` @484, `particle_bokeh` @488, `pad4` @492, `lens_flare` @496, `leak` @500, `leak_phase` @504, `star_filter` @508. Linear HDR RGB colors; column-major matrices. |
 | `VxLight` (32 B, align 4) | `pos[3]` @0, `radius` @12, `color[3]` @16, `intensity` @28. World-space point light for `vx_set_lights` (block center, influence radius in blocks, linear RGB, HDR diffuse multiplier). |
 
 ### Native behavior
@@ -785,7 +839,7 @@ Blood `extern service` pass `(ptr, size_t count)`; fixed-size pointer params use
   ids are rejected after destroy.
 - **Pipelines:** gradient, world (opaque + blend fallback), water/glass, sky, shadow, post
   (bright/down/blur/godray/composite/fxaa), and 2D UI PSOs are created at startup (plus the shadow map,
-  scene depth + DSVs/SRV, HDR scene/copy/bloom targets, mapped 3×768 B scene constant buffer (544 B struct),
+  scene depth + DSVs/SRV, HDR scene/copy/bloom targets, mapped 3×768 B scene constant buffer (576 B struct),
   and the UI atlas + mapped vertex ring + shared quad index buffer + DirectWrite text engine).
   If the gradient pipeline fails the app keeps a clear-only fallback (`Stats.gradient = false`);
   if the world or HDR post pipeline/targets fail the app still runs (`Stats.world/post = false`,
@@ -890,8 +944,9 @@ pub struct SceneParams {
     // backdrop/mist, camera filters, DOF/tilt-shift (see SceneParams in gpu/gpu.blood)
     // realism pass 4/5 tail: light_count, emissive_gain, leaf_translucency, godray_intensity,
     // godray_decay, micro_pbr, water_wave, water_reflection, caustics, foam, water_level, fxaa
-    // atmosphere tail (496 B ABI): cloud_altitude, cloud_thickness, particle_kind,
+    // atmosphere tail (496 B ABI at pad4): cloud_altitude, cloud_thickness, particle_kind,
     // particle_amount, particle_size, particle_speed, particle_bokeh
+    // finishing FX tail (512 B ABI): lens_flare, leak, leak_phase, star_filter
 }
 pub fn SceneParams.golden_hour(view_proj, camera_pos, light_view_proj, scene_radius: f32) -> SceneParams
 pub fn SceneParams.noon(view_proj, camera_pos, light_view_proj, scene_radius: f32) -> SceneParams
@@ -1031,7 +1086,7 @@ blend PSO fallback; sky → clear color behind the world; shadow → sun unshado
   trilinear sampler with WRAP UV / CLAMP W. CPU mips are filtered in sRGB-encoded space.
 - **No per-frame CBV ring / descriptor churn:** camera and model data go through root constants
   (40 of the 64 allowed root-constant dwords across both parameters), scene data through one
-  per-back-buffer 768-byte mapped constant buffer (544-byte struct; root CBV), so per-draw size stays capped at
+  per-back-buffer 768-byte mapped constant buffer (576-byte struct; root CBV), so per-draw size stays capped at
   model (64 B) + tint (16 B) plus the fixed SRV tables. The SRV heap is fixed at 73 slots
   (0 shadow map, 1..64 texture arrays, 65 UI atlas, 66 scene copy, 67 scene depth, 68 HDR
   scene, 69..72 bloom ping-pong), the RTV heap at 8 slots (3 swapchain + HDR + 4 bloom), the

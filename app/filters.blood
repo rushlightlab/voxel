@@ -222,6 +222,10 @@ pub fn apply_filter(rig: LightRig, spec: FilterSpec) -> LightRig {
         caustics: rig.caustics,
         foam: rig.foam,
         fxaa: rig.fxaa,
+        lens_flare: rig.lens_flare,
+        leak: rig.leak,
+        leak_phase: rig.leak_phase,
+        star_filter: rig.star_filter,
         filter_id: rig.filter_id.clone(),
     }
 }

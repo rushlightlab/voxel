@@ -73,7 +73,7 @@
 #define VX_SHADOW_LIGHT_DWORDS 16u // light_view_proj[16]
 #define VX_SHADOW_MODEL_DWORDS 16u // model[16]
 #define VX_POST_CONST_DWORDS 12u   // p0 (threshold/intensity/sat/contrast), p1 (warm/vig/aspect/exp), p2 (dir, texel)
-#define VX_SCENE_CB_BYTES 768u     // per-frame SceneConstants slot (one per back buffer, 256-aligned; struct is 544 B)
+#define VX_SCENE_CB_BYTES 768u     // per-frame SceneConstants slot (one per back buffer, 256-aligned; struct is 576 B)
 #define VX_SCENE_CB_SLOTS VX_SWAPCHAIN_BUFFERS
 #define VX_LIGHT_CB_BYTES 2048u    // per-frame local light buffer: 64 x VxLight (32 B each)
 #define VX_LIGHT_CB_SLOTS VX_SWAPCHAIN_BUFFERS
@@ -97,7 +97,7 @@ typedef struct VxMesh {
 
 // Per-frame scene constants uploaded to the mapped constant-buffer slot for the current back
 // buffer; read as WorldScene (b2) by world.hlsl / WaterScene (b2) by water.hlsl, SkyScene (b0)
-// by sky.hlsl and PostScene (b1) by post.hlsl. Exactly 544 bytes, every field float4-aligned
+// by sky.hlsl and PostScene (b1) by post.hlsl. Exactly 576 bytes, every field float4-aligned
 // (must match the HLSL cbuffer layouts byte-for-byte; VX_SCENE_CB_BYTES = 768 pads each slot to
 // a 256-byte multiple for root CBVs).
 typedef struct VxSceneGpu {
@@ -129,6 +129,8 @@ typedef struct VxSceneGpu {
     float water2[4];           // 496  x foam, y water_level, z fxaa, w reserved
     float clouds[4];           // 512  x cloud_altitude, y cloud_thickness, z particle_kind, w particle_amount
     float particles[4];        // 528  x particle_size, y particle_speed, z particle_bokeh, w reserved
+    float lens_sun[4];         // 544  x sun_uv.x, y sun_uv.y, z sun_visible, w screen_aspect (flare)
+    float fx[4];               // 560  x lens_flare (0..1.5), y leak (0..1.5), z leak_phase (0..1), w star_filter (0..1.5)
 } VxSceneGpu;
 
 // One uploaded Texture2DArray: DEFAULT-heap sRGB texture with a full mip chain, SRV in slot

@@ -14,10 +14,10 @@ the render loop, and from M5 the **Quick mode** UI shell over the live world. `m
 | `camera.blood` | Pure camera model shared by the live loop and stills: `CameraMode` (Orbit / Fly / Iso, `next`, `label`, `hint`, `resolve_camera_arg`, `camera_chip_label`), Orbit/Iso pan + clamping (`orbit_pan`, `iso_pan`, `orbit_blocks_per_px`, `iso_blocks_per_px`, `clamp_pivot_y`), Fly look/move (`fly_forward`, `fly_right`, `fly_look`, `fly_look_at`, `fly_move_vector`, speed step, `fly_from_orbit`, `orbit_from_fly`), iso zoom, view-projections (`orbit_view_proj`, `fly_view_proj`, `iso_view_proj` ortho D3D 0..1 + aspect, `camera_view_proj`, `camera_still_view_proj`), `camera_shade_eye` / `camera_focus` / `camera_focus_dist`, Home focus cycle (`home_step`), time step (`time_step_hours`), region re-center (`recenter_threshold`, `recenter_chunk`), 256-bit held-key helpers (`key_set`, `key_is`, `keys_clear`) and the virtual-key constants. |
 | `theme.blood` | Design tokens from `docs/ui-drafts.md` ("Colors — dark and light themes"): `Theme.dark()` / `Theme.light()` / `theme_for(name)`, RGBA8 packing helpers (`rgba`, `rgb`, `with_alpha`), `clamp01`, `lerpf`. |
 | `ui.blood` | 2D primitives over `gpu.UiBatch` (rects, rounded rects via CPU triangle fans, circles, panels, outlines, text helpers) and the Voxel widgets: `chip`, `primary_button`, `plain_text_toggle`, `slider`, plus `Rect` + `hit(rect, x, y)`. |
-| `filters.blood` | Camera-filter table (10 film-style filters: `FilterSpec`, `filters()`, `filter_at`, `filter_label`, `next_filter`, `filter_index_of`, `resolve_filter_arg`) and the pure `apply_filter(rig, spec)` merge over a `LightRig` (multiplicative bloom/sat/contrast/exposure/tint/gamma, additive lift/vignette/warmth/halation/grain, mono max). |
-| `quick_mode.blood` | Quick mode state, layout, interaction and drawing: light rigs (`time_rig`, `look_rig` with 8 preset rigs, `time_in_rig`, `rig_to_params` incl. `emissive_gain`, `leaf_translucency`, `godray_intensity`, `godray_decay`, `micro_pbr`, water mood fields, cloud slab `cloud_altitude`/`cloud_thickness`/`cloud_cover`/`cloud_speed` and particle `particle_kind`/`particle_amount`/`particle_size`/`particle_speed`/`particle_bokeh` fields), preset/recipe/filter/aspect cycles, orbit camera helpers (`orbit_eye`, `orbit_drag`, `zoom_distance`), `QuickState` (looks/time/filter/aspect, camera mode + pivot + fly pose + `iso_size`/`fly_speed`, held keys, Home targets, `ui_hidden`, `render_requested` + toast, `current_rig` = rig/time + filter), `QuickState.set_camera_mode`/`cycle_camera`/`home_jump`/`step_time`, `QuickLayout.compute`, `QuickState.on_event` (mouse + Tab/C, Home, `[`/`]`, H), `QuickState.tick` (orbit/look drag, Shift pan, Fly WASD/QE movement), `draw_quick`. |
+| `filters.blood` | Camera-filter table (10 film-style filters: `FilterSpec`, `filters()`, `filter_at`, `filter_label`, `next_filter`, `filter_index_of`, `resolve_filter_arg`) and the pure `apply_filter(rig, spec)` merge over a `LightRig` (multiplicative bloom/sat/contrast/exposure/tint/gamma, additive lift/vignette/warmth/halation/grain, mono max; FX fields pass through). |
+| `quick_mode.blood` | Quick mode state, layout, interaction and drawing: light rigs (`time_rig`, `look_rig` with 8 preset rigs, `time_in_rig`, `rig_to_params` incl. `emissive_gain`, `leaf_translucency`, `godray_intensity`, `godray_decay`, `micro_pbr`, water mood fields, cloud slab `cloud_altitude`/`cloud_thickness`/`cloud_cover`/`cloud_speed`, particle `particle_kind`/`particle_amount`/`particle_size`/`particle_speed`/`particle_bokeh` and finishing FX `lens_flare`/`leak`/`leak_phase`/`star_filter` fields), preset/recipe/filter/aspect cycles, FX-layer helpers (`fx_layer_count`, `fx_layer_label`, `next_fx_layer`, `fx_layer_has_flare`/`_leak`/`_star`, `resolve_fx_arg`, `apply_fx` with the chip floors flare ≥0.75 / leak ≥0.6 / star ≥0.7), orbit camera helpers (`orbit_eye`, `orbit_drag`, `zoom_distance`), `QuickState` (looks/time/filter/fx_layer/aspect, camera mode + pivot + fly pose + `iso_size`/`fly_speed`, held keys, Home targets, `ui_hidden`, `render_requested` + toast, `current_rig` = rig/time + filter + FX layer), `QuickState.set_camera_mode`/`cycle_camera`/`cycle_fx`/`home_jump`/`step_time`, `QuickLayout.compute`, `QuickState.on_event` (mouse + Tab/C, Home, `[`/`]`, H), `QuickState.tick` (orbit/look drag, Shift pan, Fly WASD/QE movement), `draw_quick`. |
 | `still.blood` | Still composition/export: `StillTemplate` (clean / gallery / cinema), target-size defaults + `--size` parsing, pure `still_layout` (frame crop, dim strips, gallery border inset, credits/logo boxes, letterbox bars, text scale from the 760 px live reference), `still_view_proj` (vertical-FOV-preserving reprojection, used by the Orbit still path; Fly/Iso stills use `camera_still_view_proj` with the active camera mode), output naming (`StillName`, `still_file_name`, `still_output_path`, `unique_output_path`, `sanitize_slug`, `path_dir`), `LogoImage` + `load_logo` (pkg/image decode + Lanczos cap), `build_still_overlay` (overlay-only UI batches: guide/border/credits/mark + logo image quads, multi-copy soft shadow so credits read on white backdrops), `render_still_png` (gpu still render → PNG encode). |
-| `app_tests.blood` | Pure-logic tests (tokens, hit testing, time→sun arc, time/preset rigs incl. HDR post/cloud/moon/star values, 8 preset rigs / backdrop / mist / DOF / tilt-shift expectations, 10-filter table + `apply_filter` merge + `--filter` parsing, `SceneParams` mapping, clock formatting, slider mapping, aspect + frame-guide geometry, orbit drag / zoom clamps, recipe/filter cycles, `QuickState` transitions incl. filter reset + custom time keeping rig defaults; still target sizes + `--size`/template parsing, gallery/clean/cinema layout geometry, output naming + paths, 1:1 vertical-FOV projection, render request + toast; M9: camera mode cycle/hints/`--camera` parsing, orbit/iso pan math + distance scaling + Y clamp, iso zoom and fly speed steps, Fly look/pitch clamp/move vector/boost/slow, orbit↔fly view-direction preservation, iso ortho projection finite/centered/aspect-aware + still view-proj per mode, Home spawn/player alternation, re-center threshold inside/outside + chunk guard, `[`/`]` time step wrap + Custom chip, held-key bitset helpers). |
+| `app_tests.blood` | Pure-logic tests (tokens, hit testing, time→sun arc, time/preset rigs incl. HDR post/cloud/moon/star values, 8 preset rigs / backdrop / mist / DOF / tilt-shift expectations, 10-filter table + `apply_filter` merge + `--filter` parsing, `SceneParams` mapping, clock formatting, slider mapping, aspect + frame-guide geometry, orbit drag / zoom clamps, recipe/filter cycles, `QuickState` transitions incl. filter reset + custom time keeping rig defaults; still target sizes + `--size`/template parsing, gallery/clean/cinema layout geometry, output naming + paths, 1:1 vertical-FOV projection, render request + toast; M9: camera mode cycle/hints/`--camera` parsing, orbit/iso pan math + distance scaling + Y clamp, iso zoom and fly speed steps, Fly look/pitch clamp/move vector/boost/slow, orbit↔fly view-direction preservation, iso ortho projection finite/centered/aspect-aware + still view-proj per mode, Home spawn/player alternation, re-center threshold inside/outside + chunk guard, `[`/`]` time step wrap + Custom chip, held-key bitset helpers; finishing FX: rig `lens_flare`/`leak`/`leak_phase`/`star_filter` values per look, `rig_to_params`/`time_in_rig`/`apply_filter`/`apply_world_params` passthrough, FX layer labels/cycle/`--fx` parsing, chip floor merge + preset reset + still params, `+ Effect` / `FX: …` QuickState cycle). |
 
 ## Flags
 
@@ -28,6 +28,7 @@ voxel [--world <folder>] [--jar <path>] [--radius N] [--demo mesh|gradient]
       [--azimuth DEG] [--camera orbit|fly|iso] [--center X Z] [--center-chunk CX CZ]
       [--fly X Y Z] [--time H] [--lights on|off] [--fxaa on|off]
       [--particles on|off|snow|dust|embers] [--weather none|snow|dust|embers]
+      [--fx off|flare|leak|star|all]
       [--render <out.png>] [--size WxH] [--template clean|gallery|cinema]
       [--credits "TITLE | BY AUTHOR"] [--logo <path.png>] [--mark "text"] [--out <dir>]
 ```
@@ -41,7 +42,8 @@ voxel [--world <folder>] [--jar <path>] [--radius N] [--demo mesh|gradient]
   selects the gallery still template + 2048×2048 default target.
 - `--preset ID` — initial look (8 rigs): `golden_hour` (default), `clean_daylight`, `blue_hour`,
   `starry_night`, `diorama_white`, `snow_spires`, `pastel_dream`, `noir` (ids or labels,
-  case-insensitive). Selecting a preset resets the filter to its default (`natural`).
+  case-insensitive). Selecting a preset resets the filter to its default (`natural`) and the
+  FX layer to off (`+ Effect`, i.e. the preset's own baseline FX values).
 - `--filter ID` — camera filter override applied after the preset: `natural`, `golden_warm`,
   `portrait_400`, `tungsten_800`, `vivid`, `mono_classic`, `noir`, `pastel_dream`, `pro_mist`,
   `vintage_90s` (ids or labels, case-insensitive). Applies live and to stills.
@@ -72,6 +74,11 @@ voxel [--world <folder>] [--jar <path>] [--radius N] [--demo mesh|gradient]
   `sparkles`), `embers` (also `ash`). Forcing a kind on a rig with zero amount lifts amount to
   0.45 so it is visible; applies live and to stills (`parse_particle_arg` /
   `apply_particle_override` in `app/app.blood`).
+- `--fx MODE` - finishing FX layer override after the preset/filter, same as clicking the
+  Quick `+ Effect` chip: `off` (default, no layer override: the preset's baseline FX values
+  stay), `flare`, `leak`, `star` or `all` (flare + leak + star). Switching a layer on raises its
+  param to a floor (flare `max(base, 0.75)`, leak `max(base, 0.6)`, star `max(base, 0.7)`);
+  applies live and to stills (`resolve_fx_arg` / `apply_fx` in `app/quick_mode.blood`).
 - `--render PATH` — **CLI render mode** (world mode only): after the load report and 3 warm-up
   frames (or `--frames N` when smaller), renders one offscreen still of the current
   camera/look/time, writes the PNG to PATH, prints
@@ -119,7 +126,10 @@ Layout follows `docs/ui-drafts.md` "Draft 1 — Quick mode", scaled to the live 
   View → Vertical Story), `Light` label + slider (124 px track, 4 px track, accent fill, 12 px
   knob) + `HH:MM` readout, **filter chip** (cycles the 10 camera filters Natural → Golden Warm →
   Portrait 400 → Tungsten 800 → Vivid → Mono Classic → Noir → Pastel Dream → Pro-Mist → Vintage
-  90s), aspect chip (`16:9 ▾` ↔ `1:1 ▾`, active accent hairline when 1:1), `+ Effect`, `Logo`.
+  90s), aspect chip (`16:9 ▾` ↔ `1:1 ▾`, active accent hairline when 1:1), **FX chip** (cycles
+  the finishing FX layer Off → Flare → Leak → Star → All → Off; labels `+ Effect` (off),
+  `FX: Flare`, `FX: Leak`, `FX: Star`, `FX: All`; active accent styling when on; chip width is
+  re-measured from the current label), `Logo`.
 - **Status bar (28 px, surface1 + top hairline):** left `<short adapter>    <client w> ×
   <client h>    <fps> fps` built from the real adapter name, client size and the measured
   frame rate (~0.5 s window, rounded); right `Auto quality: High`.
@@ -230,6 +240,14 @@ Layout follows `docs/ui-drafts.md` "Draft 1 — Quick mode", scaled to the live 
   `1.0 / 0.35 / 0.10 / 0.94`; Pastel Dream `0.9 / 0.50 / 0.20 / 0.92`; Noir
   `1.0 / 0.30 / 0.60 / 0.94`. `time_rig` uses `1.0 / 0.50 / 0.15 / 0.92`, and `time_in_rig`
   keeps the preset's four values while taking the time-of-day lighting.
+  Finishing FX values per rig (`lens_flare / leak / leak_phase / star_filter`): Golden Hour
+  `0.50 / 0.12 / 0.37 / 0.15`; Clean Daylight `0.35 / 0.04 / 0.37 / 0.10`; Blue Hour
+  `0.25 / 0.10 / 0.55 / 0.30`; Starry Night `0.20 / 0.06 / 0.37 / 0.55`; Diorama White
+  `0 / 0 / 0.37 / 0` (all FX off → composite skips every FX tap, card unchanged); Snow Spires
+  `0.15 / 0.08 / 0.62 / 0.12`; Pastel Dream `0.45 / 0.45 / 0.18 / 0.35`; Noir
+  `0.40 / 0.25 / 0.75 / 0.25`. `time_rig` defaults to `0.45 / 0.12 / 0.37 / 0.15`;
+  `time_in_rig`, `apply_filter`, `apply_world_params` and `rig_to_params` preserve/copy them
+  like the other rig fields.
   The Light slider inside the current rig takes the sun/sky/fog/exposure/moon/stars from
   `time_rig(t)` while keeping the preset's backdrop, mist, DOF/tilt-shift, clouds, grade and
   filter (`time_in_rig`; label becomes `Custom ▾`); for non-sky backdrops the preset's fog
@@ -250,9 +268,12 @@ Layout follows `docs/ui-drafts.md` "Draft 1 — Quick mode", scaled to the live 
 - **Render 4K** — renders the current view as an offscreen PNG still (see below), saves it to
   the output directory and shows a transient `Saved 3840×2160 PNG` toast in the status bar
   (~3 s, green; red error pill on failure). **F9** (world mode) does the same. **Quick / Studio**
-  — display state only (Studio shows as inactive text3; hover lightens it). **World chip / Find
-  a shot / + Effect / Logo / ⋯ / camera chip** — hover affordance only, no popovers yet
-  (camera mode/hints are driven by keys `Tab`/`C`, not by clicking the chip).
+  — display state only (Studio shows as inactive text3; hover lightens it). **FX chip
+  (`+ Effect` / `FX: …`)** — click cycles the finishing FX layer Off → Flare → Leak → Star →
+  All → Off; on states raise the matching params to the chip floors and the chip shows active
+  accent styling; a preset selection resets it to Off. **World chip / Find a shot / Logo / ⋯ /
+  camera chip** — hover affordance only, no popovers yet (camera mode/hints are driven by keys
+  `Tab`/`C`, not by clicking the chip).
 - All chips lighten on hover (`hover` fill, text1); primary button hover is `accent_hover`;
   slider knob grows slightly on hover/drag.
 
@@ -457,10 +478,89 @@ window; all in `captures\`, gitignored):
   half-res/temporal amortisation), and cloud/particle fields are not yet exposed in the UI
   (preset/CLI only).
 
+### Finishing FX pass: lens flare, light leaks, star filter
+
+- **Params** (`gpu.SceneParams`, appended after `pad4` → 512 B ABI / 576 B `VxSceneGpu`):
+  `lens_flare` (0..1.5, default rigs 0..0.50), `leak` (0..1.5, 0..0.45), `leak_phase` (0..1,
+  default 0.37), `star_filter` (0..1.5, 0..0.55). Carried by `LightRig` through all 8 preset
+  rigs, `time_rig`, `time_in_rig` (keeps the preset's values across the Light slider),
+  `apply_filter` (FX pass through), `apply_world_params` and `rig_to_params`; stills
+  (`--render` / Render 4K / F9) use the same rig → identical FX.
+- **Gpu math** (details in `gpu/README.md` §HDR post chain): the composite runs three FX
+  helpers, each with a fast path when its strength is 0:
+  - **Lens flare** (`lens_flare_at`, linear HDR pre-exposure, after particles, before bloom add):
+    sun position/visibility from `g_lens_sun` (same projection as god rays, but gated only by
+    `sun_dir.y > 0.005`, in front of camera, uv in [-0.8, 1.8]); 5-tap scene-depth occlusion at
+    the sun pixel (`smoothstep(110, 420, avg distance)` → fades behind trees/mountains); warm
+    core glow, faint chromatic halo ring, restrained 6-ray burst, cool-white anamorphic
+    horizontal streak, and six low-alpha ghost discs (amber / teal / warm white / rose / amber /
+    blue) along the sun→centre axis (t = −0.22, −0.48, −0.86 between sun and centre; +0.36,
+    +0.62, +0.94 mirrored beyond centre).
+  - **Star filter** (`star_filter_at`, linear HDR pre-exposure): soft half-bloom (`t1`) core +
+    6-point rays along 0°/60°/120° (16 taps per side at 3.2 px @720p spacing, weight
+    `exp(-k*0.24)`, warm-white horizontal / cool diagonal axes) sampled from crisp HDR
+    highlights with an exposure-normalized selective gate (`thr = clamp(1.3 / exposure, 0.9,
+    6.0)`) so lit snow, bright sky and clouds stay clean while lanterns, the moon, the sun disc
+    and specular glints sparkle.
+  - **Light leaks** (`light_leak_at`, display space after tonemap/grade/vignette, before grain):
+    three overlapping colour blobs anchored just outside the left / bottom-right / top-right
+    edges (amber-orange, rose-magenta, amber↔rose), fbm-warped organic edges drifting slowly
+    with `time_seconds`, and anchors/intensity varying periodically with `leak_phase`; screen-
+    weighted additive blend with a slight deep-black attenuation so blacks keep their weight.
+  - **Composite order:** DOF/tilt-shift → particles → lens flare + star filter (HDR) → bloom +
+    halation + god rays → exposure + ACES → contrast/lift/gamma → saturation/mono →
+    warmth/tint → underwater tint → vignette → light leaks → grain → FXAA → UI.
+- **Rig values** (`lens_flare / leak / leak_phase / star_filter`): see the Look chip list
+  above. Golden Hour's default look keeps its subtle flare (0.50), leak (0.12) and star (0.15);
+  Diorama White is all zero.
+- **`+ Effect` chip / `--fx`:** QuickState `fx_layer` (0 Off, 1 Flare, 2 Leak, 3 Star, 4 All);
+  chip cycles Off → Flare → Leak → Star → All → Off with labels `+ Effect`, `FX: Flare`,
+  `FX: Leak`, `FX: Star`, `FX: All` and active styling when on. `apply_fx` floors: flare
+  `max(base, 0.75)`, leak `max(base, 0.6)`, star `max(base, 0.7)`. `QuickLayout.compute` and
+  `draw_quick` both use `fx_layer_label(q.fx_layer)` so the chip width/hit-test stay in sync;
+  a preset selection resets the layer to Off (preset baseline FX). `--fx off|flare|leak|star|
+  all` applies the same layer after preset/filter (live + stills). Note `--fx off` means "no
+  layer override" (the preset's baseline FX remain), matching the chip's Off state.
+- **Captures** (1280×720 `--render`, radius 5, CardyCraft unless noted):
+  - `captures\m11-lens-flare.png` — `--preset golden_hour --time 17.8 --azimuth 184 --elev 14`:
+    sunset sun between the spruces with warm core glow, anamorphic horizontal streak, 6-ray
+    burst, faint halo ring and the ghost chain (amber/teal/warm/rose discs) across the snow,
+    plus god rays and dust.
+  - `captures\m11-star-filter.png` — `--preset starry_night --elev 15 --fx star`: 6-point
+    snowflake/cyan sparkles on the lanterns and tower lights, moon starburst, clean snow (no
+    haze wash).
+  - `captures\m11-light-leak.png` — `--preset pastel_dream --elev 16 --fx all`: organic amber
+    leak from the left edge + rose/magenta leak from the right edge over the high-key pastel
+    scene, with sparkles and flare.
+  - `captures\m11-fx-all.png` — `--preset clean_daylight --elev 12 --fx all`: clean daylight
+    with warm/rose edge leaks, subtle sparkles on the arch lights; no snow-field blowout.
+  - `captures\m11-ui-fx.png` — live window (1284×741 client, 148 fps) in Golden Hour at
+    elev 14 / azimuth 184 after four scripted `PostMessage` clicks on the FX chip: chip
+    `FX: All` active, live leaks + flare + sparkles over the world (cycling `+ Effect` →
+    `FX: Flare` → `FX: Leak` → `FX: Star` → `FX: All` → `+ Effect` verified with client
+    captures; WM_CLOSE exit 0).
+  - Extras: `captures\m11-fx-off.png` (Pastel Dream with no FX layer override — A/B vs
+    `m11-light-leak.png`), `captures\m11-leak-noir.png` (`noir --fx leak`), `m11-golden-all.png`
+    (`golden_hour` + `--fx all`), `m11-star-golden.png` (`golden_hour --fx star`),
+    `m11-diorama-1x1.png` (Diorama White 1:1 card, all FX 0 → unchanged).
+- **Verification:** `--frames 60` world smoke exit 0 (114 fps, `--fx all`), `VX_D3D12_DEBUG=1
+  --frames 20` clean (no debug-layer messages), `--demo gradient` and `--demo mesh` exit 0,
+  1280×720 stills 56–72 ms, `--camera iso` and `--camera fly` stills work, 1:1 Diorama card
+  unchanged (no FX taps executed), private bytes flat over 20 s idle in world mode with
+  `--fx all` at radius 5: `408.0 MB` at 0/5/10/15/20 s (working set `250.5 MB`, 3563 frames,
+  150 fps avg), no leftover `voxel.exe` process.
+- **Known gaps:** no lens dirt / dust / scratches, no overlay-image or bokeh-overlay layers, no
+  custom `.vxshader` effect cards; no 3D spark/orb emitter layers placed by gizmo, no per-layer
+  stack UI (visibility/strength/reorder/delete), no stylised effect cards, no chromatic
+  aberration or lens distortion, no star-filter point count/size UI (fixed 6-point), no leak
+  colour/angle controls beyond `leak_phase`/`leak`, and the FX chip only cycles preset layers
+  rather than opening an `FX +` menu.
+
 ### Quick mode visuals / known gaps
 
-- No popovers/menus, no Studio workspace, no recipe thumbnails, no effect/logo layers, no
-  watermarks beyond one credits line + one logo/mark, no batch shots, no JPEG/WebP output and no
+- No popovers/menus, no Studio workspace, no recipe thumbnails, no effect/logo layers beyond the
+  `+ Effect` FX layer cycle (lens flare / light leak / star filter), no watermarks beyond one
+  credits line + one logo/mark, no batch shots, no JPEG/WebP output and no
   accumulated/supersampled still mode (one sample per pixel through the live post chain; stills
   are non-transparent sRGB PNGs). The live 1:1 guide still shows the `credits` / `logo` text
   placeholders (the logo image is drawn in exported stills only). `--render` still opens the
