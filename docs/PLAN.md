@@ -623,6 +623,55 @@ JSON models alone do not cover everything. Tiers (each tier verified by the bloc
 Missing/unknown block states never crash: they render as a clearly-marked fallback cube (magenta/black) and appear
 in the "Unresolved blocks" report with counts.
 
+### 5.8 Supporting a new Minecraft version and new blocks — the workflow
+
+Nothing about blocks is hardcoded: the block-state registry, blockstate/model baker, textures, biome tints and
+material classes are driven by the resource pack at runtime and keyed by the world's `DataVersion`. That makes the
+common case — a new drop that adds blocks/biomes — **zero-touch**, and the rare cases a short, repeatable checklist.
+
+**Zero-touch fast path (new version, same chunk format — every release since 1.18 so far)**
+1. User updates Minecraft; Voxel auto-detects the new client jar in `.minecraft\versions\<ver>\<ver>.jar` (or the
+   user drops a jar/pack). Pack choice rule: exact `DataVersion` match if present, else nearest older jar.
+2. The asset bake re-runs automatically (cache key = pack content hash + world DataVersion + our baker schema
+   version): all `blockstates/*.json` are parsed, new block names enter the registry, models bake into mesh
+   templates, new textures join the array, new biome JSONs give their temperature/downfall for tint lookup.
+3. Chunks already decode (same `sections[].block_states` palette layout); new block names resolve to their new JSON
+   models. **New cubes, stairs, slabs, fences, walls, panes, doors, trapdoors, signs, buttons, pressure plates,
+   candles, flower pots, etc. render with no code change** — those are all JSON-driven (T1).
+4. Material class for new blocks comes from name-family heuristics (`*_leaves` → foliage, `*_glass*` → glass,
+   `*_log`/`*_planks` → wood, `*_ore` → stone, copper/iron/gold/diamond/quartz → metal, etc.) until an explicit rule
+   in the material table says otherwise. New blocks simply work; they just look "default" until classified.
+
+**What still needs a human for a new version (small, budgeted)**
+| Step | What | Typical effort |
+|---|---|---|
+| Coverage probe | `voxel-assets probe <jar>` (mcdata CLI): count blockstates parsed / variants resolved / models baked / missing textures / malformed JSON; diff new & changed files against the previous supported jar | run it; seconds |
+| Block gallery review | The block-gallery mode renders every block state in a grid; eyeball new blocks for wrong materials (e.g. a new glowing block, a new translucent crystal, a new plant) and add rules to the material table (`block name/pattern → class + params`) | minutes; only if something looks off |
+| Special render types | If the release adds a block that isn't JSON-driven (new hardcoded render type like liquids/cross plants/rails/fluid-logged…), add one mesh emitter in `mesh` + tests. Check: any blockstate whose model is only a placeholder (`block/cube_all` with a missing texture or no elements) or whose name matches MC's special render list | rare; ~half a day with tests |
+| Emissive / light colors | New glowing blocks (like copper bulbs, resin, froglights) get added to the emissive → colored-light table so they actually illuminate | minutes |
+| World probe | Run `scan` on a fresh world saved by the new version + the unresolved-blocks report | minutes |
+| Format change (rare) | If `DataVersion` introduces a new chunk/section schema: add a decoder branch in `anvil` gated on the DataVersion range, a synthetic fixture per era, and keep the old branch. `level.dat`/NBT fields are already version-tolerant (missing → defaults, unknown fields ignored) | 1–2 days with fixtures |
+| Snapshots / experiments | Worlds with experimental datapack blocks whose names aren't in the jar show those blocks in the unresolved report as the fallback cube; everything else renders | zero work |
+
+**Why this stays cheap**
+- One runtime registry for every block state `(name, properties)`; models, textures, tints and materials are all looked
+  up from it.
+- Three-tier compatibility matrix (§5.2): 1.18+ native (all current versions), 1.13–1.17 branch, 1.8–1.12.2 legacy
+  adapter (numeric ID + metadata → flattening table → same registry). Each tier is an *input adapter*; the renderer
+  never knows which era a block came from.
+- Graceful degradation everywhere: unknown state → magenta fallback cube + counted/sorted in the "Unresolved blocks"
+  panel; failed model → fallback; missing texture → checker; never a crash, and the report tells you exactly what to
+  add.
+- The asset bake cache is content-addressed, so switching jars/packs or upgrading Voxel re-bakes only what changed.
+- Automated guardrails for maintainers: the coverage probe, gallery render, synthetic per-era chunk fixtures and a
+  "scan a world" integration test run on every supported jar we keep around, so regressions surface before release.
+
+**Maintainer checklist for a new release** (kept as `docs/versions.md` once the tooling exists):
+1. Drop the new jar next to the old one; run the coverage probe + diff.
+2. Run the block gallery and world scan; review new blocks and unresolved list.
+3. Patch material rules / emissive table / any new special renderer; add the jar to the fixture matrix.
+4. Update the supported-versions table (`DataVersion` range ↔ decoder branch ↔ validated jars) and release.
+
 ---
 
 ## 6. Renderer
