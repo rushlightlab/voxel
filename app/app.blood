@@ -1,14 +1,23 @@
-/// `app`: Voxel demo executable (`voxel.exe`). Enumerates DXGI adapters, opens a "Voxel" window
-/// on the selected (or default high-performance) adapter, and renders until closed (WM_CLOSE /
-/// ESC) or `--frames N` elapse, then prints a summary.
+/// `app`: Voxel executable (`voxel.exe`). Enumerates DXGI adapters, opens a "Voxel" window on
+/// the selected (or default high-performance) adapter, and renders until closed (WM_CLOSE / ESC)
+/// or `--frames N` elapse, then prints a summary.
 ///
-/// Demo modes (`--demo mesh` default, `--demo gradient`):
-///   mesh     - textured voxel scene: procedural 16x16 RGBA Texture2DArray (4 layers), a 5x5
-///              grass/stone platform plus 3 colored props (two meshes), perspective camera
-///              orbiting the scene, depth-tested world PSO with directional + ambient lighting.
-///   gradient - the first-light fullscreen aurora gradient shader.
+/// Modes:
+///   --world DIR  - load a Minecraft Java world (player/spawn area) and render real terrain:
+///                  1.18+ section decode -> block-state registry -> model bake + texture bank
+///                  -> chunk meshing -> Texture2DArray + per-chunk meshes. Orbit camera around the
+///                  player/spawn pivot.
+///   --demo mesh  - textured voxel scene: procedural 16x16 RGBA Texture2DArray (4 layers), a 5x5
+///                  grass/stone platform plus 3 colored props (two meshes), perspective camera
+///                  orbiting the scene, depth-tested world PSO with directional + ambient lighting.
+///   --demo gradient - the first-light fullscreen aurora gradient shader.
 ///
-/// Usage: voxel [--demo mesh|gradient] [--adapter N] [--w N] [--h N] [--frames N] [--tearing]
+/// Usage: voxel [--world <folder>] [--jar <path>] [--radius N] [--demo mesh|gradient]
+///              [--adapter N] [--w N] [--h N] [--frames N] [--tearing]
+///
+/// World-mode simplifications for this slice: white tint (no biome tints), no ambient occlusion
+/// or smooth lighting, no shadows/sky/fog (dark clear background), water/glass/leaves drawn as
+/// opaque textured geometry via the single world PSO, single LOD, synchronous per-chunk uploads.
 namespace app
 
 priv const DEFAULT_W: u32 = 1280u32
@@ -119,7 +128,11 @@ priv fn short_adapter(full: str) -> str {
 
 priv fn usage() -> str {
     let s: str = ""
-    s.push("usage: voxel [--demo mesh|gradient] [--adapter N] [--w N] [--h N] [--frames N] [--tearing] [--help]\n")
+    s.push("usage: voxel [--world <folder>] [--jar <path>] [--radius N] [--demo mesh|gradient]\n")
+    s.push("             [--adapter N] [--w N] [--h N] [--frames N] [--tearing] [--help]\n")
+    s.push("  --world DIR   render a Minecraft Java world around the player/spawn instead of the demo\n")
+    s.push("  --jar PATH    client jar with blockstates/models/textures (default: auto-detect)\n")
+    s.push("  --radius N    chunk radius around the pivot in world mode (default: 4, max: 8)\n")
     s.push("  --demo NAME   mesh (default: textured voxel scene) or gradient (first-light shader)\n")
     s.push("  --adapter N   DXGI adapter index from the list (default: Auto / high performance)\n")
     s.push("  --w N         client width in pixels (default: 1280)\n")
@@ -127,6 +140,134 @@ priv fn usage() -> str {
     s.push("  --frames N    exit after N presented frames (default: 0 = until closed)\n")
     s.push("  --tearing     present without vsync with ALLOW_TEARING when supported\n")
     return s
+}
+
+priv fn err_line(msg: str) -> bool needs { std.sys.Stdio } {
+    let s: str = "error: "
+    s.push(msg)
+    s.push("\n")
+    write_out(s)
+}
+
+priv fn anvil_err_label(e: anvil.Error) -> str {
+    match e {
+        .Io => "I/O error",
+        .Nbt => "NBT parse error",
+        .NotAWorld => "not a Minecraft world (no level.dat found)",
+        .AmbiguousWorld => "several folders hold a level.dat; pick the world folder directly",
+        .RegionTooSmall => "region file smaller than its 4 KiB header",
+        .BadChunkHeader => "bad chunk header",
+        .BadCompression(_) => "unknown chunk compression",
+        .ChunkTooLarge => "chunk larger than its sector allocation",
+    }
+}
+
+priv fn floor_div16(v: i32) -> i32 {
+    if v >= 0i32 {
+        v / 16i32
+    } else {
+        -((-(v + 1i32)) / 16i32) - 1i32
+    }
+}
+
+priv fn floor_to_i32(v: f64) -> i32 {
+    let t = v.to_i32()
+    if v < 0.0f64 && t.to_f64() != v {
+        t - 1i32
+    } else {
+        t
+    }
+}
+
+priv fn jar_exists(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(path) catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+/// Version part before the first `-` (e.g. `1.20.4-OptiFine...` -> `1.20.4`).
+priv fn jar_version_base(name: str) -> str {
+    let dash: u64 = name.find("-") catch {
+        NotFound {} => name.len(),
+    }
+    name[0u64..dash].clone()
+}
+
+/// Picks the newest `<name>/<name>.jar` under `versions_dir` whose name starts with `prefix`
+/// (pass `""` to accept any version folder). Ties between a plain version and a suffixed loader
+/// jar of the same version prefer the plain one.
+priv fn newest_candidate_jar(versions_dir: str, prefix: str) -> Option<str> needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(versions_dir) catch {
+        std.sys.IoError { .. } => return .None,
+    }
+    let best_name: str = ""
+    let best_base: str = ""
+    let best_path: str = ""
+    let found: bool = false
+    for e in entries {
+        let name = e.name
+        if !name.starts_with(prefix) {
+            continue
+        }
+        let dir = std.path.join(versions_dir, name)
+        let path = std.path.join(dir, "${name}.jar")
+        if !jar_exists(path) {
+            continue
+        }
+        let base = jar_version_base(name)
+        let take: bool = if !found {
+            true
+        } else if base.cmp(best_base) is .Greater {
+            true
+        } else if base == best_base && name == base && best_name != best_base {
+            true
+        } else {
+            false
+        }
+        if take {
+            found = true
+            best_name = name.clone()
+            best_base = base
+            best_path = path
+        }
+    }
+    if found {
+        .Some(best_path)
+    } else {
+        .None
+    }
+}
+
+/// Resolves the client jar: `%APPDATA%\.minecraft\versions\<world version>\<world version>.jar`
+/// when present, else the newest `1.20*` jar, else any jar with that layout.
+priv fn resolve_world_jar(version_name: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    let .Some(appdata) = std.sys.Env.var("APPDATA") else {
+        return .None
+    }
+    let versions_dir = std.path.join(std.path.join(appdata, ".minecraft"), "versions")
+    if !jar_exists(versions_dir) {
+        return .None
+    }
+    if version_name.len() > 0u64 && version_name != "unknown" {
+        let exact_dir = std.path.join(versions_dir, version_name)
+        let exact = std.path.join(exact_dir, "${version_name}.jar")
+        if jar_exists(exact) {
+            return .Some(exact)
+        }
+    }
+    if newest_candidate_jar(versions_dir, "1.20") is .Some(p) {
+        return .Some(p)
+    }
+    newest_candidate_jar(versions_dir, "")
+}
+
+priv fn cleanup_meshes(app: gpu.App, meshes: Vec<gpu.MeshId>, tex: gpu.TexArrayId) needs { gpu.Vx } {
+    for id in meshes {
+        let _ = app.mesh_destroy(id)
+    }
+    if tex.raw != 0u64 {
+        let _ = app.texarray_destroy(tex)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -429,9 +570,13 @@ priv fn build_props_mesh() -> (Vec<gpu.WorldVertex>, Vec<u32>) {
     return (verts, idx)
 }
 
-priv fn run() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.mem.Arena, gpu.Vx } {
+priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.mem.Arena, gpu.Vx } {
     let args = std.os.args()
     let demo: str = "mesh"
+    let world_arg: str = ""
+    let world_mode: bool = false
+    let jar_arg: str = ""
+    let radius: i64 = 4i64
     let adapter_index: i32 = -1i32
     let want_w: u32 = DEFAULT_W
     let want_h: u32 = DEFAULT_H
@@ -443,6 +588,22 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.mem.A
         if a == "--help" || a == "-h" {
             let _ = write_out(usage())
             return 0u8
+        } else if a == "--world" && ai + 1u64 < args.len() {
+            world_arg = args[ai + 1u64].clone()
+            world_mode = true
+            ai += 1u64
+        } else if a == "--jar" && ai + 1u64 < args.len() {
+            jar_arg = args[ai + 1u64].clone()
+            ai += 1u64
+        } else if a == "--radius" && ai + 1u64 < args.len() {
+            let v = parse_i64(args[ai + 1u64]) ?? -1i64
+            if v >= 0i64 && v <= 8i64 {
+                radius = v
+            } else {
+                let _ = write_out("error: --radius expects an integer in 0..8\n")
+                return 2u8
+            }
+            ai += 1u64
         } else if a == "--demo" && ai + 1u64 < args.len() {
             let d: str = args[ai + 1u64]
             if d == "mesh" || d == "gradient" {
@@ -549,8 +710,12 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.mem.A
     open_msg.push(st0.adapter_name)
     open_msg.push("\"")
     open_msg.push(mode_note)
-    open_msg.push(", demo ")
-    open_msg.push(demo)
+    if world_mode {
+        open_msg.push(", world mode")
+    } else {
+        open_msg.push(", demo ")
+        open_msg.push(demo)
+    }
     open_msg.push("\n")
     let _ = write_out(open_msg)
 
@@ -561,9 +726,213 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.mem.A
     let props_id: gpu.MeshId = gpu.MeshId { raw: 0u64 }
     let total_verts: u64 = 0u64
     let total_indices: u64 = 0u64
+    let mesh_ids: Vec<gpu.MeshId> = []
+    let mesh_origins: Vec<[f32; 3]> = []
+    let world_name: str = ""
+    let world_jar: str = ""
+    let world_pivot: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
+    let world_chunks_loaded: u64 = 0u64
+    let world_chunks_meshed: u64 = 0u64
+    let world_sections: u64 = 0u64
+    let world_nonempty: u64 = 0u64
+    let world_quads: u64 = 0u64
+    let world_verts: u64 = 0u64
+    let world_indices: u64 = 0u64
+    let world_layers: u32 = 0u32
+    let world_missing_textures: u64 = 0u64
+    let world_missing_models: u64 = 0u64
+    let decode_ms: u64 = 0u64
+    let bake_ms: u64 = 0u64
+    let mesh_ms: u64 = 0u64
+    let upload_ms: u64 = 0u64
 
-    // 3. Mesh demo uploads: procedural texture array + two static meshes (between frames).
-    if is_mesh {
+    // 3a. World mode: load chunks -> intern states -> bake models + textures -> mesh + upload.
+    if world_mode {
+        let world_dir = anvil.resolve_world_root(world_arg) catch {
+            e => {
+                let _ = err_line("world: ${anvil_err_label(e)} (${world_arg})")
+                app.destroy()
+                return 1u8
+            }
+        }
+        let info = anvil.read_level_info(world_dir) catch {
+            e => {
+                let _ = err_line("level.dat: ${anvil_err_label(e)}")
+                app.destroy()
+                return 1u8
+            }
+        }
+        world_name = info.name.clone()
+        let pivot_x: f64 = if info.has_player { info.player_x } else { info.spawn_x.to_f64() }
+        let pivot_y: f64 = if info.has_player { info.player_y } else { info.spawn_y.to_f64() }
+        let pivot_z: f64 = if info.has_player { info.player_z } else { info.spawn_z.to_f64() }
+        world_pivot = [pivot_x.to_f32(), pivot_y.to_f32(), pivot_z.to_f32()]
+        let pivot_cx = floor_div16(floor_to_i32(pivot_x))
+        let pivot_cz = floor_div16(floor_to_i32(pivot_z))
+        let pivot_src: str = if info.has_player { "player" } else { "spawn" }
+
+        let jar_path: str = ""
+        if jar_arg.len() > 0u64 {
+            if !jar_exists(jar_arg) {
+                let _ = err_line("jar not found: ${jar_arg}")
+                app.destroy()
+                return 1u8
+            }
+            jar_path = jar_arg.clone()
+        } else {
+            match resolve_world_jar(info.version_name) {
+                .Some(p) => { jar_path = p },
+                .None => {
+                    let _ = err_line("could not find a client jar under %APPDATA%\\.minecraft\\versions (pass --jar <path>)")
+                    app.destroy()
+                    return 1u8
+                },
+            }
+        }
+        world_jar = jar_path.clone()
+        let jar_bytes = std.sys.Fs.read(jar_path) catch {
+            std.sys.IoError { .. } => {
+                let _ = err_line("could not read jar: ${jar_path}")
+                app.destroy()
+                return 1u8
+            }
+        }
+        let pack = match mcdata.Pack.from_jar(jar_bytes.view_of()) {
+            .Ok(p) => p,
+            .Err(_) => {
+                let _ = err_line("not a readable client jar: ${jar_path}")
+                app.destroy()
+                return 1u8
+            },
+        }
+
+        let t_dec = std.sys.Clock.now()
+        let registry = mcdata.BlockStateRegistry.new()
+        let set = mesh.ChunkSet.new()
+        let chunk_coords: Vec<(i32, i32)> = []
+        let regions = anvil.find_regions(world_dir) catch {
+            e => {
+                let _ = err_line("regions: ${anvil_err_label(e)}")
+                app.destroy()
+                return 1u8
+            }
+        }
+        let region_dir = std.path.join(world_dir, "region")
+        let rad = radius.to_i32()
+        let min_cx = pivot_cx - rad
+        let max_cx = pivot_cx + rad
+        let min_cz = pivot_cz - rad
+        let max_cz = pivot_cz + rad
+        for r in regions {
+            if r.x * 32i32 > max_cx || r.x * 32i32 + 31i32 < min_cx { continue }
+            if r.z * 32i32 > max_cz || r.z * 32i32 + 31i32 < min_cz { continue }
+            let raw = std.sys.Fs.read(std.path.join(region_dir, r.file_name)) catch {
+                std.sys.IoError { .. } => continue,
+            }
+            if raw.len() < 4096u64 { continue }
+            let locs = anvil.index_region_header(raw.view_of(), r.x, r.z) catch {
+                anvil.Error.Io | anvil.Error.Nbt | anvil.Error.NotAWorld | anvil.Error.AmbiguousWorld | anvil.Error.RegionTooSmall | anvil.Error.BadChunkHeader | anvil.Error.BadCompression(_) | anvil.Error.ChunkTooLarge => continue,
+            }
+            for loc in locs {
+                if loc.cx < min_cx || loc.cx > max_cx || loc.cz < min_cz || loc.cz > max_cz { continue }
+                let root = anvil.decode_chunk(raw.view_of(), loc, anvil.MAX_CHUNK_NBT_BYTES) catch {
+                    anvil.Error.Io | anvil.Error.Nbt | anvil.Error.NotAWorld | anvil.Error.AmbiguousWorld | anvil.Error.RegionTooSmall | anvil.Error.BadChunkHeader | anvil.Error.BadCompression(_) | anvil.Error.ChunkTooLarge => continue,
+                }
+                let keep: bool = true
+                match root.get("Status") {
+                    .Some(sv) => {
+                        match sv.as_str() {
+                            .Some(s) => {
+                                if !std.text.contains(s, "full") { keep = false }
+                            },
+                            .None => {}
+                        }
+                    },
+                    .None => {}
+                }
+                if !keep { continue }
+                let raw_sections = anvil.decode_sections(root)
+                world_sections += raw_sections.len()
+                let chunk = mesh.intern_chunk(mut registry, loc.cx, loc.cz, raw_sections.view_of())
+                set.insert(move chunk)
+                chunk_coords.push((loc.cx, loc.cz))
+                world_chunks_loaded += 1u64
+            }
+        }
+        decode_ms = (std.sys.Clock.now() - t_dec) / 1_000_000u64
+
+        let t_bake = std.sys.Clock.now()
+        let table = mesh.bake_registry(pack, registry)
+        bake_ms = (std.sys.Clock.now() - t_bake) / 1_000_000u64
+        world_layers = table.textures.layer_count()
+        world_missing_textures = table.textures.missing.len()
+        world_missing_models = table.missing_models
+        world_nonempty = mesh.count_nonempty_sections(set, table)
+
+        let t_tex = std.sys.Clock.now()
+        tex_id = app.texarray_create(mesh.TEX_SIZE, mesh.TEX_SIZE, world_layers, table.textures.rgba.view_of()) catch {
+            e => {
+                let detail: str = match e { .CreateFailed(m) => m, .UploadFailed(m) => m }
+                let _ = err_line("texture array upload failed: ${detail}")
+                cleanup_meshes(app, mesh_ids, tex_id)
+                app.destroy()
+                return 1u8
+            }
+        }
+        upload_ms += (std.sys.Clock.now() - t_tex) / 1_000_000u64
+
+        for pair in chunk_coords {
+            let (cx, cz) = pair
+            let t_mesh0 = std.sys.Clock.now()
+            let mb = mesh.mesh_chunk_at(set, cx, cz, table)
+            mesh_ms += (std.sys.Clock.now() - t_mesh0) / 1_000_000u64
+            if mb.vertices.len() == 0u64 || mb.indices.len() == 0u64 { continue }
+            let t_up0 = std.sys.Clock.now()
+            let id = app.mesh_upload(mb.vertices.view_of(), mb.indices.view_of()) catch {
+                e => {
+                    let detail: str = match e { .CreateFailed(m) => m, .UploadFailed(m) => m }
+                    let _ = err_line("chunk mesh upload failed: ${detail}")
+                    cleanup_meshes(app, mesh_ids, tex_id)
+                    app.destroy()
+                    return 1u8
+                }
+            }
+            upload_ms += (std.sys.Clock.now() - t_up0) / 1_000_000u64
+            mesh_ids.push(id)
+            mesh_origins.push([(cx * 16i32).to_f32(), 0.0f32, (cz * 16i32).to_f32()])
+            world_chunks_meshed += 1u64
+            world_quads += mb.quads
+            world_verts += mb.vertices.len()
+            world_indices += mb.indices.len()
+        }
+
+        let pxs = "${world_pivot[0u64]}"
+        let pys = "${world_pivot[1u64]}"
+        let pzs = "${world_pivot[2u64]}"
+        let load_msg: str = "world: ${world_name} (${info.version_name})  root: ${world_dir}\n"
+        load_msg.push("jar: ${world_jar}\n")
+        load_msg.push("pivot: (${pxs}, ${pys}, ${pzs}) ${pivot_src}, chunk (${pivot_cx}, ${pivot_cz})\n")
+        load_msg.push("chunks: ${world_chunks_loaded} loaded, ${world_chunks_meshed} meshed (radius ${rad})\n")
+        load_msg.push("sections: ${world_sections} total, ${world_nonempty} non-empty\n")
+        load_msg.push("geometry: ${world_quads} quads, ${world_verts} vertices, ${world_indices} indices\n")
+        load_msg.push("textures: ${world_layers} layers (${world_missing_textures} missing), ${world_missing_models} missing models\n")
+        if table.missing_model_names.len() > 0u64 {
+            load_msg.push("missing models: ")
+            let mni: u64 = 0u64
+            while mni < table.missing_model_names.len() && mni < 12u64 {
+                if mni > 0u64 { load_msg.push(", ") }
+                load_msg.push(table.missing_model_names.view_of()[mni])
+                mni += 1u64
+            }
+            if table.missing_model_names.len() > 12u64 {
+                load_msg.push(", ...")
+            }
+            load_msg.push("\n")
+        }
+        load_msg.push("load: decode ${decode_ms} ms, bake ${bake_ms} ms, mesh ${mesh_ms} ms, upload ${upload_ms} ms\n")
+        let _ = write_out(load_msg)
+    } else if is_mesh {
+        // 3b. Mesh demo uploads: procedural texture array + two static meshes (between frames).
         let rgba = build_texture_rgba()
         tex_id = app.texarray_create(TEX_SIZE, TEX_SIZE, TEX_LAYERS, rgba.view_of()) catch {
             e => {
@@ -660,7 +1029,45 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.mem.A
         }
         let now_ns = std.sys.Clock.now()
         let elapsed_s: f32 = ((now_ns - t_start).to_f64() / 1_000_000_000.0f64).to_f32()
-        if !is_mesh {
+        if world_mode {
+            // Slow orbit around the player/spawn pivot: dist 40, elevation 38 degrees.
+            let angle: f32 = 0.72f32 + elapsed_s * 0.12f32
+            let el: f32 = 38.0f32 * (std.f32.PI / 180.0f32)
+            let dist: f32 = 40.0f32
+            let ce: f32 = std.f32.cos(el)
+            let se: f32 = std.f32.sin(el)
+            let eye: [f32; 3] = [
+                world_pivot[0u64] + dist * std.f32.cos(angle) * ce,
+                world_pivot[1u64] + dist * se,
+                world_pivot[2u64] + dist * std.f32.sin(angle) * ce,
+            ]
+            let target: [f32; 3] = [world_pivot[0u64], world_pivot[1u64], world_pivot[2u64]]
+            let up: [f32; 3] = [0.0f32, 1.0f32, 0.0f32]
+            let aspect: f32 = if cur_h > 0u32 { cur_w.to_f32() / cur_h.to_f32() } else { 1.0f32 }
+            let view = mat4_look_at(eye, target, up)
+            let proj = mat4_perspective(fov_y, aspect, near_plane, 500.0f32)
+            let view_proj = mat4_mul(proj, view)
+            if !app.begin_scene(tex_id, view_proj, eye) {
+                fail_msg = gpu.last_error()
+                exit_code = 3u8
+                break
+            }
+            let draw_ok: bool = true
+            let mi: u64 = 0u64
+            while mi < mesh_ids.len() {
+                let o = mesh_origins.view_of()[mi]
+                let model = mat4_translate(o[0u64], o[1u64], o[2u64])
+                if !app.draw_mesh(mesh_ids.view_of()[mi], model) {
+                    fail_msg = gpu.last_error()
+                    exit_code = 3u8
+                    draw_ok = false
+                    break
+                }
+                mi += 1u64
+            }
+            let _ = app.end_scene()
+            if !draw_ok { break }
+        } else if !is_mesh {
             let _ = app.draw(elapsed_s)
         } else {
             // Slow orbit around the platform, looking at its center (eye ~ (6, 5.6, 9.6)
@@ -731,7 +1138,9 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.mem.A
     let end_ns = std.sys.Clock.now()
     let total_ns: u64 = if end_ns > t_start { end_ns - t_start } else { 1u64 }
     let st = app.stats()
-    if is_mesh {
+    if world_mode {
+        cleanup_meshes(app, mesh_ids, tex_id)
+    } else if is_mesh {
         if platform_id.raw != 0u64 { let _ = app.mesh_destroy(platform_id) }
         if props_id.raw != 0u64 { let _ = app.mesh_destroy(props_id) }
         if tex_id.raw != 0u64 { let _ = app.texarray_destroy(tex_id) }
@@ -754,7 +1163,22 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.mem.A
     summary.push_u64(st.width.to_u64())
     summary.push("x")
     summary.push_u64(st.height.to_u64())
-    if is_mesh {
+    if world_mode {
+        summary.push(", world \"")
+        summary.push(world_name)
+        summary.push("\", ")
+        summary.push_u64(world_chunks_meshed)
+        summary.push(" chunks, ")
+        summary.push_u64(world_quads)
+        summary.push(" quads, ")
+        summary.push_u64(world_verts)
+        summary.push(" verts, ")
+        summary.push_u64(world_layers.to_u64())
+        summary.push(" layers, ")
+        summary.push_u64(mesh_ids.len())
+        summary.push(" meshes")
+        if st.world { summary.push(", world PSO") } else { summary.push(", world PSO unavailable") }
+    } else if is_mesh {
         summary.push(", demo mesh, ")
         summary.push_u64(TEX_LAYERS.to_u64())
         summary.push(" layers, mesh #")
@@ -789,7 +1213,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.mem.A
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.SystemEnv, std.sys.SystemStdio, std.sys.Clock.Live, std.mem.Arena, gpu.Vx } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, std.mem.Arena, gpu.Vx } {
         run()
     }
 }

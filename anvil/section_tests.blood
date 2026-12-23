@@ -1,0 +1,287 @@
+namespace anvil
+
+// ---------------------------------------------------------------------------
+// Synthetic section fixtures
+// ---------------------------------------------------------------------------
+
+priv fn sec_u8(mut out: Vec<u8>, v: u8) {
+    out.push(v)
+}
+
+priv fn sec_u16(mut out: Vec<u8>, v: u16) {
+    out.push((v >> 8u16).to_u8())
+    out.push(v.to_u8())
+}
+
+priv fn sec_u32(mut out: Vec<u8>, v: u32) {
+    out.push((v >> 24u32).to_u8())
+    out.push((v >> 16u32).to_u8())
+    out.push((v >> 8u32).to_u8())
+    out.push(v.to_u8())
+}
+
+priv fn sec_u64(mut out: Vec<u8>, v: u64) {
+    sec_u32(mut out, (v >> 32u64).to_u32())
+    sec_u32(mut out, v.to_u32())
+}
+
+priv fn sec_str(mut out: Vec<u8>, s: str) {
+    sec_u16(mut out, s.len().to_u16())
+    out.push_bytes(std.bytes.of_str(s).view_of())
+}
+
+priv fn sec_named_byte(mut out: Vec<u8>, name: str, v: i8) {
+    sec_u8(mut out, nbt.TAG_BYTE)
+    sec_str(mut out, name)
+    sec_u8(mut out, v.to_u8())
+}
+
+priv fn sec_named_int(mut out: Vec<u8>, name: str, v: i32) {
+    sec_u8(mut out, nbt.TAG_INT)
+    sec_str(mut out, name)
+    sec_u32(mut out, v.to_u32())
+}
+
+priv fn sec_named_str(mut out: Vec<u8>, name: str, v: str) {
+    sec_u8(mut out, nbt.TAG_STRING)
+    sec_str(mut out, name)
+    sec_str(mut out, v)
+}
+
+priv fn sec_compound(mut out: Vec<u8>, name: str) {
+    sec_u8(mut out, nbt.TAG_COMPOUND)
+    sec_str(mut out, name)
+}
+
+priv fn sec_list(mut out: Vec<u8>, name: str, elem: u8, count: u32) {
+    sec_u8(mut out, nbt.TAG_LIST)
+    sec_str(mut out, name)
+    sec_u8(mut out, elem)
+    sec_u32(mut out, count)
+}
+
+priv fn sec_end(mut out: Vec<u8>) {
+    sec_u8(mut out, nbt.TAG_END)
+}
+
+priv fn sec_palette_simple(mut out: Vec<u8>, name: str) {
+    sec_named_str(mut out, "Name", name)
+    sec_end(mut out)
+}
+
+/// Palette entry with a Properties compound written with keys in unsorted order.
+priv fn sec_palette_props(mut out: Vec<u8>, name: str) {
+    sec_named_str(mut out, "Name", name)
+    sec_compound(mut out, "Properties")
+    sec_named_str(mut out, "half", "top")
+    sec_named_str(mut out, "facing", "north")
+    sec_named_str(mut out, "waterlogged", "false")
+    sec_end(mut out)
+    sec_end(mut out)
+}
+
+/// Writes a `data` LongArray tag with `count` values; only the first entry of `first` is used
+/// for `values` beyond that the array is zero-filled.
+priv fn sec_long_array(mut out: Vec<u8>, name: str, count: u32, values: [u64]) {
+    sec_u8(mut out, nbt.TAG_LONG_ARRAY)
+    sec_str(mut out, name)
+    sec_u32(mut out, count)
+    let i: u64 = 0u64
+    let n = count.to_u64()
+    while i < n {
+        if i < values.len() {
+            sec_u64(mut out, values[i])
+        } else {
+            sec_u64(mut out, 0u64)
+        }
+        i += 1u64
+    }
+}
+
+/// Chunk root with five sections exercising properties, missing data, short data, an
+/// out-of-range palette index, and two sections that must be skipped.
+priv fn malformed_chunk_nbt() -> Vec<u8> {
+    let b: Vec<u8> = []
+    sec_compound(mut b, "")
+    sec_named_int(mut b, "DataVersion", 3465i32)
+    sec_list(mut b, "sections", nbt.TAG_COMPOUND, 5u32)
+
+    // Y=0: 2-entry palette with properties, 4-bit data, cell 0 = index 1.
+    sec_named_byte(mut b, "Y", 0i8)
+    sec_compound(mut b, "block_states")
+    sec_list(mut b, "palette", nbt.TAG_COMPOUND, 2u32)
+    sec_palette_props(mut b, "minecraft:oak_stairs")
+    sec_palette_simple(mut b, "minecraft:air")
+    let first: [u64; 1] = [1u64]
+    sec_long_array(mut b, "data", 256u32, first)
+    sec_end(mut b)
+    sec_end(mut b)
+
+    // Y=1: 2-entry palette but no `data` array -> all cells index 0.
+    sec_named_byte(mut b, "Y", 1i8)
+    sec_compound(mut b, "block_states")
+    sec_list(mut b, "palette", nbt.TAG_COMPOUND, 2u32)
+    sec_palette_simple(mut b, "minecraft:stone")
+    sec_palette_simple(mut b, "minecraft:air")
+    sec_end(mut b)
+    sec_end(mut b)
+
+    // Y=2: single data long: cell 1 = index 1, the rest default to 0.
+    sec_named_byte(mut b, "Y", 2i8)
+    sec_compound(mut b, "block_states")
+    sec_list(mut b, "palette", nbt.TAG_COMPOUND, 2u32)
+    sec_palette_simple(mut b, "minecraft:stone")
+    sec_palette_simple(mut b, "minecraft:air")
+    let short: [u64; 1] = [0x10u64]
+    sec_long_array(mut b, "data", 1u32, short)
+    sec_end(mut b)
+    sec_end(mut b)
+
+    // Y=3: out-of-range palette index 3 in cell 0, valid index 1 in cell 1.
+    sec_named_byte(mut b, "Y", 3i8)
+    sec_compound(mut b, "block_states")
+    sec_list(mut b, "palette", nbt.TAG_COMPOUND, 2u32)
+    sec_palette_simple(mut b, "minecraft:stone")
+    sec_palette_simple(mut b, "minecraft:air")
+    let bad_idx: [u64; 1] = [0x13u64]
+    sec_long_array(mut b, "data", 1u32, bad_idx)
+    sec_end(mut b)
+    sec_end(mut b)
+
+    // Y=4: section without block_states (skipped).
+    sec_named_byte(mut b, "Y", 4i8)
+    sec_end(mut b)
+
+    // Y=5: section with an empty palette (skipped).
+    sec_named_byte(mut b, "Y", 5i8)
+    sec_compound(mut b, "block_states")
+    sec_list(mut b, "palette", nbt.TAG_COMPOUND, 0u32)
+    sec_end(mut b)
+    sec_end(mut b)
+
+    sec_end(mut b)
+    b
+}
+
+priv fn parse_root_of(bytes: [u8]) -> nbt.Root {
+    let parsed: Result<nbt.Root, nbt.Error> = try { .Ok(nbt.parse_root(bytes)?) } catch { e => .Err(e) }
+    match parsed {
+        .Ok(r) => r,
+        .Err(e) => {
+            dbg(e)
+            assert false
+            nbt.Root { name: "", value: .Int(0) }
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+test "decode_sections decodes uniform, 2-entry packed and 17-entry 5-bit sections" {
+    let root = parse_root_of(chunk_nbt())
+    let secs = decode_sections(root)
+    assert secs.len() == 3u64
+
+    // Y=-4: palette [stone, air], 4-bit data: first 100 cells stone, rest air.
+    let s0 = secs.view_of()[0u64]
+    assert s0.y == -4i32
+    assert !s0.uniform
+    assert s0.uniform_index == 0u16
+    assert s0.palette.len() == 2u64
+    assert s0.palette.view_of()[0u64].name == "minecraft:stone"
+    assert s0.palette.view_of()[1u64].name == "minecraft:air"
+    assert s0.palette.view_of()[0u64].props.len() == 0u64
+    assert s0.cells.len() == 4096u64
+    assert s0.cells.view_of()[0u64] == 0u16
+    assert s0.cells.view_of()[99u64] == 0u16
+    assert s0.cells.view_of()[100u64] == 1u16
+    assert s0.cells.view_of()[4095u64] == 1u16
+
+    // Y=0: uniform snow_block, no cells stored.
+    let s1 = secs.view_of()[1u64]
+    assert s1.y == 0i32
+    assert s1.uniform
+    assert s1.uniform_index == 0u16
+    assert s1.palette.len() == 1u64
+    assert s1.palette.view_of()[0u64].name == "minecraft:snow_block"
+    assert s1.cells.len() == 0u64
+
+    // Y=5: 17-entry palette -> 5-bit packing, exactly one cell at index 5 (cell 30).
+    let s2 = secs.view_of()[2u64]
+    assert s2.y == 5i32
+    assert !s2.uniform
+    assert s2.palette.len() == 17u64
+    assert s2.palette.view_of()[5u64].name == "test:b5"
+    assert s2.cells.len() == 4096u64
+    let five: u64 = 0u64
+    let zero: u64 = 0u64
+    for c in s2.cells {
+        if c == 5u16 { five += 1u64 }
+        if c == 0u16 { zero += 1u64 }
+    }
+    assert five == 1u64
+    assert zero == 4095u64
+    assert s2.cells.view_of()[30u64] == 5u16
+}
+
+test "decode_sections sorts palette properties and handles malformed sections" {
+    let root = parse_root_of(malformed_chunk_nbt())
+    let secs = decode_sections(root)
+    // Y=4 (no block_states) and Y=5 (empty palette) are skipped.
+    assert secs.len() == 4u64
+
+    let s0 = secs.view_of()[0u64]
+    assert s0.y == 0i32
+    assert !s0.uniform
+    assert s0.palette.len() == 2u64
+    let st = s0.palette.view_of()[0u64]
+    assert st.name == "minecraft:oak_stairs"
+    assert st.props.len() == 3u64
+    assert st.props.view_of()[0u64] == ("facing", "north")
+    assert st.props.view_of()[1u64] == ("half", "top")
+    assert st.props.view_of()[2u64] == ("waterlogged", "false")
+    assert s0.cells.len() == 4096u64
+    assert s0.cells.view_of()[0u64] == 1u16
+    assert s0.cells.view_of()[1u64] == 0u16
+    assert s0.cells.view_of()[4095u64] == 0u16
+
+    // Missing data array -> 4096 cells of index 0.
+    let s1 = secs.view_of()[1u64]
+    assert s1.y == 1i32
+    assert !s1.uniform
+    assert s1.cells.len() == 4096u64
+    let s1_nonzero: u64 = 0u64
+    for c in s1.cells {
+        if c != 0u16 { s1_nonzero += 1u64 }
+    }
+    assert s1_nonzero == 0u64
+
+    // Short data array: first long supplies 16 cells, the rest default to 0.
+    let s2 = secs.view_of()[2u64]
+    assert s2.y == 2i32
+    assert s2.cells.len() == 4096u64
+    assert s2.cells.view_of()[0u64] == 0u16
+    assert s2.cells.view_of()[1u64] == 1u16
+    assert s2.cells.view_of()[2u64] == 0u16
+    assert s2.cells.view_of()[16u64] == 0u16
+    assert s2.cells.view_of()[4095u64] == 0u16
+
+    // Out-of-range palette index is clamped to 0; the valid neighbor survives.
+    let s3 = secs.view_of()[3u64]
+    assert s3.y == 3i32
+    assert s3.cells.len() == 4096u64
+    assert s3.cells.view_of()[0u64] == 0u16
+    assert s3.cells.view_of()[1u64] == 1u16
+}
+
+test "decode_sections skips roots without sections" {
+    let b: Vec<u8> = []
+    sec_compound(mut b, "")
+    sec_named_int(mut b, "DataVersion", 3465i32)
+    sec_end(mut b)
+    let root = parse_root_of(b.view_of())
+    let secs = decode_sections(root)
+    assert secs.len() == 0u64
+}

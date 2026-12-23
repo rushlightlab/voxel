@@ -1,0 +1,155 @@
+/// Dense 1.18+ chunk section decoding: palette entries (name + sorted properties) and 4096
+/// per-cell palette indices, matching the same bit-packing rules as the chunk scan.
+namespace anvil
+
+/// One palette entry of a section's `block_states` palette.
+@derive(Eq, Show)
+pub struct RawState {
+    pub name: str,
+    /// `(key, value)` pairs sorted by key.
+    pub props: Vec<(str, str)>,
+}
+
+/// One decoded 16x16x16 section. A uniform section (palette length 1) leaves `cells` empty and
+/// stores its sole palette index in `uniform_index`; otherwise `cells` holds 4096 indices in
+/// vanilla order (`y * 256 + z * 16 + x`), with out-of-range palette indices clamped to 0.
+pub struct RawSection {
+    pub y: i32,
+    pub uniform: bool,
+    pub uniform_index: u16,
+    pub palette: Vec<RawState>,
+    pub cells: Vec<u16>,
+}
+
+pub const SECTION_CELLS: u64 = 4096u64;
+/// A 16^3 section can reference at most 4096 distinct palette entries (12 bits).
+pub const MAX_PALETTE_ENTRIES: u64 = 4096u64;
+
+priv fn read_raw_state(item: nbt.Value) -> RawState {
+    let name: str = ""
+    let props: Vec<(str, str)> = []
+    match item {
+        .Compound(map) => {
+            match map.get_view("Name") {
+                .Some(nv) => {
+                    name = nv.as_str() ?? ""
+                },
+                .None => {}
+            }
+            match map.get_view("Properties") {
+                .Some(pv) => {
+                    if pv is .Compound(pm) {
+                        let keys: Vec<str> = Vec.with_capacity<str>(pm.len())
+                        for k in pm.keys_view() {
+                            keys.push(k.clone())
+                        }
+                        keys.sort_by(|a: str, b: str| -> Ordering { a.cmp(b) })
+                        for k in keys {
+                            match pm.get_view(k) {
+                                .Some(v) => {
+                                    let val: str = v.as_str() ?? ""
+                                    props.push((k.clone(), val))
+                                },
+                                .None => {}
+                            }
+                        }
+                    }
+                },
+                .None => {}
+            }
+        },
+        _ => {}
+    }
+    RawState { name: name, props: props }
+}
+
+priv fn decode_one_section(map: Map<str, nbt.Value>, y: i32) -> Option<RawSection> {
+    let .Some(bs) = map.get_view("block_states") else {
+        return .None
+    }
+    let .Some(palette_v) = bs.compound_get("palette") else {
+        return .None
+    }
+    let palette_items = match palette_v {
+        .List(list) => list,
+        _ => return .None,
+    }
+    let total = palette_items.items.len()
+    if total == 0u64 {
+        return .None
+    }
+    let n: u64 = std.num.min<u64>(total, MAX_PALETTE_ENTRIES)
+    let palette: Vec<RawState> = Vec.with_capacity<RawState>(n)
+    let pi_idx: u64 = 0u64
+    while pi_idx < n {
+        match palette_items.items.get_view(pi_idx) {
+            .Some(item) => {
+                palette.push(read_raw_state(item))
+            },
+            .None => {}
+        }
+        pi_idx += 1u64
+    }
+    if n == 1u64 {
+        return .Some(RawSection {
+            y: y, uniform: true, uniform_index: 0u16, palette: palette, cells: Vec.new<u16>(),
+        })
+    }
+
+    let cells: Vec<u16> = Vec.with_capacity<u16>(SECTION_CELLS)
+    let bits = palette_bits(n)
+    let per = 64u64 / bits
+    let mask = (1u64 << bits) - 1u64
+    let data_v = bs.compound_get("data")
+    if data_v is .Some(dv) {
+        if dv is .LongArray(longs) {
+            let li: u64 = 0u64
+            while li < longs.len() && cells.len() < SECTION_CELLS {
+                let word = longs[li].to_u64()
+                let j: u64 = 0u64
+                while j < per && cells.len() < SECTION_CELLS {
+                    let shift = j * bits
+                    let pi = (word >> shift) & mask
+                    if pi < n {
+                        cells.push(pi.to_u16())
+                    } else {
+                        cells.push(0u16)
+                    }
+                    j += 1u64
+                }
+                li += 1u64
+            }
+        }
+    }
+    // Short or missing data arrays leave the remaining cells at palette index 0.
+    if cells.len() < SECTION_CELLS {
+        cells.reserve(SECTION_CELLS - cells.len())
+        while cells.len() < SECTION_CELLS {
+            cells.push(0u16)
+        }
+    }
+    .Some(RawSection {
+        y: y, uniform: false, uniform_index: 0u16, palette: palette, cells: cells,
+    })
+}
+
+/// Decodes every section carrying `block_states.palette` from a chunk root (sections without
+/// block state data are skipped). Palette properties are sorted by key.
+pub fn decode_sections(root: nbt.Root) -> Vec<RawSection> {
+    let out: Vec<RawSection> = []
+    let .Some(sections_v) = root.get("sections") else {
+        return out
+    }
+    let .List(sections) = sections_v else {
+        return out
+    }
+    for sec in sections.items {
+        if sec is .Compound(map) {
+            let y = map_i64(map, "Y", 0i64).to_i32()
+            if decode_one_section(map, y) is .Some(decoded) {
+                out.push(decoded)
+            }
+        }
+    }
+    out
+}

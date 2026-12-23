@@ -1,0 +1,610 @@
+/// Chunk/section meshing: decoder sections -> dense block-state ids, per-state baked model
+/// cache with texture layers, opaque-neighbor face culling (including cross-chunk borders via
+/// `ChunkSet`), and `gpu.WorldVertex`/index emission for a whole chunk.
+namespace mesh
+
+/// Dense 16x16x16 section whose cells hold global block-state ids in vanilla order
+/// (`y * 256 + z * 16 + x`). Uniform sections keep one id and leave `cells` empty.
+pub struct SectionData {
+    pub y: i32,
+    pub uniform: bool,
+    pub uniform_state: u32,
+    pub cells: Vec<u32>,
+}
+
+pub struct ChunkData {
+    pub cx: i32,
+    pub cz: i32,
+    pub sections: Vec<SectionData>,
+}
+
+@derive(Eq, Hash, Show, Copy)
+pub struct ChunkKey {
+    pub cx: i32,
+    pub cz: i32,
+}
+
+/// Spatial lookup over loaded chunks for neighbor-aware culling; missing chunks read as air.
+pub struct ChunkSet {
+    priv chunks: Map<ChunkKey, ChunkData>,
+}
+
+pub struct MeshBuffers {
+    pub vertices: Vec<gpu.WorldVertex>,
+    pub indices: Vec<u32>,
+    pub quads: u64,
+}
+
+/// Baked geometry for one block state plus its texture layers and culling classification.
+pub struct StateMesh {
+    pub is_air: bool,
+    pub opaque: bool,
+    pub quads: Vec<mcdata.BakedQuad>,
+    pub layers: Vec<u32>,
+}
+
+/// Per-state bake cache + the texture bank built from every referenced texture.
+pub struct MeshTable {
+    pub entries: Vec<StateMesh>,
+    pub textures: TextureBank,
+    pub missing_models: u64,
+    /// Names of states whose blockstate/model could not be baked (rendered as fallback cubes).
+    pub missing_model_names: Vec<str>,
+}
+
+// ---------------------------------------------------------------------------
+// Small helpers
+// ---------------------------------------------------------------------------
+
+priv fn floor_div16(v: i32) -> i32 {
+    if v >= 0i32 {
+        v / 16i32
+    } else {
+        -((-(v + 1i32)) / 16i32) - 1i32
+    }
+}
+
+pub fn name_is_air(name: str) -> bool {
+    name == "minecraft:air" || name == "minecraft:cave_air" || name == "minecraft:void_air"
+        || name == "air" || name == "cave_air" || name == "void_air"
+}
+
+/// Opaque-neighbor heuristic used only to decide whether a `cullface` quad may be hidden.
+/// Names containing any translucent/partial/plant keyword are treated as non-opaque, so faces
+/// toward them are kept (leaves, glass, water, ice, plants, fences, slabs, stairs, snow, ...).
+pub fn name_is_opaque(name: str) -> bool {
+    if name_is_air(name) {
+        return false
+    }
+    let keys: [str; 64] = [
+        "leaves", "glass", "water", "lava", "ice", "sapling", "grass", "fern", "flower", "vine",
+        "sign", "fence", "pane", "door", "trapdoor", "slab", "stairs", "wall", "torch", "lantern",
+        "rail", "carpet", "snow", "button", "pressure", "plant", "mushroom", "crop", "wheat",
+        "carrot", "potato", "beetroot", "bamboo", "kelp", "seagrass", "coral", "candle", "cobweb",
+        "ladder", "azalea", "lichen", "dripstone", "chain", "bell", "head", "skull", "banner",
+        "bed", "chest", "barrel", "pot", "anvil", "hopper", "brewing", "cake", "cactus", "sugar",
+        "pointed", "spore", "sculk_vein", "hanging", "glow", "end_rod", "amethyst_bud",
+    ]
+    let i: u64 = 0u64
+    while i < 64u64 {
+        if std.text.contains(name, keys[i]) {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+// ---------------------------------------------------------------------------
+// Section intern / spatial lookup
+// ---------------------------------------------------------------------------
+
+priv fn raw_state_properties(state: view anvil.RawState) -> Vec<mcdata.Property> {
+    let props: Vec<mcdata.Property> = Vec.with_capacity<mcdata.Property>(state.props.len())
+    let pv = state.props.view_of()
+    let i: u64 = 0u64
+    while i < pv.len() {
+        let pair = pv[i]
+        props.push(mcdata.Property { key: "${pair.0}", value: "${pair.1}" })
+        i += 1u64
+    }
+    props
+}
+
+/// Interns a decoded section's palette into the registry and maps its cells to state ids.
+pub fn intern_section(mut registry: mcdata.BlockStateRegistry, raw: view anvil.RawSection) -> SectionData {
+    let palette_ids: Vec<u32> = Vec.with_capacity<u32>(raw.palette.len())
+    for p in raw.palette {
+        palette_ids.push(registry.intern(p.name, raw_state_properties(p)))
+    }
+    let first_id: u32 = if palette_ids.len() > 0u64 { palette_ids.view_of()[0u64] } else { 0u32 }
+    if raw.uniform {
+        return SectionData {
+            y: raw.y, uniform: true, uniform_state: first_id, cells: Vec.new<u32>(),
+        }
+    }
+    let cells: Vec<u32> = Vec.with_capacity<u32>(raw.cells.len())
+    for c in raw.cells {
+        let ci = c.to_u64()
+        if ci < palette_ids.len() {
+            cells.push(palette_ids.view_of()[ci])
+        } else {
+            cells.push(first_id)
+        }
+    }
+    SectionData { y: raw.y, uniform: false, uniform_state: first_id, cells: cells }
+}
+
+/// Interning helper for one chunk: decodes all raw sections into a `ChunkData`.
+pub fn intern_chunk(
+    mut registry: mcdata.BlockStateRegistry,
+    cx: i32,
+    cz: i32,
+    raw_sections: [anvil.RawSection],
+) -> ChunkData {
+    let sections: Vec<SectionData> = Vec.with_capacity<SectionData>(raw_sections.len())
+    for r in raw_sections {
+        sections.push(intern_section(mut registry, r))
+    }
+    ChunkData { cx: cx, cz: cz, sections: sections }
+}
+
+pub fn ChunkData.state_at_local(chunk: view ChunkData, lx: i32, y: i32, lz: i32) -> Option<u32> {
+    if lx < 0i32 || lx >= 16i32 || lz < 0i32 || lz >= 16i32 {
+        return .None
+    }
+    let sy = floor_div16(y)
+    let ly = y - sy * 16i32
+    let i: u64 = 0u64
+    let n = chunk.sections.len()
+    while i < n {
+        let s = chunk.sections.view_of()[i]
+        if s.y == sy {
+            if s.uniform {
+                return .Some(s.uniform_state)
+            }
+            let idx = ly.to_u64() * 256u64 + lz.to_u64() * 16u64 + lx.to_u64()
+            if idx >= s.cells.len() {
+                return .None
+            }
+            return .Some(s.cells.view_of()[idx])
+        }
+        i += 1u64
+    }
+    .None
+}
+
+pub fn ChunkSet.new() -> ChunkSet {
+    ChunkSet { chunks: Map.new<ChunkKey, ChunkData>() }
+}
+
+pub fn ChunkSet.insert(mut set: ChunkSet, move chunk: ChunkData) {
+    let key = ChunkKey { cx: chunk.cx, cz: chunk.cz }
+    set.chunks.insert(key, chunk)
+}
+
+pub fn ChunkSet.chunk_count(set: ChunkSet) -> u64 {
+    set.chunks.len()
+}
+
+pub fn ChunkSet.chunk_view(set: ChunkSet, cx: i32, cz: i32) -> Option<view ChunkData> {
+    set.chunks.get_view(ChunkKey { cx: cx, cz: cz })
+}
+
+/// Block-state id at world block coordinates, or `.None` when the chunk/section is absent.
+pub fn ChunkSet.state_at(set: ChunkSet, x: i32, y: i32, z: i32) -> Option<u32> {
+    let cx = floor_div16(x)
+    let cz = floor_div16(z)
+    let .Some(chunk) = set.chunks.get_view(ChunkKey { cx: cx, cz: cz }) else {
+        return .None
+    }
+    chunk.state_at_local(x - cx * 16i32, y, z - cz * 16i32)
+}
+
+// ---------------------------------------------------------------------------
+// State baking
+// ---------------------------------------------------------------------------
+
+priv fn fallback_quads() -> Vec<mcdata.BakedQuad> {
+    let out: Vec<mcdata.BakedQuad> = Vec.with_capacity<mcdata.BakedQuad>(6u64)
+    let positions: [[f32; 12]; 6] = [
+        // down (-Y): (x1,z1),(x2,z1),(x2,z2),(x1,z2) at y=0
+        [0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 1.0f32],
+        // up (+Y)
+        [0.0f32, 1.0f32, 0.0f32, 0.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 0.0f32],
+        // north (-Z)
+        [1.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 1.0f32, 1.0f32, 0.0f32],
+        // south (+Z)
+        [0.0f32, 0.0f32, 1.0f32, 1.0f32, 0.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 0.0f32, 1.0f32, 1.0f32],
+        // west (-X)
+        [0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 1.0f32, 1.0f32, 0.0f32, 1.0f32, 0.0f32],
+        // east (+X)
+        [1.0f32, 0.0f32, 1.0f32, 1.0f32, 0.0f32, 0.0f32, 1.0f32, 1.0f32, 0.0f32, 1.0f32, 1.0f32, 1.0f32],
+    ]
+    let normals: [[f32; 3]; 6] = [
+        [0.0f32, -1.0f32, 0.0f32], [0.0f32, 1.0f32, 0.0f32], [0.0f32, 0.0f32, -1.0f32],
+        [0.0f32, 0.0f32, 1.0f32], [-1.0f32, 0.0f32, 0.0f32], [1.0f32, 0.0f32, 0.0f32],
+    ]
+    let uvs: [[f32; 8]; 6] = [
+        [0.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32],
+        [0.0f32, 0.0f32, 0.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 0.0f32],
+        [1.0f32, 1.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32],
+        [0.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32],
+        [0.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32],
+        [0.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32],
+    ]
+    let f: u8 = 0u8
+    while f < 6u8 {
+        out.push(mcdata.BakedQuad {
+            positions: positions[f.to_u64()],
+            normal: normals[f.to_u64()],
+            face: f,
+            cullface: Option.Some(f),
+            uv: uvs[f.to_u64()],
+            texture: "#missing",
+            tintindex: -1i32,
+            uv_rotation: 0u16,
+        })
+        f += 1u8
+    }
+    out
+}
+
+/// Bakes one state with compatibility fallbacks for resource-pack version drift:
+/// 1. exact `bake_state`,
+/// 2. the 1.20.2+ `grass` -> `short_grass` block rename,
+/// 3. blockstates whose variant keys omit extra world properties (e.g. trapdoors omit
+///    `powered`/`waterlogged`): tries property subsets from largest to smallest.
+priv fn bake_state_compat(pack: mcdata.Pack, state: mcdata.BlockState) -> Option<mcdata.BakedModel> needs { std.sys.Fs } {
+    match mcdata.bake_state(pack, mcdata.BlockState.clone_state(state)) {
+        .Some(bm) => return .Some(bm),
+        .None => {}
+    }
+    if state.name == "minecraft:grass" {
+        let renamed = mcdata.BlockState.new("minecraft:short_grass", mcdata.clone_properties(state.properties.view_of()))
+        match mcdata.bake_state(pack, renamed) {
+            .Some(bm) => return .Some(bm),
+            .None => {}
+        }
+    }
+    if state.name == "minecraft:redstone_wire" {
+        // mcdata's multipart matcher does not expand `side|up` OR-values; the dot model is a
+        // valid wire piece for every connection state.
+        match mcdata.bake_model(pack, mcdata.ModelRef.parse("block/redstone_dust_dot")) {
+            .Some(bm) => return .Some(bm),
+            .None => {}
+        }
+    }
+    let n = state.properties.len()
+    if n == 0u64 || n > 12u64 {
+        return .None
+    }
+    let full: u64 = 1u64 << n
+    let mask: u64 = full - 1u64
+    while mask > 0u64 {
+        mask -= 1u64
+        let props: Vec<mcdata.Property> = Vec.with_capacity<mcdata.Property>(n)
+        let i: u64 = 0u64
+        while i < n {
+            if ((mask >> i) & 1u64) == 1u64 {
+                let p = state.properties.view_of()[i]
+                props.push(mcdata.Property { key: p.key.clone(), value: p.value.clone() })
+            }
+            i += 1u64
+        }
+        let candidate = mcdata.BlockState.new(state.name, props)
+        match mcdata.bake_state(pack, candidate) {
+            .Some(bm) => return .Some(bm),
+            .None => {}
+        }
+    }
+    .None
+}
+
+/// Bakes every state in `registry`, falls back to a magenta-checker cube for missing models,
+/// collects unique texture names (skipping unresolved `#vars`) and builds the texture bank.
+pub fn bake_registry(pack: mcdata.Pack, registry: mcdata.BlockStateRegistry) -> MeshTable needs { std.sys.Fs } {
+    let n = registry.len()
+    let baked: Vec<Vec<mcdata.BakedQuad>> = Vec.with_capacity<Vec<mcdata.BakedQuad>>(n)
+    let names: Vec<str> = []
+    let seen: Map<str, bool> = Map.new()
+    let missing_models: u64 = 0u64
+    let missing_model_names: Vec<str> = []
+
+    let id: u64 = 0u64
+    while id < n {
+        let quads: Vec<mcdata.BakedQuad> = []
+        match registry.get_view(id.to_u32()) {
+            .Some(st) => {
+                if !name_is_air(st.name) {
+                    match bake_state_compat(pack, st.clone_state()) {
+                        .Some(bm) => {
+                            let bi: u64 = 0u64
+                            while bi < bm.quads.len() {
+                                let q = bm.quads.view_of()[bi]
+                                quads.push(mcdata.clone_quad(q))
+                                bi += 1u64
+                            }
+                        },
+                        .None => {
+                            missing_models += 1u64
+                            missing_model_names.push(st.name.clone())
+                            let fb = fallback_quads()
+                            let fi: u64 = 0u64
+                            while fi < fb.len() {
+                                let q = fb.view_of()[fi]
+                                quads.push(mcdata.clone_quad(q))
+                                fi += 1u64
+                            }
+                        },
+                    }
+                }
+            },
+            .None => {}
+        }
+        // Unique texture names in first-seen order; unresolved `#var` names map to layer 0.
+        let qi: u64 = 0u64
+        while qi < quads.len() {
+            let tex: str = quads.view_of()[qi].texture.clone()
+            if !tex.starts_with("#") && !seen.contains(tex) {
+                seen.insert(tex.clone(), true)
+                names.push(tex)
+            }
+            qi += 1u64
+        }
+        baked.push(quads)
+        id += 1u64
+    }
+
+    let bank = TextureBank.from_names(pack, names.view_of())
+    let entries: Vec<StateMesh> = Vec.with_capacity<StateMesh>(n)
+    let id2: u64 = 0u64
+    while id2 < n {
+        let is_air: bool = match registry.get_view(id2.to_u32()) {
+            .Some(st) => name_is_air(st.name),
+            .None => true,
+        }
+        let opaque: bool = match registry.get_view(id2.to_u32()) {
+            .Some(st) => name_is_opaque(st.name),
+            .None => false,
+        }
+        let src = baked.view_of()[id2]
+        let quads: Vec<mcdata.BakedQuad> = Vec.with_capacity<mcdata.BakedQuad>(src.len())
+        let layers: Vec<u32> = Vec.with_capacity<u32>(src.len())
+        let qi: u64 = 0u64
+        while qi < src.len() {
+            let q = src.view_of()[qi]
+            quads.push(mcdata.clone_quad(q))
+            layers.push(bank.layer_of(q.texture))
+            qi += 1u64
+        }
+        entries.push(StateMesh { is_air: is_air, opaque: opaque, quads: quads, layers: layers })
+        id2 += 1u64
+    }
+    MeshTable {
+        entries: entries, textures: bank, missing_models: missing_models,
+        missing_model_names: missing_model_names,
+    }
+}
+
+pub fn MeshTable.state_count(table: MeshTable) -> u64 {
+    table.entries.len()
+}
+
+pub fn MeshTable.entry_view(table: MeshTable, id: u32) -> Option<view StateMesh> {
+    table.entries.get_view(id.to_u64())
+}
+
+pub fn MeshTable.state_is_air(table: MeshTable, id: u32) -> bool {
+    match table.entries.get_view(id.to_u64()) {
+        .Some(e) => e.is_air,
+        .None => true,
+    }
+}
+
+pub fn MeshTable.state_is_opaque(table: MeshTable, id: u32) -> bool {
+    match table.entries.get_view(id.to_u64()) {
+        .Some(e) => e.opaque,
+        .None => false,
+    }
+}
+
+/// Counts sections across loaded chunks that contain at least one non-air cell.
+pub fn count_nonempty_sections(set: ChunkSet, table: MeshTable) -> u64 {
+    let count: u64 = 0u64
+    let keys = set.chunks.keys_view()
+    let ki: u64 = 0u64
+    while ki < keys.len() {
+        match set.chunks.get_view(keys[ki]) {
+            .Some(chunk) => {
+                let si: u64 = 0u64
+                while si < chunk.sections.len() {
+                    let s = chunk.sections.view_of()[si]
+                    if s.uniform {
+                        if !table.state_is_air(s.uniform_state) {
+                            count += 1u64
+                        }
+                    } else {
+                        let nonempty = false
+                        let ci: u64 = 0u64
+                        while ci < s.cells.len() {
+                            if !table.state_is_air(s.cells.view_of()[ci]) {
+                                nonempty = true
+                                break
+                            }
+                            ci += 1u64
+                        }
+                        if nonempty {
+                            count += 1u64
+                        }
+                    }
+                    si += 1u64
+                }
+            },
+            .None => {}
+        }
+        ki += 1u64
+    }
+    count
+}
+
+// ---------------------------------------------------------------------------
+// Chunk meshing
+// ---------------------------------------------------------------------------
+
+priv fn face_offset(face: u8) -> (i32, i32, i32) {
+    if face == mcdata.FACE_DOWN {
+        (0i32, -1i32, 0i32)
+    } else if face == mcdata.FACE_UP {
+        (0i32, 1i32, 0i32)
+    } else if face == mcdata.FACE_NORTH {
+        (0i32, 0i32, -1i32)
+    } else if face == mcdata.FACE_SOUTH {
+        (0i32, 0i32, 1i32)
+    } else if face == mcdata.FACE_WEST {
+        (-1i32, 0i32, 0i32)
+    } else {
+        (1i32, 0i32, 0i32)
+    }
+}
+
+priv fn snorm8(v: f32) -> i8 {
+    let raw: i32 = (v * 127.0f32).to_i32()
+    let c: i32 = if raw < -127i32 {
+        -127i32
+    } else if raw > 127i32 {
+        127i32
+    } else {
+        raw
+    }
+    c.to_i8()
+}
+
+priv fn neighbor_state(
+    chunk: view ChunkData, world: ChunkSet, nwx: i32, nwy: i32, nwz: i32,
+) -> Option<u32> {
+    let cx = floor_div16(nwx)
+    let cz = floor_div16(nwz)
+    if cx == chunk.cx && cz == chunk.cz {
+        return chunk.state_at_local(nwx - cx * 16i32, nwy, nwz - cz * 16i32)
+    }
+    world.state_at(nwx, nwy, nwz)
+}
+
+/// Meshes one chunk into chunk-origin-relative vertices and triangle indices. `world` is used
+/// for border face culling (neighbors in other chunks/sections; missing chunks read as air).
+pub fn mesh_chunk(chunk: view ChunkData, world: ChunkSet, table: MeshTable) -> MeshBuffers {
+    let vertices: Vec<gpu.WorldVertex> = []
+    let indices: Vec<u32> = []
+    let quad_count: u64 = 0u64
+    let chunk_x0 = chunk.cx * 16i32
+    let chunk_z0 = chunk.cz * 16i32
+
+    let si: u64 = 0u64
+    while si < chunk.sections.len() {
+        let sec = chunk.sections.view_of()[si]
+        let world_y0 = sec.y * 16i32
+        if sec.uniform {
+            let .Some(e) = table.entries.get_view(sec.uniform_state.to_u64()) else {
+                si += 1u64
+                continue
+            }
+            if e.is_air || e.quads.len() == 0u64 {
+                si += 1u64
+                continue
+            }
+        }
+        let cell_count: u64 = if sec.uniform { 4096u64 } else { sec.cells.len() }
+        let k: u64 = 0u64
+        while k < cell_count {
+            let sid: u32 = if sec.uniform {
+                sec.uniform_state
+            } else {
+                sec.cells.view_of()[k]
+            }
+            let .Some(entry) = table.entries.get_view(sid.to_u64()) else {
+                k += 1u64
+                continue
+            }
+            if entry.is_air || entry.quads.len() == 0u64 {
+                k += 1u64
+                continue
+            }
+            let lx = (k & 15u64).to_i32()
+            let lz = ((k >> 4u64) & 15u64).to_i32()
+            let ly = ((k >> 8u64) & 15u64).to_i32()
+            let wx = chunk_x0 + lx
+            let wy = world_y0 + ly
+            let wz = chunk_z0 + lz
+            let qi: u64 = 0u64
+            while qi < entry.quads.len() {
+                let q = entry.quads.view_of()[qi]
+                let layer = entry.layers.view_of()[qi]
+                let emit = true
+                if q.cullface is .Some(face) {
+                    let (dx, dy, dz) = face_offset(face)
+                    let nlx = lx + dx
+                    let nly = ly + dy
+                    let nlz = lz + dz
+                    let neighbor_id: Option<u32> = if !sec.uniform
+                        && nlx >= 0i32 && nlx < 16i32 && nly >= 0i32 && nly < 16i32
+                        && nlz >= 0i32 && nlz < 16i32
+                    {
+                        let nidx = nly.to_u64() * 256u64 + nlz.to_u64() * 16u64 + nlx.to_u64()
+                        Option.Some(sec.cells.view_of()[nidx])
+                    } else {
+                        neighbor_state(chunk, world, wx + dx, wy + dy, wz + dz)
+                    }
+                    match neighbor_id {
+                        .Some(nid) => {
+                            if table.state_is_opaque(nid) {
+                                emit = false
+                            }
+                        },
+                        .None => {}
+                    }
+                }
+                if emit {
+                    let base: u32 = vertices.len().to_u32()
+                    let p = q.positions
+                    let n = q.normal
+                    let ni: [i8; 3] = [snorm8(n[0u64]), snorm8(n[1u64]), snorm8(n[2u64])]
+                    let uv = q.uv
+                    let ox: f32 = lx.to_f32()
+                    let oy: f32 = (world_y0 + ly).to_f32()
+                    let oz: f32 = lz.to_f32()
+                    let tint: u32 = gpu.TINT_WHITE
+                    let vi: u64 = 0u64
+                    while vi < 4u64 {
+                        let px = ox + p[vi * 3u64]
+                        let py = oy + p[vi * 3u64 + 1u64]
+                        let pz = oz + p[vi * 3u64 + 2u64]
+                        vertices.push(gpu.WorldVertex.new(
+                            [px, py, pz], ni, [uv[vi * 2u64], uv[vi * 2u64 + 1u64]], layer, tint,
+                        ))
+                        vi += 1u64
+                    }
+                    indices.push(base)
+                    indices.push(base + 1u32)
+                    indices.push(base + 2u32)
+                    indices.push(base)
+                    indices.push(base + 2u32)
+                    indices.push(base + 3u32)
+                    quad_count += 1u64
+                }
+                qi += 1u64
+            }
+            k += 1u64
+        }
+        si += 1u64
+    }
+    MeshBuffers { vertices: vertices, indices: indices, quads: quad_count }
+}
+
+/// Meshes the chunk at `(cx, cz)` from a `ChunkSet`; returns empty buffers when absent.
+pub fn mesh_chunk_at(world: ChunkSet, cx: i32, cz: i32, table: MeshTable) -> MeshBuffers {
+    let .Some(chunk) = world.chunks.get_view(ChunkKey { cx: cx, cz: cz }) else {
+        return MeshBuffers { vertices: Vec.new<gpu.WorldVertex>(), indices: Vec.new<u32>(), quads: 0u64 }
+    }
+    mesh_chunk(chunk, world, table)
+}

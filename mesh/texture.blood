@@ -1,0 +1,164 @@
+/// Texture array construction: PNG decode via `image`, 16x16 frame extraction (top-left frame
+/// for animated/HD strips), nearest upscaling of smaller textures, and a magenta/black checker
+/// fallback layer for missing or unreadable textures.
+namespace mesh
+
+pub const TEX_SIZE: u32 = 16u32;
+pub const TEX_LAYER_BYTES: u64 = 16u64 * 16u64 * 4u64;
+/// Layer 0 is always the magenta/black fallback checker.
+pub const FALLBACK_LAYER: u32 = 0u32;
+
+/// Layer-major 16x16 RGBA8 texture array data plus name -> layer lookup.
+pub struct TextureBank {
+    /// `names -> layer`, inserted in first-seen order; missing names map to layer 0.
+    pub layers: Map<str, u32>,
+    /// `16 * 16 * layers * 4` RGBA8 bytes, layer 0 = fallback checker.
+    pub rgba: Vec<u8>,
+    /// Texture names that were missing or failed to decode (mapped to layer 0).
+    pub missing: Vec<str>,
+}
+
+priv fn push_checker(mut out: Vec<u8>) {
+    let y: u32 = 0u32
+    while y < TEX_SIZE {
+        let x: u32 = 0u32
+        while x < TEX_SIZE {
+            let on: bool = (((x >> 1u32) + (y >> 1u32)) & 1u32) == 0u32
+            if on {
+                out.push(255u8)
+                out.push(0u8)
+                out.push(255u8)
+                out.push(255u8)
+            } else {
+                out.push(0u8)
+                out.push(0u8)
+                out.push(0u8)
+                out.push(255u8)
+            }
+            x += 1u32
+        }
+        y += 1u32
+    }
+}
+
+pub fn TextureBank.new() -> TextureBank {
+    let rgba: Vec<u8> = Vec.with_capacity<u8>(TEX_LAYER_BYTES)
+    push_checker(mut rgba)
+    TextureBank {
+        layers: Map.new<str, u32>(),
+        rgba: rgba,
+        missing: Vec.new<str>(),
+    }
+}
+
+/// Number of 16x16 RGBA layers currently packed in `rgba` (always >= 1).
+pub fn TextureBank.layer_count(bank: TextureBank) -> u32 {
+    (bank.rgba.len() / TEX_LAYER_BYTES).to_u32()
+}
+
+/// Texture layer for `name`; unknown names (and missing textures) resolve to layer 0.
+pub fn TextureBank.layer_of(bank: TextureBank, name: str) -> u32 {
+    bank.layers.lookup(name) ?? FALLBACK_LAYER
+}
+
+pub fn TextureBank.has_layer(bank: TextureBank, name: str) -> bool {
+    bank.layers.contains(name)
+}
+
+priv fn read_u32_be(bytes: [u8], at: u64) -> u32 {
+    (bytes[at].to_u32() << 24u32)
+        | (bytes[at + 1u64].to_u32() << 16u32)
+        | (bytes[at + 2u64].to_u32() << 8u32)
+        | bytes[at + 3u64].to_u32()
+}
+
+/// Reads PNG width/height straight from the IHDR header; rejects non-PNG inputs.
+priv fn png_dimensions(bytes: [u8]) -> Option<(u32, u32)> {
+    if bytes.len() < 24u64 { return .None }
+    if bytes[0u64] != 137u8 || bytes[1u64] != 80u8 || bytes[2u64] != 78u8 || bytes[3u64] != 71u8 {
+        return .None
+    }
+    let w = read_u32_be(bytes, 16u64)
+    let h = read_u32_be(bytes, 20u64)
+    if w == 0u32 || h == 0u32 { return .None }
+    .Some((w, h))
+}
+
+/// Decodes a texture PNG and returns its top-left 16x16 RGBA8 frame (nearest-upscaled when the
+/// source is smaller than 16x16). Returns `.None` for unreadable/malformed inputs.
+pub fn decode_texture_frame(bytes: [u8]) -> Option<Vec<u8>> {
+    let .Some((w, h)) = png_dimensions(bytes) else {
+        return .None
+    }
+    let pixels: Vec<u8> = Vec.new<u8>()
+    let _ = image.decode_into(bytes, image.Caps.default(), mut pixels) catch {
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => return .None,
+    }
+    let expected = w.to_u64() * h.to_u64() * 4u64
+    if pixels.len() < expected {
+        return .None
+    }
+    let out: Vec<u8> = Vec.with_capacity<u8>(TEX_LAYER_BYTES)
+    if w >= TEX_SIZE && h >= TEX_SIZE {
+        // Top-left 16x16 first frame (animated strips and HD packs included).
+        let row_bytes: u64 = TEX_SIZE.to_u64() * 4u64
+        let src_stride: u64 = w.to_u64() * 4u64
+        let y: u64 = 0u64
+        while y < TEX_SIZE.to_u64() {
+            let start = y * src_stride
+            out.push_bytes(pixels.view_of()[start..start + row_bytes])
+            y += 1u64
+        }
+        return .Some(out)
+    }
+    // Smaller than 16x16 (odd pack sizes): nearest-neighbor upscale.
+    let y: u32 = 0u32
+    while y < TEX_SIZE {
+        let sy: u64 = (y.to_u64() * h.to_u64()) / TEX_SIZE.to_u64()
+        let x: u32 = 0u32
+        while x < TEX_SIZE {
+            let sx: u64 = (x.to_u64() * w.to_u64()) / TEX_SIZE.to_u64()
+            let at = (sy * w.to_u64() + sx) * 4u64
+            out.push(pixels[at])
+            out.push(pixels[at + 1u64])
+            out.push(pixels[at + 2u64])
+            out.push(pixels[at + 3u64])
+            x += 1u32
+        }
+        y += 1u32
+    }
+    .Some(out)
+}
+
+/// Builds a texture bank from unique texture names (e.g. `BakedQuad.texture` values). Each
+/// readable texture becomes a new layer; missing/unreadable names record in `missing` and map
+/// to layer 0 (the checker). Duplicate names are ignored.
+pub fn TextureBank.from_names(pack: mcdata.Pack, names: [str]) -> TextureBank needs { std.sys.Fs } {
+    let bank = TextureBank.new()
+    for name in names {
+        if bank.layers.contains(name) {
+            continue
+        }
+        let layer: u32 = bank.layer_count()
+        let decoded: Option<Vec<u8>> = match pack.read_texture(name) {
+            .Some(png) => decode_texture_frame(png.view_of()),
+            .None => Option.None,
+        }
+        match decoded {
+            .Some(frame) => {
+                bank.rgba.push_bytes(frame.view_of())
+                bank.layers.insert(name.clone(), layer)
+            },
+            .None => {
+                bank.layers.insert(name.clone(), FALLBACK_LAYER)
+                bank.missing.push(name.clone())
+            },
+        }
+    }
+    bank
+}
+
+/// Convenience alias for `TextureBank.from_names`.
+pub fn collect_textures(pack: mcdata.Pack, names: [str]) -> TextureBank needs { std.sys.Fs } {
+    TextureBank.from_names(pack, names)
+}

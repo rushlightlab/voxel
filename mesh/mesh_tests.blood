@@ -1,0 +1,400 @@
+namespace mesh
+
+// ---------------------------------------------------------------------------
+// Fixture builders: tiny PNG encoder + in-memory mcdata pack
+// ---------------------------------------------------------------------------
+
+priv fn t_push_u32_be(mut out: Vec<u8>, v: u32) {
+    out.push((v >> 24u32).to_u8())
+    out.push((v >> 16u32).to_u8())
+    out.push((v >> 8u32).to_u8())
+    out.push(v.to_u8())
+}
+
+priv fn png_chunk(mut out: Vec<u8>, kind: str, data: [u8]) {
+    t_push_u32_be(mut out, data.len().to_u32())
+    let start = out.len()
+    out.push_bytes(std.bytes.of_str(kind).view_of())
+    out.push_bytes(data)
+    let crc = std.hash.crc32(out.view_of()[start..out.len()])
+    t_push_u32_be(mut out, crc)
+}
+
+/// Encodes a tightly packed RGBA8 raster as a baseline PNG (filter 0, zlib IDAT).
+priv fn build_png(w: u32, h: u32, rgba: [u8]) -> Vec<u8> {
+    let raw: Vec<u8> = Vec.with_capacity<u8>(h.to_u64() * (1u64 + w.to_u64() * 4u64))
+    let y: u32 = 0u32
+    while y < h {
+        raw.push(0u8)
+        let row_start = y.to_u64() * w.to_u64() * 4u64
+        raw.push_bytes(rgba[row_start..row_start + w.to_u64() * 4u64])
+        y += 1u32
+    }
+    let idat = std.compress.deflate.deflate_zlib(raw.view_of())
+    let out: Vec<u8> = []
+    out.push(137u8)
+    out.push(80u8)
+    out.push(78u8)
+    out.push(71u8)
+    out.push(13u8)
+    out.push(10u8)
+    out.push(26u8)
+    out.push(10u8)
+    let ihdr: [u8; 13] = [
+        (w >> 24u32).to_u8(), (w >> 16u32).to_u8(), (w >> 8u32).to_u8(), w.to_u8(),
+        (h >> 24u32).to_u8(), (h >> 16u32).to_u8(), (h >> 8u32).to_u8(), h.to_u8(),
+        8u8, 6u8, 0u8, 0u8, 0u8,
+    ]
+    png_chunk(mut out, "IHDR", ihdr)
+    png_chunk(mut out, "IDAT", idat.view_of())
+    let empty: [u8] = []
+    png_chunk(mut out, "IEND", empty)
+    out
+}
+
+/// Solid-color PNG of the given size.
+priv fn solid_png(w: u32, h: u32, r: u8, g: u8, b: u8, a: u8) -> Vec<u8> {
+    let px: Vec<u8> = Vec.with_capacity<u8>(w.to_u64() * h.to_u64() * 4u64)
+    let n = w.to_u64() * h.to_u64()
+    let i: u64 = 0u64
+    while i < n {
+        px.push(r)
+        px.push(g)
+        px.push(b)
+        px.push(a)
+        i += 1u64
+    }
+    build_png(w, h, px.view_of())
+}
+
+priv fn add_cube_block(mut pack: mcdata.Pack, name: str, tex: str) {
+    let bs: str = "{\"variants\":{\"\":\"block/${name}\"}}"
+    pack.add_memory("blockstates/${name}.json", std.bytes.of_str(bs).view_of())
+    let model: str = "{\"textures\":{\"all\":\"${tex}\"},\"elements\":[{\"from\":[0,0,0],\"to\":[16,16,16],\"faces\":{\"down\":{\"texture\":\"#all\",\"cullface\":\"down\"},\"up\":{\"texture\":\"#all\",\"cullface\":\"up\"},\"north\":{\"texture\":\"#all\",\"cullface\":\"north\"},\"south\":{\"texture\":\"#all\",\"cullface\":\"south\"},\"west\":{\"texture\":\"#all\",\"cullface\":\"west\"},\"east\":{\"texture\":\"#all\",\"cullface\":\"east\"}}}]}"
+    let mp: str = "models/block/${name}.json"
+    pack.add_memory(mp, std.bytes.of_str(model).view_of())
+}
+
+priv fn cube_pack() -> mcdata.Pack {
+    let pack = mcdata.Pack.new()
+    pack.add_memory("textures/block/stone.png", solid_png(16u32, 16u32, 128u8, 128u8, 132u8, 255u8).view_of())
+    add_cube_block(mut pack, "stone", "block/stone")
+    add_cube_block(mut pack, "oak_leaves", "block/stone")
+    pack
+}
+
+priv fn make_section(y: i32, air_id: u32, cells_xy: [(u64, u32)]) -> SectionData {
+    let cells: Vec<u32> = Vec.filled(4096u64, air_id)
+    let view = cells.slice_mut(0u64, 4096u64)
+    for pair in cells_xy {
+        let (idx, sid) = pair
+        view[idx] = sid
+    }
+    SectionData { y: y, uniform: false, uniform_state: air_id, cells: cells }
+}
+
+priv fn is_near(a: f32, b: f32) -> bool {
+    let d: f32 = a - b
+    let ad: f32 = if d < 0.0f32 { -d } else { d }
+    ad < 0.0002f32
+}
+
+// ---------------------------------------------------------------------------
+// Texture bank
+// ---------------------------------------------------------------------------
+
+test "texture bank decodes PNG frames and fills the checker for missing names" {
+    provide { std.sys.SystemFs } {
+    let red = solid_png(16u32, 16u32, 200u8, 30u8, 40u8, 255u8)
+    let frame = decode_texture_frame(red.view_of())
+    match frame {
+        .Some(px) => {
+            assert px.len() == 1024u64
+            assert px.view_of()[0u64] == 200u8
+            assert px.view_of()[1u64] == 30u8
+            assert px.view_of()[2u64] == 40u8
+            assert px.view_of()[3u64] == 255u8
+            assert px.view_of()[1023u64] == 255u8
+        },
+        .None => assert false,
+    }
+    assert decode_texture_frame(b"not a png").is_none()
+
+    // Animated strip: 16x32 where the first frame (top 16 rows) is green and the second blue.
+    let strip_px: Vec<u8> = Vec.with_capacity<u8>(16u64 * 32u64 * 4u64)
+    let y: u64 = 0u64
+    while y < 32u64 {
+        let x: u64 = 0u64
+        while x < 16u64 {
+            if y < 16u64 {
+                strip_px.push(0u8)
+                strip_px.push(220u8)
+                strip_px.push(10u8)
+                strip_px.push(255u8)
+            } else {
+                strip_px.push(0u8)
+                strip_px.push(10u8)
+                strip_px.push(220u8)
+                strip_px.push(255u8)
+            }
+            x += 1u64
+        }
+        y += 1u64
+    }
+    let strip = build_png(16u32, 32u32, strip_px.view_of())
+    match decode_texture_frame(strip.view_of()) {
+        .Some(px) => {
+            assert px.len() == 1024u64
+            assert px.view_of()[1u64] == 220u8
+            assert px.view_of()[2u64] == 10u8
+            // Last pixel of the frame is still from the top 16 rows.
+            assert px.view_of()[1022u64] == 10u8
+        },
+        .None => assert false,
+    }
+
+    // Smaller-than-16 texture is nearest-upscaled (8x8 source -> 16x16).
+    let small = solid_png(8u32, 8u32, 9u8, 8u8, 7u8, 255u8)
+    match decode_texture_frame(small.view_of()) {
+        .Some(px) => {
+            assert px.len() == 1024u64
+            assert px.view_of()[0u64] == 9u8
+            assert px.view_of()[1020u64] == 9u8
+        },
+        .None => assert false,
+    }
+
+    let pack = mcdata.Pack.new()
+    pack.add_memory("textures/block/stone.png", red.view_of())
+    let names: [str; 3] = ["block/stone", "block/missing", "block/stone"]
+    let bank = collect_textures(pack, names)
+    assert bank.layer_count() == 2u32
+    assert bank.layer_of("block/stone") == 1u32
+    assert bank.layer_of("block/missing") == 0u32
+    assert bank.layer_of("block/unknown") == 0u32
+    assert bank.missing.len() == 1u64
+    assert bank.missing.view_of()[0u64] == "block/missing"
+    assert bank.rgba.len() == 2u64 * 1024u64
+    // Layer 1 is the decoded red texture.
+    assert bank.rgba.view_of()[1024u64] == 200u8
+    assert bank.rgba.view_of()[1025u64] == 30u8
+    assert bank.rgba.view_of()[1027u64] == 255u8
+    // Layer 0 magenta/black 2x2 checker: (0,0) magenta, (2,0) black.
+    assert bank.rgba.view_of()[0u64] == 255u8
+    assert bank.rgba.view_of()[1u64] == 0u8
+    assert bank.rgba.view_of()[2u64] == 255u8
+    assert bank.rgba.view_of()[8u64] == 0u8
+    assert bank.rgba.view_of()[9u64] == 0u8
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Meshing
+// ---------------------------------------------------------------------------
+
+test "single stone cube emits six textured quads at chunk-local positions" {
+    provide { std.sys.SystemFs } {
+    let pack = cube_pack()
+    let registry = mcdata.BlockStateRegistry.new()
+    let air_id = registry.intern("minecraft:air", Vec.new<mcdata.Property>())
+    let stone_id = registry.intern("minecraft:stone", Vec.new<mcdata.Property>())
+    let table = bake_registry(pack, registry)
+    assert table.state_count() == 2u64
+    assert table.textures.layer_count() == 2u32
+    assert table.missing_models == 0u64
+    assert table.textures.layer_of("block/stone") == 1u32
+    assert table.state_is_air(air_id)
+    assert !table.state_is_air(stone_id)
+    assert table.state_is_opaque(stone_id)
+    assert !table.state_is_opaque(air_id)
+    assert table.entry_view(stone_id) is .Some(e) && e.quads.len() == 6u64
+
+    let sec = make_section(0i32, air_id, [(0u64, stone_id)])
+    let set = ChunkSet.new()
+    set.insert(ChunkData { cx: 0i32, cz: 0i32, sections: [sec] })
+    let mesh = mesh_chunk_at(set, 0i32, 0i32, table)
+    assert mesh.quads == 6u64
+    assert mesh.vertices.len() == 24u64
+    assert mesh.indices.len() == 36u64
+    assert mesh.indices.view_of()[0u64] == 0u32
+    assert mesh.indices.view_of()[1u64] == 1u32
+    assert mesh.indices.view_of()[2u64] == 2u32
+    assert mesh.indices.view_of()[3u64] == 0u32
+    assert mesh.indices.view_of()[4u64] == 2u32
+    assert mesh.indices.view_of()[5u64] == 3u32
+
+    // Every vertex carries layer 1, white tint, a unit axis normal and stays in 0..1.
+    let up_verts: u64 = 0u64
+    let i: u64 = 0u64
+    while i < mesh.vertices.len() {
+        let v = mesh.vertices.view_of()[i]
+        assert v.layer == 1u32
+        assert v.tint == gpu.TINT_WHITE
+        assert v.pos[0u64] >= 0.0f32 && v.pos[0u64] <= 1.0f32
+        assert v.pos[1u64] >= 0.0f32 && v.pos[1u64] <= 1.0f32
+        assert v.pos[2u64] >= 0.0f32 && v.pos[2u64] <= 1.0f32
+        if v.normal[1u64] == 127i8 {
+            assert is_near(v.pos[1u64], 1.0f32)
+            up_verts += 1u64
+        }
+        i += 1u64
+    }
+    assert up_verts == 4u64
+    assert count_nonempty_sections(set, table) == 1u64
+    }
+}
+
+test "adjacent cubes cull shared faces; non-opaque neighbors keep them" {
+    provide { std.sys.SystemFs } {
+    let pack = cube_pack()
+    let registry = mcdata.BlockStateRegistry.new()
+    let air_id = registry.intern("minecraft:air", Vec.new<mcdata.Property>())
+    let stone_id = registry.intern("minecraft:stone", Vec.new<mcdata.Property>())
+    let leaves_id = registry.intern("minecraft:oak_leaves", Vec.new<mcdata.Property>())
+    let table = bake_registry(pack, registry)
+    assert table.state_is_opaque(stone_id)
+    assert !table.state_is_opaque(leaves_id)
+
+    // Two opaque cubes side by side along X: (0,0,0) and (1,0,0) -> 6 + 6 - 2 = 10 quads.
+    // Cell index = y*256 + z*16 + x, so x=1 is index 1.
+    let sec_opaque = make_section(0i32, air_id, [(0u64, stone_id), (1u64, stone_id)])
+    let set1 = ChunkSet.new()
+    set1.insert(ChunkData { cx: 0i32, cz: 0i32, sections: [sec_opaque] })
+    let m1 = mesh_chunk_at(set1, 0i32, 0i32, table)
+    assert m1.quads == 10u64
+    assert m1.vertices.len() == 40u64
+    assert m1.indices.len() == 60u64
+
+    // Leaves neighbor: stone keeps its east face (leaves non-opaque), leaves' west face is
+    // culled by opaque stone -> 6 + 5 = 11 quads.
+    let sec_mixed = make_section(0i32, air_id, [(0u64, stone_id), (1u64, leaves_id)])
+    let set2 = ChunkSet.new()
+    set2.insert(ChunkData { cx: 0i32, cz: 0i32, sections: [sec_mixed] })
+    let m2 = mesh_chunk_at(set2, 0i32, 0i32, table)
+    assert m2.quads == 11u64
+    assert m2.vertices.len() == 44u64
+    }
+}
+
+test "border faces cull across adjacent chunks and stay when the neighbor is missing" {
+    provide { std.sys.SystemFs } {
+    let pack = cube_pack()
+    let registry = mcdata.BlockStateRegistry.new()
+    let air_id = registry.intern("minecraft:air", Vec.new<mcdata.Property>())
+    let stone_id = registry.intern("minecraft:stone", Vec.new<mcdata.Property>())
+    let table = bake_registry(pack, registry)
+
+    // Chunk (0,0) has stone at local (15,0,0); chunk (1,0) has stone at local (0,0,0).
+    let sec_a = make_section(0i32, air_id, [(15u64, stone_id)])
+    let sec_b = make_section(0i32, air_id, [(0u64, stone_id)])
+    let with_neighbor = ChunkSet.new()
+    with_neighbor.insert(ChunkData { cx: 0i32, cz: 0i32, sections: [sec_a] })
+    with_neighbor.insert(ChunkData { cx: 1i32, cz: 0i32, sections: [sec_b] })
+    assert with_neighbor.chunk_count() == 2u64
+    assert with_neighbor.state_at(15i32, 0i32, 0i32) == .Some(stone_id)
+    assert with_neighbor.state_at(16i32, 0i32, 0i32) == .Some(stone_id)
+    assert with_neighbor.state_at(-1i32, 0i32, 0i32).is_none()
+    assert with_neighbor.state_at(16i32, 200i32, 0i32).is_none()
+
+    let ma = mesh_chunk_at(with_neighbor, 0i32, 0i32, table)
+    let mb = mesh_chunk_at(with_neighbor, 1i32, 0i32, table)
+    // Each cube loses the face pointing at its neighbor across the chunk border.
+    assert ma.quads == 5u64
+    assert mb.quads == 5u64
+    // Chunk-local coordinate of chunk 1's cube still starts at x=0.
+    let mb_all_inside = false
+    let i: u64 = 0u64
+    while i < mb.vertices.len() {
+        let v = mb.vertices.view_of()[i]
+        if v.pos[0u64] >= 0.0f32 && v.pos[0u64] <= 1.0f32 { mb_all_inside = true }
+        i += 1u64
+    }
+    assert mb_all_inside
+
+    // Without the neighbor chunk loaded, the outer face is emitted (6 quads).
+    let sec_alone = make_section(0i32, air_id, [(15u64, stone_id)])
+    let alone = ChunkSet.new()
+    alone.insert(ChunkData { cx: 0i32, cz: 0i32, sections: [sec_alone] })
+    let ma_alone = mesh_chunk_at(alone, 0i32, 0i32, table)
+    assert ma_alone.quads == 6u64
+    assert mesh_chunk_at(alone, 5i32, 5i32, table).quads == 0u64
+    }
+}
+
+test "bake falls back to subset properties and the short_grass rename" {
+    provide { std.sys.SystemFs } {
+    let pack = mcdata.Pack.new()
+    pack.add_memory("textures/block/stone.png", solid_png(16u32, 16u32, 128u8, 128u8, 132u8, 255u8).view_of())
+    // Trapdoor-style blockstate: variant key omits powered/waterlogged.
+    pack.add_memory("blockstates/dark_oak_trapdoor.json", std.bytes.of_str("{\"variants\":{\"facing=north,open=false\":\"block/dark_oak_trapdoor_bottom\"}}").view_of())
+    let trap_model: str = "{\"textures\":{\"all\":\"block/stone\"},\"elements\":[{\"from\":[0,13,0],\"to\":[16,16,16],\"faces\":{\"up\":{\"texture\":\"#all\",\"cullface\":\"up\"}}}]}"
+    pack.add_memory("models/block/dark_oak_trapdoor_bottom.json", std.bytes.of_str(trap_model).view_of())
+    // Renamed grass block.
+    pack.add_memory("blockstates/short_grass.json", std.bytes.of_str("{\"variants\":{\"\":\"block/short_grass\"}}").view_of())
+    pack.add_memory("models/block/short_grass.json", std.bytes.of_str(trap_model).view_of())
+
+    let registry = mcdata.BlockStateRegistry.new()
+    let trap_props: Vec<mcdata.Property> = [
+        mcdata.Property { key: "facing", value: "north" },
+        mcdata.Property { key: "open", value: "false" },
+        mcdata.Property { key: "powered", value: "false" },
+        mcdata.Property { key: "waterlogged", value: "false" },
+    ]
+    let trap_id = registry.intern("minecraft:dark_oak_trapdoor", trap_props)
+    let grass_props: Vec<mcdata.Property> = [
+        mcdata.Property { key: "snowy", value: "false" },
+    ]
+    let grass_id = registry.intern("minecraft:grass", grass_props)
+    let table = bake_registry(pack, registry)
+    assert table.missing_models == 0u64
+    assert table.missing_model_names.len() == 0u64
+    match table.entry_view(trap_id) {
+        .Some(e) => assert e.quads.len() == 1u64,
+        .None => assert false,
+    }
+    match table.entry_view(grass_id) {
+        .Some(e) => assert e.quads.len() == 1u64,
+        .None => assert false,
+    }
+    }
+}
+
+test "uniform sections, air sections and missing models are handled" {
+    provide { std.sys.SystemFs } {
+    let pack = cube_pack()
+    let registry = mcdata.BlockStateRegistry.new()
+    let air_id = registry.intern("minecraft:air", Vec.new<mcdata.Property>())
+    let stone_id = registry.intern("minecraft:stone", Vec.new<mcdata.Property>())
+    let mystery_id = registry.intern("test:mystery", Vec.new<mcdata.Property>())
+    let table = bake_registry(pack, registry)
+    assert table.missing_models == 1u64
+    match table.entry_view(mystery_id) {
+        .Some(e) => {
+            assert e.quads.len() == 6u64
+            assert !e.is_air
+            assert e.opaque
+            assert e.layers.len() == 6u64
+            assert e.layers.view_of()[0u64] == 0u32
+            assert e.quads.view_of()[0u64].texture == "#missing"
+        },
+        .None => assert false,
+    }
+
+    // A uniform air section is skipped quickly (no geometry); a uniform stone section emits
+    // only its exposed outer shell: 6 * 16 * 16 = 1536 quads.
+    let air_sec = SectionData { y: 0i32, uniform: true, uniform_state: air_id, cells: Vec.new<u32>() }
+    let stone_sec = SectionData { y: 0i32, uniform: true, uniform_state: stone_id, cells: Vec.new<u32>() }
+    let set_air = ChunkSet.new()
+    set_air.insert(ChunkData { cx: 0i32, cz: 0i32, sections: [air_sec] })
+    let m_air = mesh_chunk_at(set_air, 0i32, 0i32, table)
+    assert m_air.quads == 0u64
+    assert m_air.vertices.len() == 0u64
+    assert count_nonempty_sections(set_air, table) == 0u64
+
+    let set_stone = ChunkSet.new()
+    set_stone.insert(ChunkData { cx: 0i32, cz: 0i32, sections: [stone_sec] })
+    let m_stone = mesh_chunk_at(set_stone, 0i32, 0i32, table)
+    assert m_stone.quads == 1536u64
+    assert count_nonempty_sections(set_stone, table) == 1u64
+    }
+}
