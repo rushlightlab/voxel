@@ -329,9 +329,13 @@ static const VxGlyphEntry *raster_glyph(VxText *t, int fi, uint32_t em_q4, uint1
 }
 
 uint64_t vx_text_measure_line(VxText *t, const char *text_utf8, float size_px, uint32_t weight) {
+    if (!text_utf8) return 0ull;
+    return vx_text_measure_line_n(t, text_utf8, strlen(text_utf8), size_px, weight);
+}
+
+uint64_t vx_text_measure_line_n(VxText *t, const char *text_utf8, size_t len, float size_px, uint32_t weight) {
     if (!t || !t->ready || !text_utf8 || size_px <= 0.0f) return 0ull;
     int wi = weight_index(weight);
-    size_t len = strlen(text_utf8);
     size_t pos = 0u;
     float w = 0.0f;
     while (pos < len) {
@@ -364,6 +368,12 @@ uint64_t vx_text_measure_line(VxText *t, const char *text_utf8, float size_px, u
 
 uint32_t vx_text_emit_line(VxText *t, float x, float y, const char *text_utf8, float size_px, uint32_t weight,
                            uint32_t rgba, VxUiVertex *out, uint32_t cap) {
+    if (!text_utf8) return 0u;
+    return vx_text_emit_line_n(t, x, y, text_utf8, strlen(text_utf8), size_px, weight, rgba, out, cap);
+}
+
+uint32_t vx_text_emit_line_n(VxText *t, float x, float y, const char *text_utf8, size_t len, float size_px,
+                             uint32_t weight, uint32_t rgba, VxUiVertex *out, uint32_t cap) {
     if (!t || !t->ready || !text_utf8 || !out || cap < 4u || size_px <= 0.0f) return 0u;
     int wi = weight_index(weight);
     float asc = 0.0f, desc = 0.0f;
@@ -378,7 +388,6 @@ uint32_t vx_text_emit_line(VxText *t, float x, float y, const char *text_utf8, f
     uint32_t max_quads = cap / 4u;
     uint32_t quads = 0u;
     float pen = x;
-    size_t len = strlen(text_utf8);
     size_t pos = 0u;
     while (pos < len && quads < max_quads) {
         uint32_t cp = utf8_next(text_utf8, len, &pos);

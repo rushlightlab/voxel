@@ -677,9 +677,12 @@ priv fn apply_world_params(
 /// Picks the nearest `LIGHT_UPLOAD_MAX` (64) candidates to `eye`, sorted nearest-first, as
 /// `gpu.Light` records for `App.set_lights`. Called every frame so moving the camera keeps the
 /// nearby lanterns/torches lit.
-priv fn select_lights(cands: Vec<EmissiveCandidate>, eye: [f32; 3]) -> Vec<gpu.Light> {
+priv fn select_lights_into(
+    cands: Vec<EmissiveCandidate>, eye: [f32; 3], mut picks: Vec<LightPick>, mut out: Vec<gpu.Light>,
+) {
+    picks.clear()
+    out.clear()
     let n: u64 = cands.len()
-    let picks: Vec<LightPick> = Vec.with_capacity<LightPick>(n)
     let i: u64 = 0u64
     while i < n {
         picks.push(LightPick { dist: dist2_pts(cands.view_of()[i].pos, eye), idx: i })
@@ -695,13 +698,20 @@ priv fn select_lights(cands: Vec<EmissiveCandidate>, eye: [f32; 3]) -> Vec<gpu.L
         }
     })
     let m: u64 = if n < LIGHT_UPLOAD_MAX { n } else { LIGHT_UPLOAD_MAX }
-    let out: Vec<gpu.Light> = Vec.with_capacity<gpu.Light>(m)
     let k: u64 = 0u64
     while k < m {
         let c = cands.view_of()[picks.view_of()[k].idx]
         out.push(gpu.Light.new(c.pos, c.radius, c.color, c.intensity))
         k += 1u64
     }
+}
+
+/// Allocating wrapper used by tests and one-off callers; the render loop uses `select_lights_into`
+/// with reusable buffers so nothing is allocated per frame.
+priv fn select_lights(cands: Vec<EmissiveCandidate>, eye: [f32; 3]) -> Vec<gpu.Light> {
+    let picks: Vec<LightPick> = Vec.with_capacity<LightPick>(cands.len())
+    let out: Vec<gpu.Light> = Vec.with_capacity<gpu.Light>(LIGHT_UPLOAD_MAX)
+    select_lights_into(cands, eye, mut picks, mut out)
     out
 }
 
@@ -1883,9 +1893,23 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     let render_done: bool = false
     let warmup_frames: u64 = if max_frames > 0u64 && max_frames < 3u64 { max_frames } else { 3u64 }
 
+    // Reusable per-frame buffers: hoisted out of the loop so the UI batch, translucent sort list
+    // and light selection never allocate every frame (a per-frame allocation here leaked ~8 MB/s
+    // in the interactive loop and eventually tripped the arena trap on a 4K still).
+    let ui_batch = gpu.UiBatch.new()
+    let draws: Vec<DrawItem> = Vec.with_capacity<DrawItem>(trans_mesh_ids.len())
+    let light_picks: Vec<LightPick> = Vec.with_capacity<LightPick>(light_cands.len())
+    let frame_lights: Vec<gpu.Light> = Vec.with_capacity<gpu.Light>(LIGHT_UPLOAD_MAX)
+    let status_left: str = ""
+
     while running {
-        // Layout for hit-testing the events of this frame (recomputed before drawing below).
-        let lo_events = QuickLayout.compute(app, q, cur_w.to_f32(), cur_h.to_f32())
+        // Layout for hit-testing the events of this frame (only the world editor handles events;
+        // skipping it in demo modes also keeps those loops allocation-free).
+        let lo_events: Option<QuickLayout> = if world_mode {
+            Option.Some(QuickLayout.compute(app, q, cur_w.to_f32(), cur_h.to_f32()))
+        } else {
+            Option.None
+        }
         let events = app.poll()
         let ei: u64 = 0u64
         while ei < events.len() {
@@ -1894,7 +1918,11 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 .Close => { running = false }
                 .KeyDown { vk, repeat } => {
                     if vk == gpu.KEY_ESCAPE {
-                        running = false
+                        // Esc clears interaction state (mouse capture, drags); it never quits the app
+                        // (use the window close button / Alt+F4).
+                        let _ = app.set_mouse_capture(false)
+                        q.orbit_drag = false
+                        q.dragging_slider = false
                     } else if world_mode && vk == KEY_F9 && !repeat {
                         // F9 renders a still of the current view (same as the Render 4K button).
                         q.render_requested = true
@@ -1908,7 +1936,10 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 _ => {}
             }
             if running && world_mode {
-                q.on_event(app, ev, lo_events, presets.view_of())
+                match lo_events {
+                    .Some(lo_ev) => { q.on_event(app, ev, lo_ev, presets.view_of()) },
+                    .None => {},
+                }
             }
             ei += 1u64
         }
@@ -1980,11 +2011,11 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             // Emissive local lights: pick the nearest 64 candidates to the current camera and
             // upload them (persists as the pending list the still renderer also uses).
             if lights_on {
-                let frame_lights = select_lights(light_cands, eye)
-                let _ = app.set_lights(frame_lights)
+                select_lights_into(light_cands, eye, mut light_picks, mut frame_lights)
             } else {
-                let _ = app.set_lights(Vec.new<gpu.Light>())
+                frame_lights.clear()
             }
+            let _ = app.set_lights(frame_lights)
             // Pass 2: main pass = sky (fullscreen, depth off) -> world meshes.
             let params = apply_world_params(
                 rig_to_params(rig, view_proj, eye, light_vp, rad_blocks, elapsed_s, world_pivot[1u64], q.distance),
@@ -2012,7 +2043,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             }
             if !draw_ok { break }
             // Translucent pass: sort chunk meshes back-to-front by chunk-center distance to eye.
-            let draws: Vec<DrawItem> = Vec.with_capacity<DrawItem>(trans_mesh_ids.len())
+            draws.clear()
             let ti: u64 = 0u64
             while ti < trans_mesh_ids.len() {
                 let o = trans_origins.view_of()[ti]
@@ -2049,10 +2080,9 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
 
             // Pass 3: Quick mode UI shell drawn on top of the world in the same render pass.
             let lo = QuickLayout.compute(app, q, cur_w.to_f32(), cur_h.to_f32())
-            let batch = gpu.UiBatch.new()
-            let status_left: str = "${short_name}    ${cur_w} × ${cur_h}    ${fps_display} fps"
-            draw_quick(app, theme, mut batch, q, lo, status_left, "Auto quality: High")
-            let _ = app.ui_draw(batch)
+            ui_batch.clear()
+            draw_quick(app, theme, mut ui_batch, q, lo, status_left, "Auto quality: High")
+            let _ = app.ui_draw(ui_batch)
         } else if !is_mesh {
             let _ = app.draw(elapsed_s)
         } else {
@@ -2206,6 +2236,8 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             let dt: u64 = if now2 > title_window_start { now2 - title_window_start } else { 1u64 }
             let fps_ten: u64 = (title_frames * 10u64 * 1_000_000_000u64) / dt
             fps_display = (title_frames * 1_000_000_000u64 + dt / 2u64) / dt
+            // Status-bar string is rebuilt at the same twice-a-second cadence instead of every frame.
+            status_left = "${short_name}    ${cur_w} × ${cur_h}    ${fps_display} fps"
             let title: str = "Voxel · "
             title.push(short_name)
             title.push(" · ")

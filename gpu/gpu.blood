@@ -859,8 +859,8 @@ pub fn App.raw_handle(a: App) -> u64 { a.handle }
 /// Pumps Win32 messages and returns the decoded events received since the last call.
 pub fn App.poll(a: App) -> Vec<Event> needs { Vx } {
     let out: Vec<Event> = []
-    let raw: Vec<EventRaw> = Vec.filled(64u64, raw_event_zero())
-    let got = Vx.app_poll(a.handle, mut raw.slice_mut(0u64, 64u64), 64u32)
+    let raw: [EventRaw; 64] = [raw_event_zero(); 64]
+    let got = Vx.app_poll(a.handle, mut raw, 64u32)
     let i: u64 = 0u64
     while i < got.to_u64() {
         let r = raw[i]
@@ -891,10 +891,10 @@ pub fn App.poll(a: App) -> Vec<Event> needs { Vx } {
 /// True once a close was requested (WM_CLOSE / WM_QUIT).
 pub fn App.should_quit(a: App) -> bool needs { Vx } { Vx.app_should_quit(a.handle) }
 
-/// Updates the window title (UTF-8).
-pub fn App.set_title(a: App, title: str) -> bool needs { std.mem.Arena, Vx } {
-    let t = std.ffi.CStr.from_str(title) catch { std.Malformed { .. } => { return false } }
-    Vx.app_set_title(a.handle, t)
+/// Updates the window title (UTF-8). Passes the bytes straight to the shim (no arena copy).
+pub fn App.set_title(a: App, title: str) -> bool needs { Vx } {
+    let b: [u8] = title
+    Vx.app_set_title_n(a.handle, b)
 }
 
 /// Resizes the swapchain to a new client area in pixels (`w`/`h` must be non-zero).
@@ -996,18 +996,22 @@ pub fn App.end_scene(a: App) -> bool needs { Vx } {
 /// `begin_scene`). Call between frames, before `begin_scene`. `SceneParams.light_count` can cap
 /// the active count for a single frame (0 = use all). `SceneParams.emissive_gain` scales the
 /// emissive surface glow separately from these lights. Requires `gpu.Vx`.
-pub fn App.set_lights(a: App, lights: Vec<Light>) -> Result<(), GpuError> needs { Vx } {
+pub fn App.set_lights(a: App, lights: [Light]) -> Result<(), GpuError> needs { Vx } {
     let n: u64 = lights.len()
-    let raw: Vec<LightRaw> = Vec.with_capacity<LightRaw>(n)
+    if n > MAX_LIGHTS.to_u64() {
+        return .Err(GpuError.LightFailed("too many lights"))
+    }
+    let zero = LightRaw { pos: [0.0f32; 3], radius: 0.0f32, color: [0.0f32; 3], intensity: 0.0f32 }
+    let raw: [LightRaw; 64] = [zero; 64]
     let i: u64 = 0u64
     while i < n {
-        let l = lights.view_of()[i]
-        raw.push(LightRaw {
+        let l = lights[i]
+        raw[i] = LightRaw {
             pos: l.pos, radius: l.radius, color: l.color, intensity: l.intensity,
-        })
+        }
         i += 1u64
     }
-    if !Vx.set_lights(a.handle, raw.view_of()) {
+    if !Vx.set_lights(a.handle, raw) {
         return .Err(GpuError.LightFailed(last_error_msg()))
     }
     .Ok(())
@@ -1024,23 +1028,25 @@ pub fn App.set_lights(a: App, lights: Vec<Light>) -> Result<(), GpuError> needs 
 pub fn App.ui_draw(a: App, batch: UiBatch) -> bool needs { Vx } {
     let n: u64 = batch.verts.len()
     if n == 0u64 { return true }
-    let raw: Vec<UiVertexRaw> = Vec.with_capacity<UiVertexRaw>(n)
+    let m: u64 = if n < 4096u64 { n } else { 4096u64 }
+    let zero = UiVertexRaw { x: 0.0f32, y: 0.0f32, u: 0.0f32, v: 0.0f32, rgba: 0u32 }
+    let raw: [UiVertexRaw; 4096] = [zero; 4096]
     let i: u64 = 0u64
-    while i < n {
+    while i < m {
         let v = batch.verts.view_of()[i]
-        raw.push(UiVertexRaw { x: v.x, y: v.y, u: v.u, v: v.v, rgba: v.rgba })
+        raw[i] = UiVertexRaw { x: v.x, y: v.y, u: v.u, v: v.v, rgba: v.rgba }
         i += 1u64
     }
-    Vx.ui_draw(a.handle, raw.view_of())
+    Vx.ui_draw(a.handle, raw)
 }
 
 /// Measures one line of text at `size_px` and `weight` (TEXT_REGULAR / TEXT_MEDIUM /
 /// TEXT_SEMIBOLD): returns (advance width, line height) in pixels. The `y` passed to
 /// `App.batch_text` is the top of this line box (baseline = y + ascent).
-pub fn App.text_size(a: App, text: str, size_px: f32, weight: u32) -> (f32, f32) needs { std.mem.Arena, Vx } {
+pub fn App.text_size(a: App, text: str, size_px: f32, weight: u32) -> (f32, f32) needs { Vx } {
     if text.len() == 0u64 { return (0.0f32, 0.0f32) }
-    let c = std.ffi.CStr.from_str(text) catch { std.Malformed { .. } => { return (0.0f32, 0.0f32) } }
-    let packed = Vx.text_measure(a.handle, c, size_px, weight)
+    let b: [u8] = text
+    let packed = Vx.text_measure_n(a.handle, b, size_px, weight)
     let wq: u64 = packed & 0xFFFFFFFFu64
     let hq: u64 = packed >> 32u64
     (wq.to_f32() / 64.0f32, hq.to_f32() / 64.0f32)
@@ -1054,9 +1060,10 @@ pub fn App.batch_text(
     a: App, mut batch: UiBatch, x: f32, y: f32, text: str, size_px: f32, weight: u32, rgba: u32,
 ) needs { std.mem.Arena, Vx } {
     if text.len() == 0u64 { return }
-    let c = std.ffi.CStr.from_str(text) catch { std.Malformed { .. } => { return } }
-    let scratch: Vec<UiVertexRaw> = Vec.filled(256u64, UiVertexRaw { x: 0.0f32, y: 0.0f32, u: 0.0f32, v: 0.0f32, rgba: 0u32 })
-    let n = Vx.text_emit(a.handle, x, y, c, size_px, weight, rgba, mut scratch.slice_mut(0u64, 256u64), 256u32)
+    let b: [u8] = text
+    let zero = UiVertexRaw { x: 0.0f32, y: 0.0f32, u: 0.0f32, v: 0.0f32, rgba: 0u32 }
+    let scratch: [UiVertexRaw; 256] = [zero; 256]
+    let n = Vx.text_emit_n(a.handle, x, y, b, size_px, weight, rgba, mut scratch, 256u32)
     let i: u64 = 0u64
     while i < n.to_u64() {
         let v = scratch[i]
@@ -1076,10 +1083,10 @@ pub fn App.set_mouse_capture(a: App, on: bool) -> bool needs { Vx } {
 /// Reads and clears the relative mouse movement accumulated since the last call, in pixels
 /// (+dx right, +dy down). Returns (0, 0) when no capture is active.
 pub fn App.mouse_delta(a: App) -> (f32, f32) needs { Vx } {
-    let buf: Vec<f32> = Vec.filled(2u64, 0.0f32)
-    let ok = Vx.mouse_delta(a.handle, mut buf.slice_mut(0u64, 2u64))
+    let buf: [f32; 2] = [0.0f32; 2]
+    let ok = Vx.mouse_delta(a.handle, mut buf)
     if !ok { return (0.0f32, 0.0f32) }
-    (buf.view_of()[0u64], buf.view_of()[1u64])
+    (buf[0u64], buf[1u64])
 }
 
 /// Frame end: closes/executes the command list, signals the fence, and presents.

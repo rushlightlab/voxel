@@ -2841,6 +2841,15 @@ bool vx_app_set_title(uint64_t handle, const char *title_utf8) {
     return vx_win32_set_title(a, title_utf8);
 }
 
+bool vx_app_set_title_n(uint64_t handle, const char *title_utf8, size_t title_len) {
+    char buf[256];
+    if (!title_utf8) return false;
+    size_t n = title_len < sizeof(buf) - 1u ? title_len : sizeof(buf) - 1u;
+    memcpy(buf, title_utf8, n);
+    buf[n] = '\0';
+    return vx_app_set_title(handle, buf);
+}
+
 bool vx_app_resize(uint64_t handle, uint32_t width, uint32_t height) {
     VxApp *a = app_from_handle(handle);
     if (!a || !a->swapchain || !a->device) return false;
@@ -4502,6 +4511,20 @@ uint64_t vx_text_measure(uint64_t handle, const char *text_utf8, float size_px, 
     VxApp *a = app_from_handle(handle);
     if (!a || !a->text) return 0ull;
     return vx_text_measure_line(a->text, text_utf8, size_px, weight);
+}
+
+uint32_t vx_text_emit_n(uint64_t handle, float x, float y, const char *text_utf8, size_t text_len,
+                        float size_px, uint32_t weight, uint32_t rgba, VxUiVertex *out, uint32_t cap) {
+    VxApp *a = app_from_handle(handle);
+    if (!a || !a->text) return 0u;
+    return vx_text_emit_line_n(a->text, x, y, text_utf8, text_len, size_px, weight, rgba, out, cap);
+}
+
+uint64_t vx_text_measure_n(uint64_t handle, const char *text_utf8, size_t text_len, float size_px,
+                           uint32_t weight) {
+    VxApp *a = app_from_handle(handle);
+    if (!a || !a->text) return 0ull;
+    return vx_text_measure_line_n(a->text, text_utf8, text_len, size_px, weight);
 }
 
 bool vx_set_mouse_capture(uint64_t handle, bool on) {

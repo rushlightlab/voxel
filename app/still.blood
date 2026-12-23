@@ -458,7 +458,7 @@ priv fn still_text(
             end -= 1u64
             guard += 1u64
         }
-        let chunk: str = text[start..end]
+        let chunk: str = text[start..end].clone()
         app.batch_text(mut b, cx, y, chunk, size_px, weight, color)
         let (cw, _) = app.text_size(chunk, size_px, weight)
         cx += cw

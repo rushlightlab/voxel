@@ -320,6 +320,10 @@ bool vx_app_should_quit(uint64_t handle);
 /// Sets the window title from UTF-8 (SetWindowTextW).
 bool vx_app_set_title(uint64_t handle, const char *title_utf8);
 
+/// Sets the window title from a UTF-8 byte range (no NUL terminator needed; truncated to 255
+/// bytes). Allocation-free alternative to vx_app_set_title for per-frame/title-update use.
+bool vx_app_set_title_n(uint64_t handle, const char *title_utf8, size_t title_len);
+
 /// Resizes the swapchain to a new client size in pixels; w/h must be non-zero. Recreates the
 /// RTVs and the D32_FLOAT depth buffer at the new size.
 bool vx_app_resize(uint64_t handle, uint32_t width, uint32_t height);
@@ -438,6 +442,14 @@ uint32_t vx_text_emit(uint64_t handle, float x, float y, const char *text_utf8, 
 /// (ascent + descent), both in 1/64 pixel units (round(width*64) | round(height*64) << 32).
 /// `y` passed to vx_text_emit is the top of this line box; the baseline sits at y + ascent.
 uint64_t vx_text_measure(uint64_t handle, const char *text_utf8, float size_px, uint32_t weight);
+
+/// Length-taking variants of vx_text_emit / vx_text_measure: the text is a UTF-8 byte range of
+/// `text_len` bytes (no NUL needed). Used by the Blood wrapper so measuring/shaping text needs
+/// no arena copy per call.
+uint32_t vx_text_emit_n(uint64_t handle, float x, float y, const char *text_utf8, size_t text_len,
+                        float size_px, uint32_t weight, uint32_t rgba, VxUiVertex *out, uint32_t cap);
+uint64_t vx_text_measure_n(uint64_t handle, const char *text_utf8, size_t text_len, float size_px,
+                           uint32_t weight);
 
 /// Relative mouse mode for drag-look: when `on` is true the cursor is hidden, captured and
 /// clipped/recentered to the client area; mouse movement then accumulates relative deltas

@@ -194,6 +194,9 @@ pub extern service Vx {
     fn ui_draw(handle: u64, vertices: [UiVertexRaw]) -> bool = "vx_ui_draw"
     fn text_emit(handle: u64, x: f32, y: f32, text: std.ffi.CStr, size_px: f32, weight: u32, rgba: u32, @ptr mut out: [UiVertexRaw], cap: u32) -> u32 = "vx_text_emit"
     fn text_measure(handle: u64, text: std.ffi.CStr, size_px: f32, weight: u32) -> u64 = "vx_text_measure"
+    fn app_set_title_n(handle: u64, title: [u8]) -> bool = "vx_app_set_title_n"
+    fn text_emit_n(handle: u64, x: f32, y: f32, text: [u8], size_px: f32, weight: u32, rgba: u32, @ptr mut out: [UiVertexRaw], cap: u32) -> u32 = "vx_text_emit_n"
+    fn text_measure_n(handle: u64, text: [u8], size_px: f32, weight: u32) -> u64 = "vx_text_measure_n"
     fn set_mouse_capture(handle: u64, on: bool) -> bool = "vx_set_mouse_capture"
     fn mouse_delta(handle: u64, @ptr mut out: [f32]) -> bool = "vx_mouse_delta"
     // Offscreen still renderer: one complete offscreen frame + overlay + logo image -> RGBA8.

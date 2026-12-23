@@ -6,6 +6,21 @@ for exact code. Latest verified state: **realism pass 5 partial checkpoint** (wa
 `mesh`/`gpu`/`app` lint 0, CardyCraft radius-4 run exit 0 (`607,395` opaque + `4,777` translucent quads, 81
 chunks, 118 layers, 64 local lights, 818 metal blocks / 5 states, RTX 3060 Laptop via own D3D12 device).
 
+## Fixed 2026-12-23: interactive memory leak / crash on Render 4K
+
+The live app leaked ~140–600 MB/s (world ~1 MB/frame, demo gradient ~270 KB/frame) and eventually trapped
+`arena_out_of_memory` right after saving a 4K still (the arena could no longer grab memory). Root cause: per-frame
+text calls went through `std.ffi.CStr.from_str` (arena copy per call → leaked ~21 KB each in `App.text_size` /
+`App.batch_text` / `App.set_title`), and `batch_text` allocated a 256-vertex scratch `Vec` per call. Fixed by:
+- native length-taking text APIs `vx_text_emit_n` / `vx_text_measure_n` / `vx_app_set_title_n` (UTF-8 ptr+len, no
+  NUL copy) used by `App.text_size`, `App.batch_text`, `App.set_title`; `batch_text` uses a stack scratch array;
+- `App.poll` / `App.mouse_delta` / `App.ui_draw` / `App.set_lights` use fixed stack arrays instead of per-call Vecs;
+- the render loop hoists `UiBatch`, translucent sort list, light-pick list and light output list; status string is
+  rebuilt at the 0.5 s title cadence; demo modes skip `QuickLayout.compute`;
+- `Esc` clears interaction state instead of quitting the app (close button / Alt+F4 quits).
+Verified: gradient + world private memory flat over 20 s idle, 100 look-chip clicks, slider drag, two 4K F9 stills
+(310 ms each, ~408 MB); check ok, lint 0, 117 tests green.
+
 ## Resume here (session paused 2026-12-23)
 
 The PC was shut down mid "realism pass 5". The partial slice was interrupted and **committed green** so nothing

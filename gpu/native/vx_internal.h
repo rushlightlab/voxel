@@ -339,5 +339,8 @@ VxText *vx_text_create(uint8_t *atlas_rgba);
 void vx_text_destroy(VxText *t);
 uint32_t vx_text_emit_line(VxText *t, float x, float y, const char *text_utf8, float size_px,
                            uint32_t weight, uint32_t rgba, VxUiVertex *out, uint32_t cap);
+uint32_t vx_text_emit_line_n(VxText *t, float x, float y, const char *text_utf8, size_t len, float size_px,
+                             uint32_t weight, uint32_t rgba, VxUiVertex *out, uint32_t cap);
 uint64_t vx_text_measure_line(VxText *t, const char *text_utf8, float size_px, uint32_t weight);
+uint64_t vx_text_measure_line_n(VxText *t, const char *text_utf8, size_t len, float size_px, uint32_t weight);
 bool vx_text_take_dirty(VxText *t, uint32_t *y0, uint32_t *y1);
