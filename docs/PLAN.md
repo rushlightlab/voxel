@@ -515,9 +515,10 @@ Worlds and resource packs are read-only to us; nothing is ever written into a wo
 
 | Format | Support |
 |---|---|
-| 1.18+ sections (`sections[].block_states{palette,data}`, `biomes{palette,data}`, Y −4…19, DataVersion ≥ 2860) | **Primary** — covers 100% of the test world (1.18.2 + 1.20.1 chunks) |
-| 1.13–1.17 (`sections[].Palette`/`BlockStates`, Y 0…15) | Readable with the same registry; add as a second decoder path (cheap, milestone M1/M2) |
-| 1.12 and older (numeric block IDs, `Add` nibble, block metadata) | Out of scope for v1; detect and explain |
+| 1.18+ sections (`sections[].block_states{palette,data}`, `biomes{palette,data}`, Y −4…19, DataVersion ≥ 2860) | **Primary** — covers 100% of the test world (1.18.2 + 1.20.1 chunks); forward-compatible with newer releases while the section layout holds |
+| 1.13–1.17 (`sections[].Palette`/`BlockStates`, Y 0…15) | Planned second decoder path; same block-state registry (cheap) + version-matched assets |
+| **1.8–1.12.2 legacy** (`sections[].Blocks` bytes + `Data` metadata nibbles + optional `Add` nibble for IDs ≥ 256; chunk-root `Biomes`; Y 0…15; pre-flattening assets) | **Planned compatibility track (after the core renders).** Same Anvil container, so it's an *input adapter*, not a rewrite: (1) legacy section decoder → (block id, metadata) pairs; (2) a generated **legacy flattening table** `(id, meta) → modern block name + properties` (validated against a vetted dataset, committed as a compact generated Blood table, one per legacy era — 1.8 and 1.9–1.12.2); (3) a **legacy asset-pack layout mode** in `mcdata` (`textures/blocks/*`, metadata-keyed blockstate variants; liquids/cross plants/etc. already handled by the mesher's special renderers). The local `.minecraft` has a 1.8.9 jar for asset validation; worlds are unit-tested with synthetic 1.8 chunk fixtures |
+| Bedrock Edition (LevelDB, `db/`) | Out of scope; detected and explained in the picker |
 | Compression | zlib (2) and gzip (1) required; uncompressed (3) trivial; LZ4 (4, newer versions) if available in `std.compress`/`pkg/lz4` |
 | Dimensions | overworld `region/`, `DIM-1/`, `DIM1/`, and 1.19+ `dimensions/<ns>/<path>/region/`; dimension switcher in UI |
 | Chunks | full chunks only (`Status` complete) for rendering; partial chunks counted in scan stats |
