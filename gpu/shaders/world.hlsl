@@ -58,6 +58,14 @@ cbuffer WorldScene : register(b2) {
     float4 g_post2;       // x warmth, y vignette, z cloud_cover, w cloud_speed
     float4 g_moon;        // xyz = unit vector toward the moon, w = moon_intensity
     float4 g_sky_extra;   // x stars, y time_seconds, z screen_w, w screen_h
+    float4 g_backdrop_a;  // rgb = backdrop colour A (linear HDR)
+    float4 g_backdrop_b;  // rgb = backdrop colour B (linear HDR)
+    float4 g_mist_color;  // rgb = mist colour (linear HDR), w = mist density
+    float4 g_mist;        // x = mist base Y, y = mist falloff, z = backdrop kind, w = reserved
+    float4 g_filters;     // x mono, y lift, z gamma, w halation
+    float4 g_grade_tint;        // rgb = camera filter tint multiplier, w = grain
+    float4 g_dof;         // x dof_enabled, y dof_focus, z dof_aperture, w dof_max_blur
+    float4 g_tilt;        // x tilt_shift, yzw reserved
 };
 
 Texture2DArray g_albedo : register(t0);
@@ -129,6 +137,36 @@ float shadow_visibility(float3 world_pos, float3 n, float ndl) {
     return sum * (1.0 / 9.0);
 }
 
+// Cheap 2D value noise for the mist band wisps (hash + smooth bilinear interpolation).
+float mist_hash(float2 p) {
+    float3 p3 = frac(float3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return frac((p3.x + p3.y) * p3.z);
+}
+
+float mist_noise(float2 p) {
+    float2 i = floor(p);
+    float2 f = frac(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = mist_hash(i);
+    float b = mist_hash(i + float2(1.0, 0.0));
+    float c = mist_hash(i + float2(0.0, 1.0));
+    float d = mist_hash(i + float2(1.0, 1.0));
+    return lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y);
+}
+
+// Height fog / cloud sea: exponential falloff above g_mist.x (base Y), density from g_mist_color.w,
+// scale height g_mist.y, with subtle drifting xz noise for wispiness. Applied pre-exposure.
+float3 apply_mist(float3 color, float3 world_pos, float density, float base_y, float falloff,
+                  float time_s, float3 mist_col) {
+    if (density <= 0.0001) return color;
+    float h = max(world_pos.y - base_y, 0.0);
+    float f = density * exp(-h / max(falloff, 0.01));
+    float wisp = 0.78 + 0.44 * mist_noise(world_pos.xz * 0.11 + float2(time_s * 0.05, -time_s * 0.035));
+    f = clamp(f * wisp, 0.0, 0.97);
+    return lerp(color, mist_col, f);
+}
+
 float4 world_ps(WorldVSOut i) : SV_Target {
     // _SRGB texture array sample -> linear albedo. Cutout geometry discards texels below 0.5
     // alpha (leaves, plants, flowers); opaque/cutout/translucent compare alpha exactly here.
@@ -167,6 +205,9 @@ float4 world_ps(WorldVSOut i) : SV_Target {
     float fog_t = saturate((dist - g_fog.w) / max(g_params.w - g_fog.w, 0.001));
     fog_t = fog_t * fog_t * (3.0 - 2.0 * fog_t);
     color = lerp(color, g_fog.rgb, fog_t);
+
+    // Mist band / cloud sea around the build base.
+    color = apply_mist(color, i.world_pos, g_mist_color.w, g_mist.x, g_mist.y, g_sky_extra.y, g_mist_color.rgb);
 
     // Translucent fallback geometry: blend factor from sampled alpha scaled so it reads as clear
     // glass instead of opaque; opaque/cutout output alpha is ignored (blend off).

@@ -1,0 +1,210 @@
+/// `app.filters`: camera filters (film-style finishing grades) applied on top of a `LightRig`.
+/// Each `FilterSpec` is a pure multiplier/offset layer over the rig's post-grade parameters
+/// (saturation, contrast, warmth, tint, lift, gamma, mono, bloom, halation, grain, vignette,
+/// exposure). `apply_filter(rig, spec)` merges a filter into a rig without touching the sky,
+/// backdrop, mist or DOF parameters, so filters and preset rigs stay independent.
+namespace app
+
+/// One camera filter: id + display name + grade deltas/multipliers.
+@derive(Eq, Show)
+pub struct FilterSpec {
+    pub id: str,
+    pub name: str,
+    pub saturation: f32,
+    pub contrast: f32,
+    pub warmth: f32,
+    pub tint: [f32; 3],
+    pub lift: f32,
+    pub gamma: f32,
+    pub mono: f32,
+    pub bloom_mul: f32,
+    pub halation: f32,
+    pub grain: f32,
+    pub vignette: f32,
+    pub exposure_mul: f32,
+}
+
+priv fn crange(x: f32, lo: f32, hi: f32) -> f32 {
+    if x < lo { return lo }
+    if x > hi { return hi }
+    x
+}
+
+/// All 10 camera filters in chip-cycle order.
+pub fn filters() -> Vec<FilterSpec> {
+    let out: Vec<FilterSpec> = Vec.with_capacity<FilterSpec>(10u64)
+    out.push(FilterSpec {
+        id: "natural", name: "Natural", saturation: 1.0f32, contrast: 1.0f32, warmth: 0.0f32,
+        tint: [1.0f32, 1.0f32, 1.0f32], lift: 0.0f32, gamma: 1.0f32, mono: 0.0f32, bloom_mul: 1.0f32,
+        halation: 0.0f32, grain: 0.0f32, vignette: 0.0f32, exposure_mul: 1.0f32,
+    })
+    out.push(FilterSpec {
+        id: "golden_warm", name: "Golden Warm", saturation: 1.08f32, contrast: 1.03f32, warmth: 0.05f32,
+        tint: [1.04f32, 1.0f32, 0.94f32], lift: 0.02f32, gamma: 1.02f32, mono: 0.0f32, bloom_mul: 1.10f32,
+        halation: 0.10f32, grain: 0.03f32, vignette: 0.04f32, exposure_mul: 1.02f32,
+    })
+    out.push(FilterSpec {
+        id: "portrait_400", name: "Portrait 400", saturation: 0.95f32, contrast: 0.92f32, warmth: 0.06f32,
+        tint: [1.05f32, 1.01f32, 0.96f32], lift: 0.06f32, gamma: 1.03f32, mono: 0.0f32, bloom_mul: 1.25f32,
+        halation: 0.25f32, grain: 0.05f32, vignette: 0.05f32, exposure_mul: 1.03f32,
+    })
+    out.push(FilterSpec {
+        id: "tungsten_800", name: "Tungsten 800", saturation: 0.92f32, contrast: 1.06f32, warmth: -0.03f32,
+        tint: [0.92f32, 1.03f32, 0.97f32], lift: 0.03f32, gamma: 0.98f32, mono: 0.0f32, bloom_mul: 1.30f32,
+        halation: 0.35f32, grain: 0.08f32, vignette: 0.10f32, exposure_mul: 0.95f32,
+    })
+    out.push(FilterSpec {
+        id: "vivid", name: "Vivid", saturation: 1.25f32, contrast: 1.10f32, warmth: 0.0f32,
+        tint: [1.0f32, 1.0f32, 1.0f32], lift: 0.0f32, gamma: 1.04f32, mono: 0.0f32, bloom_mul: 1.05f32,
+        halation: 0.0f32, grain: 0.0f32, vignette: 0.04f32, exposure_mul: 1.02f32,
+    })
+    out.push(FilterSpec {
+        id: "mono_classic", name: "Mono Classic", saturation: 1.0f32, contrast: 1.08f32, warmth: 0.0f32,
+        tint: [1.0f32, 1.0f32, 1.0f32], lift: 0.02f32, gamma: 1.02f32, mono: 1.0f32, bloom_mul: 1.10f32,
+        halation: 0.12f32, grain: 0.12f32, vignette: 0.10f32, exposure_mul: 1.0f32,
+    })
+    out.push(FilterSpec {
+        id: "noir", name: "Noir", saturation: 1.0f32, contrast: 1.22f32, warmth: 0.0f32,
+        tint: [1.0f32, 1.0f32, 1.0f32], lift: 0.0f32, gamma: 0.97f32, mono: 1.0f32, bloom_mul: 1.25f32,
+        halation: 0.25f32, grain: 0.15f32, vignette: 0.35f32, exposure_mul: 0.95f32,
+    })
+    out.push(FilterSpec {
+        id: "pastel_dream", name: "Pastel Dream", saturation: 0.90f32, contrast: 0.90f32, warmth: 0.05f32,
+        tint: [1.04f32, 0.99f32, 1.03f32], lift: 0.12f32, gamma: 1.05f32, mono: 0.0f32, bloom_mul: 1.50f32,
+        halation: 0.15f32, grain: 0.03f32, vignette: 0.04f32, exposure_mul: 1.05f32,
+    })
+    out.push(FilterSpec {
+        id: "pro_mist", name: "Pro-Mist", saturation: 0.98f32, contrast: 0.94f32, warmth: 0.0f32,
+        tint: [1.0f32, 1.0f32, 1.0f32], lift: 0.08f32, gamma: 1.04f32, mono: 0.0f32, bloom_mul: 2.0f32,
+        halation: 0.10f32, grain: 0.02f32, vignette: 0.03f32, exposure_mul: 1.02f32,
+    })
+    out.push(FilterSpec {
+        id: "vintage_90s", name: "Vintage 90s", saturation: 0.85f32, contrast: 0.95f32, warmth: 0.10f32,
+        tint: [1.06f32, 1.02f32, 0.90f32], lift: 0.10f32, gamma: 0.98f32, mono: 0.0f32, bloom_mul: 1.15f32,
+        halation: 0.20f32, grain: 0.20f32, vignette: 0.20f32, exposure_mul: 1.0f32,
+    })
+    out
+}
+
+pub fn filter_count() -> u64 { 10u64 }
+
+/// Filter at `idx` (wraps around `filter_count()`), by value.
+pub fn filter_at(idx: u64) -> FilterSpec {
+    let all = filters()
+    all.view_of()[idx % filter_count()].clone()
+}
+
+/// Display label of filter `idx` ("Natural", "Golden Warm", …).
+pub fn filter_label(idx: u64) -> str {
+    let all = filters()
+    all.view_of()[idx % filter_count()].name.clone()
+}
+
+/// Next filter index in the cycle.
+pub fn next_filter(idx: u64) -> u64 {
+    (idx + 1u64) % filter_count()
+}
+
+/// Index of a filter by id (falls back to 0 = Natural).
+pub fn filter_index_of(id: str) -> u64 {
+    let all = filters()
+    let i: u64 = 0u64
+    while i < all.len() {
+        if all.view_of()[i].id == id { return i }
+        i += 1u64
+    }
+    0u64
+}
+
+/// Resolves a `--filter` argument: accepts ids ("tungsten_800") or labels ("Tungsten 800",
+/// case-insensitive) and returns the canonical filter id, or None when unknown.
+pub fn resolve_filter_arg(arg: str) -> Option<str> {
+    let low = std.text.lower(arg)
+    let all = filters()
+    let i: u64 = 0u64
+    while i < all.len() {
+        let f = all.view_of()[i]
+        if low == f.id { return .Some(f.id.clone()) }
+        let name_low = std.text.lower(f.name)
+        if low == name_low { return .Some(f.id.clone()) }
+        i += 1u64
+    }
+    if std.text.contains(low, "golden") || std.text.contains(low, "warm") { return .Some("golden_warm") }
+    if std.text.contains(low, "portrait") { return .Some("portrait_400") }
+    if std.text.contains(low, "tungsten") { return .Some("tungsten_800") }
+    if std.text.contains(low, "vivid") { return .Some("vivid") }
+    if std.text.contains(low, "classic") { return .Some("mono_classic") }
+    if std.text.contains(low, "noir") { return .Some("noir") }
+    if std.text.contains(low, "pastel") { return .Some("pastel_dream") }
+    if std.text.contains(low, "mist") { return .Some("pro_mist") }
+    if std.text.contains(low, "vintage") || std.text.contains(low, "90") { return .Some("vintage_90s") }
+    if std.text.contains(low, "mono") || std.text.contains(low, "b&w") { return .Some("mono_classic") }
+    if low == "none" || low == "off" { return .Some("natural") }
+    .None
+}
+
+/// Merges a camera filter on top of a rig's post-grade parameters (pure function).
+/// Merge rules (Natural is an exact no-op):
+///   exposure  = rig.exposure * spec.exposure_mul
+///   bloom     = rig.bloom_intensity * spec.bloom_mul
+///   sat       = rig.saturation * spec.saturation
+///   contrast  = rig.contrast * spec.contrast
+///   warmth    = clamp(rig.warmth + spec.warmth, -0.5, 0.5)
+///   tint      = clamp(rig.tint * spec.tint, 0.25, 4)
+///   lift      = clamp(rig.lift + spec.lift, 0, 0.5)
+///   gamma     = clamp(rig.gamma * spec.gamma, 0.25, 4)
+///   mono      = max(rig.mono, spec.mono) clamped 0..1
+///   halation  = clamp(rig.halation + spec.halation, 0, 1)
+///   grain     = clamp(rig.grain + spec.grain, 0, 1)
+///   vignette  = clamp(rig.vignette + spec.vignette, 0, 0.9)
+/// Sky, clouds, moon/stars, backdrop, mist and DOF/tilt-shift are copied from the rig unchanged.
+pub fn apply_filter(rig: LightRig, spec: FilterSpec) -> LightRig {
+    let m = spec
+    let mono: f32 = if rig.mono > m.mono { rig.mono } else { m.mono }
+    return LightRig {
+        sun_dir: rig.sun_dir,
+        sun_color: rig.sun_color,
+        sky_zenith: rig.sky_zenith,
+        sky_horizon: rig.sky_horizon,
+        ground_color: rig.ground_color,
+        fog_color: rig.fog_color,
+        exposure: rig.exposure * m.exposure_mul,
+        ambient_strength: rig.ambient_strength,
+        shadow_strength: rig.shadow_strength,
+        fog_start_k: rig.fog_start_k,
+        fog_end_k: rig.fog_end_k,
+        bloom_threshold: rig.bloom_threshold,
+        bloom_intensity: rig.bloom_intensity * m.bloom_mul,
+        saturation: rig.saturation * m.saturation,
+        contrast: rig.contrast * m.contrast,
+        warmth: crange(rig.warmth + m.warmth, -0.5f32, 0.5f32),
+        vignette: crange(rig.vignette + m.vignette, 0.0f32, 0.9f32),
+        cloud_cover: rig.cloud_cover,
+        cloud_speed: rig.cloud_speed,
+        moon_dir: rig.moon_dir,
+        moon_intensity: rig.moon_intensity,
+        stars: rig.stars,
+        backdrop_kind: rig.backdrop_kind,
+        backdrop_a: rig.backdrop_a,
+        backdrop_b: rig.backdrop_b,
+        mist_color: rig.mist_color,
+        mist_density: rig.mist_density,
+        mist_base_offset: rig.mist_base_offset,
+        mist_falloff: rig.mist_falloff,
+        dof_enabled: rig.dof_enabled,
+        dof_aperture: rig.dof_aperture,
+        dof_max_blur: rig.dof_max_blur,
+        tilt_shift: rig.tilt_shift,
+        mono: crange(mono, 0.0f32, 1.0f32),
+        lift: crange(rig.lift + m.lift, 0.0f32, 0.5f32),
+        gamma: crange(rig.gamma * m.gamma, 0.25f32, 4.0f32),
+        tint_rgb: [
+            crange(rig.tint_rgb[0u64] * m.tint[0u64], 0.25f32, 4.0f32),
+            crange(rig.tint_rgb[1u64] * m.tint[1u64], 0.25f32, 4.0f32),
+            crange(rig.tint_rgb[2u64] * m.tint[2u64], 0.25f32, 4.0f32),
+        ],
+        halation: crange(rig.halation + m.halation, 0.0f32, 1.0f32),
+        grain: crange(rig.grain + m.grain, 0.0f32, 1.0f32),
+        filter_id: rig.filter_id.clone(),
+    }
+}

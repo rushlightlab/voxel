@@ -31,6 +31,14 @@ cbuffer SkyScene : register(b0) {
     float4 g_post2;     // x warmth, y vignette, z cloud_cover, w cloud_speed
     float4 g_moon;      // xyz = unit vector toward the moon, w = moon_intensity
     float4 g_sky_extra; // x stars, y time_seconds, z screen_w, w screen_h
+    float4 g_backdrop_a;  // rgb = backdrop colour A (linear HDR; Solid fill / Gradient top)
+    float4 g_backdrop_b;  // rgb = backdrop colour B (linear HDR; Gradient bottom)
+    float4 g_mist_color;  // rgb = mist band colour, w = mist density
+    float4 g_mist;        // x = mist base Y, y = mist falloff, z = backdrop kind, w = reserved
+    float4 g_filters;     // x mono, y lift, z gamma, w halation
+    float4 g_grade_tint;        // rgb = camera filter tint multiplier, w = grain
+    float4 g_dof;         // x dof_enabled, y dof_focus, z dof_aperture, w dof_max_blur
+    float4 g_tilt;        // x tilt_shift, yzw reserved
 };
 
 struct SkyVSOut {
@@ -85,6 +93,22 @@ float4 sky_ps(SkyVSOut i) : SV_Target {
     // Reconstruct the world-space view ray: far-plane clip corner -> world -> minus eye.
     float4 far_pt = mul(g_inv_view_proj, float4(i.ndc, 1.0, 1.0));
     float3 dir = normalize(far_pt.xyz / far_pt.w - g_camera_pos.xyz);
+
+    // Backdrop override (studio / solid / gradient): skip atmosphere, sun, moon, stars, clouds.
+    //   0 = Sky (procedural atmosphere below), 1 = StudioWhite, 2 = Solid, 3 = Gradient.
+    uint backdrop_kind = (uint)(g_mist.z + 0.5);
+    if (backdrop_kind != 0u) {
+        float3 back = g_backdrop_a.rgb;
+        if (backdrop_kind == 1u) {
+            back = float3(2.05, 2.05, 2.10); // bright neutral studio white (linear HDR)
+        } else if (backdrop_kind == 3u) {
+            // Gradient: mix colour B (bottom, dir.y = -1) -> colour A (top, dir.y = +1).
+            float gy = saturate(dir.y * 0.5 + 0.5);
+            gy = gy * gy * (3.0 - 2.0 * gy);
+            back = lerp(g_backdrop_b.rgb, g_backdrop_a.rgb, gy);
+        }
+        return float4(back, 1.0);
+    }
 
     float3 sun_dir = normalize(g_sun_dir.xyz);
     float3 sun_col = g_sun_color.rgb;

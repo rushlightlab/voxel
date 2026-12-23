@@ -123,7 +123,7 @@ typedef struct VxWorldVertex {
     uint32_t tint;
 } VxWorldVertex;
 
-// Scene look parameters (288 bytes, align 4, no padding), passed to vx_scene_begin. All colors
+// Scene look parameters (400 bytes, align 4, no padding), passed to vx_scene_begin. All colors
 // are linear HDR (pre-exposure / pre-tonemap) RGB. Matrices are column-major 4x4.
 //   view_proj[16]      camera view-projection (camera -> clip)
 //   camera_pos[3]      world-space eye position
@@ -150,6 +150,29 @@ typedef struct VxWorldVertex {
 //   moon_dir[3]        unit vector pointing TOWARD the moon
 //   moon_intensity     0..1 moon disc + glow strength (0 = no moon)
 //   stars              0..1 night starfield strength
+// Backdrop + mist band:
+//   backdrop_kind      0 = Sky (procedural atmosphere), 1 = StudioWhite (bright neutral white),
+//                      2 = Solid (backdrop_a), 3 = Gradient (backdrop_b bottom -> backdrop_a top)
+//   backdrop_a[3]      linear HDR backdrop colour A (Solid fill / Gradient top)
+//   backdrop_b[3]      linear HDR backdrop colour B (Gradient bottom)
+//   mist_color[3]      linear HDR mist band / cloud sea colour
+//   mist_density       mist density at/below mist_base_y (0 = off; clamped 0..1.2, result <= 0.97)
+//   mist_base_y        world Y of the mist band base (blocks)
+//   mist_falloff       exponential scale height in blocks (>= 0.01)
+// Camera filters (post composite):
+//   mono               0..1 desaturate toward luma (0 = color, 1 = black & white)
+//   lift               0..0.5 shadow lift: c += lift * (1 - c)
+//   gamma              gamma curve exponent applied as pow(c, 1 / gamma), 1.0 = neutral
+//   tint_rgb[3]        RGB channel multiplier applied after warmth (1,1,1 = neutral)
+//   halation           0..1 blends the bloom add toward warm red-orange (1.0, 0.35, 0.12)
+//   grain              0..1 animated film grain (stronger in shadows)
+// Depth of field + tilt-shift (post composite):
+//   dof_enabled        0 = DOF off (tilt-shift still works), > 0.5 = DOF on
+//   dof_focus          focus distance from the camera in blocks
+//   dof_aperture       CoC slope: blur px = |dist - focus| * aperture
+//   dof_max_blur       maximum blur radius in pixels at 720p (scaled by height / 720)
+//   tilt_shift         0..1 miniature band blur: sharp for |uv.y-0.5| <= 0.18, ramping to
+//                      dof_max_blur * tilt_shift at the top/bottom edge
 typedef struct VxSceneParams {
     float view_proj[16];
     float camera_pos[3];
@@ -177,6 +200,25 @@ typedef struct VxSceneParams {
     float moon_dir[3];
     float moon_intensity;
     float stars;
+    uint32_t backdrop_kind;
+    float backdrop_a[3];
+    float backdrop_b[3];
+    float mist_color[3];
+    float mist_density;
+    float mist_base_y;
+    float mist_falloff;
+    float mono;
+    float lift;
+    float gamma;
+    float tint_rgb[3];
+    float halation;
+    float grain;
+    float dof_enabled;
+    float dof_focus;
+    float dof_aperture;
+    float dof_max_blur;
+    float tilt_shift;
+    float pad[2]; // 392..399: pad to a 16-byte multiple (400 bytes total)
 } VxSceneParams;
 
 // Mesh table / texture-array table limits (per app).

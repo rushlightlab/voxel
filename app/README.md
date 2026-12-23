@@ -13,16 +13,17 @@ the render loop, and from M5 the **Quick mode** UI shell over the live world. `m
 | `app.blood` | CLI flags, DXGI adapter list, window/device creation, world loading (chunks → registry → bake → mesh → upload), the render loop (shadow → sky/world → translucent → UI), still triggers (Render 4K / F9 / `--render`), title bar, load report, summary, exit codes. |
 | `theme.blood` | Design tokens from `docs/ui-drafts.md` ("Colors — dark and light themes"): `Theme.dark()` / `Theme.light()` / `theme_for(name)`, RGBA8 packing helpers (`rgba`, `rgb`, `with_alpha`), `clamp01`, `lerpf`. |
 | `ui.blood` | 2D primitives over `gpu.UiBatch` (rects, rounded rects via CPU triangle fans, circles, panels, outlines, text helpers) and the Voxel widgets: `chip`, `primary_button`, `plain_text_toggle`, `slider`, plus `Rect` + `hit(rect, x, y)`. |
-| `quick_mode.blood` | Quick mode state, layout, interaction and drawing: light rigs (`time_rig`, `look_rig`, `rig_to_params`), preset/recipe/filter/aspect cycles, orbit camera helpers, `QuickState` (incl. `render_requested` + still-save toast), `QuickLayout.compute`, `QuickState.on_event`, `QuickState.tick`, `draw_quick`. |
-| `still.blood` | Still composition/export: `StillTemplate` (clean / gallery / cinema), target-size defaults + `--size` parsing, pure `still_layout` (frame crop, dim strips, gallery border inset, credits/logo boxes, letterbox bars, text scale from the 760 px live reference), `still_view_proj` (vertical-FOV-preserving reprojection), output naming (`StillName`, `still_file_name`, `still_output_path`, `unique_output_path`, `sanitize_slug`, `path_dir`), `LogoImage` + `load_logo` (pkg/image decode + Lanczos cap), `build_still_overlay` (overlay-only UI batches: guide/border/credits/mark + logo image quads), `render_still_png` (gpu still render → PNG encode). |
-| `app_tests.blood` | 23 pure-logic tests (tokens, hit testing, time→sun arc, time/preset rigs incl. HDR post/cloud/moon/star values, `SceneParams` mapping, clock formatting, slider mapping, aspect + frame-guide geometry, orbit drag / zoom clamps, recipe/filter cycles, `QuickState` transitions; still target sizes + `--size`/template parsing, gallery/clean/cinema layout geometry, output naming + paths, 1:1 vertical-FOV projection, render request + toast). |
+| `filters.blood` | Camera-filter table (10 film-style filters: `FilterSpec`, `filters()`, `filter_at`, `filter_label`, `next_filter`, `filter_index_of`, `resolve_filter_arg`) and the pure `apply_filter(rig, spec)` merge over a `LightRig` (multiplicative bloom/sat/contrast/exposure/tint/gamma, additive lift/vignette/warmth/halation/grain, mono max). |
+| `quick_mode.blood` | Quick mode state, layout, interaction and drawing: light rigs (`time_rig`, `look_rig` with 8 preset rigs, `time_in_rig`, `rig_to_params`), preset/recipe/filter/aspect cycles, orbit camera helpers, `QuickState` (incl. `render_requested` + still-save toast, `current_rig` = rig/time + filter), `QuickLayout.compute`, `QuickState.on_event`, `QuickState.tick`, `draw_quick`. |
+| `still.blood` | Still composition/export: `StillTemplate` (clean / gallery / cinema), target-size defaults + `--size` parsing, pure `still_layout` (frame crop, dim strips, gallery border inset, credits/logo boxes, letterbox bars, text scale from the 760 px live reference), `still_view_proj` (vertical-FOV-preserving reprojection), output naming (`StillName`, `still_file_name`, `still_output_path`, `unique_output_path`, `sanitize_slug`, `path_dir`), `LogoImage` + `load_logo` (pkg/image decode + Lanczos cap), `build_still_overlay` (overlay-only UI batches: guide/border/credits/mark + logo image quads, multi-copy soft shadow so credits read on white backdrops), `render_still_png` (gpu still render → PNG encode). |
+| `app_tests.blood` | 29 pure-logic tests (tokens, hit testing, time→sun arc, time/preset rigs incl. HDR post/cloud/moon/star values, 8 preset rigs / backdrop / mist / DOF / tilt-shift expectations, 10-filter table + `apply_filter` merge + `--filter` parsing, `SceneParams` mapping, clock formatting, slider mapping, aspect + frame-guide geometry, orbit drag / zoom clamps, recipe/filter cycles, `QuickState` transitions incl. filter reset + custom time keeping rig defaults; still target sizes + `--size`/template parsing, gallery/clean/cinema layout geometry, output naming + paths, 1:1 vertical-FOV projection, render request + toast). |
 
 ## Flags
 
 ```
 voxel [--world <folder>] [--jar <path>] [--radius N] [--demo mesh|gradient]
       [--adapter N] [--w N] [--h N] [--frames N] [--tearing] [--help]
-      [--theme dark|light] [--aspect 16:9|1:1] [--preset ID] [--elev DEG]
+      [--theme dark|light] [--aspect 16:9|1:1] [--preset ID] [--filter ID] [--elev DEG]
       [--render <out.png>] [--size WxH] [--template clean|gallery|cinema]
       [--credits "TITLE | BY AUTHOR"] [--logo <path.png>] [--mark "text"] [--out <dir>]
 ```
@@ -34,8 +35,12 @@ voxel [--world <folder>] [--jar <path>] [--radius N] [--demo mesh|gradient]
 - `--theme dark|light` — Quick mode tokens (default dark).
 - `--aspect 16:9|1:1` — initial output frame; `1:1` shows the square gallery frame guide and
   selects the gallery still template + 2048×2048 default target.
-- `--preset ID` — initial look: `golden_hour` (default), `clean_daylight`, `blue_hour`,
-  `starry_night` (ids or labels, case-insensitive).
+- `--preset ID` — initial look (8 rigs): `golden_hour` (default), `clean_daylight`, `blue_hour`,
+  `starry_night`, `diorama_white`, `snow_spires`, `pastel_dream`, `noir` (ids or labels,
+  case-insensitive). Selecting a preset resets the filter to its default (`natural`).
+- `--filter ID` — camera filter override applied after the preset: `natural`, `golden_warm`,
+  `portrait_400`, `tungsten_800`, `vivid`, `mono_classic`, `noir`, `pastel_dream`, `pro_mist`,
+  `vintage_90s` (ids or labels, case-insensitive). Applies live and to stills.
 - `--elev DEG` — initial orbit camera elevation in degrees, −5..85 (default 38; low values like
   `10`/`12` show the sky above the terrain for sky/night captures).
 - `--render PATH` — **CLI render mode** (world mode only): after the load report and 3 warm-up
@@ -67,8 +72,8 @@ Layout follows `docs/ui-drafts.md` "Draft 1 — Quick mode", scaled to the live 
 
 - **Top bar (48 px, surface1 + bottom hairline):** 20 px amber mark (rounded tile + dark cut-out
   + amber core), "Voxel" wordmark (15 px semibold), world chip "Christmas Island ▾" (quiet
-  chip), look chip (active accent hairline; click cycles Golden Hour → Clean Daylight → Blue
-  Hour → Starry Night → …), plain-text `Quick` (text1 medium) / `Studio` (text3), amber
+  chip), look chip (active accent hairline; click cycles the 8 rigs Golden Hour → Clean Daylight
+  → Blue Hour → Starry Night → Diorama White → Snow Spires → Pastel Dream → Noir → …), plain-text `Quick` (text1 medium) / `Studio` (text3), amber
   `Render 4K` primary button (hover `accent_hover`, press flash `accent_pressed`), `⋯`
   overflow glyph.
 - **Canvas chips (over the viewport, 28 px tall, radius 6, surface2 @ 90% alpha):** top-left
@@ -81,8 +86,9 @@ Layout follows `docs/ui-drafts.md` "Draft 1 — Quick mode", scaled to the live 
   the status bar, surface1, 1 px hairline, radius 14, no shadow):** recipe chip (label cycles
   Diorama Card → Cinematic Vista → Close-up Portrait → Night Hub Poster → Snow Postcard → Ocean
   View → Vertical Story), `Light` label + slider (124 px track, 4 px track, accent fill, 12 px
-  knob) + `HH:MM` readout, filter chip (Natural → Golden Warm → Portrait 400), aspect chip
-  (`16:9 ▾` ↔ `1:1 ▾`, active accent hairline when 1:1), `+ Effect`, `Logo`.
+  knob) + `HH:MM` readout, **filter chip** (cycles the 10 camera filters Natural → Golden Warm →
+  Portrait 400 → Tungsten 800 → Vivid → Mono Classic → Noir → Pastel Dream → Pro-Mist → Vintage
+  90s), aspect chip (`16:9 ▾` ↔ `1:1 ▾`, active accent hairline when 1:1), `+ Effect`, `Logo`.
 - **Status bar (28 px, surface1 + top hairline):** left `<short adapter>    <client w> ×
   <client h>    <fps> fps` built from the real adapter name, client size and the measured
   frame rate (~0.5 s window, rounded); right `Auto quality: High`.
@@ -100,17 +106,45 @@ Layout follows `docs/ui-drafts.md` "Draft 1 — Quick mode", scaled to the live 
   moonlit night) and updates the world live every frame. The look chip label becomes
   `Custom ▾` while a dragged time is active; clicking the look chip returns to preset lighting
   and moves the slider/readout to that preset's `time_hours` from `scene.builtin_presets()`.
-- **Look chip** — cycles presets and maps each to a `SceneParams` rig: Golden Hour (existing
-  `gpu.golden_hour_sun_dir()` values, clouds 0.35, bloom 0.22 @ threshold 1.0, saturation
-  1.05, contrast 1.04, warmth 0.03, vignette 0.08), Clean Daylight (noon preset, clouds 0.30,
-  bloom 0.15 @ 1.10, subtle grade), Blue Hour (low warm rim, cool twilight sky/fog, exposure
-  0.78, ambient 1.25, clouds 0.45, bloom 0.20 @ 0.95, slight moon 0.35 + stars 0.35), Starry
-  Night (sun below the horizon so the sky shows stars, moon on at ~6° elevation up-left of the
-  default view, stars 1.0, clouds 0.12, bloom 0.25 @ 0.95, vignette 0.15, dim blue
-  ambient-only night, exposure 1.10, ambient 1.65, no key shadow). The Light slider
-  (`time_rig`) interpolates the sun/sky/fog colours and turns moon/stars on at night while
-  keeping the cloud cover/speed, bloom and grade fixed.
-- **Recipe / filter chips** — cycle labels (recipes and filters are labels only in this shell).
+- **Look chip** — cycles the 8 preset rigs and maps each to a `SceneParams` rig:
+  - **Golden Hour** (default): existing `gpu.golden_hour_sun_dir()` values, clouds 0.35,
+    bloom 0.22 @ threshold 1.0, saturation 1.05, contrast 1.04, warmth 0.03, vignette 0.08.
+  - **Clean Daylight**: noon preset, clouds 0.30, bloom 0.15 @ 1.10, subtle grade.
+  - **Blue Hour**: low warm rim, cool twilight sky/fog, exposure 0.78, ambient 1.25, clouds
+    0.45, bloom 0.20 @ 0.95, slight moon 0.35 + stars 0.35.
+  - **Starry Night**: sun below the horizon, moon at ~6° up-left of the default view, stars
+    1.0, clouds 0.12, bloom 0.25 @ 0.95, vignette 0.15, dim blue ambient-only night, exposure
+    1.10, ambient 1.65, no key shadow.
+  - **Diorama White**: StudioWhite backdrop (2.05, 2.05, 2.10 linear), white mist cloud sea
+    at the build base (density 1.2, base = pivot Y − 2.5, falloff 2.0, cool-white mist colour),
+    clean neutral-warm grade, exposure 0.60, soft sun, bloom 0.08, fog white/off (range 2.5×/5×
+    radius), DOF off, tilt-shift 0.35.
+  - **Snow Spires**: overcast cool daylight — low soft sun (14°, dim cool key), cool ambient
+    1.25, bright cloud deck 0.80, low mist (0.45 @ pivot − 8, falloff 10), bloom 0.10,
+    saturation 0.94, warmth −0.04, fog cool white, DOF/tilt off.
+  - **Pastel Dream**: pastel Gradient backdrop (lavender top → pink bottom), lifted
+    low-contrast grade (lift 0.06, contrast 0.88, sat 0.95, warmth 0.06), bloom 0.30, mist
+    0.35, macro DOF on (aperture 0.55, max blur 9 px @720p, focus on the orbit target) +
+    subtle tilt-shift 0.15.
+  - **Noir**: mono (mono 1.0) high contrast 1.22, low backlight rim sun (10° behind the build),
+    bloom 0.38 @ 0.85, halation 0.55, vignette 0.35, grain 0.12, low mist, subtle DOF
+    (aperture 0.35, max blur 5 px), mono high-contrast grade.
+  The Light slider inside the current rig takes the sun/sky/fog/exposure/moon/stars from
+  `time_rig(t)` while keeping the preset's backdrop, mist, DOF/tilt-shift, clouds, grade and
+  filter (`time_in_rig`; label becomes `Custom ▾`); for non-sky backdrops the preset's fog
+  colour/range is kept so haze never greys the backdrop. Selecting a preset resets the filter
+  chip to that preset's default (`natural`).
+- **Filter chip** — cycles the 10 camera filters and applies the selected `FilterSpec` live via
+  `apply_filter(current_rig, spec)` (see `app/filters.blood`): `Natural` (no-op), `Golden Warm`,
+  `Portrait 400` (warm, lifted, low contrast, halation 0.25, grain 0.05), `Tungsten 800` (cool
+  greenish tint, halation 0.35), `Vivid` (sat 1.25, contrast 1.10), `Mono Classic` (mono 1.0,
+  contrast 1.08, grain 0.12), `Noir` (mono 1.0, contrast 1.22, vignette 0.35, grain 0.15),
+  `Pastel Dream` (lift 0.12, sat 0.90, bloom ×1.5, low contrast), `Pro-Mist` (bloom ×2.0,
+  lift 0.08, contrast 0.94), `Vintage 90s` (warmth +0.10, lift 0.10, sat 0.85, grain 0.20,
+  vignette 0.20). Merge rules: bloom/sat/contrast/exposure/tint/gamma multiply; warmth,
+  lift, vignette, halation and grain add (clamped); mono takes the max. Filters are applied to
+  live frames and stills and never change backdrop/mist/DOF.
+- **Recipe chip** — cycles labels only in this shell (recipes are still placeholder labels).
 - **Aspect chip** — toggles 16:9 ↔ 1:1, showing/hiding the frame guide live.
 - **Render 4K** — renders the current view as an offscreen PNG still (see below), saves it to
   the output directory and shows a transient `Saved 3840×2160 PNG` toast in the status bar
@@ -183,6 +217,22 @@ window; all in `captures\`, gitignored):
   4K still (identical files).
 - `captures\still-cinema-odd.png` — 1921×1080 (non-multiple-of-4 width) cinema template check:
   2.39:1 letterbox bars, credits + `VOXEL` mark on the bottom bar.
+- `captures\still-diorama-card.png` — 2048×2048 Diorama White gallery card (`--preset
+  diorama_white --elev 24 --filter natural`): studio-white backdrop, soft white mist cloud sea
+  around the compound base, tilt-shift edges, hairline border, credits + logo.
+- `captures\m6-diorama.png` — live UI (1280×760 outer / 1264×721 client) in Diorama White at
+  elev 24: look chip `Diorama White ▾`, filter chip `Natural ▾`, build floating over the mist
+  band on the white backdrop.
+- `captures\m6-noir.png` — 1280×720 Noir still (`--preset noir --elev 16`): mono high
+  contrast, grain, vignette, halation, subtle DOF + mist + overcast cloud deck.
+- `captures\m6-pastel.png` — 1280×720 Pastel Dream still (`--preset pastel_dream --elev 14`):
+  lavender/pink gradient backdrop, high-key low-contrast pastel grade, macro bokeh DOF.
+- `captures\m6-snow-spires.png` — 1280×720 Snow Spires still: cool overcast daylight, bright
+  cloud deck, low mist, cool grade.
+- `captures\m6-clean-daylight.png` / `captures\m6-filter-tungsten.png` — 1280×720 Clean
+  Daylight with Natural vs `--filter tungsten_800` (cool/greenish tint, halation, vignette).
+- `captures\m6-pastel.png` etc. use the `--render` path; the still goes through the same DOF/
+  tilt-shift/filter post chain as the live view.
 
 ### Quick mode visuals / known gaps
 
@@ -200,4 +250,11 @@ window; all in `captures\`, gitignored):
   `captures\m5-ui-1x1.png`, `captures\m5-water.png`, `captures\m5-sky.png` and
   `captures\m5-night.png` were captured from a 1280×760 outer window → 1264×721 client).
 - Water reflections are analytic sky only (no SSR/planar reflections), clouds are a single
-  procedural fbm deck, and the post chain is bloom + ACES + a simple grade (no TAA/DOF/grain).
+  procedural fbm deck. Post is bloom + ACES + grade + camera filters + DOF/tilt-shift + film
+  grain (gather/scatter in one pass, 12 golden-angle taps, no bokeh blades / CoC-aware
+  gathering, no TAA). Backdrop override is Sky / StudioWhite / Solid / Gradient (no image or
+  transparent-alpha backdrop), mist is a height-fog band with cheap 2D noise (not volumetric,
+  no sun-lighting/shadowing), and there are no particles/snowflakes, god rays, lens flares,
+  SSR, planar mirror water, clip regions or emissive-block lights yet. Presets are baked rigs
+  in `app/quick_mode.blood` (the 22 scene presets exist in `scene` but only these 8 are wired
+  to the chip/`--preset`); recipe chip is still label-only.

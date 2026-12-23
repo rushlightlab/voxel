@@ -224,20 +224,32 @@ test "look cycling, labels, time lookup and --preset resolution" {
     assert next_look_id("golden_hour") == "clean_daylight"
     assert next_look_id("clean_daylight") == "blue_hour"
     assert next_look_id("blue_hour") == "starry_night"
-    assert next_look_id("starry_night") == "golden_hour"
+    assert next_look_id("starry_night") == "diorama_white"
+    assert next_look_id("diorama_white") == "snow_spires"
+    assert next_look_id("snow_spires") == "pastel_dream"
+    assert next_look_id("pastel_dream") == "noir"
+    assert next_look_id("noir") == "golden_hour"
     assert next_look_id("unknown") == "golden_hour"
     assert look_title("golden_hour") == "Golden Hour"
     assert look_title("clean_daylight") == "Clean Daylight"
     assert look_title("blue_hour") == "Blue Hour"
     assert look_title("starry_night") == "Starry Night"
+    assert look_title("diorama_white") == "Diorama White"
+    assert look_title("snow_spires") == "Snow Spires"
+    assert look_title("pastel_dream") == "Pastel Dream"
+    assert look_title("noir") == "Noir"
     assert look_title("other") == "Golden Hour"
     let cycle = look_cycle()
-    assert cycle.len() == 4u64
+    assert cycle.len() == 8u64
 
     assert resolve_look_arg("golden_hour") == .Some("golden_hour")
     assert resolve_look_arg("Clean Daylight") == .Some("clean_daylight")
     assert resolve_look_arg("BLUE HOUR") == .Some("blue_hour")
     assert resolve_look_arg("starry-night") == .Some("starry_night")
+    assert resolve_look_arg("Diorama White") == .Some("diorama_white")
+    assert resolve_look_arg("snow_spires") == .Some("snow_spires")
+    assert resolve_look_arg("Pastel Dream") == .Some("pastel_dream")
+    assert resolve_look_arg("NOIR") == .Some("noir")
     assert resolve_look_arg("noon") == .Some("clean_daylight")
     assert resolve_look_arg("nonsense").is_none()
 
@@ -286,7 +298,7 @@ test "look_rig presets map onto SceneParams" {
     let id = [0.0f32; 16]
     id[0u64] = 1.0f32
     let eye: [f32; 3] = [1.0f32, 2.0f32, 3.0f32]
-    let p = rig_to_params(clean, id, eye, id, 100.0f32, 3.5f32)
+    let p = rig_to_params(clean, id, eye, id, 100.0f32, 3.5f32, 64.0f32, 40.0f32)
     assert p.camera_pos[0u64] == 1.0f32 && p.camera_pos[1u64] == 2.0f32 && p.camera_pos[2u64] == 3.0f32
     assert p.sun_dir[1u64] == clean.sun_dir[1u64]
     assert p.sun_color[0u64] == clean.sun_color[0u64]
@@ -374,7 +386,7 @@ test "look rigs carry distinct HDR post, cloud, moon and star settings" {
         assert r.saturation >= 0.8f32 && r.saturation <= 1.3f32
         assert r.contrast >= 0.8f32 && r.contrast <= 1.3f32
         assert r.warmth >= -0.1f32 && r.warmth <= 0.1f32
-        assert r.vignette >= 0.0f32 && r.vignette <= 0.3f32
+        assert r.vignette >= 0.0f32 && r.vignette <= 0.4f32
         assert r.cloud_cover >= 0.0f32 && r.cloud_cover <= 1.0f32
         assert r.cloud_speed >= 0.0f32 && r.cloud_speed <= 2.0f32
         assert r.moon_intensity >= 0.0f32 && r.moon_intensity <= 1.5f32
@@ -490,8 +502,16 @@ test "recipe and filter label cycles wrap" {
     assert filter_label(0u64) == "Natural"
     assert filter_label(1u64) == "Golden Warm"
     assert filter_label(2u64) == "Portrait 400"
-    assert next_filter(2u64) == 0u64
-    assert filter_count() == 3u64 && recipe_count() == 7u64
+    assert next_filter(2u64) == 3u64
+    let f: u64 = 0u64
+    let j: u64 = 0u64
+    while j < 10u64 {
+        f = next_filter(f)
+        j += 1u64
+    }
+    assert f == 0u64
+    assert next_filter(9u64) == 0u64
+    assert filter_count() == 10u64 && recipe_count() == 7u64
 }
 
 test "quick state: defaults, look cycling, slider and rig switching" {
@@ -522,6 +542,14 @@ test "quick state: defaults, look cycling, slider and rig switching" {
     assert q.look_id == "blue_hour"
     q.next_look(presets.view_of())
     assert q.look_id == "starry_night"
+    q.next_look(presets.view_of())
+    assert q.look_id == "diorama_white"
+    q.next_look(presets.view_of())
+    assert q.look_id == "snow_spires"
+    q.next_look(presets.view_of())
+    assert q.look_id == "pastel_dream"
+    q.next_look(presets.view_of())
+    assert q.look_id == "noir"
     q.next_look(presets.view_of())
     assert q.look_id == "golden_hour"
 
@@ -825,4 +853,303 @@ test "quick state: render request, toast and F9 key constant" {
     assert !q.toast_ok
     q.show_toast("Save failed", false, 3.0f32)
     assert q.toast_visible() && !q.toast_ok
+}
+
+// ---------------------------------------------------------------------------
+// Portfolio look pass: camera filters, 8 preset rigs, backdrop/mist, DOF/tilt-shift
+// ---------------------------------------------------------------------------
+
+test "filter table: 10 unique ids and names within documented ranges" {
+    let all = filters()
+    assert all.len() == 10u64 && filter_count() == 10u64
+    let want: [str; 10] = [
+        "Natural", "Golden Warm", "Portrait 400", "Tungsten 800", "Vivid", "Mono Classic", "Noir",
+        "Pastel Dream", "Pro-Mist", "Vintage 90s",
+    ]
+    let i: u64 = 0u64
+    while i < all.len() {
+        let f = all.view_of()[i]
+        assert f.name == want[i]
+        assert f.id.len() > 0u64
+        assert f.saturation >= 0.5f32 && f.saturation <= 1.5f32
+        assert f.contrast >= 0.7f32 && f.contrast <= 1.4f32
+        assert f.warmth >= -0.2f32 && f.warmth <= 0.2f32
+        assert f.tint[0u64] >= 0.8f32 && f.tint[0u64] <= 1.2f32
+        assert f.tint[1u64] >= 0.8f32 && f.tint[1u64] <= 1.2f32
+        assert f.tint[2u64] >= 0.8f32 && f.tint[2u64] <= 1.2f32
+        assert f.lift >= 0.0f32 && f.lift <= 0.25f32
+        assert f.gamma >= 0.8f32 && f.gamma <= 1.2f32
+        assert f.mono >= 0.0f32 && f.mono <= 1.0f32
+        assert f.bloom_mul >= 0.5f32 && f.bloom_mul <= 2.5f32
+        assert f.halation >= 0.0f32 && f.halation <= 0.6f32
+        assert f.grain >= 0.0f32 && f.grain <= 0.3f32
+        assert f.vignette >= 0.0f32 && f.vignette <= 0.5f32
+        assert f.exposure_mul >= 0.8f32 && f.exposure_mul <= 1.2f32
+        // ids and names are unique across the table.
+        let j: u64 = i + 1u64
+        while j < all.len() {
+            assert all.view_of()[j].id != f.id
+            assert all.view_of()[j].name != f.name
+            j += 1u64
+        }
+        i += 1u64
+    }
+    // Spot-check the specified recipes.
+    let nat = filter_at(0u64)
+    assert nat.saturation == 1.0f32 && nat.contrast == 1.0f32 && nat.warmth == 0.0f32
+    assert nat.bloom_mul == 1.0f32 && nat.halation == 0.0f32 && nat.grain == 0.0f32 && nat.mono == 0.0f32
+    let portrait = filter_at(filter_index_of("portrait_400"))
+    assert portrait.warmth > 0.0f32 && portrait.lift > 0.0f32 && portrait.contrast < 1.0f32
+    assert near(portrait.halation, 0.25f32) && near(portrait.grain, 0.05f32)
+    let tungsten = filter_at(filter_index_of("tungsten_800"))
+    assert near(tungsten.halation, 0.35f32)
+    let vivid = filter_at(filter_index_of("vivid"))
+    assert near(vivid.saturation, 1.25f32) && near(vivid.contrast, 1.1f32)
+    let mono = filter_at(filter_index_of("mono_classic"))
+    assert mono.mono == 1.0f32 && near(mono.contrast, 1.08f32) && near(mono.grain, 0.12f32)
+    let noir = filter_at(filter_index_of("noir"))
+    assert noir.mono == 1.0f32 && near(noir.contrast, 1.22f32) && near(noir.vignette, 0.35f32)
+    assert near(noir.grain, 0.15f32)
+    let pastel = filter_at(filter_index_of("pastel_dream"))
+    assert near(pastel.lift, 0.12f32) && near(pastel.saturation, 0.9f32) && near(pastel.bloom_mul, 1.5f32)
+    assert pastel.contrast < 1.0f32
+    let mist = filter_at(filter_index_of("pro_mist"))
+    assert near(mist.bloom_mul, 2.0f32) && near(mist.lift, 0.08f32) && near(mist.contrast, 0.94f32)
+    let vintage = filter_at(filter_index_of("vintage_90s"))
+    assert near(vintage.warmth, 0.1f32) && near(vintage.lift, 0.1f32) && near(vintage.saturation, 0.85f32)
+    assert near(vintage.grain, 0.2f32) && near(vintage.vignette, 0.2f32)
+    // filter_at wraps and filter_index_of falls back to Natural.
+    assert filter_at(10u64).id == "natural"
+    assert filter_index_of("does_not_exist") == 0u64
+    assert filter_index_of("tungsten_800") == 3u64
+}
+
+test "filter argument resolution accepts ids, labels and keywords" {
+    assert resolve_filter_arg("natural") == .Some("natural")
+    assert resolve_filter_arg("Golden Warm") == .Some("golden_warm")
+    assert resolve_filter_arg("PORTRAIT 400") == .Some("portrait_400")
+    assert resolve_filter_arg("tungsten_800") == .Some("tungsten_800")
+    assert resolve_filter_arg("Tungsten 800") == .Some("tungsten_800")
+    assert resolve_filter_arg("Vivid") == .Some("vivid")
+    assert resolve_filter_arg("mono_classic") == .Some("mono_classic")
+    assert resolve_filter_arg("Mono Classic") == .Some("mono_classic")
+    assert resolve_filter_arg("noir") == .Some("noir")
+    assert resolve_filter_arg("Pastel Dream") == .Some("pastel_dream")
+    assert resolve_filter_arg("pro-mist") == .Some("pro_mist")
+    assert resolve_filter_arg("Vintage 90s") == .Some("vintage_90s")
+    assert resolve_filter_arg("off") == .Some("natural")
+    assert resolve_filter_arg("bogus").is_none()
+}
+
+test "apply_filter merges filter specs on top of rig params" {
+    let golden = look_rig("golden_hour")
+    let nat = filter_at(0u64)
+    let same = apply_filter(golden, nat)
+    // Natural is an exact no-op on every grade field.
+    assert same.exposure == golden.exposure
+    assert same.bloom_intensity == golden.bloom_intensity
+    assert same.saturation == golden.saturation
+    assert same.contrast == golden.contrast
+    assert same.warmth == golden.warmth
+    assert same.vignette == golden.vignette
+    assert same.lift == golden.lift && same.gamma == golden.gamma && same.mono == golden.mono
+    assert same.tint_rgb[0u64] == golden.tint_rgb[0u64]
+    assert same.halation == golden.halation && same.grain == golden.grain
+    assert same.backdrop_kind == golden.backdrop_kind && same.mist_density == golden.mist_density
+    assert same.dof_enabled == golden.dof_enabled && same.tilt_shift == golden.tilt_shift
+
+    // Pastel Dream filter on Golden Hour: multiplicative bloom/sat/contrast/exposure, additive lift.
+    let pastel = filter_at(filter_index_of("pastel_dream"))
+    let m = apply_filter(golden, pastel)
+    assert near(m.bloom_intensity, golden.bloom_intensity * 1.5f32)
+    assert near(m.saturation, golden.saturation * 0.9f32)
+    assert near(m.contrast, golden.contrast * 0.9f32)
+    assert near(m.exposure, golden.exposure * 1.05f32)
+    assert near(m.warmth, golden.warmth + 0.05f32)
+    assert near(m.lift, 0.12f32)
+    assert near(m.vignette, golden.vignette + 0.04f32)
+    assert near(m.grain, 0.03f32)
+    assert near(m.halation, 0.15f32)
+    assert near(m.tint_rgb[0u64], 1.04f32) && near(m.tint_rgb[1u64], 0.99f32)
+    // Sky/backdrop/mist/DOF stay from the rig.
+    assert m.sun_dir[0u64] == golden.sun_dir[0u64] && m.sun_dir[1u64] == golden.sun_dir[1u64]
+    assert m.cloud_cover == golden.cloud_cover && m.stars == golden.stars
+    assert m.backdrop_kind == golden.backdrop_kind && m.dof_enabled == golden.dof_enabled
+
+    // Mono filter forces mono = 1 and clamps extreme combinations safely.
+    let mono = apply_filter(golden, filter_at(filter_index_of("noir")))
+    assert mono.mono == 1.0f32
+    assert mono.contrast > golden.contrast * 1.2f32
+    assert mono.vignette <= 0.9f32 && mono.grain <= 1.0f32 && mono.halation <= 1.0f32
+    // Noir rig already mono: a second mono filter keeps it at 1 (max, not 2).
+    let noir_rig = look_rig("noir")
+    let noir_more = apply_filter(noir_rig, filter_at(filter_index_of("noir")))
+    assert noir_more.mono == 1.0f32
+    assert noir_more.vignette <= 0.9f32
+    // A rig with a dark studio backdrop keeps its backdrop/mist under any filter.
+    let dio = apply_filter(look_rig("diorama_white"), filter_at(filter_index_of("vintage_90s")))
+    assert dio.backdrop_kind == 1u32 && dio.mist_density == look_rig("diorama_white").mist_density
+    assert dio.tilt_shift == look_rig("diorama_white").tilt_shift
+}
+
+test "8 preset rigs carry expected backdrop, mist, DOF, tilt-shift and filter defaults" {
+    let ids = look_cycle()
+    assert ids.len() == 8u64
+    for id in ids {
+        let r = look_rig(id)
+        // Every preset has a default filter id that resolves to a real filter.
+        assert look_default_filter(id) == "natural"
+        assert filter_index_of(look_default_filter(id)) == 0u64
+        // Shared sanity ranges for the new post/DOF/mist fields.
+        assert r.mono >= 0.0f32 && r.mono <= 1.0f32
+        assert r.lift >= 0.0f32 && r.lift <= 0.5f32
+        assert r.gamma >= 0.25f32 && r.gamma <= 4.0f32
+        assert r.halation >= 0.0f32 && r.halation <= 1.0f32
+        assert r.grain >= 0.0f32 && r.grain <= 1.0f32
+        assert r.tilt_shift >= 0.0f32 && r.tilt_shift <= 1.0f32
+        assert r.dof_aperture >= 0.0f32 && r.dof_aperture <= 4.0f32
+        assert r.dof_max_blur >= 0.0f32 && r.dof_max_blur <= 64.0f32
+        assert r.mist_density >= 0.0f32 && r.mist_density <= 1.2f32
+        assert r.mist_falloff >= 0.01f32 && r.mist_falloff <= 512.0f32
+    }
+    // The four sky looks: Sky backdrop, mist off, DOF + tilt-shift off.
+    let sky_ids: [str; 4] = ["golden_hour", "clean_daylight", "blue_hour", "starry_night"]
+    for id in sky_ids {
+        let r = look_rig(id)
+        assert r.backdrop_kind == 0u32
+        assert r.mist_density == 0.0f32
+        assert r.dof_enabled == 0.0f32 && r.tilt_shift == 0.0f32
+    }
+    // Diorama White: StudioWhite backdrop, mist cloud sea around the base, tilt-shift, no DOF.
+    let dio = look_rig("diorama_white")
+    assert dio.backdrop_kind == 1u32
+    assert dio.backdrop_a[0u64] > 1.5f32 && dio.backdrop_a[1u64] > 1.5f32 && dio.backdrop_a[2u64] > 1.5f32
+    assert dio.mist_density > 0.8f32 && dio.mist_density <= 1.2f32
+    assert dio.mist_base_offset < 0.0f32 && dio.mist_base_offset >= -12.0f32
+    assert dio.mist_falloff >= 2.0f32 && dio.mist_falloff <= 16.0f32
+    assert dio.mist_color[0u64] > 1.2f32 && dio.mist_color[1u64] > 1.2f32
+    assert dio.dof_enabled == 0.0f32
+    assert near(dio.tilt_shift, 0.35f32)
+    assert dio.bloom_intensity <= 0.15f32
+    assert dio.fog_color[0u64] > 1.2f32 && dio.fog_start_k >= 2.0f32 // fog off/white
+    assert dio.mono == 0.0f32 && dio.grain == 0.0f32
+    // Snow Spires: overcast cool daylight, bright clouds, low mist, cool grade, no DOF.
+    let snow = look_rig("snow_spires")
+    assert snow.backdrop_kind == 0u32
+    assert snow.cloud_cover >= 0.75f32
+    assert snow.mist_density > 0.0f32 && snow.mist_density <= 0.6f32
+    assert snow.warmth < 0.0f32
+    assert snow.sun_color[0u64] < 1.2f32 && snow.ambient_strength > 1.0f32
+    assert snow.bloom_intensity <= 0.15f32
+    assert snow.dof_enabled == 0.0f32
+    // Pastel Dream: pastel gradient backdrop, lifted low-contrast grade, high bloom, macro DOF.
+    let pastel = look_rig("pastel_dream")
+    assert pastel.backdrop_kind == 3u32
+    assert pastel.backdrop_a[0u64] > 0.5f32 && pastel.backdrop_b[0u64] > 0.9f32
+    assert pastel.lift > 0.0f32 && pastel.contrast < 1.0f32
+    assert pastel.bloom_intensity >= 0.25f32
+    assert pastel.dof_enabled > 0.5f32 && pastel.dof_aperture >= 0.5f32
+    assert pastel.dof_max_blur >= 8.0f32
+    assert pastel.tilt_shift > 0.0f32 && pastel.tilt_shift < 0.35f32
+    assert pastel.mist_density > 0.0f32
+    // Noir: mono + high contrast + vignette + grain + halation + subtle DOF, low rim sun.
+    let noir = look_rig("noir")
+    assert noir.mono == 1.0f32
+    assert noir.contrast >= 1.15f32
+    assert near(noir.vignette, 0.35f32)
+    assert noir.grain > 0.05f32 && noir.halation > 0.0f32
+    assert noir.dof_enabled > 0.5f32 && noir.dof_aperture > 0.0f32 && noir.dof_aperture < 0.7f32
+    assert noir.sun_dir[1u64] > 0.0f32 && noir.sun_dir[1u64] < 0.3f32 // low sun
+    assert noir.sun_dir[2u64] < 0.0f32 // backlight-ish (behind the default camera side)
+}
+
+test "rig_to_params maps backdrop, mist, filter and DOF fields; DOF/mist params clamp in range" {
+    let id = [0.0f32; 16]
+    id[0u64] = 1.0f32
+    let eye: [f32; 3] = [1.0f32, 2.0f32, 3.0f32]
+    let dio = look_rig("diorama_white")
+    let p = rig_to_params(dio, id, eye, id, 64.0f32, 2.5f32, 70.0f32, 40.0f32)
+    assert p.backdrop_kind == 1u32
+    assert p.backdrop_a[0u64] == dio.backdrop_a[0u64] && p.backdrop_b[2u64] == dio.backdrop_b[2u64]
+    assert p.mist_color[1u64] == dio.mist_color[1u64]
+    assert p.mist_density == dio.mist_density
+    assert near(p.mist_base_y, 70.0f32 + dio.mist_base_offset) // pivot Y + offset
+    assert p.mist_falloff == dio.mist_falloff
+    assert p.mono == dio.mono && p.lift == dio.lift && p.gamma == dio.gamma
+    assert p.tint_rgb[0u64] == dio.tint_rgb[0u64] && p.tint_rgb[2u64] == dio.tint_rgb[2u64]
+    assert p.halation == dio.halation && p.grain == dio.grain
+    assert p.dof_enabled == dio.dof_enabled
+    assert near(p.dof_focus, 40.0f32)
+    assert p.dof_aperture == dio.dof_aperture && p.dof_max_blur == dio.dof_max_blur
+    assert p.tilt_shift == dio.tilt_shift
+
+    // Pastel Dream with filter applied: DOF on at the orbit distance, values stay in shader ranges.
+    let pastel_rig = apply_filter(look_rig("pastel_dream"), filter_at(filter_index_of("pastel_dream")))
+    let pp = rig_to_params(pastel_rig, id, eye, id, 64.0f32, 0.0f32, 64.0f32, 36.5f32)
+    assert pp.backdrop_kind == 3u32
+    assert pp.dof_enabled > 0.5f32 && near(pp.dof_focus, 36.5f32)
+    assert pp.dof_aperture >= 0.0f32 && pp.dof_aperture <= 4.0f32
+    assert pp.dof_max_blur >= 0.0f32 && pp.dof_max_blur <= 64.0f32
+    assert pp.tilt_shift >= 0.0f32 && pp.tilt_shift <= 1.0f32
+    assert pp.mono >= 0.0f32 && pp.mono <= 1.0f32
+    assert pp.lift >= 0.0f32 && pp.lift <= 0.5f32
+    assert pp.gamma >= 0.25f32 && pp.gamma <= 4.0f32
+    assert pp.halation >= 0.0f32 && pp.halation <= 1.0f32
+    assert pp.grain >= 0.0f32 && pp.grain <= 1.0f32
+    assert pp.mist_density >= 0.0f32 && pp.mist_density <= 1.2f32
+    // Filter multipliers land in SceneParams (bloom * 1.5, footprint kept from the rig).
+    assert near(pp.bloom_intensity, look_rig("pastel_dream").bloom_intensity * 1.5f32)
+    assert near(pp.lift, look_rig("pastel_dream").lift + 0.12f32)
+}
+
+test "quick state: filter chip cycles all 10 filters, preset resets filter, time slider keeps rig defaults" {
+    let presets = scene.builtin_presets()
+    let q = QuickState.new()
+    assert q.filter_idx == 0u64
+    assert filter_label(q.filter_idx) == "Natural"
+    // Cycle through all 10 filters and back to Natural.
+    let i: u64 = 0u64
+    while i < 10u64 {
+        q.cycle_filter()
+        i += 1u64
+    }
+    assert q.filter_idx == 0u64
+    q.cycle_filter()
+    assert q.filter_idx == 1u64
+    assert filter_label(q.filter_idx) == "Golden Warm"
+    let with_filter = q.current_rig()
+    let base = look_rig("golden_hour")
+    assert with_filter.warmth > base.warmth
+    assert near(with_filter.bloom_intensity, base.bloom_intensity * 1.10f32)
+
+    // Selecting a preset resets the filter to the preset default (Natural).
+    q.cycle_filter()
+    q.cycle_filter()
+    assert q.filter_idx == 3u64
+    q.set_look("diorama_white", presets.view_of())
+    assert q.look_id == "diorama_white"
+    assert q.filter_idx == 0u64
+    assert q.current_rig().backdrop_kind == 1u32
+    assert q.current_rig().tilt_shift == look_rig("diorama_white").tilt_shift
+
+    // Light slider inside Diorama White: sun/time change, backdrop/mist/DOF/tilt/filter defaults stay.
+    let track = Rect.new(100.0f32, 0.0f32, 240.0f32, 28.0f32)
+    q.set_time_from_slider(160.0f32, track)
+    assert q.time_mode_custom
+    assert near(q.time_hours, 6.0f32)
+    assert look_chip_label(q) == "Custom ▾"
+    let custom = q.current_rig()
+    let dio = look_rig("diorama_white")
+    assert custom.backdrop_kind == dio.backdrop_kind
+    assert custom.mist_density == dio.mist_density
+    assert custom.mist_falloff == dio.mist_falloff && custom.mist_base_offset == dio.mist_base_offset
+    assert custom.tilt_shift == dio.tilt_shift && custom.dof_enabled == dio.dof_enabled
+    assert custom.exposure == time_rig(6.0f32).exposure
+    assert custom.fog_color[0u64] == dio.fog_color[0u64] // studio fog colour kept
+    // Switching preset leaves custom time mode and resets filter.
+    q.cycle_filter()
+    q.set_look("noir", presets.view_of())
+    assert !q.time_mode_custom && q.filter_idx == 0u64
+    assert q.current_rig().mono == 1.0f32
+    assert q.current_rig().backdrop_kind == 0u32
 }

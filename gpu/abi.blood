@@ -55,10 +55,11 @@ pub struct WorldVertex {
     pub tint: u32
 }
 
-/// `VxSceneParams`: 288 bytes, align 4 (no padding), mirroring `VxSceneParams` in `vx_gpu.h`.
+/// `VxSceneParams`: 400 bytes, align 4 (no padding), mirroring `VxSceneParams` in `vx_gpu.h`.
 /// Linear HDR RGB colors (pre-exposure / pre-tonemap); column-major 4x4 matrices. The tail after
 /// `light_view_proj` carries the animation clock, HDR post/Bloom + grade controls, cloud deck
-/// settings and the moon/stars sky parameters.
+/// settings and the moon/stars sky parameters, followed by the backdrop + mist band fields,
+/// camera-filter controls (mono/lift/gamma/tint/halation/grain) and DOF/tilt-shift settings.
 @repr(C) @derive(Eq, Show, abi.C)
 pub struct SceneParamsRaw {
     view_proj: [f32; 16]
@@ -87,6 +88,25 @@ pub struct SceneParamsRaw {
     moon_dir: [f32; 3]
     moon_intensity: f32
     stars: f32
+    backdrop_kind: u32
+    backdrop_a: [f32; 3]
+    backdrop_b: [f32; 3]
+    mist_color: [f32; 3]
+    mist_density: f32
+    mist_base_y: f32
+    mist_falloff: f32
+    mono: f32
+    lift: f32
+    gamma: f32
+    tint_rgb: [f32; 3]
+    halation: f32
+    grain: f32
+    dof_enabled: f32
+    dof_focus: f32
+    dof_aperture: f32
+    dof_max_blur: f32
+    tilt_shift: f32
+    pad: [f32; 2]
 }
 
 /// `VxUiVertex`: 20 bytes, align 4, matching the UI PSO input layout byte-for-byte.

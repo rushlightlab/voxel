@@ -303,7 +303,52 @@ pub struct SceneParams {
     pub moon_intensity: f32,
     /// 0..1 night starfield strength.
     pub stars: f32,
+    /// Backdrop override: 0 Sky, 1 StudioWhite, 2 Solid, 3 Gradient.
+    pub backdrop_kind: u32,
+    /// Linear HDR backdrop colour A (Solid fill / Gradient top).
+    pub backdrop_a: [f32; 3],
+    /// Linear HDR backdrop colour B (Gradient bottom).
+    pub backdrop_b: [f32; 3],
+    /// Linear HDR mist band / cloud sea colour.
+    pub mist_color: [f32; 3],
+    /// Mist density at/below `mist_base_y` (0 = off; result clamped to 0.97).
+    pub mist_density: f32,
+    /// World Y of the mist band base in blocks.
+    pub mist_base_y: f32,
+    /// Exponential scale height of the mist band in blocks.
+    pub mist_falloff: f32,
+    /// 0..1 mono desaturation toward luma.
+    pub mono: f32,
+    /// 0..0.5 shadow lift: c += lift * (1 - c).
+    pub lift: f32,
+    /// Gamma curve exponent (pow(c, 1 / gamma)); 1.0 is neutral.
+    pub gamma: f32,
+    /// RGB channel multiplier applied after warmth (1,1,1 neutral).
+    pub tint_rgb: [f32; 3],
+    /// 0..1 warm red-orange bloom tint (halation) before the bloom add.
+    pub halation: f32,
+    /// 0..1 animated film grain (stronger in shadows).
+    pub grain: f32,
+    /// 0 = DOF off (tilt-shift still applies), >0.5 = DOF on.
+    pub dof_enabled: f32,
+    /// Focus distance from the camera in blocks.
+    pub dof_focus: f32,
+    /// CoC slope: blur pixels = |dist - focus| * aperture.
+    pub dof_aperture: f32,
+    /// Maximum blur radius in pixels at 720p (scaled by height / 720).
+    pub dof_max_blur: f32,
+    /// 0..1 tilt-shift miniature band blur (edges only; sharp band around the center).
+    pub tilt_shift: f32,
 }
+
+/// `SceneParams.backdrop_kind` values.
+pub const BACKDROP_SKY: u32 = 0u32
+pub const BACKDROP_STUDIO_WHITE: u32 = 1u32
+pub const BACKDROP_SOLID: u32 = 2u32
+pub const BACKDROP_GRADIENT: u32 = 3u32
+
+/// Linear HDR studio-white backdrop colour (after exposure + ACES it reads as clean near-white).
+pub const STUDIO_WHITE_RGB: [f32; 3] = [2.05f32, 2.05f32, 2.10f32]
 
 /// Unit sun direction for the Golden Hour preset: elevation ~28 deg, azimuth front-right
 /// (+X, -Z). Lit faces are the sun-facing side; shadows fall toward -X / +Z.
@@ -348,6 +393,24 @@ pub fn SceneParams.golden_hour(
         moon_dir: [-0.6811f32, -0.4707f32, 0.5609f32],
         moon_intensity: 0.0f32,
         stars: 0.0f32,
+        backdrop_kind: BACKDROP_SKY,
+        backdrop_a: [1.0f32, 1.0f32, 1.0f32],
+        backdrop_b: [0.0f32, 0.0f32, 0.0f32],
+        mist_color: [1.0f32, 1.0f32, 1.0f32],
+        mist_density: 0.0f32,
+        mist_base_y: 0.0f32,
+        mist_falloff: 8.0f32,
+        mono: 0.0f32,
+        lift: 0.0f32,
+        gamma: 1.0f32,
+        tint_rgb: [1.0f32, 1.0f32, 1.0f32],
+        halation: 0.0f32,
+        grain: 0.0f32,
+        dof_enabled: 0.0f32,
+        dof_focus: 40.0f32,
+        dof_aperture: 0.0f32,
+        dof_max_blur: 8.0f32,
+        tilt_shift: 0.0f32,
     }
 }
 
@@ -382,6 +445,24 @@ pub fn SceneParams.noon(
         moon_dir: [-0.3500f32, -0.8400f32, 0.4150f32],
         moon_intensity: 0.0f32,
         stars: 0.0f32,
+        backdrop_kind: BACKDROP_SKY,
+        backdrop_a: [1.0f32, 1.0f32, 1.0f32],
+        backdrop_b: [0.0f32, 0.0f32, 0.0f32],
+        mist_color: [1.0f32, 1.0f32, 1.0f32],
+        mist_density: 0.0f32,
+        mist_base_y: 0.0f32,
+        mist_falloff: 8.0f32,
+        mono: 0.0f32,
+        lift: 0.0f32,
+        gamma: 1.0f32,
+        tint_rgb: [1.0f32, 1.0f32, 1.0f32],
+        halation: 0.0f32,
+        grain: 0.0f32,
+        dof_enabled: 0.0f32,
+        dof_focus: 40.0f32,
+        dof_aperture: 0.0f32,
+        dof_max_blur: 8.0f32,
+        tilt_shift: 0.0f32,
     }
 }
 
@@ -417,6 +498,24 @@ pub fn SceneParams.overcast(
         moon_dir: [-0.2700f32, -0.8900f32, 0.3650f32],
         moon_intensity: 0.0f32,
         stars: 0.0f32,
+        backdrop_kind: BACKDROP_SKY,
+        backdrop_a: [1.0f32, 1.0f32, 1.0f32],
+        backdrop_b: [0.0f32, 0.0f32, 0.0f32],
+        mist_color: [1.0f32, 1.0f32, 1.0f32],
+        mist_density: 0.0f32,
+        mist_base_y: 0.0f32,
+        mist_falloff: 8.0f32,
+        mono: 0.0f32,
+        lift: 0.0f32,
+        gamma: 1.0f32,
+        tint_rgb: [1.0f32, 1.0f32, 1.0f32],
+        halation: 0.0f32,
+        grain: 0.0f32,
+        dof_enabled: 0.0f32,
+        dof_focus: 40.0f32,
+        dof_aperture: 0.0f32,
+        dof_max_blur: 8.0f32,
+        tilt_shift: 0.0f32,
     }
 }
 
@@ -449,6 +548,25 @@ priv fn scene_params_raw(p: SceneParams) -> SceneParamsRaw {
         moon_dir: p.moon_dir,
         moon_intensity: p.moon_intensity,
         stars: p.stars,
+        backdrop_kind: p.backdrop_kind,
+        backdrop_a: p.backdrop_a,
+        backdrop_b: p.backdrop_b,
+        mist_color: p.mist_color,
+        mist_density: p.mist_density,
+        mist_base_y: p.mist_base_y,
+        mist_falloff: p.mist_falloff,
+        mono: p.mono,
+        lift: p.lift,
+        gamma: p.gamma,
+        tint_rgb: p.tint_rgb,
+        halation: p.halation,
+        grain: p.grain,
+        dof_enabled: p.dof_enabled,
+        dof_focus: p.dof_focus,
+        dof_aperture: p.dof_aperture,
+        dof_max_blur: p.dof_max_blur,
+        tilt_shift: p.tilt_shift,
+        pad: [0.0f32, 0.0f32],
     }
 }
 

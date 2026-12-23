@@ -106,7 +106,15 @@ typedef struct VxSceneGpu {
     float post2[4];            // 272  x warmth, y vignette, z cloud_cover, w cloud_speed
     float moon[4];             // 288  xyz = unit vector toward the moon, w = moon_intensity
     float sky_extra[4];        // 304  x stars, y time_seconds, z screen_w, w screen_h
-    float reserved[48];        // 320..511 pad to 512 B
+    float backdrop_a[4];       // 320  rgb = backdrop colour A (linear HDR)
+    float backdrop_b[4];       // 336  rgb = backdrop colour B (linear HDR)
+    float mist_color[4];       // 352  rgb = mist colour (linear HDR), w = mist density
+    float mist[4];             // 368  x mist_base_y, y mist_falloff, z backdrop_kind, w reserved
+    float filters[4];          // 384  x mono, y lift, z gamma, w halation
+    float tint[4];             // 400  rgb = tint multiplier, w = grain
+    float dof[4];              // 416  x dof_enabled, y dof_focus, z dof_aperture, w dof_max_blur
+    float tilt[4];             // 432  x tilt_shift, yzw reserved
+    float reserved[16];        // 448..511 pad to 512 B
 } VxSceneGpu;
 
 // One uploaded Texture2DArray: DEFAULT-heap sRGB texture with a full mip chain, SRV in slot

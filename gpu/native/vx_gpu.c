@@ -23,11 +23,20 @@ _Static_assert(offsetof(VxWorldVertex, flags) == 15u, "VxWorldVertex.flags offse
 _Static_assert(offsetof(VxWorldVertex, uv) == 16u, "VxWorldVertex.uv offset");
 _Static_assert(offsetof(VxWorldVertex, layer) == 24u, "VxWorldVertex.layer offset");
 _Static_assert(offsetof(VxWorldVertex, tint) == 28u, "VxWorldVertex.tint offset");
-_Static_assert(sizeof(VxSceneParams) == 288u, "VxSceneParams ABI size");
+_Static_assert(sizeof(VxSceneParams) == 400u, "VxSceneParams ABI size");
 _Static_assert(offsetof(VxSceneParams, light_view_proj) == 168u, "VxSceneParams.light_view_proj offset");
 _Static_assert(offsetof(VxSceneParams, time_seconds) == 232u, "VxSceneParams.time_seconds offset");
 _Static_assert(offsetof(VxSceneParams, moon_dir) == 268u, "VxSceneParams.moon_dir offset");
 _Static_assert(offsetof(VxSceneParams, stars) == 284u, "VxSceneParams.stars offset");
+_Static_assert(offsetof(VxSceneParams, backdrop_kind) == 288u, "VxSceneParams.backdrop_kind offset");
+_Static_assert(offsetof(VxSceneParams, backdrop_a) == 292u, "VxSceneParams.backdrop_a offset");
+_Static_assert(offsetof(VxSceneParams, mist_color) == 316u, "VxSceneParams.mist_color offset");
+_Static_assert(offsetof(VxSceneParams, mist_density) == 328u, "VxSceneParams.mist_density offset");
+_Static_assert(offsetof(VxSceneParams, mono) == 340u, "VxSceneParams.mono offset");
+_Static_assert(offsetof(VxSceneParams, tint_rgb) == 352u, "VxSceneParams.tint_rgb offset");
+_Static_assert(offsetof(VxSceneParams, halation) == 364u, "VxSceneParams.halation offset");
+_Static_assert(offsetof(VxSceneParams, dof_enabled) == 372u, "VxSceneParams.dof_enabled offset");
+_Static_assert(offsetof(VxSceneParams, tilt_shift) == 388u, "VxSceneParams.tilt_shift offset");
 _Static_assert(sizeof(VxSceneGpu) == VX_SCENE_CB_BYTES, "VxSceneGpu matches 512-byte cbuffer slot");
 _Static_assert(offsetof(VxSceneGpu, camera_pos) == 128u, "VxSceneGpu.camera_pos offset");
 _Static_assert(offsetof(VxSceneGpu, sun_dir) == 144u, "VxSceneGpu.sun_dir offset");
@@ -37,6 +46,11 @@ _Static_assert(offsetof(VxSceneGpu, post) == 256u, "VxSceneGpu.post offset");
 _Static_assert(offsetof(VxSceneGpu, post2) == 272u, "VxSceneGpu.post2 offset");
 _Static_assert(offsetof(VxSceneGpu, moon) == 288u, "VxSceneGpu.moon offset");
 _Static_assert(offsetof(VxSceneGpu, sky_extra) == 304u, "VxSceneGpu.sky_extra offset");
+_Static_assert(offsetof(VxSceneGpu, backdrop_a) == 320u, "VxSceneGpu.backdrop_a offset");
+_Static_assert(offsetof(VxSceneGpu, mist) == 368u, "VxSceneGpu.mist offset");
+_Static_assert(offsetof(VxSceneGpu, filters) == 384u, "VxSceneGpu.filters offset");
+_Static_assert(offsetof(VxSceneGpu, dof) == 416u, "VxSceneGpu.dof offset");
+_Static_assert(offsetof(VxSceneGpu, tilt) == 432u, "VxSceneGpu.tilt offset");
 _Static_assert(VX_SWAPCHAIN_BUFFERS == 3u, "RTV slots 3..7 assume 3 swapchain buffers");
 _Static_assert(VX_RTV_HDR_SLOT == VX_SWAPCHAIN_BUFFERS, "hdr RTV slot follows swapchain RTVs");
 _Static_assert(sizeof(VxUiVertex) == VX_UI_VERTEX_BYTES, "VxUiVertex ABI size");
@@ -746,11 +760,12 @@ static bool create_water_pipeline(VxApp *a) {
 }
 
 // HDR post chain: root constants b0 (12 dwords: threshold/intensity/sat/contrast, warmth/
-// vignette/aspect/exposure, blur dir + source texel), three 1-SRV tables (t0 source, t1 half
-// bloom, t2 quarter bloom) and one linear clamp sampler s0. Passes that write the RGBA16F bloom
-// targets use bright/down/blur PSOs; the final composite targets the swapchain sRGB RTV.
+// vignette/aspect/exposure, blur dir + source texel), four 1-SRV tables (t0 source, t1 half
+// bloom, t2 quarter bloom, t3 scene depth for DOF), root CBV b1 (scene constants for DOF/filters)
+// and one linear clamp sampler s0. Passes that write the RGBA16F bloom targets use bright/down/
+// blur PSOs; the final composite targets the swapchain sRGB RTV.
 static bool create_post_pipeline(VxApp *a) {
-    D3D12_ROOT_PARAMETER params[4];
+    D3D12_ROOT_PARAMETER params[6];
     memset(params, 0, sizeof(params));
     params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     params[0].Constants.ShaderRegister = 0u;
@@ -758,9 +773,9 @@ static bool create_post_pipeline(VxApp *a) {
     params[0].Constants.Num32BitValues = VX_POST_CONST_DWORDS;
     params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 
-    D3D12_DESCRIPTOR_RANGE ranges[3];
+    D3D12_DESCRIPTOR_RANGE ranges[4];
     memset(ranges, 0, sizeof(ranges));
-    for (uint32_t i = 0u; i < 3u; i++) {
+    for (uint32_t i = 0u; i < 4u; i++) {
         ranges[i].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
         ranges[i].NumDescriptors = 1u;
         ranges[i].BaseShaderRegister = i;
@@ -771,6 +786,10 @@ static bool create_post_pipeline(VxApp *a) {
         params[1u + i].DescriptorTable.pDescriptorRanges = &ranges[i];
         params[1u + i].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
     }
+    params[5].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+    params[5].Descriptor.ShaderRegister = 1u;
+    params[5].Descriptor.RegisterSpace = 0u;
+    params[5].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
     D3D12_STATIC_SAMPLER_DESC smp;
     memset(&smp, 0, sizeof(smp));
@@ -787,7 +806,7 @@ static bool create_post_pipeline(VxApp *a) {
 
     D3D12_ROOT_SIGNATURE_DESC rsd;
     memset(&rsd, 0, sizeof(rsd));
-    rsd.NumParameters = 4u;
+    rsd.NumParameters = 6u;
     rsd.pParameters = params;
     rsd.NumStaticSamplers = 1u;
     rsd.pStaticSamplers = &smp;
@@ -2929,7 +2948,8 @@ static bool ensure_scene_copy(VxApp *a) {
 }
 
 static void post_draw_fullscreen(VxApp *a, ID3D12PipelineState *pso, uint32_t rtv_slot, ID3D12Resource *target,
-                                 const float p2[4], uint32_t t0_slot, uint32_t t1_slot, uint32_t t2_slot) {
+                                 const float p2[4], uint32_t t0_slot, uint32_t t1_slot, uint32_t t2_slot,
+                                 uint32_t t3_slot) {
     ID3D12GraphicsCommandList *cmd = a->cmd;
     if (target) {
         // Bloom target: idle in PIXEL_SHADER_RESOURCE, render target only for this pass.
@@ -2946,6 +2966,8 @@ static void post_draw_fullscreen(VxApp *a, ID3D12PipelineState *pso, uint32_t rt
     ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(cmd, 1u, srv_gpu_handle(a, t0_slot));
     if (t1_slot != UINT32_MAX) ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(cmd, 2u, srv_gpu_handle(a, t1_slot));
     if (t2_slot != UINT32_MAX) ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(cmd, 3u, srv_gpu_handle(a, t2_slot));
+    ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(cmd, 5u, a->scene_cb_va);
+    if (t3_slot != UINT32_MAX) ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(cmd, 4u, srv_gpu_handle(a, t3_slot));
     ID3D12GraphicsCommandList_IASetPrimitiveTopology(cmd, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     ID3D12GraphicsCommandList_DrawInstanced(cmd, 3u, 1u, 0u, 0u);
     if (target) {
@@ -2979,29 +3001,31 @@ static bool run_post(VxApp *a) {
     // 1. Bright-pass + half-res downsample of the HDR scene.
     float p_bright[4] = { 0.0f, 0.0f, inv_w, inv_h };
     post_draw_fullscreen(a, a->post_bright_pso, VX_RTV_BLOOM_HALF_A_SLOT, a->bloom_half[0], p_bright,
-                         VX_SRV_HDR_SCENE_SLOT, UINT32_MAX, UINT32_MAX);
+                         VX_SRV_HDR_SCENE_SLOT, UINT32_MAX, UINT32_MAX, UINT32_MAX);
     // 2-3. Half-res separable blur (H: half[0] -> half[1], V: half[1] -> half[0]).
     float p_h[4] = { 1.0f / hw, 0.0f, 0.0f, 0.0f };
     float p_v[4] = { 0.0f, 1.0f / hh, 0.0f, 0.0f };
     post_draw_fullscreen(a, a->post_blur_pso, VX_RTV_BLOOM_HALF_B_SLOT, a->bloom_half[1], p_h,
-                         VX_SRV_BLOOM_HALF_A_SLOT, UINT32_MAX, UINT32_MAX);
+                         VX_SRV_BLOOM_HALF_A_SLOT, UINT32_MAX, UINT32_MAX, UINT32_MAX);
     post_draw_fullscreen(a, a->post_blur_pso, VX_RTV_BLOOM_HALF_A_SLOT, a->bloom_half[0], p_v,
-                         VX_SRV_BLOOM_HALF_B_SLOT, UINT32_MAX, UINT32_MAX);
+                         VX_SRV_BLOOM_HALF_B_SLOT, UINT32_MAX, UINT32_MAX, UINT32_MAX);
     // 4. Quarter-res downsample of the half-res bloom.
     float p_down[4] = { 0.0f, 0.0f, 1.0f / hw, 1.0f / hh };
     post_draw_fullscreen(a, a->post_down_pso, VX_RTV_BLOOM_QUARTER_A_SLOT, a->bloom_quarter[0], p_down,
-                         VX_SRV_BLOOM_HALF_A_SLOT, UINT32_MAX, UINT32_MAX);
+                         VX_SRV_BLOOM_HALF_A_SLOT, UINT32_MAX, UINT32_MAX, UINT32_MAX);
     // 5-6. Quarter-res separable blur.
     float p_qh[4] = { 1.0f / qw, 0.0f, 0.0f, 0.0f };
     float p_qv[4] = { 0.0f, 1.0f / qh, 0.0f, 0.0f };
     post_draw_fullscreen(a, a->post_blur_pso, VX_RTV_BLOOM_QUARTER_B_SLOT, a->bloom_quarter[1], p_qh,
-                         VX_SRV_BLOOM_QUARTER_A_SLOT, UINT32_MAX, UINT32_MAX);
+                         VX_SRV_BLOOM_QUARTER_A_SLOT, UINT32_MAX, UINT32_MAX, UINT32_MAX);
     post_draw_fullscreen(a, a->post_blur_pso, VX_RTV_BLOOM_QUARTER_A_SLOT, a->bloom_quarter[0], p_qv,
-                         VX_SRV_BLOOM_QUARTER_B_SLOT, UINT32_MAX, UINT32_MAX);
-    // 7. Composite: HDR + bloom -> exposure -> ACES -> grade -> swapchain (or still) sRGB RTV.
+                         VX_SRV_BLOOM_QUARTER_B_SLOT, UINT32_MAX, UINT32_MAX, UINT32_MAX);
+    // 7. Composite: HDR (DOF/tilt-shift) + bloom (halation) -> exposure -> ACES -> grade ->
+    //    vignette -> grain -> swapchain (or still) sRGB RTV. Scene depth is read for DOF.
     float p_comp[4] = { 0.0f, 0.0f, inv_w, inv_h };
     post_draw_fullscreen(a, a->post_composite_pso, overlay_rtv_slot(a), NULL, p_comp,
-                         VX_SRV_HDR_SCENE_SLOT, VX_SRV_BLOOM_HALF_A_SLOT, VX_SRV_BLOOM_QUARTER_A_SLOT);
+                         VX_SRV_HDR_SCENE_SLOT, VX_SRV_BLOOM_HALF_A_SLOT, VX_SRV_BLOOM_QUARTER_A_SLOT,
+                         VX_SRV_SCENE_DEPTH_SLOT);
     a->post_done = true;
     return true;
 }
@@ -3015,12 +3039,23 @@ static void finish_scene(VxApp *a) {
     bool had_copy = a->scene_copied;
     a->scene_pass_started = false;
     a->scene_copied = false;
-    if (had_copy && a->scene_depth) {
+    if (!a->post_done) {
+        // Composite samples the scene depth for DOF, so the depth buffer must be readable.
+        if (a->scene_depth && !had_copy) {
+            barrier_transition(a->cmd, a->scene_depth, D3D12_RESOURCE_STATE_DEPTH_WRITE,
+                               D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        }
+        (void)run_post(a);
+        if (a->scene_depth) {
+            barrier_transition(a->cmd, a->scene_depth,
+                               D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                               D3D12_RESOURCE_STATE_DEPTH_WRITE);
+        }
+    } else if (had_copy && a->scene_depth) {
         barrier_transition(a->cmd, a->scene_depth,
                            D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
                            D3D12_RESOURCE_STATE_DEPTH_WRITE);
     }
-    if (!a->post_done) (void)run_post(a);
 }
 
 bool vx_frame_draw(uint64_t handle, float time_seconds) {
@@ -3291,6 +3326,50 @@ bool vx_scene_begin(uint64_t handle, uint64_t tex_id, const VxSceneParams *param
     g.sky_extra[1] = params->time_seconds;
     g.sky_extra[2] = (float)a->width;
     g.sky_extra[3] = (float)a->height;
+
+    // Backdrop, mist band, camera filters and DOF/tilt-shift (clamped to sane ranges).
+    uint32_t backdrop_kind = params->backdrop_kind;
+    if (backdrop_kind > 3u) backdrop_kind = 0u;
+    g.backdrop_a[0] = params->backdrop_a[0];
+    g.backdrop_a[1] = params->backdrop_a[1];
+    g.backdrop_a[2] = params->backdrop_a[2];
+    g.backdrop_b[0] = params->backdrop_b[0];
+    g.backdrop_b[1] = params->backdrop_b[1];
+    g.backdrop_b[2] = params->backdrop_b[2];
+    g.mist_color[0] = params->mist_color[0];
+    g.mist_color[1] = params->mist_color[1];
+    g.mist_color[2] = params->mist_color[2];
+    g.mist_color[3] = clampf(params->mist_density, 0.0f, 1.2f);
+    g.mist[0] = params->mist_base_y;
+    g.mist[1] = clampf(params->mist_falloff, 0.01f, 512.0f);
+    g.mist[2] = (float)backdrop_kind;
+    g.mist[3] = 0.0f;
+    g.filters[0] = clampf(params->mono, 0.0f, 1.0f);
+    g.filters[1] = clampf(params->lift, 0.0f, 0.5f);
+    g.filters[2] = clampf(params->gamma, 0.25f, 4.0f);
+    g.filters[3] = clampf(params->halation, 0.0f, 1.0f);
+    float tr = params->tint_rgb[0];
+    float tg = params->tint_rgb[1];
+    float tb = params->tint_rgb[2];
+    // A zeroed tint would black out the image: treat an all-zero triple as neutral (1,1,1).
+    if (tr <= 0.0f && tg <= 0.0f && tb <= 0.0f) {
+        tr = 1.0f;
+        tg = 1.0f;
+        tb = 1.0f;
+    }
+    g.tint[0] = clampf(tr, 0.25f, 4.0f);
+    g.tint[1] = clampf(tg, 0.25f, 4.0f);
+    g.tint[2] = clampf(tb, 0.25f, 4.0f);
+    g.tint[3] = clampf(params->grain, 0.0f, 1.0f);
+    g.dof[0] = params->dof_enabled > 0.5f ? 1.0f : 0.0f;
+    g.dof[1] = params->dof_focus > 0.01f ? params->dof_focus : 0.01f;
+    g.dof[2] = clampf(params->dof_aperture, 0.0f, 4.0f);
+    g.dof[3] = clampf(params->dof_max_blur, 0.0f, 64.0f);
+    g.tilt[0] = clampf(params->tilt_shift, 0.0f, 1.0f);
+    g.tilt[1] = 0.0f;
+    g.tilt[2] = 0.0f;
+    g.tilt[3] = 0.0f;
+
     memcpy(a->scene_cb_mapped + (size_t)bi * VX_SCENE_CB_BYTES, &g, sizeof(g));
     D3D12_GPU_VIRTUAL_ADDRESS cb_va =
         ID3D12Resource_GetGPUVirtualAddress(a->scene_cb) + (uint64_t)bi * VX_SCENE_CB_BYTES;

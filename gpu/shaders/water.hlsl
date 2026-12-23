@@ -51,6 +51,14 @@ cbuffer WaterScene : register(b2) {
     float4 g_post2;     // x warmth, y vignette, z cloud_cover, w cloud_speed
     float4 g_moon;      // xyz = unit direction toward the moon, w = moon_intensity
     float4 g_sky_extra; // x stars, y time_seconds, z screen_w, w screen_h
+    float4 g_backdrop_a;  // rgb = backdrop colour A (linear HDR)
+    float4 g_backdrop_b;  // rgb = backdrop colour B (linear HDR)
+    float4 g_mist_color;  // rgb = mist colour (linear HDR), w = mist density
+    float4 g_mist;        // x = mist base Y, y = mist falloff, z = backdrop kind, w = reserved
+    float4 g_filters;     // x mono, y lift, z gamma, w halation
+    float4 g_grade_tint;        // rgb = camera filter tint multiplier, w = grain
+    float4 g_dof;         // x dof_enabled, y dof_focus, z dof_aperture, w dof_max_blur
+    float4 g_tilt;        // x tilt_shift, yzw reserved
 };
 
 Texture2DArray g_albedo : register(t0);
@@ -144,6 +152,34 @@ float3 apply_fog(float3 color, float dist) {
     return lerp(color, g_fog.rgb, fog_t);
 }
 
+// Mist band / cloud sea (same formula as world.hlsl; applied after fog, pre-exposure).
+float mist_hash(float2 p) {
+    float3 p3 = frac(float3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return frac((p3.x + p3.y) * p3.z);
+}
+
+float mist_noise(float2 p) {
+    float2 i = floor(p);
+    float2 f = frac(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = mist_hash(i);
+    float b = mist_hash(i + float2(1.0, 0.0));
+    float c = mist_hash(i + float2(0.0, 1.0));
+    float d = mist_hash(i + float2(1.0, 1.0));
+    return lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y);
+}
+
+float3 apply_mist(float3 color, float3 world_pos) {
+    float density = g_mist_color.w;
+    if (density <= 0.0001) return color;
+    float h = max(world_pos.y - g_mist.x, 0.0);
+    float f = density * exp(-h / max(g_mist.y, 0.01));
+    float wisp = 0.78 + 0.44 * mist_noise(world_pos.xz * 0.11 + float2(g_sky_extra.y * 0.05, -g_sky_extra.y * 0.035));
+    f = clamp(f * wisp, 0.0, 0.97);
+    return lerp(color, g_mist_color.rgb, f);
+}
+
 float4 water_ps(WaterVSOut i) : SV_Target {
     float4 tex = g_albedo.Sample(g_sampler, float3(i.uv, (float)i.layer));
     if ((i.flags & FLAG_CUTOUT) != 0u) {
@@ -226,6 +262,7 @@ float4 water_ps(WaterVSOut i) : SV_Target {
 
         float3 color = lerp(transmitted, reflection, F);
         color = apply_fog(color, dist);
+        color = apply_mist(color, world_pos);
         return float4(color, 1.0);
     }
 
@@ -258,5 +295,6 @@ float4 water_ps(WaterVSOut i) : SV_Target {
 
     float3 color = lerp(transmitted, reflection, F);
     color = apply_fog(color, dist);
+    color = apply_mist(color, world_pos);
     return float4(color, 1.0);
 }

@@ -466,14 +466,21 @@ priv fn still_text(
     }
 }
 
-/// Draws text with a soft drop shadow (offset dark copy first, then the main line) so credits
-/// and marks stay legible over bright snow/sky.
+/// Draws text with a soft drop shadow (dark offset copies first, then the main line) so credits
+/// and marks stay legible over bright snow/sky — including near-white studio backdrops. The
+/// halo is built from 4 diagonal offsets plus a bottom-biased copy (the UI batch has no blur).
 priv fn still_text_shadow(
     app: gpu.App, mut b: gpu.UiBatch, x: f32, y: f32, text: str, size_px: f32, weight: u32, color: u32,
     shadow_off: f32,
 ) needs { std.mem.Arena, gpu.Vx } {
-    let shadow: u32 = rgba(0u8, 0u8, 0u8, 130u8)
-    still_text(app, mut b, x + shadow_off, y + shadow_off, text, size_px, weight, shadow)
+    let soft: u32 = rgba(0u8, 0u8, 0u8, 110u8)
+    let core: u32 = rgba(0u8, 0u8, 0u8, 170u8)
+    still_text(app, mut b, x - shadow_off, y, text, size_px, weight, soft)
+    still_text(app, mut b, x + shadow_off, y, text, size_px, weight, soft)
+    still_text(app, mut b, x, y - shadow_off * 0.8f32, text, size_px, weight, soft)
+    still_text(app, mut b, x + shadow_off * 0.7f32, y + shadow_off, text, size_px, weight, soft)
+    still_text(app, mut b, x - shadow_off * 0.7f32, y + shadow_off, text, size_px, weight, soft)
+    still_text(app, mut b, x, y + shadow_off * 1.3f32, text, size_px, weight, core)
     still_text(app, mut b, x, y, text, size_px, weight, color)
 }
 

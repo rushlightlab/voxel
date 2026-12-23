@@ -41,13 +41,13 @@ image, and a readback to tightly packed RGBA8. No runtime shader compilation and
 | `gpu/shaders/world.hlsl` | World mesh shader: camera `b0` + model/tint `b1` root constants, `b2` scene-constants CBV, `t0` Texture2DArray SRV, `t1` shadow map SRV, `s0` trilinear + `s1` comparison sampler; `TEXFLAGS0` AO/cutout/translucent flags, sRGB tint decode, `clip(alpha - 0.5)` on cutout vertices, distance fog, linear HDR output (no exposure/tonemap). |
 | `gpu/shaders/sky.hlsl` | Procedural sky: fullscreen triangle, `b0` scene-constants CBV; horizon→zenith gradient, sun-side warm scatter, sun halo + disc, below-horizon haze blend, moon disc + glow, two-tier hash starfield with twinkle, 4-octave fbm cloud deck with wind drift + sun/ambient lighting; linear HDR output. |
 | `gpu/shaders/water.hlsl` | Translucent water/glass shader: `WATER` flag selects animated ripple normals, fresnel sky reflection, shadowed sun glint/specular, screen-space refraction of `scene_copy` + depth-reconstructed Beer-Lambert absorption; other translucents use fresnel reflection + tinted/frosted transmission. Linear HDR output. |
-| `gpu/shaders/post.hlsl` | HDR post chain: bright-pass + half downsample, separable gaussian blur, quarter downsample/blur, composite (bloom add, exposure, ACES, contrast/saturation/warmth/vignette) to the swapchain sRGB RTV. |
+| `gpu/shaders/post.hlsl` | HDR post chain: bright-pass + half downsample, separable gaussian blur, quarter downsample/blur, composite (DOF/tilt-shift scatter blur, halation-tinted bloom add, exposure, ACES, contrast, lift/gamma, saturation/mono, warmth/tint, vignette, animated grain) to the swapchain sRGB RTV. |
 | `gpu/shaders/shadow.hlsl` | Depth-only shadow caster VS (`b0` light view-proj + `b1` model root constants); position-only input. |
 | `gpu/shaders/ui2d.hlsl` | 2D UI shader: pixel→NDC VS (`b0` = screen size), texture sample + exact sRGB→linear vertex-color decode, multiplies the sampled RGB (white in the glyph/fill atlas; linear logo color when bound to a still's sRGB image texture) and outputs premultiplied alpha. |
 | `gpu/shaders/build.ps1` | Recompiles all HLSL files with `dxc` and regenerates `first_light_dxil.inc`, `world_dxil.inc`, `sky_dxil.inc`, `shadow_dxil.inc`, `ui2d_dxil.inc`, `water_dxil.inc`, `post_dxil.inc`. |
 | `gpu/package.blood` | FFI manifest: `symbols: ["vx_*"]`, Windows C sources/flags/libs (incl. `dwrite`), dependency on official `abi`. |
-| `gpu/abi.blood` | `@repr(C)` raw records (`AdapterRaw`, `EventRaw`, `StatsRaw`, `WorldVertex`, `SceneParamsRaw` 288 B, `UiVertexRaw`) and `pub extern service Vx`. |
-| `gpu/gpu.blood` | Safe Blood API: adapters, `App.create` / `create_with_flags`, events, frame loop, gradient draw, mesh/texture upload, shadow + scene draws, `SceneParams` (incl. post/cloud/moon/star fields) + presets (`golden_hour`, `noon`, `overcast`), 2D UI batch (`UiVertex`, `UiBatch`, `App.ui_draw`, `App.text_size`, `App.batch_text`), relative mouse capture, stats, destroy. |
+| `gpu/abi.blood` | `@repr(C)` raw records (`AdapterRaw`, `EventRaw`, `StatsRaw`, `WorldVertex`, `SceneParamsRaw` 400 B, `UiVertexRaw`) and `pub extern service Vx`. |
+| `gpu/gpu.blood` | Safe Blood API: adapters, `App.create` / `create_with_flags`, events, frame loop, gradient draw, mesh/texture upload, shadow + scene draws, `SceneParams` (incl. post/cloud/moon/star, backdrop/mist, camera-filter and DOF/tilt-shift fields) + presets (`golden_hour`, `noon`, `overcast`), `BACKDROP_*` / `STUDIO_WHITE_RGB` constants, 2D UI batch (`UiVertex`, `UiBatch`, `App.ui_draw`, `App.text_size`, `App.batch_text`), relative mouse capture, stats, destroy. |
 
 `gpu/package.blood` compiles `native/vx_win32.c` + `native/vx_gpu.c` + `native/vx_text.c` with
 Clang (`-std=c23`) and links `d3d12 dxgi dxguid dwmapi user32 gdi32 dwrite`. `app` depends on
@@ -70,10 +70,11 @@ Clang (`-std=c23`) and links `d3d12 dxgi dxguid dwmapi user32 gdi32 dwrite`. `ap
   and the scene copy/bloom targets are `R16G16B16A16_FLOAT` (linear, no sRGB encode). World, sky
   and water/glass shaders sample `R8G8B8A8_UNORM_SRGB` albedo (hardware-decoded to linear),
   light in linear space, blend distance fog toward the linear fog/haze color, and output
-  **linear HDR** (pre-exposure, pre-tonemap). The post composite samples the HDR scene + bloom,
-  applies bloom, exposure, ACES tone mapping, contrast/saturation/warmth and vignette, and
-  outputs display-linear 0..1 to the swapchain `_SRGB` RTV (hardware encodes sRGB, no double
-  gamma). `ui2d` draws afterwards on the same sRGB RTV, unaffected by bloom/grade. Vertex `tint`
+  **linear HDR** (pre-exposure, pre-tonemap). The post composite samples the HDR scene, bloom
+  and scene depth, applies DOF/tilt-shift, bloom (tinted by halation), exposure, ACES tone
+  mapping, contrast, shadow lift/gamma, saturation/mono, warmth/tint, vignette and animated film
+  grain, and outputs display-linear 0..1 to the swapchain `_SRGB` RTV (hardware encodes sRGB, no
+  double gamma). `ui2d` draws afterwards on the same sRGB RTV, unaffected by bloom/grade. Vertex `tint`
   RGB is an **sRGB-encoded** multiplier (biome colormap bytes, or white): the PS decodes it with
   `pow(saturate(tint.rgb), 2.2)` before multiplying the linear albedo, so the product matches
   sRGB-space color multiplication. The per-draw `b1` tint is a linear multiplier (currently
@@ -91,9 +92,11 @@ Clang (`-std=c23`) and links `d3d12 dxgi dxguid dwmapi user32 gdi32 dwrite`. `ap
   During the opaque pass it is in `DEPTH_WRITE` with the writable DSV. Right before the first
   translucent draw it transitions `DEPTH_WRITE → DEPTH_READ | PIXEL_SHADER_RESOURCE`, the HDR
   RTV is re-bound with the read-only DSV, and the water/glass shader samples the depth as `t3`
-  while depth-testing (write off). At `vx_scene_end` it transitions back to `DEPTH_WRITE` for the
-  next frame. Cleared to `1.0` in the HDR scene pass; sky has depth off, world/water test depth
-  (world writes, water write off).
+  while depth-testing (write off). At the end of the scene (`finish_scene`) the depth is put in
+  `DEPTH_READ | PIXEL_SHADER_RESOURCE` (transitioned from `DEPTH_WRITE` when no translucent draw
+  ran) so the post composite can read it for depth of field, then restored to `DEPTH_WRITE` for
+  the next frame. Cleared to `1.0` in the HDR scene pass; sky has depth off, world/water test
+  depth (world writes, water write off).
 - **HDR scene targets** (all `R16G16B16A16_FLOAT`, `ALLOW_RENDER_TARGET`, idle in
   `PIXEL_SHADER_RESOURCE`, created by `create_scene_targets` and recreated on resize):
   - `hdr_scene` (client size) — linear HDR scene color; RTV heap slot 3, SRV slot 68. Scene
@@ -162,9 +165,10 @@ alongside `VERTEX_TRANSLUCENT`). Indices are `uint32` (`DXGI_FORMAT_R32_UINT`, t
 Per-frame look parameters travel in one **512-byte** `VxSceneGpu` struct written to a mapped
 UPLOAD-heap constant buffer (3 slots of 512 B, one per back buffer; `vx_frame_begin` already
 waited on that slot's fence, so overwriting it is safe). It is bound as a **root CBV**: `b2` in
-the world and water root signatures and `b0` in the sky root signature. Layout (float4-aligned,
-matches the HLSL cbuffers byte-for-byte; bytes 320..511 are reserved padding to a 256-byte
-multiple):
+the world and water root signatures, `b0` in the sky root signature and `b1` in the post root
+signature (composite reads `inv_view_proj`, `camera_pos`, filter/DOF fields and screen size).
+Layout (float4-aligned, matches the HLSL cbuffers byte-for-byte; bytes 448..511 are reserved
+padding to a 256-byte multiple):
 
 | Offset | Field | HLSL | Meaning |
 |---|---|---|---|
@@ -182,16 +186,33 @@ multiple):
 | 272 | `post2[4]` | `float4` | x = warmth, y = vignette, z = cloud_cover, w = cloud_speed |
 | 288 | `moon[4]` | `float4` | xyz = unit vector toward the moon, w = moon_intensity |
 | 304 | `sky_extra[4]` | `float4` | x = stars, y = time_seconds, z = screen_w, w = screen_h |
+| 320 | `backdrop_a[4]` | `float4` | rgb = linear HDR backdrop colour A (Solid fill / Gradient top) |
+| 336 | `backdrop_b[4]` | `float4` | rgb = linear HDR backdrop colour B (Gradient bottom) |
+| 352 | `mist_color[4]` | `float4` | rgb = linear HDR mist colour, w = mist_density (0 off) |
+| 368 | `mist[4]` | `float4` | x = mist_base_y, y = mist_falloff, z = backdrop_kind (0..3), w reserved |
+| 384 | `filters[4]` | `float4` | x = mono, y = lift, z = gamma, w = halation |
+| 400 | `grade_tint[4]` | `float4` | rgb = tint_rgb multiplier, w = grain |
+| 416 | `dof[4]` | `float4` | x = dof_enabled, y = dof_focus, z = dof_aperture, w = dof_max_blur (px @720p) |
+| 432 | `tilt[4]` | `float4` | x = tilt_shift, yzw reserved |
+| 448..511 | `reserved[16]` | `float` | padding to 512 B |
 
-The ABI record `VxSceneParams` (**288 B**) is the caller-facing input. The original 232 B:
+The ABI record `VxSceneParams` (**400 B**) is the caller-facing input. The original 232 B:
 `view_proj[16]`, `camera_pos[3]`, `sun_dir[3]`, `sun_color[3]`, `sky_zenith[3]`,
 `sky_horizon[3]`, `ground_color[3]`, `fog_color[3]`, `fog_start`, `fog_end`, `exposure`,
 `ambient_strength`, `shadow_strength`, `light_view_proj[16]`; followed by the realism-pass
 tail: `time_seconds`, `bloom_threshold`, `bloom_intensity`, `saturation`, `contrast`, `warmth`,
-`vignette`, `cloud_cover`, `cloud_speed`, `moon_dir[3]`, `moon_intensity`, `stars`.
+`vignette`, `cloud_cover`, `cloud_speed`, `moon_dir[3]`, `moon_intensity`, `stars`; followed by
+the portfolio-pass tail (offsets): `backdrop_kind` u32 @288, `backdrop_a[3]` @292,
+`backdrop_b[3]` @304, `mist_color[3]` @316, `mist_density` @328, `mist_base_y` @332,
+`mist_falloff` @336, `mono` @340, `lift` @344, `gamma` @348, `tint_rgb[3]` @352, `halation` @364,
+`grain` @368, `dof_enabled` @372, `dof_focus` @376, `dof_aperture` @380, `dof_max_blur` @384,
+`tilt_shift` @388, `pad[2]` @392..399 (16-byte multiple).
 `vx_scene_begin` copies it into the CB slot, fixes up `inv_view_proj`, `shadow_strength` (0
-when no shadow pass ran this frame), screen size (`sky_extra.zw`), and clamps the post/sky
-ranges (vignette ≤ 0.9, cloud cover 0..1, warmth ±0.5, non-negative bloom/moon/stars, etc.).
+when no shadow pass ran this frame), screen size (`sky_extra.zw`), and clamps the post/sky/
+backdrop/mist/filter/DOF ranges (vignette ≤ 0.9, cloud cover 0..1, warmth ±0.5, backdrop_kind
+0..3, mist_density 0..1.2, mist_falloff 0.01..512, mono 0..1, lift 0..0.5, gamma 0.25..4,
+halation/grain 0..1, tint_rgb 0.25..4 with an all-zero triple treated as neutral (1,1,1),
+dof_aperture 0..4, dof_max_blur 0..64, tilt_shift 0..1, non-negative bloom/moon/stars, etc.).
 
 ## Shadow pass (`shadow.hlsl`)
 
@@ -217,6 +238,11 @@ ranges (vignette ≤ 0.9, cloud cover 0..1, warmth ±0.5, non-negative bloom/moo
   `D32_FLOAT`.
 - The VS passes NDC; the PS reconstructs the world view ray with `inv_view_proj` + camera
   position, then emits **linear HDR** (no exposure/ACES here):
+  - **backdrop override** (`g_mist.z = backdrop_kind`): when non-zero, atmosphere/sun/moon/
+    stars/clouds are skipped and the PS returns `StudioWhite` = (2.05, 2.05, 2.10) linear
+    (after exposure/ACES it reads as clean near-white), `Solid` = `backdrop_a.rgb`, or
+    `Gradient` = smoothstep mix of `backdrop_b` (bottom, `dir.y = -1`) → `backdrop_a` (top,
+    `dir.y = +1`). `0` = the procedural sky below;
   - horizon→zenith gradient (`pow(saturate(dir.y), 0.32)`), blend below the horizon into the
     fog/haze color, sun-azimuth warm scatter along the horizon band, broad halo + tight core +
     soft sun disc;
@@ -260,9 +286,17 @@ ranges (vignette ≤ 0.9, cloud cover 0..1, warmth ±0.5, non-negative bloom/moo
   `ambient = lerp(ground_color, lerp(sky_horizon, sky_zenith, 0.85), N.y*0.5+0.5) *
   ambient_strength`; `ao = lerp(0.55, 1.0, (flags & 3) / 3.0)`; `color = albedo * (sun +
   ambient) * ao`; distance fog toward linear `fog_color` by smoothstepped
-  `(length(world_pos - camera_pos) - fog_start) / (fog_end - fog_start)`. **Linear HDR output**
+  `(length(world_pos - camera_pos) - fog_start) / (fog_end - fog_start)`; then the **mist band**
+  (below). **Linear HDR output**
   (exposure/ACES/bloom/grade moved to the post pass). Output alpha is `tex.a`, or
   `saturate(tex.a) * 0.72` when `(flags & 0x08)` (translucent).
+- **Mist band / cloud sea** (shared formula in `world.hlsl` and `water.hlsl`, applied to opaque/
+  cutout and water/glass after fog, pre-exposure; never to the sky/backdrop): with
+  `h = max(world_pos.y - mist_base_y, 0)`, `f = mist_density * exp(-h / max(mist_falloff, 0.01))`,
+  a subtle drifting 2D value-noise wisp `w = 0.78 + 0.44 * noise(xz * 0.11 + time * (0.05, -0.035))`,
+  `f = clamp(f * w, 0, 0.97)`, `color = lerp(color, mist_color, f)`. Density 0 disables it (fast
+  path); below `mist_base_y` the factor is `min(density, 0.97)` so a studio build can sit on a
+  solid white cloud sea.
 - Rasterizer: solid fill, back-face cull, CCW front (`FrontCounterClockwise = TRUE`), depth clip
   on. Depth/stencil: depth enable, write all, `LESS`, stencil off. Blend off, `SampleDesc(1, 0)`,
   RTV `R16G16B16A16_FLOAT`, DSV `D32_FLOAT`.
@@ -301,11 +335,11 @@ ranges (vignette ≤ 0.9, cloud cover 0..1, warmth ±0.5, non-negative bloom/moo
     `inv_view_proj`, `delta = max(scene_dist - surface_dist, 0)` (48 blocks for sky hits), and
     absorption `exp(-(1.15, 0.36, 0.22) * delta)` (red fastest) * water/biome tint from the
     albedo sample gives blue-teal depth while shallow edges stay clear.
-  - `color = lerp(transmitted, reflection, F)` (+ fog toward `fog_color`), output alpha 1.
+  - `color = lerp(transmitted, reflection, F)` (+ fog toward `fog_color`, then mist band), output alpha 1.
 - **Glass / ice / other translucent branch** (no `WATER` flag): fresnel `F0 = 0.04` sky
   reflection + shadowed specular, screen-space refraction of `scene_copy` offset by the normal
   tinted by the texture/biome colour, blended with a frosted lit-albedo term from
-  `saturate(tex.a) * 0.32` (ice/slime/honey/stained glass borders); fog; alpha 1.
+  `saturate(tex.a) * 0.32` (ice/slime/honey/stained glass borders); fog; mist band; alpha 1.
 - The mesher marks water blocks (names containing `water`) with `VERTEX_WATER`; all translucent
   blocks still carry `VERTEX_TRANSLUCENT`.
 
@@ -313,8 +347,11 @@ ranges (vignette ≤ 0.9, cloud cover 0..1, warmth ±0.5, non-negative bloom/moo
 
 - Root signature: `b0` root constants 12 dwords (`p0 = threshold, intensity, saturation,
   contrast`; `p1 = warmth, vignette, aspect, exposure`; `p2 = blur dir x/y, source texel x/y`),
-  three 1-SRV tables `t0` (source), `t1` (half bloom), `t2` (quarter bloom), static sampler
-  `s0` linear clamp. No input layout; fullscreen `SV_VertexID` triangle. Cost 12 + 3 = 15 DWORDs.
+  `b1` root CBV = the 512 B scene constants (composite reads `inv_view_proj`, `camera_pos`,
+  `filters`, `grade_tint`, `dof`, `tilt`, `sky_extra.zw` = screen size), four 1-SRV tables
+  `t0` (source), `t1` (half bloom), `t2` (quarter bloom), `t3` (scene depth, SRV heap slot 67),
+  static sampler `s0` linear clamp. No input layout; fullscreen `SV_VertexID` triangle. Cost
+  12 + 4 + 1 = 17 DWORDs.
 - PSOs: `post_bright_pso`, `post_down_pso`, `post_blur_pso` (RTV `R16G16B16A16_FLOAT`),
   `post_composite_pso` (RTV `B8G8R8A8_UNORM_SRGB`), all blend off / depth off.
 - Passes per scene (`run_post`, 7 fullscreen draws):
@@ -324,11 +361,28 @@ ranges (vignette ≤ 0.9, cloud cover 0..1, warmth ±0.5, non-negative bloom/moo
      σ ≈ 2.2 texels).
   3. `down_ps`: half A → quarter A (4-tap box at ±1 source texel).
   4. `blur_ps` horizontal + vertical at quarter res: quarter A → quarter B → quarter A.
-  5. `composite_ps`: `hdr + intensity * (0.5 * half + 0.7 * quarter)`, exposure multiply, ACES
-     Narkowicz, contrast around 0.5, saturation around luma (`0.2126/0.7152/0.0722`), warmth
-     channel gain (`r *= 1 + warmth`, `b *= 1 - warmth`), aspect-corrected vignette
-     (`1 - vignette * smoothstep(0.22, 1, length((uv - 0.5) * float2(aspect, 1)))`), saturate,
-     output to the swapchain sRGB RTV.
+  5. `composite_ps` (in order):
+     - **DOF + tilt-shift**: `max_blur_px = dof_max_blur * screen_h / 720`. If `dof_enabled >
+       0.5`, loads scene depth at the pixel, reconstructs the view-ray distance with
+       `inv_view_proj` + `camera_pos`, `coc = clamp(|dist - dof_focus| * dof_aperture, 0,
+       max_blur_px)`. Tilt-shift adds `smoothstep(0.18, 0.50, |uv.y - 0.5|) * max_blur_px *
+       tilt_shift` (sharp horizontal band around the center, ramping to the top/bottom edge).
+       If the max CoC > 0.35 px, the HDR scene colour is replaced by a 12-tap golden-angle
+       scatter disc (`radius = min(coc, 64)` px, clamped UVs, equal weights). Fast path skips
+       the taps when both DOF and tilt-shift are off.
+     - **Bloom + halation**: `bloom = (0.5 * half + 0.7 * quarter) * lerp(white,
+       (1.0, 0.35, 0.12), halation)`; `c = hdr + intensity * bloom`.
+     - **Exposure + ACES** Narkowicz: `aces(c * exposure)`.
+     - **Contrast** around 0.5: `max((c - 0.5) * contrast + 0.5, 0)`.
+     - **Lift + gamma**: `c += lift * (1 - c)`; `c = pow(max(c, 1e-5), 1 / gamma)` (clamped
+       gamma 0.25..4).
+     - **Saturation + mono**: saturation around luma (`0.2126/0.7152/0.0722`), then
+       `lerp(c, luma, mono)`.
+     - **Warmth + tint**: `r *= 1 + warmth`, `b *= 1 - warmth`, then `c *= tint_rgb`.
+     - **Vignette**: `1 - vignette * smoothstep(0.22, 1, length((uv - 0.5) * float2(aspect, 1)))`.
+     - **Grain**: animated hash noise at `floor(uv * screen) + floor(time * 24) * (17.13, 31.71)`,
+       `± grain * 0.16 * (1.20 - 0.70 * luma)` (stronger in shadows), saturate, output to the
+       swapchain sRGB RTV.
 - `Stats.post` / `Stats.bloom` (flags `VX_STATS_FLAG_POST = 0x40`,
   `VX_STATS_FLAG_BLOOM = 0x80`) report the HDR pipeline.
 
@@ -472,8 +526,9 @@ Pass chain (identical to the live world frame, on temporary resources sized `W×
    `params->camera_pos` to each mesh's transformed local AABB center (local center recorded at
    `vx_mesh_upload`) and draws them with `vx_draw_mesh_blend` (water/glass PSO).
 4. **Post chain** — `vx_scene_end` runs the same 6 bloom draws + composite (1/2 and 1/4 res,
-   exposure, ACES, contrast/saturation/warmth/vignette) onto a temporary `B8G8R8A8_UNORM`
-   target with an `_SRGB` RTV (slot `VX_RTV_STILL_SLOT = 8`).
+   DOF/tilt-shift, bloom/halation, exposure, ACES, contrast/lift/gamma/saturation/mono/warmth/
+   tint/vignette/grain; the temporary still depth is bound at SRV slot 67 for DOF) onto a
+   temporary `B8G8R8A8_UNORM` target with an `_SRGB` RTV (slot `VX_RTV_STILL_SLOT = 8`).
 5. **Overlay** — if `overlay_count > 0`: upload dirty text atlas rows (`vx_text_take_dirty`, same
    as `vx_ui_draw`) and draw `overlay` with the UI PSO sampling the glyph/fill atlas (slot 65,
    ring slot 0). If `image_quad_count > 0`: the logo `image_rgba` (`image_w × image_h` straight
