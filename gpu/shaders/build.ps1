@@ -1,6 +1,7 @@
 # Compiles the Voxel shaders (first_light.hlsl -> native/first_light_dxil.inc, world.hlsl ->
 # native/world_dxil.inc, sky.hlsl -> native/sky_dxil.inc, shadow.hlsl ->
-# native/shadow_dxil.inc) to signed Shader Model 6.0 DXIL with dxc. The generated .inc files
+# native/shadow_dxil.inc, ui2d.hlsl -> native/ui2d_dxil.inc) to signed Shader Model 6.0 DXIL
+# with dxc. The generated .inc files
 # are checked in and embedded by vx_gpu.c, so runtime compiles 0 shaders.
 #
 # Usage (from anywhere):
@@ -90,6 +91,13 @@ $targets = @(
         Src = 'shadow.hlsl'; Inc = 'shadow_dxil.inc'
         Specs = @(
             @{ Entry = 'shadow_vs'; Profile = 'vs_6_0' }
+        )
+    },
+    @{
+        Src = 'ui2d.hlsl'; Inc = 'ui2d_dxil.inc'
+        Specs = @(
+            @{ Entry = 'ui2d_vs'; Profile = 'vs_6_0' },
+            @{ Entry = 'ui2d_ps'; Profile = 'ps_6_0' }
         )
     }
 )

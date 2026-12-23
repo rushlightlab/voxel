@@ -51,9 +51,16 @@ extern "C" {
 #define VX_STATS_FLAG_SKY 0x4u      // sky PSO (gradient + sun disc) is active
 #define VX_STATS_FLAG_SHADOWS 0x8u  // 2048x2048 sun shadow map + depth-only shadow PSO are active
 #define VX_STATS_FLAG_WORLD_BLEND 0x10u // translucent world PSO (alpha blend, depth write off) is active
+#define VX_STATS_FLAG_UI 0x20u // 2D UI batch PSO + glyph atlas are active
 
 // Fixed shadow-map edge length (D32_FLOAT, one directional sun cascade around the orbit pivot).
 #define VX_SHADOW_MAP_SIZE 2048u
+
+// 2D UI batch limits. One vx_ui_draw call takes at most this many vertices (4 per quad, drawn in
+// vertex order, quad i uses vertices 4i..4i+3 as triangles (0,1,2) and (0,2,3)).
+#define VX_MAX_UI_VERTICES 16384u
+// UI atlas edge length in texels (RGBA8 UNORM; white RGB + coverage alpha; (0,0) is opaque white).
+#define VX_UI_ATLAS_DIM 1024u
 
 // VxStats.present_mode values.
 #define VX_PRESENT_VSYNC 0u
@@ -144,6 +151,22 @@ typedef struct VxSceneParams {
 // Mesh table / texture-array table limits (per app).
 #define VX_MAX_MESHES 4096u
 #define VX_MAX_TEXARRAYS 64u
+
+// 2D UI vertex (20 bytes, align 4), consumed by the UI PSO input layout:
+//   offset  0: x, y   f32x2            POSITION  R32G32_FLOAT (pixels, origin top-left, +y down)
+//   offset  8: u, v   f32x2            TEXCOORD0 R32G32_FLOAT (UI atlas uv, 0..1)
+//   offset 16: rgba   u32              COLOR0    R8G8B8A8_UNORM
+//       R = bits 0..7, G = 8..15, B = 16..23, A = 24..31; RGB is sRGB-encoded (like WorldVertex.tint),
+//       A is linear coverage. Solid fills sample the opaque white texel (uv = 0.5/1024).
+// Quads are emitted as 4 vertices in order TL, TR, BR, BL; alpha blend is premultiplied
+// (ONE / INV_SRC_ALPHA), depth test/write off, no scissor (the caller keeps geometry on screen).
+typedef struct VxUiVertex {
+    float x;
+    float y;
+    float u;
+    float v;
+    uint32_t rgba;
+} VxUiVertex;
 
 /// Enumerates DXGI adapters. Order: high-performance preference first (IDXGIFactory6::
 /// EnumAdapterByGpuPreference with DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE), then any remaining
@@ -256,6 +279,38 @@ uint64_t vx_texarray_create(uint64_t handle, uint32_t width, uint32_t height, ui
 /// Destroys a texture array created by vx_texarray_create (frees its SRV slot). Waits for GPU
 /// idle; must be called between frames. Returns false for an invalid/stale id.
 bool vx_texarray_destroy(uint64_t handle, uint64_t tex_id);
+
+/// Draws one 2D UI batch on top of everything drawn so far this frame (after the world/scene
+/// passes, inside the same main render pass). `verts` is `vertex_count` VxUiVertex records
+/// (multiple of 4, 1..VX_MAX_UI_VERTICES), copied into a per-back-buffer UPLOAD ring and drawn
+/// in vertex order with the UI PSO (pixel coordinates, premultiplied alpha blend, depth off).
+/// Any glyphs rasterized since the last draw are copied into the UI atlas first. Starts the
+/// render pass if nothing was drawn yet. Call between vx_frame_begin and vx_frame_end.
+bool vx_ui_draw(uint64_t handle, const VxUiVertex *verts, size_t vertex_count);
+
+/// Shapes and rasterizes `text_utf8` for the UI batch: appends 4 vertices per visible glyph to
+/// `out` (capacity `cap` vertices, rounded down to quads) at top-left `(x, y)` in pixels for the
+/// given em size (`size_px`) and weight (400 regular / 500 medium / 600 semibold, other values
+/// snap to the nearest), in color `rgba` (same packing as VxUiVertex.rgba). Missing glyphs are
+/// rasterized into the app's UI atlas (DirectWrite grayscale, Geist with Segoe UI fallback per
+/// character) and uploaded at the next vx_ui_draw. Returns the number of vertices written.
+uint32_t vx_text_emit(uint64_t handle, float x, float y, const char *text_utf8, float size_px,
+                      uint32_t weight, uint32_t rgba, VxUiVertex *out, uint32_t cap);
+
+/// Measures a single line of text: low 32 bits = advance width, high 32 bits = line height
+/// (ascent + descent), both in 1/64 pixel units (round(width*64) | round(height*64) << 32).
+/// `y` passed to vx_text_emit is the top of this line box; the baseline sits at y + ascent.
+uint64_t vx_text_measure(uint64_t handle, const char *text_utf8, float size_px, uint32_t weight);
+
+/// Relative mouse mode for drag-look: when `on` is true the cursor is hidden, captured and
+/// clipped/recentered to the client area; mouse movement then accumulates relative deltas
+/// (read + reset with vx_mouse_delta) instead of absolute VX_EV_MOUSE_MOVE events. When `on` is
+/// false capture/clip are released and the cursor is shown again. Focus loss releases capture.
+bool vx_set_mouse_capture(uint64_t handle, bool on);
+
+/// Reads and clears the relative mouse delta accumulated since the last call (pixels; +x right,
+/// +y down). Returns false for an invalid handle or NULL out. Safe to call without capture (zeros).
+bool vx_mouse_delta(uint64_t handle, float *out_dx_dy);
 
 /// Copies the current statistics into `out`. Returns false for an invalid handle or NULL out.
 bool vx_stats(uint64_t handle, VxStats *out);

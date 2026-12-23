@@ -6,7 +6,11 @@
 ///   --world DIR  - load a Minecraft Java world (player/spawn area) and render real terrain:
 ///                  1.18+ section decode -> block-state registry -> model bake + texture bank
 ///                  -> chunk meshing -> Texture2DArray + per-chunk meshes. Orbit camera around the
-///                  player/spawn pivot.
+///                  player/spawn pivot + the Quick mode UI shell (app/quick_mode.blood over
+///                  app/ui.blood / app/theme.blood): 48px top bar, canvas chips, 1:1 frame guide,
+///                  centered bottom dock (recipe, Light slider, filter, aspect, + Effect, Logo)
+///                  and 28px status bar. RMB drag orbits, wheel zooms, clicks/drags drive the
+///                  dock live; `--theme`, `--aspect` and `--preset` set the initial state.
 ///   --demo mesh  - textured voxel scene: procedural 16x16 RGBA Texture2DArray (4 layers), a 5x5
 ///                  grass/stone platform plus 3 colored props (two meshes), perspective camera
 ///                  orbiting the scene, depth-tested world PSO with directional + ambient lighting.
@@ -14,6 +18,7 @@
 ///
 /// Usage: voxel [--world <folder>] [--jar <path>] [--radius N] [--demo mesh|gradient]
 ///              [--adapter N] [--w N] [--h N] [--frames N] [--tearing]
+///              [--theme dark|light] [--aspect 16:9|1:1] [--preset ID]
 ///
 /// Look for this slice: Golden Hour preset (warm ~28 deg sun, blue sky + warm horizon haze,
 /// hemisphere sky/ground ambient, 2048x2048 sun shadow map with 3x3 PCF, distance fog, exposure
@@ -135,6 +140,7 @@ priv fn usage() -> str {
     let s: str = ""
     s.push("usage: voxel [--world <folder>] [--jar <path>] [--radius N] [--demo mesh|gradient]\n")
     s.push("             [--adapter N] [--w N] [--h N] [--frames N] [--tearing] [--help]\n")
+    s.push("             [--theme dark|light] [--aspect 16:9|1:1] [--preset ID]\n")
     s.push("  --world DIR   render a Minecraft Java world around the player/spawn instead of the demo\n")
     s.push("  --jar PATH    client jar with blockstates/models/textures (default: auto-detect)\n")
     s.push("  --radius N    chunk radius around the pivot in world mode (default: 4, max: 8)\n")
@@ -144,6 +150,9 @@ priv fn usage() -> str {
     s.push("  --h N         client height in pixels (default: 720)\n")
     s.push("  --frames N    exit after N presented frames (default: 0 = until closed)\n")
     s.push("  --tearing     present without vsync with ALLOW_TEARING when supported\n")
+    s.push("  --theme NAME  Quick mode UI theme: dark (default) or light\n")
+    s.push("  --aspect A    16:9 (default full frame) or 1:1 (square gallery frame guide)\n")
+    s.push("  --preset ID   initial Quick look: golden_hour, clean_daylight, blue_hour, starry_night\n")
     return s
 }
 
@@ -627,6 +636,11 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     let want_h: u32 = DEFAULT_H
     let max_frames: u64 = 0u64
     let tearing: bool = false
+    let theme_arg: str = "dark"
+    let aspect_arg: FrameAspect = FrameAspect.Wide16x9
+    let has_aspect_arg: bool = false
+    let preset_arg: str = ""
+    let has_preset_arg: bool = false
     let ai: u64 = 0u64
     while ai < args.len() {
         let a: str = args[ai]
@@ -693,6 +707,39 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             } else {
                 let _ = write_out("error: --frames expects a non-negative integer\n")
                 return 2u8
+            }
+            ai += 1u64
+        } else if a == "--theme" && ai + 1u64 < args.len() {
+            let t: str = std.text.lower(args[ai + 1u64])
+            if t == "dark" || t == "light" {
+                theme_arg = t
+            } else {
+                let _ = write_out("error: --theme expects 'dark' or 'light'\n")
+                return 2u8
+            }
+            ai += 1u64
+        } else if a == "--aspect" && ai + 1u64 < args.len() {
+            match resolve_aspect_arg(args[ai + 1u64]) {
+                .Some(v) => {
+                    aspect_arg = v
+                    has_aspect_arg = true
+                }
+                .None => {
+                    let _ = write_out("error: --aspect expects '16:9' or '1:1'\n")
+                    return 2u8
+                }
+            }
+            ai += 1u64
+        } else if a == "--preset" && ai + 1u64 < args.len() {
+            match resolve_look_arg(args[ai + 1u64]) {
+                .Some(id) => {
+                    preset_arg = id
+                    has_preset_arg = true
+                }
+                .None => {
+                    let _ = write_out("error: --preset expects golden_hour, clean_daylight, blue_hour or starry_night\n")
+                    return 2u8
+                }
             }
             ai += 1u64
         } else if a == "--tearing" {
@@ -765,6 +812,17 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     }
     open_msg.push("\n")
     let _ = write_out(open_msg)
+
+    // Quick mode UI state: theme tokens, scene look presets, initial look/aspect from flags.
+    let theme: Theme = theme_for(theme_arg)
+    let presets = scene.builtin_presets()
+    let q = QuickState.new()
+    if has_preset_arg {
+        q.set_look(preset_arg, presets.view_of())
+    }
+    if has_aspect_arg {
+        q.aspect = aspect_arg
+    }
 
     let cur_w: u32 = st0.width
     let cur_h: u32 = st0.height
@@ -1108,8 +1166,12 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     let near_plane: f32 = 0.1f32
     let far_plane: f32 = 100.0f32
     let identity = mat4_identity()
+    let last_frame_ns: u64 = t_start
+    let fps_display: u64 = 0u64
 
     while running {
+        // Layout for hit-testing the events of this frame (recomputed before drawing below).
+        let lo_events = QuickLayout.compute(app, q, cur_w.to_f32(), cur_h.to_f32())
         let events = app.poll()
         let ei: u64 = 0u64
         while ei < events.len() {
@@ -1126,6 +1188,9 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 }
                 _ => {}
             }
+            if running && world_mode {
+                q.on_event(app, ev, lo_events, presets.view_of())
+            }
             ei += 1u64
         }
         if app.should_quit() { running = false }
@@ -1139,18 +1204,14 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         }
         let now_ns = std.sys.Clock.now()
         let elapsed_s: f32 = ((now_ns - t_start).to_f64() / 1_000_000_000.0f64).to_f32()
+        let dt_ns: u64 = if now_ns > last_frame_ns { now_ns - last_frame_ns } else { 0u64 }
+        let dt_s: f32 = (dt_ns.to_f64() / 1_000_000_000.0f64).to_f32()
+        last_frame_ns = now_ns
         if world_mode {
-            // Slow orbit around the player/spawn pivot: dist 40, elevation 38 degrees.
-            let angle: f32 = 0.72f32 + elapsed_s * 0.09f32
-            let el: f32 = 38.0f32 * (std.f32.PI / 180.0f32)
-            let dist: f32 = 40.0f32
-            let ce: f32 = std.f32.cos(el)
-            let se: f32 = std.f32.sin(el)
-            let eye: [f32; 3] = [
-                world_pivot[0u64] + dist * std.f32.cos(angle) * ce,
-                world_pivot[1u64] + dist * se,
-                world_pivot[2u64] + dist * std.f32.sin(angle) * ce,
-            ]
+            q.tick(app, dt_s)
+            // Orbit camera driven by QuickState: static Golden Hour angle at start (azimuth 0.72
+            // rad, elevation 38 deg, distance 40 blocks); RMB drag orbits, wheel zooms.
+            let eye: [f32; 3] = orbit_eye(world_pivot, q.azimuth, q.elevation_deg, q.distance)
             let target: [f32; 3] = [world_pivot[0u64], world_pivot[1u64], world_pivot[2u64]]
             let up: [f32; 3] = [0.0f32, 1.0f32, 0.0f32]
             let aspect: f32 = if cur_h > 0u32 { cur_w.to_f32() / cur_h.to_f32() } else { 1.0f32 }
@@ -1158,9 +1219,10 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             let proj = mat4_perspective(fov_y, aspect, near_plane, 500.0f32)
             let view_proj = mat4_mul(proj, view)
 
-            // Golden-hour sun + orthographic shadow frustum around the orbit pivot: sideways
-            // half-extent 1.25x the loaded chunk radius, centered slightly above the pivot.
-            let sun_dir = gpu.golden_hour_sun_dir()
+            // Look rig (preset or Light-slider time) + orthographic shadow frustum around the
+            // orbit pivot: sideways half-extent 1.25x the loaded chunk radius, centered above it.
+            let rig = q.current_rig()
+            let sun_dir = rig.sun_dir
             let rad_f: f32 = radius.to_f32()
             let rad_blocks: f32 = if rad_f > 0.0f32 { rad_f * 16.0f32 } else { 32.0f32 }
             let half_ext: f32 = rad_blocks * 1.25f32
@@ -1209,7 +1271,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 }
             }
             // Pass 2: main pass = sky (fullscreen, depth off) -> world meshes.
-            let params = gpu.SceneParams.golden_hour(view_proj, eye, light_vp, rad_blocks)
+            let params = rig_to_params(rig, view_proj, eye, light_vp, rad_blocks)
             if !app.begin_scene(tex_id, params) {
                 fail_msg = gpu.last_error()
                 exit_code = 3u8
@@ -1263,6 +1325,13 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             }
             let _ = app.end_scene()
             if !draw_ok { break }
+
+            // Pass 3: Quick mode UI shell drawn on top of the world in the same render pass.
+            let lo = QuickLayout.compute(app, q, cur_w.to_f32(), cur_h.to_f32())
+            let batch = gpu.UiBatch.new()
+            let status_left: str = "${short_name}    ${cur_w} × ${cur_h}    ${fps_display} fps"
+            draw_quick(app, theme, mut batch, q, lo, status_left, "Auto quality: High")
+            let _ = app.ui_draw(batch)
         } else if !is_mesh {
             let _ = app.draw(elapsed_s)
         } else {
@@ -1343,6 +1412,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         if now2 - last_title_ns >= 500_000_000u64 {
             let dt: u64 = if now2 > title_window_start { now2 - title_window_start } else { 1u64 }
             let fps_ten: u64 = (title_frames * 10u64 * 1_000_000_000u64) / dt
+            fps_display = (title_frames * 1_000_000_000u64 + dt / 2u64) / dt
             let title: str = "Voxel · "
             title.push(short_name)
             title.push(" · ")
@@ -1402,6 +1472,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         if st.world_blend { summary.push(", blend PSO") }
         if st.sky { summary.push(", sky") }
         if st.shadows { summary.push(", shadows 2048") }
+        if st.ui { summary.push(", UI") }
         summary.push(", ")
         summary.push_u64(trans_mesh_ids.len())
         summary.push(" translucent meshes")

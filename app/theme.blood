@@ -1,0 +1,124 @@
+/// `app.theme`: Voxel UI design tokens for the dark (default) and light themes from
+/// docs/ui-drafts.md ("Colors — dark and light themes") and docs/art-direction.md.
+///
+/// Colors are packed RGBA8 `u32` values (R in bits 0..7, G 8..15, B 16..23, A 24..31),
+/// matching `gpu.UiVertex.rgba`: RGB is sRGB-encoded; alpha is linear coverage. Amber
+/// (`accent`) is the single accent and only marks the primary action, active state or focus.
+namespace app
+
+/// Packs RGBA8 bytes into a `u32` (R low byte, A high byte).
+pub fn rgba(r: u8, g: u8, b: u8, a: u8) -> u32 {
+    r.to_u32() | (g.to_u32() << 8u32) | (b.to_u32() << 16u32) | (a.to_u32() << 24u32)
+}
+
+/// Opaque color from a 0xRRGGBB literal.
+pub fn rgb(hex: u32) -> u32 {
+    rgba(((hex >> 16u32) & 0xFFu32).to_u8(), ((hex >> 8u32) & 0xFFu32).to_u8(), (hex & 0xFFu32).to_u8(), 255u8)
+}
+
+/// Returns the same RGB with its alpha multiplied by `t` (0..1) — e.g. quiet canvas chips.
+pub fn with_alpha(c: u32, t: f32) -> u32 {
+    let a: f32 = ((c >> 24u32) & 0xFFu32).to_f32() * clamp01(t)
+    let ai: i32 = (a + 0.5f32).to_i32()
+    let ab: u8 = if ai < 0i32 { 0u8 } else if ai > 255i32 { 255u8 } else { ai.to_u8() }
+    (c & 0x00FFFFFFu32) | (ab.to_u32() << 24u32)
+}
+
+/// 0..1 clamp.
+pub fn clamp01(x: f32) -> f32 {
+    if x < 0.0f32 { return 0.0f32 }
+    if x > 1.0f32 { return 1.0f32 }
+    x
+}
+
+/// Scalar linear interpolation.
+pub fn lerpf(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * clamp01(t)
+}
+
+/// Resolved UI token set. Build with `Theme.dark()` / `Theme.light()` (or `theme_for`).
+@derive(Eq, Show)
+pub struct Theme {
+    /// True for the light theme (hover/selected go darker instead of lighter).
+    pub light: bool,
+    pub surface0: u32,
+    pub surface1: u32,
+    pub surface2: u32,
+    pub hover: u32,
+    pub selected: u32,
+    pub track: u32,
+    pub hairline: u32,
+    pub hairline_strong: u32,
+    pub text1: u32,
+    pub text2: u32,
+    pub text3: u32,
+    pub accent: u32,
+    pub accent_hover: u32,
+    pub accent_pressed: u32,
+    pub accent_ink: u32,
+    pub accent_subtle: u32,
+    pub on_accent: u32,
+    pub success: u32,
+    pub danger: u32,
+    pub scrim: u32,
+}
+
+/// Dark theme (default): neutral charcoal surfaces, lightening hover/selected states.
+pub fn Theme.dark() -> Theme {
+    Theme {
+        light: false,
+        surface0: rgb(0x0C0C0Cu32),
+        surface1: rgb(0x141414u32),
+        surface2: rgb(0x1C1C1Cu32),
+        hover: rgb(0x202020u32),
+        selected: rgb(0x282828u32),
+        track: rgb(0x2C2C2Cu32),
+        hairline: rgba(255u8, 255u8, 255u8, 20u8),
+        hairline_strong: rgb(0x333333u32),
+        text1: rgb(0xEDEDEDu32),
+        text2: rgb(0xA0A0A0u32),
+        text3: rgb(0x787878u32),
+        accent: rgb(0xE6A23Cu32),
+        accent_hover: rgb(0xF0B255u32),
+        accent_pressed: rgb(0xCC8C2Au32),
+        accent_ink: rgb(0xE6A23Cu32),
+        accent_subtle: rgb(0x372A1Au32),
+        on_accent: rgb(0x1A1206u32),
+        success: rgb(0x6FBF7Eu32),
+        danger: rgb(0xE5675Au32),
+        scrim: rgba(0u8, 0u8, 0u8, 153u8),
+    }
+}
+
+/// Light theme: paper-white surfaces, darkening hover/selected states, darker amber ink.
+pub fn Theme.light() -> Theme {
+    Theme {
+        light: true,
+        surface0: rgb(0xF0F0F0u32),
+        surface1: rgb(0xFAFAFAu32),
+        surface2: rgb(0xFFFFFFu32),
+        hover: rgb(0xE8E8E8u32),
+        selected: rgb(0xDEDEDEu32),
+        track: rgb(0xD6D6D6u32),
+        hairline: rgba(0u8, 0u8, 0u8, 20u8),
+        hairline_strong: rgb(0xC9C9C9u32),
+        text1: rgb(0x1A1A1Au32),
+        text2: rgb(0x5C5C5Cu32),
+        text3: rgb(0x7A7A7Au32),
+        accent: rgb(0xE6A23Cu32),
+        accent_hover: rgb(0xEFAE4Cu32),
+        accent_pressed: rgb(0xD08D28u32),
+        accent_ink: rgb(0x9A5B00u32),
+        accent_subtle: rgb(0xFAF0DFu32),
+        on_accent: rgb(0x1A1206u32),
+        success: rgb(0x2F7A43u32),
+        danger: rgb(0xC2413Au32),
+        scrim: rgba(0u8, 0u8, 0u8, 82u8),
+    }
+}
+
+/// Theme lookup for the `--theme dark|light` flag (anything other than "light" is dark).
+pub fn theme_for(name: str) -> Theme {
+    if name == "light" { return Theme.light() }
+    Theme.dark()
+}

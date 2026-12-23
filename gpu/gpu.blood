@@ -46,6 +46,29 @@ pub const STATS_FLAG_SKY: u32 = 4u32
 pub const STATS_FLAG_SHADOWS: u32 = 8u32
 // VxStats.flags bit: translucent world blend PSO (alpha blend, depth write off) active.
 pub const STATS_FLAG_WORLD_BLEND: u32 = 16u32
+// VxStats.flags bit: 2D UI batch PSO + glyph atlas active.
+pub const STATS_FLAG_UI: u32 = 32u32
+
+// 2D UI limits / constants (mirror vx_gpu.h).
+/// Maximum vertices in one `App.ui_draw` batch (4 per quad, 4096 quads).
+pub const UI_MAX_VERTICES: u32 = 16384u32
+/// Edge length of the UI atlas in texels (VX_UI_ATLAS_DIM).
+pub const UI_ATLAS_DIM: u32 = 1024u32
+/// UV of the center of the opaque white atlas texel (0,0): solid fills sample it.
+pub const UI_WHITE_UV: f32 = 0.00048828125f32
+/// Text weights accepted by `App.text_size` / `App.batch_text` (snap to nearest of the three).
+pub const TEXT_REGULAR: u32 = 400u32
+pub const TEXT_MEDIUM: u32 = 500u32
+pub const TEXT_SEMIBOLD: u32 = 600u32
+/// Maximum glyphs emitted by one `App.batch_text` call (scratch buffer is 64 quads).
+pub const TEXT_CALL_MAX_GLYPHS: u64 = 64u64
+
+/// Left mouse button id in `Event.MouseDown` / `Event.MouseUp` (`button` field).
+pub const MOUSE_LEFT: u8 = 1u8
+/// Right mouse button id.
+pub const MOUSE_RIGHT: u8 = 2u8
+/// Middle mouse button id.
+pub const MOUSE_MIDDLE: u8 = 3u8
 
 // WorldVertex.flags bit values (bits 0..1 = AO level 0 darkest .. 3 unoccluded).
 pub const VERTEX_AO_MASK: u8 = 3u8
@@ -147,7 +170,64 @@ pub struct Stats {
     pub sky: bool,
     pub shadows: bool,
     pub world_blend: bool,
+    pub ui: bool,
     pub last_frame_cpu_ms: f32,
+}
+
+/// One 2D UI vertex (20 bytes): pixel position (origin top-left, +y down), atlas uv, packed
+/// RGBA8 color (R low byte .. A high byte; RGB is sRGB-encoded, A linear coverage). Quads are
+/// four consecutive vertices in order top-left, top-right, bottom-right, bottom-left.
+@derive(Eq, Show, Copy)
+pub struct UiVertex {
+    pub x: f32,
+    pub y: f32,
+    pub u: f32,
+    pub v: f32,
+    pub rgba: u32,
+}
+
+pub fn UiVertex.new(x: f32, y: f32, u: f32, v: f32, rgba: u32) -> UiVertex {
+    UiVertex { x: x, y: y, u: u, v: v, rgba: rgba }
+}
+
+/// CPU-side 2D UI batch: a flat vertex list drawn in order by `App.ui_draw` (one GPU draw call).
+/// Build it every frame with `rect`, `quad`, `tri`, and `App.batch_text`, then call
+/// `App.ui_draw` after the world scene (inside the frame, before `App.frame_end`).
+pub struct UiBatch {
+    pub verts: Vec<UiVertex>,
+}
+
+pub fn UiBatch.new() -> UiBatch {
+    UiBatch { verts: Vec.with_capacity<UiVertex>(4096u64) }
+}
+
+pub fn UiBatch.clear(mut b: UiBatch) {
+    b.verts.clear()
+}
+
+/// Appends an axis-aligned textured quad (uv rect `u0,v0..u1,v1`), 4 vertices.
+pub fn UiBatch.quad(mut b: UiBatch, x: f32, y: f32, w: f32, h: f32, u0: f32, v0: f32, u1: f32, v1: f32, rgba: u32) {
+    let x1: f32 = x + w
+    let y1: f32 = y + h
+    b.verts.push(UiVertex.new(x, y, u0, v0, rgba))
+    b.verts.push(UiVertex.new(x1, y, u1, v0, rgba))
+    b.verts.push(UiVertex.new(x1, y1, u1, v1, rgba))
+    b.verts.push(UiVertex.new(x, y1, u0, v1, rgba))
+}
+
+/// Appends a solid-color quad sampling the opaque white atlas texel, 4 vertices.
+pub fn UiBatch.rect(mut b: UiBatch, x: f32, y: f32, w: f32, h: f32, rgba: u32) {
+    b.quad(x, y, w, h, UI_WHITE_UV, UI_WHITE_UV, UI_WHITE_UV, UI_WHITE_UV, rgba)
+}
+
+/// Appends one solid triangle as a 4-vertex quad slot with the 4th vertex duplicated from the
+/// 3rd (the second triangle of the slot is degenerate) — used for rounded-rect fans, circles
+/// and carets. Every primitive keeps the batch length a multiple of 4.
+pub fn UiBatch.tri(mut b: UiBatch, ax: f32, ay: f32, bx: f32, by: f32, cx: f32, cy: f32, rgba: u32) {
+    b.verts.push(UiVertex.new(ax, ay, UI_WHITE_UV, UI_WHITE_UV, rgba))
+    b.verts.push(UiVertex.new(bx, by, UI_WHITE_UV, UI_WHITE_UV, rgba))
+    b.verts.push(UiVertex.new(cx, cy, UI_WHITE_UV, UI_WHITE_UV, rgba))
+    b.verts.push(UiVertex.new(cx, cy, UI_WHITE_UV, UI_WHITE_UV, rgba))
 }
 
 /// Lighting/look parameters for `App.begin_scene`: camera + sun matrices and linear HDR colors
@@ -512,6 +592,75 @@ pub fn App.end_scene(a: App) -> bool needs { Vx } {
     Vx.scene_end(a.handle)
 }
 
+// ---------------------------------------------------------------------------
+// 2D UI batch, DirectWrite text, relative mouse capture
+// ---------------------------------------------------------------------------
+
+/// Draws `batch` on top of everything drawn this frame (after `end_scene`, or as the only draw
+/// of the frame) with the UI PSO: one draw call, vertex order = paint order, premultiplied
+/// alpha, depth off. Requires `batch.verts.len()` to be a multiple of 4 and <= `UI_MAX_VERTICES`.
+/// Call between `frame_begin` and `frame_end`; returns false (with `last_error()`) on failure.
+pub fn App.ui_draw(a: App, batch: UiBatch) -> bool needs { Vx } {
+    let n: u64 = batch.verts.len()
+    if n == 0u64 { return true }
+    let raw: Vec<UiVertexRaw> = Vec.with_capacity<UiVertexRaw>(n)
+    let i: u64 = 0u64
+    while i < n {
+        let v = batch.verts.view_of()[i]
+        raw.push(UiVertexRaw { x: v.x, y: v.y, u: v.u, v: v.v, rgba: v.rgba })
+        i += 1u64
+    }
+    Vx.ui_draw(a.handle, raw.view_of())
+}
+
+/// Measures one line of text at `size_px` and `weight` (TEXT_REGULAR / TEXT_MEDIUM /
+/// TEXT_SEMIBOLD): returns (advance width, line height) in pixels. The `y` passed to
+/// `App.batch_text` is the top of this line box (baseline = y + ascent).
+pub fn App.text_size(a: App, text: str, size_px: f32, weight: u32) -> (f32, f32) needs { std.mem.Arena, Vx } {
+    if text.len() == 0u64 { return (0.0f32, 0.0f32) }
+    let c = std.ffi.CStr.from_str(text) catch { std.Malformed { .. } => { return (0.0f32, 0.0f32) } }
+    let packed = Vx.text_measure(a.handle, c, size_px, weight)
+    let wq: u64 = packed & 0xFFFFFFFFu64
+    let hq: u64 = packed >> 32u64
+    (wq.to_f32() / 64.0f32, hq.to_f32() / 64.0f32)
+}
+
+/// Shapes and rasterizes one line of `text` at top-left `(x, y)` and appends its glyph quads to
+/// `batch` in color `rgba` (packed like `UiVertex.rgba`). Glyphs missing from the atlas are
+/// rasterized on demand and uploaded to the GPU at the next `App.ui_draw`. At most
+/// `TEXT_CALL_MAX_GLYPHS` (64) glyphs are emitted; longer strings are truncated.
+pub fn App.batch_text(
+    a: App, mut batch: UiBatch, x: f32, y: f32, text: str, size_px: f32, weight: u32, rgba: u32,
+) needs { std.mem.Arena, Vx } {
+    if text.len() == 0u64 { return }
+    let c = std.ffi.CStr.from_str(text) catch { std.Malformed { .. } => { return } }
+    let scratch: Vec<UiVertexRaw> = Vec.filled(256u64, UiVertexRaw { x: 0.0f32, y: 0.0f32, u: 0.0f32, v: 0.0f32, rgba: 0u32 })
+    let n = Vx.text_emit(a.handle, x, y, c, size_px, weight, rgba, mut scratch.slice_mut(0u64, 256u64), 256u32)
+    let i: u64 = 0u64
+    while i < n.to_u64() {
+        let v = scratch[i]
+        batch.verts.push(UiVertex.new(v.x, v.y, v.u, v.v, v.rgba))
+        i += 1u64
+    }
+}
+
+/// Turns relative mouse mode on/off: when on, the cursor is hidden, captured, clipped and
+/// recentered to the client area and movement is reported by `App.mouse_delta` instead of
+/// `Event.MouseMove`; when off, capture/clip are released and the cursor restored. Focus loss
+/// releases capture automatically.
+pub fn App.set_mouse_capture(a: App, on: bool) -> bool needs { Vx } {
+    Vx.set_mouse_capture(a.handle, on)
+}
+
+/// Reads and clears the relative mouse movement accumulated since the last call, in pixels
+/// (+dx right, +dy down). Returns (0, 0) when no capture is active.
+pub fn App.mouse_delta(a: App) -> (f32, f32) needs { Vx } {
+    let buf: Vec<f32> = Vec.filled(2u64, 0.0f32)
+    let ok = Vx.mouse_delta(a.handle, mut buf.slice_mut(0u64, 2u64))
+    if !ok { return (0.0f32, 0.0f32) }
+    (buf.view_of()[0u64], buf.view_of()[1u64])
+}
+
 /// Frame end: closes/executes the command list, signals the fence, and presents.
 pub fn App.frame_end(a: App) -> FrameEnd needs { Vx } {
     let packed = Vx.frame_end(a.handle)
@@ -530,7 +679,7 @@ pub fn App.stats(a: App) -> Stats needs { Vx } {
         return Stats {
             adapter_name: "", width: 0u32, height: 0u32, frame_count: 0u32,
             device_removed_count: 0u32, present_tearing: false, gradient: false, world: false,
-            sky: false, shadows: false, world_blend: false, last_frame_cpu_ms: 0.0f32,
+            sky: false, shadows: false, world_blend: false, ui: false, last_frame_cpu_ms: 0.0f32,
         }
     }
     Stats {
@@ -545,6 +694,7 @@ pub fn App.stats(a: App) -> Stats needs { Vx } {
         sky: (raw.flags & STATS_FLAG_SKY) != 0u32,
         shadows: (raw.flags & STATS_FLAG_SHADOWS) != 0u32,
         world_blend: (raw.flags & STATS_FLAG_WORLD_BLEND) != 0u32,
+        ui: (raw.flags & STATS_FLAG_UI) != 0u32,
         last_frame_cpu_ms: raw.last_frame_cpu_ms,
     }
 }

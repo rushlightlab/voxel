@@ -12,6 +12,22 @@ static PFN_AdjustWindowRectExForDpi g_adjust_for_dpi = NULL;
 
 static LRESULT CALLBACK vx_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
 
+// Releases relative-mouse capture (clip region, capture, hidden cursor). Safe when not captured.
+static void capture_release(VxApp *a) {
+    if (!a || !a->mouse_captured) return;
+    a->mouse_captured = false;
+    (void)ClipCursor(NULL);
+    if (a->hwnd && GetCapture() == a->hwnd) (void)ReleaseCapture();
+    (void)ShowCursor(TRUE);
+    if (a->hwnd) {
+        POINT c;
+        c.x = a->cap_cx;
+        c.y = a->cap_cy;
+        (void)ClientToScreen(a->hwnd, &c);
+        (void)SetCursorPos(c.x, c.y);
+    }
+}
+
 static BOOL CALLBACK vx_win_init_cb(PINIT_ONCE once, PVOID param, PVOID *ctx) {
     (void)once;
     (void)param;
@@ -162,8 +178,16 @@ static LRESULT CALLBACK vx_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
 
     case WM_KILLFOCUS:
+        capture_release(a);
         push_event(a, VX_EV_FOCUS, 0u, 0, 0, 0, 0, 0u, 0u);
         return 0;
+
+    case WM_SETCURSOR:
+        if (a->mouse_captured && LOWORD(lp) == HTCLIENT) {
+            (void)SetCursor(NULL);
+            return TRUE;
+        }
+        break;
 
     case WM_KEYDOWN:
     case WM_SYSKEYDOWN: {
@@ -180,6 +204,24 @@ static LRESULT CALLBACK vx_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
 
     case WM_MOUSEMOVE:
+        if (a->mouse_captured) {
+            // Relative mode: accumulate the offset from the client-area center and recenter the
+            // cursor; no absolute move events are queued while captured.
+            int32_t mx = mouse_x(lp);
+            int32_t my = mouse_y(lp);
+            int32_t dx = mx - a->cap_cx;
+            int32_t dy = my - a->cap_cy;
+            if (dx != 0 || dy != 0) {
+                a->cap_dx += (float)dx;
+                a->cap_dy += (float)dy;
+                POINT c;
+                c.x = a->cap_cx;
+                c.y = a->cap_cy;
+                (void)ClientToScreen(hwnd, &c);
+                (void)SetCursorPos(c.x, c.y);
+            }
+            return 0;
+        }
         push_event(a, VX_EV_MOUSE_MOVE, (uint32_t)wp, 0, 0, mouse_x(lp), mouse_y(lp), 0u, 0u);
         return 0;
 
@@ -292,6 +334,7 @@ void vx_win32_show_window(VxApp *a) {
 
 void vx_win32_destroy_window(VxApp *a) {
     if (!a) return;
+    capture_release(a);
     HWND hwnd = a->hwnd;
     if (hwnd) {
         (void)SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
@@ -327,4 +370,54 @@ bool vx_win32_set_title(VxApp *a, const char *title_utf8) {
     wchar_t wtitle[256];
     if (!utf8_to_wide(title_utf8, wtitle, 256)) return false;
     return SetWindowTextW(a->hwnd, wtitle) != FALSE;
+}
+
+bool vx_win32_set_mouse_capture(VxApp *a, bool on) {
+    if (!a) return false;
+    if (!on) {
+        capture_release(a);
+        return true;
+    }
+    if (a->mouse_captured) return true;
+    if (!a->hwnd || !IsWindow(a->hwnd)) return false;
+    RECT cr;
+    if (!GetClientRect(a->hwnd, &cr)) return false;
+    LONG cw = cr.right - cr.left;
+    LONG ch = cr.bottom - cr.top;
+    if (cw <= 0 || ch <= 0) return false;
+    a->cap_cx = cw / 2;
+    a->cap_cy = ch / 2;
+    a->cap_dx = 0.0f;
+    a->cap_dy = 0.0f;
+
+    POINT tl, br, ctr;
+    tl.x = 0;
+    tl.y = 0;
+    br.x = cw;
+    br.y = ch;
+    (void)ClientToScreen(a->hwnd, &tl);
+    (void)ClientToScreen(a->hwnd, &br);
+    RECT clip;
+    clip.left = tl.x;
+    clip.top = tl.y;
+    clip.right = br.x;
+    clip.bottom = br.y;
+    (void)ClipCursor(&clip);
+    ctr.x = a->cap_cx;
+    ctr.y = a->cap_cy;
+    (void)ClientToScreen(a->hwnd, &ctr);
+    (void)SetCursorPos(ctr.x, ctr.y);
+    (void)SetCapture(a->hwnd);
+    (void)ShowCursor(FALSE);
+    a->mouse_captured = true;
+    return true;
+}
+
+bool vx_win32_mouse_delta(VxApp *a, float out[2]) {
+    if (!a || !out) return false;
+    out[0] = a->cap_dx;
+    out[1] = a->cap_dy;
+    a->cap_dx = 0.0f;
+    a->cap_dy = 0.0f;
+    return true;
 }

@@ -1,0 +1,288 @@
+/// `app.ui`: immediate-style 2D UI helpers over `gpu.UiBatch`: pixel rectangles, rounded rects
+/// (CPU triangle fans, ~6 segments per corner), circles, panels, and the Voxel widgets (chip,
+/// primary button, plain text toggle, slider) from docs/ui-drafts.md. No scissor/clipping exists
+/// in the UI batch, so every helper assumes the caller keeps geometry on screen.
+namespace app
+
+/// Pixel rectangle (origin top-left, +y down).
+@derive(Eq, Show, Copy)
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+pub fn Rect.new(x: f32, y: f32, w: f32, h: f32) -> Rect {
+    Rect { x: x, y: y, w: w, h: h }
+}
+
+/// Point-in-rect hit test (half-open: x in [x0, x1), y in [y0, y1)).
+pub fn Rect.contains(r: Rect, px: f32, py: f32) -> bool {
+    px >= r.x && px < r.x + r.w && py >= r.y && py < r.y + r.h
+}
+
+/// Right edge / bottom edge.
+pub fn Rect.right(r: Rect) -> f32 { r.x + r.w }
+pub fn Rect.bottom(r: Rect) -> f32 { r.y + r.h }
+
+/// Point-in-rect free function (same as `Rect.contains`).
+pub fn hit(r: Rect, px: f32, py: f32) -> bool {
+    r.contains(px, py)
+}
+
+// ---------------------------------------------------------------------------
+// Geometry primitives (all append to a gpu.UiBatch, vertex order = paint order)
+// ---------------------------------------------------------------------------
+
+/// Solid axis-aligned rectangle.
+pub fn ui_rect(mut b: gpu.UiBatch, x: f32, y: f32, w: f32, h: f32, color: u32) {
+    if w <= 0.0f32 || h <= 0.0f32 { return }
+    if ((color >> 24u32) & 0xFFu32) == 0u32 { return }
+    b.rect(x, y, w, h, color)
+}
+
+/// 1px horizontal hairline.
+pub fn ui_hline(mut b: gpu.UiBatch, x: f32, y: f32, w: f32, color: u32) {
+    ui_rect(mut b, x, y, w, 1.0f32, color)
+}
+
+/// Quarter-circle corner fan (pivot + `segments` arc triangles) appended to the batch.
+priv fn corner_fan(
+    mut b: gpu.UiBatch, cx: f32, cy: f32, r: f32, a0: f32, a1: f32, segments: u64, color: u32,
+) {
+    let i: u64 = 0u64
+    let prev_x: f32 = cx + r * std.f32.cos(a0)
+    let prev_y: f32 = cy + r * std.f32.sin(a0)
+    while i < segments {
+        let t: f32 = (i + 1u64).to_f32() / segments.to_f32()
+        let a: f32 = a0 + (a1 - a0) * t
+        let nx: f32 = cx + r * std.f32.cos(a)
+        let ny: f32 = cy + r * std.f32.sin(a)
+        b.tri(cx, cy, prev_x, prev_y, nx, ny, color)
+        prev_x = nx
+        prev_y = ny
+        i += 1u64
+    }
+}
+
+/// Filled rounded rectangle (radius clamped to half the shorter side; 6 segments per corner).
+pub fn ui_round_rect(mut b: gpu.UiBatch, x: f32, y: f32, w: f32, h: f32, r: f32, color: u32) {
+    if w <= 0.0f32 || h <= 0.0f32 { return }
+    if ((color >> 24u32) & 0xFFu32) == 0u32 { return }
+    let lim: f32 = if w < h { w * 0.5f32 } else { h * 0.5f32 }
+    let rr: f32 = if r < 0.0f32 { 0.0f32 } else if r > lim { lim } else { r }
+    if rr < 0.5f32 {
+        b.rect(x, y, w, h, color)
+        return
+    }
+    // Middle column + left/right bands (all axis-aligned, pixel-crisp).
+    b.rect(x + rr, y, w - 2.0f32 * rr, h, color)
+    b.rect(x, y + rr, rr, h - 2.0f32 * rr, color)
+    b.rect(x + w - rr, y + rr, rr, h - 2.0f32 * rr, color)
+    // Four corner fans (angles: +x right, +y down; PI/2 = down, PI = left, 3PI/2 = up).
+    let half_pi: f32 = std.f32.PI * 0.5f32
+    corner_fan(mut b, x + rr, y + rr, rr, std.f32.PI, std.f32.PI + half_pi, 6u64, color)
+    corner_fan(mut b, x + w - rr, y + rr, rr, std.f32.PI + half_pi, std.f32.PI * 2.0f32, 6u64, color)
+    corner_fan(mut b, x + w - rr, y + h - rr, rr, 0.0f32, half_pi, 6u64, color)
+    corner_fan(mut b, x + rr, y + h - rr, rr, half_pi, std.f32.PI, 6u64, color)
+}
+
+/// Filled circle (16-segment triangle fan) — slider knobs, status dots, carets.
+pub fn ui_circle(mut b: gpu.UiBatch, cx: f32, cy: f32, radius: f32, color: u32) {
+    if radius <= 0.0f32 { return }
+    if ((color >> 24u32) & 0xFFu32) == 0u32 { return }
+    if radius < 0.75f32 {
+        b.rect(cx - radius, cy - radius, radius * 2.0f32, radius * 2.0f32, color)
+        return
+    }
+    let segs: u64 = 16u64
+    let prev_x: f32 = cx + radius
+    let prev_y: f32 = cy
+    let i: u64 = 1u64
+    while i <= segs {
+        let a: f32 = (i.to_f32() / segs.to_f32()) * std.f32.PI * 2.0f32
+        let nx: f32 = cx + radius * std.f32.cos(a)
+        let ny: f32 = cy + radius * std.f32.sin(a)
+        b.tri(cx, cy, prev_x, prev_y, nx, ny, color)
+        prev_x = nx
+        prev_y = ny
+        i += 1u64
+    }
+}
+
+/// Flat panel: rounded rect with a 1px inside border (outer edge = border color, fill inset 1px;
+/// radius shrinks by 1 so outer and inner curves stay concentric).
+pub fn ui_panel(
+    mut b: gpu.UiBatch, x: f32, y: f32, w: f32, h: f32, r: f32, fill: u32, border: u32,
+) {
+    ui_round_rect(mut b, x, y, w, h, r, border)
+    ui_round_rect(mut b, x + 1.0f32, y + 1.0f32, w - 2.0f32, h - 2.0f32, r - 1.0f32, fill)
+}
+
+/// 1px rectangular outline (four hairlines) — frame-guide border.
+pub fn ui_outline_rect(mut b: gpu.UiBatch, x: f32, y: f32, w: f32, h: f32, color: u32) {
+    ui_rect(mut b, x, y, w, 1.0f32, color)
+    ui_rect(mut b, x, y + h - 1.0f32, w, 1.0f32, color)
+    ui_rect(mut b, x, y + 1.0f32, 1.0f32, h - 2.0f32, color)
+    ui_rect(mut b, x + w - 1.0f32, y + 1.0f32, 1.0f32, h - 2.0f32, color)
+}
+
+// ---------------------------------------------------------------------------
+// Text helpers
+// ---------------------------------------------------------------------------
+
+/// Text size (width, line height) in px for a single line.
+pub fn ui_text_size(app: gpu.App, text: str, size_px: f32, weight: u32) -> (f32, f32) needs { std.mem.Arena, gpu.Vx } {
+    app.text_size(text, size_px, weight)
+}
+
+/// Draws one line of text with its line-box top-left at (x, y).
+pub fn ui_text(
+    app: gpu.App, mut b: gpu.UiBatch, x: f32, y: f32, text: str, size_px: f32, weight: u32, color: u32,
+) needs { std.mem.Arena, gpu.Vx } {
+    app.batch_text(mut b, x, y, text, size_px, weight, color)
+}
+
+/// Draws text centered horizontally and vertically inside [x, y, w, h].
+pub fn ui_text_centered(
+    app: gpu.App, mut b: gpu.UiBatch, x: f32, y: f32, w: f32, h: f32, text: str, size_px: f32, weight: u32,
+    color: u32,
+) needs { std.mem.Arena, gpu.Vx } {
+    let (tw, th) = app.text_size(text, size_px, weight)
+    app.batch_text(mut b, x + (w - tw) * 0.5f32, y + (h - th) * 0.5f32, text, size_px, weight, color)
+}
+
+/// Draws text vertically centered at `cy`, left-aligned at `x`.
+pub fn ui_text_left_mid(
+    app: gpu.App, mut b: gpu.UiBatch, x: f32, cy: f32, text: str, size_px: f32, weight: u32, color: u32,
+) needs { std.mem.Arena, gpu.Vx } {
+    let (_, th) = app.text_size(text, size_px, weight)
+    app.batch_text(mut b, x, cy - th * 0.5f32, text, size_px, weight, color)
+}
+
+/// Draws text vertically centered at `cy`, right-aligned so it ends at `x_right`.
+pub fn ui_text_right_mid(
+    app: gpu.App, mut b: gpu.UiBatch, x_right: f32, cy: f32, text: str, size_px: f32, weight: u32, color: u32,
+) needs { std.mem.Arena, gpu.Vx } {
+    let (tw, th) = app.text_size(text, size_px, weight)
+    app.batch_text(mut b, x_right - tw, cy - th * 0.5f32, text, size_px, weight, color)
+}
+
+// ---------------------------------------------------------------------------
+// Widgets
+// ---------------------------------------------------------------------------
+
+pub const CHIP_H: f32 = 28.0f32
+pub const CHIP_TEXT_PX: f32 = 12.0f32
+pub const CHIP_PAD_X: f32 = 10.0f32
+pub const CHIP_RADIUS: f32 = 6.0f32
+pub const BUTTON_TEXT_PX: f32 = 13.0f32
+pub const TOGGLE_TEXT_PX: f32 = 13.0f32
+pub const PANEL_RADIUS: f32 = 14.0f32
+pub const LABEL_TEXT_PX: f32 = 12.0f32
+pub const STATUS_TEXT_PX: f32 = 11.5f32
+
+/// Hover/active flags for `chip` (grouped so call sites cannot transpose two bare bools).
+@derive(Eq, Show, Copy)
+pub struct ChipState {
+    pub hovered: bool,
+    pub active: bool,
+}
+
+/// Hover/pressed flags for `primary_button`.
+@derive(Eq, Show, Copy)
+pub struct PressState {
+    pub hovered: bool,
+    pub pressed: bool,
+}
+
+/// Hover/active flags for `plain_text_toggle`.
+@derive(Eq, Show, Copy)
+pub struct ToggleState {
+    pub hovered: bool,
+    pub active: bool,
+}
+
+/// Width of a chip holding `label` (text + 10px padding each side).
+pub fn chip_width(app: gpu.App, label: str) -> f32 needs { std.mem.Arena, gpu.Vx } {
+    let (tw, _) = app.text_size(label, CHIP_TEXT_PX, gpu.TEXT_REGULAR)
+    tw + CHIP_PAD_X * 2.0f32
+}
+
+/// Quiet chip: radius 6, surface2 fill, 1px hairline, 12px text2; hover lightens the fill to
+/// `hover` and the text to text1; active uses an accent hairline and text1 medium.
+pub fn chip(
+    app: gpu.App, th: Theme, mut b: gpu.UiBatch, x: f32, y: f32, w: f32, h: f32, label: str, state: ChipState,
+) needs { std.mem.Arena, gpu.Vx } {
+    if state.active {
+        let fill: u32 = if state.hovered { th.selected } else { th.surface2 }
+        let border: u32 = if th.light { th.accent_ink } else { th.accent }
+        ui_panel(mut b, x, y, w, h, CHIP_RADIUS, fill, border)
+        ui_text_centered(app, mut b, x, y, w, h, label, CHIP_TEXT_PX, gpu.TEXT_MEDIUM, th.text1)
+    } else {
+        let fill: u32 = if state.hovered { th.hover } else { th.surface2 }
+        let fg: u32 = if state.hovered { th.text1 } else { th.text2 }
+        ui_panel(mut b, x, y, w, h, CHIP_RADIUS, fill, th.hairline)
+        ui_text_centered(app, mut b, x, y, w, h, label, CHIP_TEXT_PX, gpu.TEXT_REGULAR, fg)
+    }
+}
+
+/// Primary action button: amber fill (hover accent_hover, pressed accent_pressed), radius 8,
+/// 13px semibold on_accent label.
+pub fn primary_button(
+    app: gpu.App, th: Theme, mut b: gpu.UiBatch, x: f32, y: f32, w: f32, h: f32, label: str, state: PressState,
+) needs { std.mem.Arena, gpu.Vx } {
+    let fill: u32 = if state.pressed {
+        th.accent_pressed
+    } else if state.hovered {
+        th.accent_hover
+    } else {
+        th.accent
+    }
+    ui_round_rect(mut b, x, y, w, h, 8.0f32, fill)
+    ui_text_centered(app, mut b, x, y, w, h, label, BUTTON_TEXT_PX, gpu.TEXT_SEMIBOLD, th.on_accent)
+}
+
+/// Plain text mode switch item ("Quick" / "Studio"): no pill, active = text1 medium, inactive =
+/// text3 regular (text2 on hover).
+pub fn plain_text_toggle(
+    app: gpu.App, th: Theme, mut b: gpu.UiBatch, x: f32, y: f32, w: f32, h: f32, label: str,
+    state: ToggleState,
+) needs { std.mem.Arena, gpu.Vx } {
+    let fg: u32 = if state.active {
+        th.text1
+    } else if state.hovered {
+        th.text2
+    } else {
+        th.text3
+    }
+    let weight: u32 = if state.active { gpu.TEXT_MEDIUM } else { gpu.TEXT_REGULAR }
+    ui_text_centered(app, mut b, x, y, w, h, label, TOGGLE_TEXT_PX, weight, fg)
+}
+
+/// Slider: 4px rounded track, accent fill to `t`, 12px light knob with a 1.5px surface ring.
+/// The track spans x..x+w at vertical center `cy`; `t` is clamped to 0..1.
+pub fn slider(
+    th: Theme, mut b: gpu.UiBatch, x: f32, cy: f32, w: f32, t: f32, hovered: bool,
+) {
+    let tt: f32 = clamp01(t)
+    let track_h: f32 = 4.0f32
+    let ty: f32 = cy - track_h * 0.5f32
+    ui_round_rect(mut b, x, ty, w, track_h, 2.0f32, th.track)
+    let fill_w: f32 = w * tt
+    if fill_w > 0.5f32 {
+        ui_round_rect(mut b, x, ty, fill_w, track_h, 2.0f32, th.accent)
+    }
+    let kx: f32 = x + fill_w
+    let ring: f32 = if hovered { 7.5f32 } else { 7.0f32 }
+    let knob: f32 = if hovered { 6.0f32 } else { 5.5f32 }
+    ui_circle(mut b, kx, cy, ring, th.surface1)
+    ui_circle(mut b, kx, cy, knob, th.text1)
+}
+
+/// Slider value 0..24h at mouse x (clamped into the track).
+pub fn slider_value_from_x(track_x: f32, track_w: f32, mx: f32) -> f32 {
+    if track_w <= 0.0f32 { return 0.0f32 }
+    clamp01((mx - track_x) / track_w) * 24.0f32
+}

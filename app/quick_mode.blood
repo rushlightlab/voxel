@@ -1,0 +1,827 @@
+/// `app.quick_mode`: Quick mode (the default Voxel screen) from docs/ui-drafts.md "Draft 1":
+/// slim top bar (mark, wordmark, world chip, look preset chip, Quick/Studio, Render 4K, ⋯),
+/// two quiet canvas chips, live frame guide for 1:1 crops, one anchored bottom dock (recipe,
+/// Light slider, filter, aspect, + Effect, Logo) and a 28px status bar. Also owns the
+/// time-of-day/preset light rigs (mapped onto gpu.SceneParams) and the orbit camera state.
+///
+/// Pure logic lives in free functions / QuickState methods so it can be unit-tested in
+/// app/app_tests.blood without a GPU (layout text measurement needs a gpu.App, drawing needs a
+/// frame).
+namespace app
+
+// ---------------------------------------------------------------------------
+// Light rigs: calendar-time and preset looks mapped to gpu.SceneParams
+// ---------------------------------------------------------------------------
+
+/// Linear HDR look values (pre-exposure) for `gpu.SceneParams`, independent of camera/fog
+/// radius so the same rig drives both the light slider and the look presets.
+@derive(Eq, Show)
+pub struct LightRig {
+    pub sun_dir: [f32; 3],
+    pub sun_color: [f32; 3],
+    pub sky_zenith: [f32; 3],
+    pub sky_horizon: [f32; 3],
+    pub ground_color: [f32; 3],
+    pub fog_color: [f32; 3],
+    pub exposure: f32,
+    pub ambient_strength: f32,
+    pub shadow_strength: f32,
+    pub fog_start_k: f32,
+    pub fog_end_k: f32,
+}
+
+/// Unit sun direction from elevation/azimuth degrees: `az` is measured from -Z toward +X
+/// (dir = [cos(el)*sin(az), sin(el), -cos(el)*cos(az)]).
+pub fn sun_dir_from(el_deg: f32, az_deg: f32) -> [f32; 3] {
+    let e: f32 = el_deg * (std.f32.PI / 180.0f32)
+    let a: f32 = az_deg * (std.f32.PI / 180.0f32)
+    let ce: f32 = std.f32.cos(e)
+    [ce * std.f32.sin(a), std.f32.sin(e), -ce * std.f32.cos(a)]
+}
+
+priv fn lerp3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+    let tt: f32 = clamp01(t)
+    [
+        a[0u64] + (b[0u64] - a[0u64]) * tt,
+        a[1u64] + (b[1u64] - a[1u64]) * tt,
+        a[2u64] + (b[2u64] - a[2u64]) * tt,
+    ]
+}
+
+/// Sun elevation (degrees) for local time `t` in hours (0..24). Day arc 06:00–18:00 rises to
+/// 58° at noon; night arc dips to -32° at midnight; continuous at 06:00 and 18:00 (0°).
+pub fn time_elevation_deg(t: f32) -> f32 {
+    let tt: f32 = clamp_time_hours(t)
+    if tt >= 6.0f32 && tt <= 18.0f32 {
+        return 58.0f32 * std.f32.sin(std.f32.PI * (tt - 6.0f32) / 12.0f32)
+    }
+    let u: f32 = if tt > 18.0f32 { (tt - 18.0f32) / 12.0f32 } else { (tt + 6.0f32) / 12.0f32 }
+    return -32.0f32 * std.f32.sin(std.f32.PI * u)
+}
+
+/// Sun azimuth (degrees, 40° at 06:00 sweeping to 95° at 18:00 and on through the night).
+pub fn time_azimuth_deg(t: f32) -> f32 {
+    return 40.0f32 + (clamp_time_hours(t) - 6.0f32) / 12.0f32 * 55.0f32
+}
+
+/// Continuous day/night light rig for a time of day: warm low sun near sunrise/sunset, white
+/// high sun at noon, dim blue moon below the horizon with a purple-to-indigo sky.
+pub fn time_rig(t: f32) -> LightRig {
+    let tt: f32 = clamp_time_hours(t)
+    let elev: f32 = time_elevation_deg(tt)
+    let dir: [f32; 3] = sun_dir_from(elev, time_azimuth_deg(tt))
+    let day: f32 = clamp01(elev / 14.0f32)
+    let noon: f32 = clamp01((elev - 14.0f32) / 28.0f32)
+    let night: f32 = clamp01(-elev / 8.0f32)
+
+    let warm_sun: [f32; 3] = [2.05f32, 0.92f32, 0.36f32]
+    let white_sun: [f32; 3] = [3.20f32, 3.05f32, 2.78f32]
+    let moon_sun: [f32; 3] = [0.14f32, 0.19f32, 0.36f32]
+    let day_sun: [f32; 3] = lerp3(warm_sun, white_sun, noon)
+    let day_sun_s: [f32; 3] = [
+        day_sun[0u64] * (0.30f32 + 0.70f32 * day),
+        day_sun[1u64] * (0.30f32 + 0.70f32 * day),
+        day_sun[2u64] * (0.30f32 + 0.70f32 * day),
+    ]
+    let sun_color: [f32; 3] = lerp3(day_sun_s, moon_sun, night)
+
+    let day_z: [f32; 3] = lerp3([0.12f32, 0.18f32, 0.42f32], [0.22f32, 0.46f32, 0.95f32], noon)
+    let night_z: [f32; 3] = lerp3([0.035f32, 0.05f32, 0.14f32], [0.020f32, 0.032f32, 0.090f32], clamp01(-elev / 15.0f32))
+    let sky_zenith: [f32; 3] = lerp3(day_z, night_z, night)
+
+    let day_h: [f32; 3] = lerp3([1.25f32, 0.62f32, 0.28f32], [0.72f32, 0.84f32, 0.98f32], noon)
+    let night_h: [f32; 3] = lerp3([0.22f32, 0.15f32, 0.30f32], [0.070f32, 0.090f32, 0.19f32], clamp01(-elev / 12.0f32))
+    let sky_horizon: [f32; 3] = lerp3(day_h, night_h, night)
+
+    let day_g: [f32; 3] = lerp3([0.46f32, 0.37f32, 0.28f32], [0.35f32, 0.36f32, 0.38f32], noon)
+    let night_g: [f32; 3] = [0.025f32, 0.030f32, 0.055f32]
+    let ground_color: [f32; 3] = lerp3(day_g, night_g, night)
+
+    let day_f: [f32; 3] = lerp3([1.16f32, 0.68f32, 0.32f32], [0.68f32, 0.80f32, 0.94f32], noon)
+    let night_f: [f32; 3] = [0.045f32, 0.060f32, 0.13f32]
+    let fog_color: [f32; 3] = lerp3(day_f, night_f, night)
+
+    let day_ex: f32 = lerpf(0.62f32, 0.50f32, noon)
+    let night_ex: f32 = lerpf(0.62f32, 1.05f32, clamp01(-elev / 15.0f32))
+    let exposure: f32 = lerpf(day_ex, night_ex, night)
+    let ambient_strength: f32 = lerpf(lerpf(1.0f32, 0.90f32, noon), 1.5f32, night)
+    let shadow_strength: f32 = lerpf(1.0f32, 0.60f32, night)
+
+    return LightRig {
+        sun_dir: dir,
+        sun_color: sun_color,
+        sky_zenith: sky_zenith,
+        sky_horizon: sky_horizon,
+        ground_color: ground_color,
+        fog_color: fog_color,
+        exposure: exposure,
+        ambient_strength: ambient_strength,
+        shadow_strength: shadow_strength,
+        fog_start_k: 0.65f32,
+        fog_end_k: 1.55f32,
+    }
+}
+
+/// Look preset ids cycled by the top-bar look chip and the `--preset` flag.
+pub fn look_cycle() -> Vec<str> {
+    let out: Vec<str> = Vec.with_capacity<str>(4u64)
+    out.push("golden_hour")
+    out.push("clean_daylight")
+    out.push("blue_hour")
+    out.push("starry_night")
+    out
+}
+
+/// Human label for a look id in the Quick cycle (falls back to "Golden Hour").
+pub fn look_title(id: str) -> str {
+    if id == "clean_daylight" { return "Clean Daylight" }
+    if id == "blue_hour" { return "Blue Hour" }
+    if id == "starry_night" { return "Starry Night" }
+    return "Golden Hour"
+}
+
+/// Next look id in the cycle Golden Hour → Clean Daylight → Blue Hour → Starry Night → …
+pub fn next_look_id(id: str) -> str {
+    if id == "golden_hour" { return "clean_daylight" }
+    if id == "clean_daylight" { return "blue_hour" }
+    if id == "blue_hour" { return "starry_night" }
+    if id == "starry_night" { return "golden_hour" }
+    return "golden_hour"
+}
+
+/// Resolves a `--preset` argument: accepts ids ("clean_daylight") or labels ("Clean Daylight",
+/// case-insensitive words) and returns the canonical id, or None when unknown.
+pub fn resolve_look_arg(arg: str) -> Option<str> {
+    let low = std.text.lower(arg)
+    let ids = look_cycle()
+    for id in ids {
+        if low == id { return .Some(id.clone()) }
+    }
+    if low == "golden hour" { return .Some("golden_hour") }
+    if low == "clean daylight" { return .Some("clean_daylight") }
+    if low == "blue hour" { return .Some("blue_hour") }
+    if low == "starry night" { return .Some("starry_night") }
+    if std.text.contains(low, "golden") { return .Some("golden_hour") }
+    if std.text.contains(low, "clean") || std.text.contains(low, "daylight") || std.text.contains(low, "noon") {
+        return .Some("clean_daylight")
+    }
+    if std.text.contains(low, "blue") { return .Some("blue_hour") }
+    if std.text.contains(low, "star") || std.text.contains(low, "night") { return .Some("starry_night") }
+    .None
+}
+
+/// Fallback times for the Quick looks when the `scene` package has no matching preset.
+pub fn look_fallback_time(id: str) -> f32 {
+    if id == "clean_daylight" { return 12.0f32 }
+    if id == "blue_hour" { return 19.2f32 }
+    if id == "starry_night" { return 23.0f32 }
+    return 17.333f32
+}
+
+/// `time_hours` of the named look from the `scene` presets (falls back to the built-in table).
+pub fn look_time_hours(presets: [scene.LookPreset], id: str) -> f32 {
+    match scene.find_preset(presets, id) {
+        .Some(p) => p.time_hours,
+        .None => look_fallback_time(id),
+    }
+}
+
+/// Light rig for a look id. Golden Hour and Clean Daylight reuse the gpu preset values; Blue
+/// Hour (cool twilight, low warm rim) and Starry Night (stars, dim blue ambient, no key shadow)
+/// are small lookups tuned for the current sky/world shaders.
+pub fn look_rig(id: str) -> LightRig {
+    if id == "clean_daylight" {
+        return LightRig {
+            sun_dir: gpu.noon_sun_dir(),
+            sun_color: [3.20f32, 3.05f32, 2.78f32],
+            sky_zenith: [0.22f32, 0.46f32, 0.95f32],
+            sky_horizon: [0.72f32, 0.84f32, 0.98f32],
+            ground_color: [0.35f32, 0.36f32, 0.38f32],
+            fog_color: [0.68f32, 0.80f32, 0.94f32],
+            exposure: 0.50f32,
+            ambient_strength: 0.90f32,
+            shadow_strength: 1.0f32,
+            fog_start_k: 0.60f32,
+            fog_end_k: 1.40f32,
+        }
+    }
+    if id == "blue_hour" {
+        return LightRig {
+            sun_dir: sun_dir_from(3.0f32, 52.0f32),
+            sun_color: [0.55f32, 0.30f32, 0.32f32],
+            sky_zenith: [0.055f32, 0.090f32, 0.26f32],
+            sky_horizon: [0.30f32, 0.24f32, 0.42f32],
+            ground_color: [0.07f32, 0.07f32, 0.13f32],
+            fog_color: [0.16f32, 0.14f32, 0.30f32],
+            exposure: 0.78f32,
+            ambient_strength: 1.25f32,
+            shadow_strength: 0.35f32,
+            fog_start_k: 0.55f32,
+            fog_end_k: 1.45f32,
+        }
+    }
+    if id == "starry_night" {
+        return LightRig {
+            sun_dir: sun_dir_from(-12.0f32, 60.0f32),
+            sun_color: [0.10f32, 0.14f32, 0.26f32],
+            sky_zenith: [0.020f32, 0.032f32, 0.095f32],
+            sky_horizon: [0.055f32, 0.080f32, 0.18f32],
+            ground_color: [0.020f32, 0.030f32, 0.060f32],
+            fog_color: [0.035f32, 0.050f32, 0.115f32],
+            exposure: 1.10f32,
+            ambient_strength: 1.65f32,
+            shadow_strength: 0.0f32,
+            fog_start_k: 0.60f32,
+            fog_end_k: 1.50f32,
+        }
+    }
+    // Golden Hour (default): matches gpu.SceneParams.golden_hour.
+    return LightRig {
+        sun_dir: gpu.golden_hour_sun_dir(),
+        sun_color: [3.10f32, 2.15f32, 1.35f32],
+        sky_zenith: [0.14f32, 0.32f32, 0.70f32],
+        sky_horizon: [1.30f32, 0.78f32, 0.38f32],
+        ground_color: [0.46f32, 0.37f32, 0.28f32],
+        fog_color: [1.16f32, 0.68f32, 0.32f32],
+        exposure: 0.56f32,
+        ambient_strength: 1.0f32,
+        shadow_strength: 1.0f32,
+        fog_start_k: 0.65f32,
+        fog_end_k: 1.55f32,
+    }
+}
+
+/// Builds `gpu.SceneParams` from a rig + camera/light matrices and the fog radius (blocks).
+pub fn rig_to_params(
+    rig: LightRig, view_proj: [f32; 16], eye: [f32; 3], light_vp: [f32; 16], scene_radius: f32,
+) -> gpu.SceneParams {
+    gpu.SceneParams {
+        view_proj: view_proj,
+        camera_pos: eye,
+        sun_dir: rig.sun_dir,
+        sun_color: rig.sun_color,
+        sky_zenith: rig.sky_zenith,
+        sky_horizon: rig.sky_horizon,
+        ground_color: rig.ground_color,
+        fog_color: rig.fog_color,
+        fog_start: scene_radius * rig.fog_start_k,
+        fog_end: scene_radius * rig.fog_end_k,
+        exposure: rig.exposure,
+        ambient_strength: rig.ambient_strength,
+        shadow_strength: rig.shadow_strength,
+        light_view_proj: light_vp,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Time / aspect / camera helpers
+// ---------------------------------------------------------------------------
+
+/// Clamps hours into 0..24.
+pub fn clamp_time_hours(t: f32) -> f32 {
+    if t < 0.0f32 { return 0.0f32 }
+    if t > 24.0f32 { return 24.0f32 }
+    t
+}
+
+/// Formats hours (0..24) as a 24h clock string "HH:MM" (rounded to the nearest minute, wrapping
+/// 24:00 to 00:00).
+pub fn format_time_hours(t: f32) -> str {
+    let clamped: f32 = clamp_time_hours(t)
+    let total_i: i32 = (clamped * 60.0f32 + 0.5f32).to_i32()
+    let total: u64 = (total_i % 1440i32).to_u64()
+    let hh: u64 = total / 60u64
+    let mm: u64 = total % 60u64
+    let hs: str = if hh < 10u64 { "0${hh}" } else { "${hh}" }
+    let ms: str = if mm < 10u64 { "0${mm}" } else { "${mm}" }
+    return "${hs}:${ms}"
+}
+
+/// Output frame aspect toggled by the dock aspect chip and `--aspect`.
+@derive(Eq, Show, Copy)
+pub enum FrameAspect {
+    Wide16x9,
+    Square1x1,
+}
+
+pub fn FrameAspect.toggled(a: FrameAspect) -> FrameAspect {
+    if a is .Square1x1 { return .Wide16x9 }
+    .Square1x1
+}
+
+pub fn FrameAspect.label(a: FrameAspect) -> str {
+    if a is .Square1x1 { return "1:1" }
+    "16:9"
+}
+
+/// Parses `--aspect`: "1:1" / "1x1" / "square" → Square1x1, "16:9" / "16x9" / "wide" → Wide16x9.
+pub fn resolve_aspect_arg(arg: str) -> Option<FrameAspect> {
+    let low = std.text.lower(arg)
+    if low == "1:1" || low == "1x1" || low == "square" { return .Some(FrameAspect.Square1x1) }
+    if low == "16:9" || low == "16x9" || low == "wide" { return .Some(FrameAspect.Wide16x9) }
+    .None
+}
+
+/// Frame-guide rect inside the canvas: the whole canvas for 16:9, or the largest square that
+/// fits between the top of the canvas and `bottom_limit` (the top of the dock band), centered
+/// horizontally in the canvas.
+pub fn frame_rect(canvas: Rect, aspect: FrameAspect, bottom_limit: f32) -> Rect {
+    if aspect is .Wide16x9 { return canvas }
+    let avail_h: f32 = if bottom_limit - canvas.y > 0.0f32 { bottom_limit - canvas.y } else { 0.0f32 }
+    let side: f32 = if canvas.w < avail_h { canvas.w } else { avail_h }
+    return Rect {
+        x: canvas.x + (canvas.w - side) * 0.5f32,
+        y: canvas.y + (avail_h - side) * 0.5f32,
+        w: side,
+        h: side,
+    }
+}
+
+/// Orbit eye position around `pivot` (radians azimuth, degrees elevation, distance in blocks).
+pub fn orbit_eye(pivot: [f32; 3], azimuth: f32, elevation_deg: f32, distance: f32) -> [f32; 3] {
+    let el: f32 = elevation_deg * (std.f32.PI / 180.0f32)
+    let ce: f32 = std.f32.cos(el)
+    let se: f32 = std.f32.sin(el)
+    [
+        pivot[0u64] + distance * std.f32.cos(azimuth) * ce,
+        pivot[1u64] + distance * se,
+        pivot[2u64] + distance * std.f32.sin(azimuth) * ce,
+    ]
+}
+
+/// RMB drag-orbit: horizontal mouse delta turns azimuth, vertical delta tilts elevation clamped
+/// to -5°..85° (distance and pivot stay fixed).
+pub fn orbit_drag(azimuth: f32, elevation_deg: f32, dx: f32, dy: f32) -> (f32, f32) {
+    let new_az: f32 = azimuth - dx * 0.0045f32
+    let new_el: f32 = elevation_deg - dy * 0.25f32
+    if new_el < -5.0f32 { new_el = -5.0f32 }
+    if new_el > 85.0f32 { new_el = 85.0f32 }
+    (new_az, new_el)
+}
+
+/// Wheel zoom: one notch (120) moves ~3.5 blocks; distance clamped to 12..120.
+pub fn zoom_distance(distance: f32, wheel_delta: i32) -> f32 {
+    let step: f32 = (wheel_delta.to_f32() / 120.0f32) * 3.5f32
+    let d: f32 = distance - step
+    if d < 12.0f32 { d = 12.0f32 }
+    if d > 120.0f32 { d = 120.0f32 }
+    d
+}
+
+// Recipe / filter label cycles in the bottom dock.
+pub const RECIPE_LABELS: [str; 7] = [
+    "Diorama Card", "Cinematic Vista", "Close-up Portrait", "Night Hub Poster", "Snow Postcard", "Ocean View",
+    "Vertical Story",
+]
+pub const FILTER_LABELS: [str; 3] = ["Natural", "Golden Warm", "Portrait 400"]
+
+pub fn recipe_count() -> u64 { 7u64 }
+pub fn filter_count() -> u64 { 3u64 }
+
+pub fn recipe_label(idx: u64) -> str {
+    RECIPE_LABELS[idx % recipe_count()]
+}
+
+pub fn next_recipe(idx: u64) -> u64 {
+    (idx + 1u64) % recipe_count()
+}
+
+pub fn filter_label(idx: u64) -> str {
+    FILTER_LABELS[idx % filter_count()]
+}
+
+pub fn next_filter(idx: u64) -> u64 {
+    (idx + 1u64) % filter_count()
+}
+
+// ---------------------------------------------------------------------------
+// Quick mode state
+// ---------------------------------------------------------------------------
+
+pub struct QuickState {
+    /// Active look id ("golden_hour" by default) shown in the top-bar chip.
+    pub look_id: str,
+    /// True after the Light slider was dragged: lighting follows `time_hours` via `time_rig`,
+    /// otherwise it follows the look preset via `look_rig`.
+    pub time_mode_custom: bool,
+    /// Time of day in hours (slider position and readout, 0..24).
+    pub time_hours: f32,
+    pub recipe_idx: u64,
+    pub filter_idx: u64,
+    pub aspect: FrameAspect,
+    pub studio: bool,
+    pub dragging_slider: bool,
+    pub render_flash: f32,
+    pub orbit_drag: bool,
+    pub azimuth: f32,
+    pub elevation_deg: f32,
+    pub distance: f32,
+    pub mouse_x: f32,
+    pub mouse_y: f32,
+    pub has_mouse: bool,
+}
+
+pub fn QuickState.new() -> QuickState {
+    QuickState {
+        look_id: "golden_hour",
+        time_mode_custom: false,
+        time_hours: 17.333f32,
+        recipe_idx: 0u64,
+        filter_idx: 0u64,
+        aspect: FrameAspect.Wide16x9,
+        studio: false,
+        dragging_slider: false,
+        render_flash: 0.0f32,
+        orbit_drag: false,
+        azimuth: 0.72f32,
+        elevation_deg: 38.0f32,
+        distance: 40.0f32,
+        mouse_x: -1.0f32,
+        mouse_y: -1.0f32,
+        has_mouse: false,
+    }
+}
+
+/// Applies a look: sets the chip id, moves the light slider/readout to the preset's time and
+/// switches lighting back to the preset rig.
+pub fn QuickState.set_look(mut q: QuickState, id: str, presets: [scene.LookPreset]) {
+    q.look_id = id.clone()
+    q.time_mode_custom = false
+    q.time_hours = look_time_hours(presets, id)
+}
+
+/// Cycles the look chip: Golden Hour → Clean Daylight → Blue Hour → Starry Night → Golden Hour.
+pub fn QuickState.next_look(mut q: QuickState, presets: [scene.LookPreset]) {
+    let id = next_look_id(q.look_id)
+    q.set_look(id, presets)
+}
+
+/// Slider position (0..1) for the current time.
+pub fn QuickState.slider_t(q: QuickState) -> f32 {
+    clamp01(clamp_time_hours(q.time_hours) / 24.0f32)
+}
+
+/// Dragging the Light slider: maps mouse x into 0..24h and switches to time-driven lighting.
+pub fn QuickState.set_time_from_slider(mut q: QuickState, mx: f32, track: Rect) {
+    q.time_hours = slider_value_from_x(track.x, track.w, mx)
+    q.time_mode_custom = true
+}
+
+/// The rig currently in effect (custom time rig after a slider drag, else the look preset).
+pub fn QuickState.current_rig(q: QuickState) -> LightRig {
+    if q.time_mode_custom { return time_rig(q.time_hours) }
+    look_rig(q.look_id)
+}
+
+/// UI time readout "HH:MM".
+pub fn QuickState.time_text(q: QuickState) -> str {
+    format_time_hours(q.time_hours)
+}
+
+// ---------------------------------------------------------------------------
+// Layout (1280x760 reference, scales to any client size)
+// ---------------------------------------------------------------------------
+
+pub const TOPBAR_H: f32 = 48.0f32
+pub const STATUSBAR_H: f32 = 28.0f32
+pub const DOCK_H: f32 = 44.0f32
+pub const DOCK_BOTTOM_GAP: f32 = 56.0f32
+
+@derive(Eq, Show)
+pub struct QuickLayout {
+    pub w: f32,
+    pub h: f32,
+    pub topbar: Rect,
+    pub mark: Rect,
+    pub wordmark_x: f32,
+    pub world_chip: Rect,
+    pub look_chip: Rect,
+    pub quick_toggle: Rect,
+    pub studio_toggle: Rect,
+    pub render_btn: Rect,
+    pub overflow: Rect,
+    pub canvas: Rect,
+    pub orbit_chip: Rect,
+    pub shot_chip: Rect,
+    pub dock: Rect,
+    pub recipe_chip: Rect,
+    pub light_label_x: f32,
+    pub slider: Rect,
+    /// Vertical center of the slider track / knob.
+    pub slider_cy: f32,
+    pub time_right_x: f32,
+    pub filter_chip: Rect,
+    pub aspect_chip: Rect,
+    pub effect_chip: Rect,
+    pub logo_chip: Rect,
+    pub statusbar: Rect,
+    pub frame: Rect,
+}
+
+/// Computes the full Quick-mode layout for a client area of `w` x `h` pixels. Chip widths are
+/// measured with the real font so labels never clip; everything is snapped to whole pixels.
+pub fn QuickLayout.compute(app: gpu.App, q: QuickState, w: f32, h: f32) -> QuickLayout needs { std.mem.Arena, gpu.Vx } {
+    let topbar = Rect.new(0.0f32, 0.0f32, w, TOPBAR_H)
+    let statusbar = Rect.new(0.0f32, h - STATUSBAR_H, w, STATUSBAR_H)
+    let canvas_h: f32 = if h - TOPBAR_H - STATUSBAR_H > 0.0f32 { h - TOPBAR_H - STATUSBAR_H } else { 0.0f32 }
+    let canvas = Rect.new(0.0f32, TOPBAR_H, w, canvas_h)
+
+    // --- Top bar, left group ---
+    let mark = Rect.new(16.0f32, 14.0f32, 20.0f32, 20.0f32)
+    let word_x: f32 = 44.0f32
+    let (word_w, _) = app.text_size("Voxel", 15.0f32, gpu.TEXT_SEMIBOLD)
+    let world_label: str = "Christmas Island ▾"
+    let world_w: f32 = chip_width(app, world_label)
+    let world_x: f32 = word_x + word_w + 18.0f32
+    let world_chip = Rect.new(world_x, 10.0f32, world_w, CHIP_H)
+    let look_label: str = look_chip_label(q)
+    let look_w: f32 = chip_width(app, look_label)
+    let look_chip = Rect.new(world_chip.x + world_chip.w + 8.0f32, 10.0f32, look_w, CHIP_H)
+
+    // --- Top bar, right group ---
+    let overflow = Rect.new(w - 16.0f32 - 24.0f32, 12.0f32, 24.0f32, 24.0f32)
+    let render_w: f32 = 96.0f32
+    let render_btn = Rect.new(overflow.x - 10.0f32 - render_w, 8.0f32, render_w, 32.0f32)
+    let toggle_w: f32 = 54.0f32
+    let studio_toggle = Rect.new(render_btn.x - 18.0f32 - toggle_w, 0.0f32, toggle_w, TOPBAR_H)
+    let quick_toggle = Rect.new(studio_toggle.x - toggle_w - 2.0f32, 0.0f32, toggle_w, TOPBAR_H)
+
+    // --- Canvas chips ---
+    let orbit_label: str = "Orbit · 35 mm · f/4"
+    let orbit_w: f32 = chip_width(app, orbit_label)
+    let orbit_chip = Rect.new(16.0f32, TOPBAR_H + 12.0f32, orbit_w, CHIP_H)
+    let shot_label: str = "Find a shot"
+    let shot_w: f32 = chip_width(app, shot_label)
+    let shot_chip = Rect.new(w - 16.0f32 - shot_w, TOPBAR_H + 12.0f32, shot_w, CHIP_H)
+
+    // --- Bottom dock, measured content row ---
+    let recipe_lbl: str = recipe_label(q.recipe_idx)
+    let recipe_w: f32 = chip_width(app, recipe_lbl)
+    let light_lbl: str = "Light"
+    let (light_lbl_w, _) = app.text_size(light_lbl, LABEL_TEXT_PX, gpu.TEXT_REGULAR)
+    let time_lbl: str = q.time_text()
+    let (time_w0, _) = app.text_size("00:00", LABEL_TEXT_PX, gpu.TEXT_MEDIUM)
+    let (time_w1, _) = app.text_size(time_lbl, LABEL_TEXT_PX, gpu.TEXT_MEDIUM)
+    let time_w: f32 = if time_w0 > time_w1 { time_w0 } else { time_w1 }
+    let slider_w: f32 = 124.0f32
+    let light_gap_l: f32 = 8.0f32
+    let light_gap_r: f32 = 10.0f32
+    let light_group_w: f32 = light_lbl_w + light_gap_l + slider_w + light_gap_r + time_w
+    let filter_lbl: str = "${filter_label(q.filter_idx)} ▾"
+    let filter_w: f32 = chip_width(app, filter_lbl)
+    let aspect_lbl: str = "${q.aspect.label()} ▾"
+    let aspect_w: f32 = chip_width(app, aspect_lbl)
+    let effect_lbl: str = "+ Effect"
+    let effect_w: f32 = chip_width(app, effect_lbl)
+    let logo_lbl: str = "Logo"
+    let logo_w: f32 = chip_width(app, logo_lbl)
+    let dock_pad: f32 = 14.0f32
+    let dock_gap: f32 = 12.0f32
+    let content_w: f32 = recipe_w + light_group_w + filter_w + aspect_w + effect_w + logo_w + 5.0f32 * dock_gap
+    let dock_w: f32 = content_w + 2.0f32 * dock_pad
+    // Keep the dock on screen on narrow windows (controls may overlap if extremely narrow).
+    if dock_w > w - 24.0f32 { dock_w = w - 24.0f32 }
+    let dock_x: f32 = ((w - dock_w) * 0.5f32).to_i32().to_f32()
+    let dock_y: f32 = h - DOCK_BOTTOM_GAP - DOCK_H
+    let dock = Rect.new(dock_x, dock_y, dock_w, DOCK_H)
+
+    let chip_y: f32 = dock_y + (DOCK_H - CHIP_H) * 0.5f32
+    let recipe_chip = Rect.new(dock_x + dock_pad, chip_y, recipe_w, CHIP_H)
+    let light_label_x: f32 = recipe_chip.x + recipe_chip.w + dock_gap
+    let slider_x: f32 = light_label_x + light_lbl_w + light_gap_l
+    let slider_cy: f32 = dock_y + DOCK_H * 0.5f32
+    let slider = Rect.new(slider_x, dock_y + 8.0f32, slider_w, 28.0f32)
+    let time_right_x: f32 = slider_x + slider_w + light_gap_r + time_w
+    let filter_x: f32 = time_right_x + dock_gap
+    let filter_chip = Rect.new(filter_x, chip_y, filter_w, CHIP_H)
+    let aspect_chip = Rect.new(filter_chip.x + filter_chip.w + dock_gap, chip_y, aspect_w, CHIP_H)
+    let effect_chip = Rect.new(aspect_chip.x + aspect_chip.w + dock_gap, chip_y, effect_w, CHIP_H)
+    let logo_chip = Rect.new(effect_chip.x + effect_chip.w + dock_gap, chip_y, logo_w, CHIP_H)
+
+    let frame = frame_rect(canvas, q.aspect, dock_y - 10.0f32)
+
+    return QuickLayout {
+        w: w,
+        h: h,
+        topbar: topbar,
+        mark: mark,
+        wordmark_x: word_x,
+        world_chip: world_chip,
+        look_chip: look_chip,
+        quick_toggle: quick_toggle,
+        studio_toggle: studio_toggle,
+        render_btn: render_btn,
+        overflow: overflow,
+        canvas: canvas,
+        orbit_chip: orbit_chip,
+        shot_chip: shot_chip,
+        dock: dock,
+        recipe_chip: recipe_chip,
+        light_label_x: light_label_x,
+        slider: slider,
+        slider_cy: slider_cy,
+        time_right_x: time_right_x,
+        filter_chip: filter_chip,
+        aspect_chip: aspect_chip,
+        effect_chip: effect_chip,
+        logo_chip: logo_chip,
+        statusbar: statusbar,
+        frame: frame,
+    }
+}
+
+/// Top-bar look chip label ("Golden Hour ▾", …).
+pub fn look_chip_label(q: QuickState) -> str {
+    if q.time_mode_custom { return "Custom ▾" }
+    "${look_title(q.look_id)} ▾"
+}
+
+// ---------------------------------------------------------------------------
+// Interaction (events + per-frame tick)
+// ---------------------------------------------------------------------------
+
+/// Handles one input event against the current layout: hover position, look/recipe/filter/
+/// aspect/Render clicks, Light slider drag, and RMB drag-orbit (relative mouse capture).
+pub fn QuickState.on_event(
+    mut q: QuickState, app: gpu.App, ev: gpu.Event, lo: QuickLayout, presets: [scene.LookPreset],
+) needs { std.mem.Arena, gpu.Vx } {
+    match ev {
+        gpu.Event.MouseMove { x, y } => {
+            q.mouse_x = x.to_f32()
+            q.mouse_y = y.to_f32()
+            q.has_mouse = true
+            if q.dragging_slider {
+                q.set_time_from_slider(q.mouse_x, lo.slider)
+            }
+        }
+        gpu.Event.MouseDown { button, x, y } => {
+            q.mouse_x = x.to_f32()
+            q.mouse_y = y.to_f32()
+            q.has_mouse = true
+            if button == gpu.MOUSE_RIGHT {
+                if app.set_mouse_capture(true) {
+                    q.orbit_drag = true
+                    q.has_mouse = false
+                }
+            } else if button == gpu.MOUSE_LEFT {
+                if hit(lo.slider, q.mouse_x, q.mouse_y) {
+                    q.dragging_slider = true
+                    q.set_time_from_slider(q.mouse_x, lo.slider)
+                } else if hit(lo.look_chip, q.mouse_x, q.mouse_y) {
+                    q.next_look(presets)
+                } else if hit(lo.recipe_chip, q.mouse_x, q.mouse_y) {
+                    q.recipe_idx = next_recipe(q.recipe_idx)
+                } else if hit(lo.filter_chip, q.mouse_x, q.mouse_y) {
+                    q.filter_idx = next_filter(q.filter_idx)
+                } else if hit(lo.aspect_chip, q.mouse_x, q.mouse_y) {
+                    q.aspect = q.aspect.toggled()
+                } else if hit(lo.render_btn, q.mouse_x, q.mouse_y) {
+                    q.render_flash = 0.45f32
+                }
+            }
+        }
+        gpu.Event.MouseUp { button, x, y } => {
+            q.mouse_x = x.to_f32()
+            q.mouse_y = y.to_f32()
+            q.has_mouse = true
+            if button == gpu.MOUSE_RIGHT && q.orbit_drag {
+                q.orbit_drag = false
+                let _ = app.set_mouse_capture(false)
+            }
+            if button == gpu.MOUSE_LEFT {
+                q.dragging_slider = false
+            }
+        }
+        gpu.Event.MouseWheel { delta, x, y } => {
+            q.mouse_x = x.to_f32()
+            q.mouse_y = y.to_f32()
+            q.has_mouse = true
+            q.distance = zoom_distance(q.distance, delta)
+        }
+        gpu.Event.Focus { focused } => {
+            if !focused {
+                q.dragging_slider = false
+                if q.orbit_drag {
+                    q.orbit_drag = false
+                    let _ = app.set_mouse_capture(false)
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Per-frame tick: applies accumulated relative mouse deltas while RMB drag-orbit is active
+/// and decays the Render button press flash. `dt` is seconds since the previous frame.
+pub fn QuickState.tick(mut q: QuickState, app: gpu.App, dt: f32) needs { std.mem.Arena, gpu.Vx } {
+    if q.orbit_drag {
+        let (dx, dy) = app.mouse_delta()
+        if dx != 0.0f32 || dy != 0.0f32 {
+            let (az, el) = orbit_drag(q.azimuth, q.elevation_deg, dx, dy)
+            q.azimuth = az
+            q.elevation_deg = el
+        }
+    }
+    if q.render_flash > 0.0f32 {
+        q.render_flash -= dt
+        if q.render_flash < 0.0f32 { q.render_flash = 0.0f32 }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Drawing
+// ---------------------------------------------------------------------------
+
+priv fn hovered(q: QuickState, r: Rect) -> bool {
+    q.has_mouse && hit(r, q.mouse_x, q.mouse_y)
+}
+
+/// Draws the whole Quick-mode shell into `b` (in order: frame guide, top bar, canvas chips,
+/// dock, status bar). Call after the world scene and before `App.ui_draw`.
+pub fn draw_quick(
+    app: gpu.App, th: Theme, mut b: gpu.UiBatch, q: QuickState, lo: QuickLayout, status_left: str,
+    status_right: str,
+) needs { std.mem.Arena, gpu.Vx } {
+    // --- 1. Frame guide (for 1:1 crops): dim outside, 1px gallery border inset 3%, placeholders ---
+    if q.aspect is .Square1x1 {
+        let c = lo.canvas
+        let f = lo.frame
+        let dim: u32 = rgba(0u8, 0u8, 0u8, 140u8)
+        ui_rect(mut b, c.x, c.y, c.w, f.y - c.y, dim)
+        ui_rect(mut b, c.x, f.bottom(), c.w, c.bottom() - f.bottom(), dim)
+        ui_rect(mut b, c.x, f.y, f.x - c.x, f.h, dim)
+        ui_rect(mut b, f.right(), f.y, c.right() - f.right(), f.h, dim)
+        let inset: f32 = f.w * 0.03f32
+        let border: u32 = rgba(255u8, 255u8, 255u8, 150u8)
+        ui_outline_rect(mut b, f.x + inset, f.y + inset, f.w - 2.0f32 * inset, f.h - 2.0f32 * inset, border)
+        let margin: f32 = f.w * 0.055f32
+        let cy: f32 = f.bottom() - inset - 20.0f32
+        let soft: u32 = rgba(255u8, 255u8, 255u8, 185u8)
+        ui_text_left_mid(app, mut b, f.x + margin, cy, "credits", 12.0f32, gpu.TEXT_MEDIUM, soft)
+        ui_text_right_mid(app, mut b, f.right() - margin, cy, "logo", 12.0f32, gpu.TEXT_MEDIUM, soft)
+    }
+
+    // --- 2. Top bar ---
+    ui_rect(mut b, 0.0f32, 0.0f32, lo.w, TOPBAR_H, th.surface1)
+    ui_hline(mut b, 0.0f32, TOPBAR_H - 1.0f32, lo.w, th.hairline)
+
+    // Mark: amber 20px rounded tile with a dark cut-out and a small amber core (viewfinder cube).
+    ui_round_rect(mut b, lo.mark.x, lo.mark.y, lo.mark.w, lo.mark.h, 5.0f32, th.accent)
+    ui_round_rect(mut b, lo.mark.x + 5.0f32, lo.mark.y + 5.0f32, 10.0f32, 10.0f32, 2.5f32, th.surface1)
+    ui_rect(mut b, lo.mark.x + 8.0f32, lo.mark.y + 8.0f32, 4.0f32, 4.0f32, th.accent)
+    ui_text_left_mid(app, mut b, lo.wordmark_x, TOPBAR_H * 0.5f32, "Voxel", 15.0f32, gpu.TEXT_SEMIBOLD, th.text1)
+
+    // World chip (static quiet chip) + look preset chip (cycles looks).
+    chip(app, th, mut b, lo.world_chip.x, lo.world_chip.y, lo.world_chip.w, lo.world_chip.h, "Christmas Island ▾", ChipState { hovered: hovered(q, lo.world_chip), active: false })
+    let look_lbl: str = look_chip_label(q)
+    chip(app, th, mut b, lo.look_chip.x, lo.look_chip.y, lo.look_chip.w, lo.look_chip.h, look_lbl, ChipState { hovered: hovered(q, lo.look_chip), active: true })
+
+    // Quick / Studio plain text switch, Render 4K primary button, overflow.
+    plain_text_toggle(app, th, mut b, lo.quick_toggle.x, lo.quick_toggle.y, lo.quick_toggle.w, lo.quick_toggle.h, "Quick", ToggleState { hovered: hovered(q, lo.quick_toggle), active: !q.studio })
+    plain_text_toggle(app, th, mut b, lo.studio_toggle.x, lo.studio_toggle.y, lo.studio_toggle.w, lo.studio_toggle.h, "Studio", ToggleState { hovered: hovered(q, lo.studio_toggle), active: q.studio })
+    primary_button(app, th, mut b, lo.render_btn.x, lo.render_btn.y, lo.render_btn.w, lo.render_btn.h, "Render 4K", PressState { hovered: hovered(q, lo.render_btn), pressed: q.render_flash > 0.0f32 })
+    let ov_fg: u32 = if hovered(q, lo.overflow) { th.text1 } else { th.text2 }
+    ui_text_centered(app, mut b, lo.overflow.x, lo.overflow.y, lo.overflow.w, lo.overflow.h, "⋯", 15.0f32, gpu.TEXT_MEDIUM, ov_fg)
+
+    // --- 3. Canvas chips: surface2 at 90% alpha, 28px tall, radius 6, quiet ---
+    draw_canvas_chip(app, th, mut b, lo.orbit_chip, "Orbit · 35 mm · f/4", hovered(q, lo.orbit_chip))
+    draw_canvas_chip(app, th, mut b, lo.shot_chip, "Find a shot", false)
+
+    // --- 4. Bottom dock: flat surface1, hairline, radius 14, no shadow ---
+    ui_panel(mut b, lo.dock.x, lo.dock.y, lo.dock.w, lo.dock.h, PANEL_RADIUS, th.surface1, th.hairline)
+    chip(app, th, mut b, lo.recipe_chip.x, lo.recipe_chip.y, lo.recipe_chip.w, lo.recipe_chip.h, recipe_label(q.recipe_idx), ChipState { hovered: hovered(q, lo.recipe_chip), active: false })
+
+    // Light label + slider + time readout.
+    ui_text_left_mid(app, mut b, lo.light_label_x, lo.slider_cy, "Light", LABEL_TEXT_PX, gpu.TEXT_REGULAR, th.text2)
+    let slider_hot: bool = q.dragging_slider || hovered(q, lo.slider)
+    slider(th, mut b, lo.slider.x, lo.slider_cy, lo.slider.w, q.slider_t(), slider_hot)
+    let time_str: str = q.time_text()
+    ui_text_right_mid(app, mut b, lo.time_right_x, lo.slider_cy, time_str, LABEL_TEXT_PX, gpu.TEXT_MEDIUM, th.text1)
+
+    let filter_lbl: str = "${filter_label(q.filter_idx)} ▾"
+    let aspect_lbl: str = "${q.aspect.label()} ▾"
+    chip(app, th, mut b, lo.filter_chip.x, lo.filter_chip.y, lo.filter_chip.w, lo.filter_chip.h, filter_lbl, ChipState { hovered: hovered(q, lo.filter_chip), active: false })
+    chip(app, th, mut b, lo.aspect_chip.x, lo.aspect_chip.y, lo.aspect_chip.w, lo.aspect_chip.h, aspect_lbl, ChipState { hovered: hovered(q, lo.aspect_chip), active: q.aspect is .Square1x1 })
+    chip(app, th, mut b, lo.effect_chip.x, lo.effect_chip.y, lo.effect_chip.w, lo.effect_chip.h, "+ Effect", ChipState { hovered: hovered(q, lo.effect_chip), active: false })
+    chip(app, th, mut b, lo.logo_chip.x, lo.logo_chip.y, lo.logo_chip.w, lo.logo_chip.h, "Logo", ChipState { hovered: hovered(q, lo.logo_chip), active: false })
+
+    // --- 5. Status bar ---
+    ui_rect(mut b, 0.0f32, lo.statusbar.y, lo.w, STATUSBAR_H, th.surface1)
+    ui_hline(mut b, 0.0f32, lo.statusbar.y, lo.w, th.hairline)
+    let status_cy: f32 = lo.statusbar.y + STATUSBAR_H * 0.5f32
+    ui_text_left_mid(app, mut b, 16.0f32, status_cy, status_left, STATUS_TEXT_PX, gpu.TEXT_REGULAR, th.text3)
+    ui_text_right_mid(app, mut b, lo.w - 16.0f32, status_cy, status_right, STATUS_TEXT_PX, gpu.TEXT_REGULAR, th.text3)
+}
+
+/// Quiet chip over the viewport: surface2 at 90% alpha, 1px hairline, 12px text2 (text1 when
+/// hovered).
+priv fn draw_canvas_chip(
+    app: gpu.App, th: Theme, mut b: gpu.UiBatch, r: Rect, label: str, hover: bool,
+) needs { std.mem.Arena, gpu.Vx } {
+    let base: u32 = if hover { th.hover } else { th.surface2 }
+    let fill: u32 = with_alpha(base, 0.90f32)
+    let border: u32 = with_alpha(th.hairline, 1.0f32)
+    ui_panel(mut b, r.x, r.y, r.w, r.h, CHIP_RADIUS, fill, border)
+    let fg: u32 = if hover { th.text1 } else { th.text2 }
+    ui_text_centered(app, mut b, r.x, r.y, r.w, r.h, label, CHIP_TEXT_PX, gpu.TEXT_REGULAR, fg)
+}

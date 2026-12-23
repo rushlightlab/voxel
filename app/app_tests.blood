@@ -1,0 +1,470 @@
+namespace app
+
+// Pure-logic tests for the Quick mode UI: tokens, hit testing, time→light mapping,
+// preset→rig mapping, aspect/frame-guide geometry, camera drag/zoom, and state transitions.
+// No GPU or window is needed (layout text measurement and drawing are exercised live).
+
+priv fn near(a: f32, b: f32) -> bool {
+    let d: f32 = a - b
+    let ad: f32 = if d < 0.0f32 { -d } else { d }
+    ad < 0.002f32
+}
+
+priv fn near_tol(a: f32, b: f32, tol: f32) -> bool {
+    let d: f32 = a - b
+    let ad: f32 = if d < 0.0f32 { -d } else { d }
+    ad < tol
+}
+
+priv fn absf(a: f32) -> f32 {
+    if a < 0.0f32 { -a } else { a }
+}
+
+test "theme dark and light tokens match the design table" {
+    let d = Theme.dark()
+    assert d.light == false
+    assert d.surface0 == rgba(0x0Cu8, 0x0Cu8, 0x0Cu8, 255u8)
+    assert d.surface1 == rgba(0x14u8, 0x14u8, 0x14u8, 255u8)
+    assert d.surface2 == rgba(0x1Cu8, 0x1Cu8, 0x1Cu8, 255u8)
+    assert d.hover == rgba(0x20u8, 0x20u8, 0x20u8, 255u8)
+    assert d.selected == rgba(0x28u8, 0x28u8, 0x28u8, 255u8)
+    assert d.track == rgba(0x2Cu8, 0x2Cu8, 0x2Cu8, 255u8)
+    assert d.hairline == rgba(255u8, 255u8, 255u8, 20u8)
+    assert d.hairline_strong == rgba(0x33u8, 0x33u8, 0x33u8, 255u8)
+    assert d.text1 == rgba(0xEDu8, 0xEDu8, 0xEDu8, 255u8)
+    assert d.text2 == rgba(0xA0u8, 0xA0u8, 0xA0u8, 255u8)
+    assert d.text3 == rgba(0x78u8, 0x78u8, 0x78u8, 255u8)
+    assert d.accent == rgba(0xE6u8, 0xA2u8, 0x3Cu8, 255u8)
+    assert d.accent_hover == rgba(0xF0u8, 0xB2u8, 0x55u8, 255u8)
+    assert d.accent_pressed == rgba(0xCCu8, 0x8Cu8, 0x2Au8, 255u8)
+    assert d.accent_ink == d.accent
+    assert d.accent_subtle == rgba(0x37u8, 0x2Au8, 0x1Au8, 255u8)
+    assert d.on_accent == rgba(0x1Au8, 0x12u8, 0x06u8, 255u8)
+    assert d.success == rgba(0x6Fu8, 0xBFu8, 0x7Eu8, 255u8)
+    assert d.danger == rgba(0xE5u8, 0x67u8, 0x5Au8, 255u8)
+    assert d.scrim == rgba(0u8, 0u8, 0u8, 153u8)
+
+    let l = Theme.light()
+    assert l.light == true
+    assert l.surface0 == rgba(0xF0u8, 0xF0u8, 0xF0u8, 255u8)
+    assert l.surface1 == rgba(0xFAu8, 0xFAu8, 0xFAu8, 255u8)
+    assert l.surface2 == rgba(255u8, 255u8, 255u8, 255u8)
+    assert l.hover == rgba(0xE8u8, 0xE8u8, 0xE8u8, 255u8)
+    assert l.selected == rgba(0xDEu8, 0xDEu8, 0xDEu8, 255u8)
+    assert l.track == rgba(0xD6u8, 0xD6u8, 0xD6u8, 255u8)
+    assert l.hairline == rgba(0u8, 0u8, 0u8, 20u8)
+    assert l.hairline_strong == rgba(0xC9u8, 0xC9u8, 0xC9u8, 255u8)
+    assert l.text1 == rgba(0x1Au8, 0x1Au8, 0x1Au8, 255u8)
+    assert l.text2 == rgba(0x5Cu8, 0x5Cu8, 0x5Cu8, 255u8)
+    assert l.text3 == rgba(0x7Au8, 0x7Au8, 0x7Au8, 255u8)
+    assert l.accent == d.accent
+    assert l.accent_hover == rgba(0xEFu8, 0xAEu8, 0x4Cu8, 255u8)
+    assert l.accent_pressed == rgba(0xD0u8, 0x8Du8, 0x28u8, 255u8)
+    assert l.accent_ink == rgba(0x9Au8, 0x5Bu8, 0x00u8, 255u8)
+    assert l.accent_subtle == rgba(0xFAu8, 0xF0u8, 0xDFu8, 255u8)
+    assert l.on_accent == d.on_accent
+    assert l.success == rgba(0x2Fu8, 0x7Au8, 0x43u8, 255u8)
+    assert l.danger == rgba(0xC2u8, 0x41u8, 0x3Au8, 255u8)
+    assert l.scrim == rgba(0u8, 0u8, 0u8, 82u8)
+
+    // Dark hover/selected are lighter than their surfaces; light hover/selected are darker.
+    assert d.hover > d.surface2
+    assert d.selected > d.hover
+    assert l.hover < l.surface2
+    assert l.selected < l.hover
+    assert theme_for("light").light
+    assert !theme_for("dark").light
+    assert !theme_for("anything-else").light
+}
+
+test "rgba packing and alpha scaling" {
+    assert rgba(1u8, 2u8, 3u8, 4u8) == 0x04030201u32
+    assert rgb(0xE6A23Cu32) == rgba(0xE6u8, 0xA2u8, 0x3Cu8, 255u8)
+    let half = with_alpha(rgba(200u8, 100u8, 50u8, 200u8), 0.5f32)
+    assert (half & 0x00FFFFFFu32) == (rgba(200u8, 100u8, 50u8, 0u8) & 0x00FFFFFFu32)
+    let a: u32 = (half >> 24u32) & 0xFFu32
+    assert a == 100u32
+    let clamped = with_alpha(rgba(10u8, 20u8, 30u8, 255u8), 2.0f32)
+    assert ((clamped >> 24u32) & 0xFFu32) == 255u32
+    assert clamp01(-1.0f32) == 0.0f32
+    assert clamp01(0.25f32) == 0.25f32
+    assert clamp01(3.0f32) == 1.0f32
+    assert near(lerpf(10.0f32, 20.0f32, 0.25f32), 12.5f32)
+    assert near(lerpf(10.0f32, 20.0f32, 2.0f32), 20.0f32)
+}
+
+test "rect hit testing, insets and edges" {
+    let r = Rect.new(10.0f32, 20.0f32, 100.0f32, 40.0f32)
+    assert r.contains(10.0f32, 20.0f32)
+    assert r.contains(109.9f32, 59.9f32)
+    assert !r.contains(110.0f32, 30.0f32) // right edge exclusive
+    assert !r.contains(50.0f32, 60.0f32)  // bottom edge exclusive
+    assert !r.contains(9.0f32, 30.0f32)
+    assert hit(r, 50.0f32, 30.0f32)
+    assert r.right() == 110.0f32
+    assert r.bottom() == 60.0f32
+    let zero = Rect.new(5.0f32, 5.0f32, 0.0f32, 10.0f32)
+    assert !zero.contains(5.0f32, 8.0f32)
+}
+
+test "time of day maps to a continuous sun arc and night dip" {
+    assert near(time_elevation_deg(12.0f32), 58.0f32)
+    assert near(time_elevation_deg(6.0f32), 0.0f32)
+    assert near(time_elevation_deg(18.0f32), 0.0f32)
+    assert near(time_elevation_deg(0.0f32), -32.0f32)
+    assert near(time_elevation_deg(24.0f32), -32.0f32)
+    assert near(time_elevation_deg(3.0f32), -32.0f32 * std.f32.sin(std.f32.PI * 0.75f32)) // -22.63
+    assert near(time_elevation_deg(21.0f32), -22.627f32)
+    // Clamped outside 0..24.
+    assert near(time_elevation_deg(-5.0f32), -32.0f32)
+    assert near(time_elevation_deg(30.0f32), -32.0f32)
+
+    // Range and monotonicity on the day arc.
+    let prev: f32 = time_elevation_deg(6.0f32)
+    let h: f32 = 6.25f32
+    while h <= 12.0f32 {
+        let e = time_elevation_deg(h)
+        assert e > prev
+        assert e >= -32.0f32 && e <= 58.0f32
+        prev = e
+        h += 0.25f32
+    }
+    let top = time_elevation_deg(12.0f32)
+    h = 12.25f32
+    while h <= 18.0f32 {
+        let e = time_elevation_deg(h)
+        assert e < top
+        assert e >= -0.001f32
+        top = e
+        h += 0.25f32
+    }
+    // Azimuth sweeps monotonically across the day.
+    assert time_azimuth_deg(6.0f32) < time_azimuth_deg(12.0f32)
+    assert time_azimuth_deg(12.0f32) < time_azimuth_deg(18.0f32)
+}
+
+test "sun_dir_from yields unit vectors and matches the Golden Hour preset" {
+    let dirs = [sun_dir_from(0.0f32, 0.0f32), sun_dir_from(30.0f32, 55.0f32), sun_dir_from(-20.0f32, 200.0f32)]
+    for d in dirs {
+        let len: f32 = std.f32.sqrt(d[0u64] * d[0u64] + d[1u64] * d[1u64] + d[2u64] * d[2u64])
+        assert near(len, 1.0f32)
+    }
+    // Elevation is the y component; az 0 points toward -Z.
+    let up = sun_dir_from(90.0f32, 0.0f32)
+    assert near(up[0u64], 0.0f32) && near(up[1u64], 1.0f32) && near(up[2u64], 0.0f32)
+    let east = sun_dir_from(0.0f32, 90.0f32)
+    assert near(east[0u64], 1.0f32) && near(east[1u64], 0.0f32) && near(east[2u64], 0.0f32)
+    let g = gpu.golden_hour_sun_dir()
+    let rebuilt = sun_dir_from(28.08f32, 50.5f32)
+    assert near_tol(rebuilt[0u64], g[0u64], 0.01f32)
+    assert near_tol(rebuilt[1u64], g[1u64], 0.01f32)
+    assert near_tol(rebuilt[2u64], g[2u64], 0.01f32)
+}
+
+test "time_rig: warm low sun at dawn, white high sun at noon, dim blue night" {
+    let dawn = time_rig(6.5f32)
+    let noon = time_rig(12.0f32)
+    let midnight = time_rig(0.0f32)
+    let dusk = time_rig(17.5f32)
+
+    // Noon: sun high, bright sun, closed white exposure, short warm haze.
+    assert noon.sun_dir[1u64] > 0.8f32
+    assert noon.sun_color[0u64] > 3.0f32
+    assert noon.exposure < dawn.exposure
+    assert noon.exposure == 0.50f32
+    // Dawn / dusk: low warm sun (red dominates blue far more than at noon).
+    let dawn_rb: f32 = dawn.sun_color[0u64] / dawn.sun_color[2u64]
+    let noon_rb: f32 = noon.sun_color[0u64] / noon.sun_color[2u64]
+    assert dawn_rb > noon_rb * 3.0f32
+    assert dawn.sun_dir[1u64] > 0.0f32 && dawn.sun_dir[1u64] < 0.3f32
+    assert dusk.sun_dir[1u64] > 0.0f32
+
+    // Midnight: sun below the horizon, dim cool key (moon), higher exposure and ambient.
+    assert midnight.sun_dir[1u64] < -0.4f32
+    assert midnight.sun_color[0u64] < 0.3f32
+    assert midnight.exposure > noon.exposure
+    assert midnight.ambient_strength > noon.ambient_strength
+    assert midnight.sky_zenith[0u64] < noon.sky_zenith[0u64]
+    assert midnight.shadow_strength < noon.shadow_strength
+
+    // Continuity at the horizon crossings (exposure and zenith do not jump).
+    let before6 = time_rig(5.99f32)
+    let after6 = time_rig(6.01f32)
+    assert near_tol(before6.exposure, after6.exposure, 0.01f32)
+    assert near_tol(before6.sky_zenith[2u64], after6.sky_zenith[2u64], 0.01f32)
+    let before18 = time_rig(17.999f32)
+    let after18 = time_rig(18.001f32)
+    assert near_tol(before18.exposure, after18.exposure, 0.01f32)
+    assert near_tol(before18.sun_color[0u64], after18.sun_color[0u64], 0.01f32)
+}
+
+test "time_rig covers the full slider range monotonically in elevation" {
+    let min_ex: f32 = 99.0f32
+    let max_ex: f32 = 0.0f32
+    let t: f32 = 0.0f32
+    while t <= 24.0f32 {
+        let rig = time_rig(t)
+        let len: f32 = std.f32.sqrt(
+            rig.sun_dir[0u64] * rig.sun_dir[0u64] + rig.sun_dir[1u64] * rig.sun_dir[1u64]
+                + rig.sun_dir[2u64] * rig.sun_dir[2u64],
+        )
+        assert near(len, 1.0f32)
+        assert rig.exposure >= 0.45f32 && rig.exposure <= 1.2f32
+        assert rig.ambient_strength >= 0.85f32 && rig.ambient_strength <= 1.6f32
+        assert rig.shadow_strength >= 0.5f32 && rig.shadow_strength <= 1.0f32
+        if rig.exposure < min_ex { min_ex = rig.exposure }
+        if rig.exposure > max_ex { max_ex = rig.exposure }
+        t += 0.25f32
+    }
+    assert min_ex < 0.55f32
+    assert max_ex > 1.0f32
+}
+
+test "look cycling, labels, time lookup and --preset resolution" {
+    assert next_look_id("golden_hour") == "clean_daylight"
+    assert next_look_id("clean_daylight") == "blue_hour"
+    assert next_look_id("blue_hour") == "starry_night"
+    assert next_look_id("starry_night") == "golden_hour"
+    assert next_look_id("unknown") == "golden_hour"
+    assert look_title("golden_hour") == "Golden Hour"
+    assert look_title("clean_daylight") == "Clean Daylight"
+    assert look_title("blue_hour") == "Blue Hour"
+    assert look_title("starry_night") == "Starry Night"
+    assert look_title("other") == "Golden Hour"
+    let cycle = look_cycle()
+    assert cycle.len() == 4u64
+
+    assert resolve_look_arg("golden_hour") == .Some("golden_hour")
+    assert resolve_look_arg("Clean Daylight") == .Some("clean_daylight")
+    assert resolve_look_arg("BLUE HOUR") == .Some("blue_hour")
+    assert resolve_look_arg("starry-night") == .Some("starry_night")
+    assert resolve_look_arg("noon") == .Some("clean_daylight")
+    assert resolve_look_arg("nonsense").is_none()
+
+    // Times come from the scene package's built-in presets when present.
+    let presets = scene.builtin_presets()
+    assert near(look_time_hours(presets.view_of(), "golden_hour"), 17.333f32)
+    assert near(look_time_hours(presets.view_of(), "clean_daylight"), 12.0f32)
+    let blue_t = look_time_hours(presets.view_of(), "blue_hour")
+    let starry_t = look_time_hours(presets.view_of(), "starry_night")
+    assert blue_t > 17.0f32 && blue_t < 21.0f32
+    assert starry_t > 20.0f32 && starry_t <= 24.0f32
+    assert near(look_time_hours(presets.view_of(), "does_not_exist"), 17.333f32)
+    assert near(look_fallback_time("blue_hour"), 19.2f32)
+}
+
+test "look_rig presets map onto SceneParams" {
+    let golden = look_rig("golden_hour")
+    assert golden.sun_dir[0u64] == gpu.golden_hour_sun_dir()[0u64]
+    assert golden.sun_dir[1u64] == gpu.golden_hour_sun_dir()[1u64]
+    assert golden.exposure == 0.56f32
+    assert golden.fog_start_k == 0.65f32 && golden.fog_end_k == 1.55f32
+
+    let clean = look_rig("clean_daylight")
+    assert clean.sun_dir[0u64] == gpu.noon_sun_dir()[0u64]
+    assert clean.sun_dir[1u64] == gpu.noon_sun_dir()[1u64] && clean.sun_dir[1u64] > 0.8f32
+    assert clean.exposure == 0.50f32
+
+    let blue = look_rig("blue_hour")
+    assert blue.sun_dir[1u64] > 0.0f32 && blue.sun_dir[1u64] < 0.15f32 // low sun
+    assert blue.sky_zenith[2u64] > blue.sky_zenith[0u64] * 2.0f32 // cool blue sky
+    assert blue.exposure < 0.90f32
+    assert blue.sun_color[0u64] < golden.sun_color[0u64] // dim twilight key light
+    assert blue.ambient_strength > golden.ambient_strength
+
+    let starry = look_rig("starry_night")
+    assert starry.sun_dir[1u64] < -0.15f32 // below the horizon -> stars + ambient-only night
+    assert starry.shadow_strength == 0.0f32
+    assert starry.exposure > golden.exposure
+    assert starry.sky_zenith[0u64] < 0.05f32 && starry.sky_zenith[2u64] < 0.15f32
+
+    // Unknown ids fall back to Golden Hour.
+    let fallback = look_rig("bogus")
+    assert fallback.exposure == golden.exposure
+
+    // rig_to_params copies every field and scales fog by the radius.
+    let id = [0.0f32; 16]
+    id[0u64] = 1.0f32
+    let eye: [f32; 3] = [1.0f32, 2.0f32, 3.0f32]
+    let p = rig_to_params(clean, id, eye, id, 100.0f32)
+    assert p.camera_pos[0u64] == 1.0f32 && p.camera_pos[1u64] == 2.0f32 && p.camera_pos[2u64] == 3.0f32
+    assert p.sun_dir[1u64] == clean.sun_dir[1u64]
+    assert p.sun_color[0u64] == clean.sun_color[0u64]
+    assert p.sky_zenith[2u64] == clean.sky_zenith[2u64]
+    assert p.sky_horizon[1u64] == clean.sky_horizon[1u64]
+    assert p.ground_color[0u64] == clean.ground_color[0u64]
+    assert p.fog_color[2u64] == clean.fog_color[2u64]
+    assert near(p.fog_start, 60.0f32)
+    assert near(p.fog_end, 140.0f32)
+    assert p.exposure == clean.exposure
+    assert p.ambient_strength == clean.ambient_strength
+    assert p.shadow_strength == clean.shadow_strength
+    assert p.view_proj[0u64] == 1.0f32 && p.light_view_proj[0u64] == 1.0f32
+}
+
+test "clock formatting and slider mapping" {
+    assert format_time_hours(17.333f32) == "17:20"
+    assert format_time_hours(0.0f32) == "00:00"
+    assert format_time_hours(12.0f32) == "12:00"
+    assert format_time_hours(8.5f32) == "08:30"
+    assert format_time_hours(24.0f32) == "00:00"
+    assert format_time_hours(23.4f32) == "23:24"
+    assert format_time_hours(-3.0f32) == "00:00"
+    assert format_time_hours(30.0f32) == "00:00"
+    assert clamp_time_hours(-1.0f32) == 0.0f32
+    assert clamp_time_hours(25.0f32) == 24.0f32
+    assert near(slider_value_from_x(100.0f32, 120.0f32, 100.0f32), 0.0f32)
+    assert near(slider_value_from_x(100.0f32, 120.0f32, 160.0f32), 12.0f32)
+    assert near(slider_value_from_x(100.0f32, 120.0f32, 220.0f32), 24.0f32)
+    assert near(slider_value_from_x(100.0f32, 120.0f32, 40.0f32), 0.0f32) // clamped left
+    assert near(slider_value_from_x(100.0f32, 120.0f32, 500.0f32), 24.0f32) // clamped right
+    assert slider_value_from_x(100.0f32, 0.0f32, 100.0f32) == 0.0f32
+}
+
+test "aspect toggle, argument parsing and frame-guide geometry" {
+    assert FrameAspect.Wide16x9.toggled() is .Square1x1
+    assert FrameAspect.Square1x1.toggled() is .Wide16x9
+    assert FrameAspect.Wide16x9.toggled().toggled() is .Wide16x9
+    assert FrameAspect.Wide16x9.label() == "16:9"
+    assert FrameAspect.Square1x1.label() == "1:1"
+    assert resolve_aspect_arg("1:1") == .Some(FrameAspect.Square1x1)
+    assert resolve_aspect_arg("1x1") == .Some(FrameAspect.Square1x1)
+    assert resolve_aspect_arg("square") == .Some(FrameAspect.Square1x1)
+    assert resolve_aspect_arg("16:9") == .Some(FrameAspect.Wide16x9)
+    assert resolve_aspect_arg("wide") == .Some(FrameAspect.Wide16x9)
+    assert resolve_aspect_arg("4:3").is_none()
+
+    let canvas = Rect.new(0.0f32, 48.0f32, 1264.0f32, 645.0f32)
+    let wide = frame_rect(canvas, FrameAspect.Wide16x9, 611.0f32)
+    assert wide.x == 0.0f32 && wide.y == 48.0f32 && wide.w == 1264.0f32 && wide.h == 645.0f32
+
+    // 1:1: largest square between the canvas top and the dock band, centered horizontally.
+    let sq = frame_rect(canvas, FrameAspect.Square1x1, 611.0f32)
+    assert near(sq.w, 563.0f32) && near(sq.h, 563.0f32)
+    assert near(sq.y, 48.0f32)
+    assert near(sq.x, (1264.0f32 - 563.0f32) * 0.5f32)
+    // Square is centered and inside the allowed band, and clears the dock.
+    assert near(sq.x + sq.w * 0.5f32, canvas.w * 0.5f32)
+    assert sq.bottom() <= 611.0f32
+    assert sq.x >= 0.0f32 && sq.right() <= canvas.w
+    // Tall narrow canvas: width limits the square.
+    let tall = Rect.new(0.0f32, 48.0f32, 400.0f32, 900.0f32)
+    let sq2 = frame_rect(tall, FrameAspect.Square1x1, 1000.0f32)
+    assert near(sq2.w, 400.0f32) && near(sq2.h, 400.0f32)
+    assert sq2.x == 0.0f32
+    assert near(sq2.y, 48.0f32 + (952.0f32 - 400.0f32) * 0.5f32)
+    // Degenerate bottom limit clamps to zero size rather than inverting.
+    let sq3 = frame_rect(canvas, FrameAspect.Square1x1, 10.0f32)
+    assert sq3.w == 0.0f32 && sq3.h == 0.0f32
+}
+
+test "orbit drag and wheel zoom clamping" {
+    let (az0, el0) = orbit_drag(1.0f32, 30.0f32, 0.0f32, 0.0f32)
+    assert az0 == 1.0f32 && el0 == 30.0f32
+    let (az1, el1) = orbit_drag(1.0f32, 30.0f32, 100.0f32, 0.0f32)
+    assert az1 < 1.0f32 // dragging right turns azimuth down
+    assert near(el1, 30.0f32)
+    let (az2, el2) = orbit_drag(1.0f32, 30.0f32, 0.0f32, -100.0f32)
+    assert near(az2, 1.0f32)
+    assert near(el2, 55.0f32) // dragging up raises the camera
+    // Elevation clamps to -5..85 degrees.
+    let (_, el_low) = orbit_drag(0.0f32, 10.0f32, 0.0f32, 1000.0f32)
+    assert el_low == -5.0f32
+    let (_, el_high) = orbit_drag(0.0f32, 80.0f32, 0.0f32, -1000.0f32)
+    assert el_high == 85.0f32
+
+    // Wheel: up (positive delta) zooms in, clamped to 12..120 blocks.
+    assert zoom_distance(40.0f32, 0) == 40.0f32
+    assert near(zoom_distance(40.0f32, 120), 36.5f32)
+    assert near(zoom_distance(40.0f32, -120), 43.5f32)
+    assert zoom_distance(12.0f32, 1200) == 12.0f32
+    assert zoom_distance(120.0f32, -1200) == 120.0f32
+    assert zoom_distance(14.0f32, 120) == 12.0f32
+}
+
+test "orbit eye position stays on the sphere around the pivot" {
+    let pivot: [f32; 3] = [10.0f32, 64.0f32, -5.0f32]
+    let eye = orbit_eye(pivot, 0.72f32, 38.0f32, 40.0f32)
+    let dx: f32 = eye[0u64] - pivot[0u64]
+    let dy: f32 = eye[1u64] - pivot[1u64]
+    let dz: f32 = eye[2u64] - pivot[2u64]
+    let dist: f32 = std.f32.sqrt(dx * dx + dy * dy + dz * dz)
+    assert near(dist, 40.0f32)
+    assert near(dy, 40.0f32 * std.f32.sin(38.0f32 * std.f32.PI / 180.0f32))
+    assert eye[1u64] > pivot[1u64]
+}
+
+test "recipe and filter label cycles wrap" {
+    assert recipe_label(0u64) == "Diorama Card"
+    assert recipe_label(1u64) == "Cinematic Vista"
+    assert recipe_label(6u64) == "Vertical Story"
+    assert recipe_label(7u64) == "Diorama Card"
+    let r: u64 = 0u64
+    let i: u64 = 0u64
+    while i < 7u64 {
+        r = next_recipe(r)
+        i += 1u64
+    }
+    assert r == 0u64
+    assert next_recipe(6u64) == 0u64
+    assert filter_label(0u64) == "Natural"
+    assert filter_label(1u64) == "Golden Warm"
+    assert filter_label(2u64) == "Portrait 400"
+    assert next_filter(2u64) == 0u64
+    assert filter_count() == 3u64 && recipe_count() == 7u64
+}
+
+test "quick state: defaults, look cycling, slider and rig switching" {
+    let presets = scene.builtin_presets()
+    let q = QuickState.new()
+    assert q.look_id == "golden_hour"
+    assert !q.time_mode_custom
+    assert near(q.time_hours, 17.333f32)
+    assert q.aspect is .Wide16x9
+    assert !q.studio && !q.dragging_slider && !q.orbit_drag
+    assert near(q.azimuth, 0.72f32) && near(q.elevation_deg, 38.0f32) && near(q.distance, 40.0f32)
+    assert !q.has_mouse && q.mouse_x < 0.0f32
+    assert look_chip_label(q) == "Golden Hour ▾"
+    assert q.time_text() == "17:20"
+    assert near(q.slider_t(), 17.333f32 / 24.0f32)
+    // Default rig is the Golden Hour preset rig.
+    assert q.current_rig().exposure == look_rig("golden_hour").exposure
+
+    // Cycling the look chip moves chip, time readout and rig together.
+    q.next_look(presets.view_of())
+    assert q.look_id == "clean_daylight"
+    assert look_chip_label(q) == "Clean Daylight ▾"
+    assert near(q.time_hours, 12.0f32)
+    assert q.time_text() == "12:00"
+    assert !q.time_mode_custom
+    assert q.current_rig().exposure == look_rig("clean_daylight").exposure
+    q.next_look(presets.view_of())
+    assert q.look_id == "blue_hour"
+    q.next_look(presets.view_of())
+    assert q.look_id == "starry_night"
+    q.next_look(presets.view_of())
+    assert q.look_id == "golden_hour"
+
+    // set_look resets custom time mode.
+    q.set_look("blue_hour", presets.view_of())
+    assert q.look_id == "blue_hour"
+    let blue_t = q.time_hours
+    let track = Rect.new(100.0f32, 0.0f32, 240.0f32, 28.0f32)
+    q.set_time_from_slider(160.0f32, track)
+    assert q.time_mode_custom
+    assert near(q.time_hours, 6.0f32)
+    assert look_chip_label(q) == "Custom ▾"
+    assert q.time_text() == "06:00"
+    assert q.current_rig().exposure == time_rig(6.0f32).exposure
+    q.set_time_from_slider(400.0f32, track)
+    assert near(q.time_hours, 24.0f32)
+    q.set_time_from_slider(100.0f32, track)
+    assert near(q.time_hours, 0.0f32)
+    q.set_look("blue_hour", presets.view_of())
+    assert !q.time_mode_custom
+    assert near(q.time_hours, blue_t)
+
+    // Aspect toggles with the chip logic.
+    assert q.aspect.toggled() is .Square1x1
+    assert q.aspect.toggled().toggled() is .Wide16x9
+}

@@ -1,12 +1,14 @@
-# `gpu` — native D3D12 + Win32 slice (depth, meshes, texture array, sky, shadows, world PSO)
+# `gpu` — native D3D12 + Win32 slice (depth, meshes, texture array, sky, shadows, world PSO, 2D UI)
 
 Blood wrapper (`gpu/abi.blood`, `gpu/gpu.blood`) over a lean C23 shim (`gpu/native/`) that owns
 one Win32 window, a DXGI adapter enumerator, a D3D12 device/queue/flip-model swapchain, a
 D32_FLOAT depth buffer, a fixed 2048×2048 D32_FLOAT sun shadow map, uploaded vertex/index
-meshes, an sRGB `Texture2DArray` with a full mip chain, and five offline-compiled DXIL
-pipelines: the original fullscreen gradient, the shadow depth-only pass, the procedural sky,
-the opaque+cutout world mesh PSO, and the translucent world mesh PSO (same root signature and
-shaders, alpha blend `SRC_ALPHA`/`INV_SRC_ALPHA`, depth test on, depth write off). The world
+meshes, an sRGB `Texture2DArray` with a full mip chain, a 1024×1024 RGBA8 UI glyph/fill atlas
+with a DirectWrite text engine (`vx_text.c`), relative-mouse capture, and six offline-compiled
+DXIL pipelines: the original fullscreen gradient, the shadow depth-only pass, the procedural
+sky, the opaque+cutout world mesh PSO, the translucent world mesh PSO (same root signature and
+shaders, alpha blend `SRC_ALPHA`/`INV_SRC_ALPHA`, depth test on, depth write off), and the 2D
+UI batch PSO (pixel-space quads + atlas, premultiplied alpha, depth off). The world
 shader does depth test/write, linear-space sun with 3×3 PCF shadow map + hemisphere ambient,
 per-vertex AO, alpha-cutout clipping, sRGB-decoded vertex tints, distance fog, exposure + ACES
 tone mapping, and `Texture2DArray` sampling. No runtime shader compilation and no
@@ -18,24 +20,28 @@ tone mapping, and `Texture2DArray` sampling. No runtime shader compilation and n
 |---|---|
 | `gpu/native/vx_gpu.h` | Public flat C ABI (structs, flags, functions). Hand-written; keep in sync with `gpu/abi.blood`. |
 | `gpu/native/vx_internal.h` | Shared `VxApp` state (including `VxSceneGpu`, mesh/texarray tables, shadow map + sky state, per-frame scene CB, depth/SRV/upload objects) and Win32/D3D12 includes (not public). |
-| `gpu/native/vx_win32.c` | Window class, Per-Monitor-V2 DPI awareness, WndProc → event ring, message pump, `SetWindowTextW`. |
-| `gpu/native/vx_gpu.c` | DXGI adapter enumeration, D3D12 device/queue, swapchain/RTVs, depth/DSV, shadow map, scene constants CB, gradient/sky/shadow/world root signatures + PSOs (opaque and translucent blend), SRV heap, upload path, mesh/texture-array tables, frame loop. |
+| `gpu/native/vx_win32.c` | Window class, Per-Monitor-V2 DPI awareness, WndProc → event ring, message pump, `SetWindowTextW`, relative mouse capture (hide/clip/recenter + accumulated deltas). |
+| `gpu/native/vx_gpu.c` | DXGI adapter enumeration, D3D12 device/queue, swapchain/RTVs, depth/DSV, shadow map, scene constants CB, gradient/sky/shadow/world/UI root signatures + PSOs (opaque, translucent blend, 2D UI), UI atlas/vertex ring, SRV heap, upload path, mesh/texture-array tables, frame loop. |
+| `gpu/native/vx_text.c` | DirectWrite text engine: 3 weights of Geist + Segoe UI / Segoe UI Symbol fallbacks, single-line shaper/measurer, grayscale glyph rasterizer with 4 horizontal subpixel bins, 1024×1024 RGBA8 shelf atlas + dirty-row tracking. |
+| `gpu/native/vx_dwrite.h` | Pure-C23 DirectWrite COM vtable declarations + IIDs (needed because the SDK `dwrite*.h` headers are C++-only). |
 | `gpu/native/first_light_dxil.inc` | Checked-in DXIL byte arrays (`vx_dxil_first_light_vs`, `vx_dxil_first_light_ps`). |
 | `gpu/native/world_dxil.inc` | Checked-in DXIL byte arrays (`vx_dxil_world_vs`, `vx_dxil_world_ps`; the single PS serves both the opaque/cutout and translucent PSOs). |
 | `gpu/native/sky_dxil.inc` | Checked-in DXIL byte arrays (`vx_dxil_sky_vs`, `vx_dxil_sky_ps`). |
 | `gpu/native/shadow_dxil.inc` | Checked-in DXIL byte array (`vx_dxil_shadow_vs`; no pixel shader). |
+| `gpu/native/ui2d_dxil.inc` | Checked-in DXIL byte arrays (`vx_dxil_ui2d_vs`, `vx_dxil_ui2d_ps`) for the 2D UI batch PSO. |
 | `gpu/shaders/first_light.hlsl` | Full-screen triangle + animated aurora gradient, driven by root constants `b0` (time, width, height, aspect). |
 | `gpu/shaders/world.hlsl` | World mesh shader: camera `b0` + model/tint `b1` root constants, `b2` scene-constants CBV, `t0` Texture2DArray SRV, `t1` shadow map SRV, `s0` trilinear + `s1` comparison sampler; `TEXFLAGS0` AO/cutout/translucent flags, sRGB tint decode, `clip(alpha - 0.5)` on cutout vertices, translucent alpha scaling. |
 | `gpu/shaders/sky.hlsl` | Procedural sky: fullscreen triangle, `b0` scene-constants CBV; horizon→zenith gradient, sun-side warm scatter, sun halo + disc, below-horizon haze blend, faint night stars, exposure + ACES. |
 | `gpu/shaders/shadow.hlsl` | Depth-only shadow caster VS (`b0` light view-proj + `b1` model root constants); position-only input. |
-| `gpu/shaders/build.ps1` | Recompiles all HLSL files with `dxc` and regenerates `first_light_dxil.inc`, `world_dxil.inc`, `sky_dxil.inc`, `shadow_dxil.inc`. |
-| `gpu/package.blood` | FFI manifest: `symbols: ["vx_*"]`, Windows C sources/flags/libs, dependency on official `abi`. |
-| `gpu/abi.blood` | `@repr(C)` raw records (`AdapterRaw`, `EventRaw`, `StatsRaw`, `WorldVertex`, `SceneParamsRaw`) and `pub extern service Vx`. |
-| `gpu/gpu.blood` | Safe Blood API: adapters, `App.create` / `create_with_flags`, events, frame loop, gradient draw, mesh/texture upload, shadow + scene draws, `SceneParams` + presets (`golden_hour`, `noon`, `overcast`), stats, destroy. |
+| `gpu/shaders/ui2d.hlsl` | 2D UI shader: pixel→NDC VS (`b0` = screen size), atlas sample + exact sRGB→linear vertex-color decode + premultiplied alpha output. |
+| `gpu/shaders/build.ps1` | Recompiles all HLSL files with `dxc` and regenerates `first_light_dxil.inc`, `world_dxil.inc`, `sky_dxil.inc`, `shadow_dxil.inc`, `ui2d_dxil.inc`. |
+| `gpu/package.blood` | FFI manifest: `symbols: ["vx_*"]`, Windows C sources/flags/libs (incl. `dwrite`), dependency on official `abi`. |
+| `gpu/abi.blood` | `@repr(C)` raw records (`AdapterRaw`, `EventRaw`, `StatsRaw`, `WorldVertex`, `SceneParamsRaw`, `UiVertexRaw`) and `pub extern service Vx`. |
+| `gpu/gpu.blood` | Safe Blood API: adapters, `App.create` / `create_with_flags`, events, frame loop, gradient draw, mesh/texture upload, shadow + scene draws, `SceneParams` + presets (`golden_hour`, `noon`, `overcast`), 2D UI batch (`UiVertex`, `UiBatch`, `App.ui_draw`, `App.text_size`, `App.batch_text`), relative mouse capture, stats, destroy. |
 
-`gpu/package.blood` compiles `native/vx_win32.c` + `native/vx_gpu.c` with Clang (`-std=c23`)
-and links `d3d12 dxgi dxguid dwmapi user32 gdi32`. `app` depends on `gpu` with
-`allow_ffi: true` and its `main` runs `provide { …, gpu.Vx } { run() }`.
+`gpu/package.blood` compiles `native/vx_win32.c` + `native/vx_gpu.c` + `native/vx_text.c` with
+Clang (`-std=c23`) and links `d3d12 dxgi dxguid dwmapi user32 gdi32 dwrite`. `app` depends on
+`gpu` with `allow_ffi: true` and its `main` runs `provide { …, gpu.Vx } { run() }`.
 
 ## Conventions (camera, matrices, winding, depth)
 
@@ -236,6 +242,72 @@ Supported frame shapes:
 - **sky + world without shadows:** skip the shadow calls; `shadow_strength` is forced to 0.
 - **gradient + world:** `draw(time)` then `begin_scene` still works, but the sky pass in
   `begin_scene` overwrites the gradient background (sky is the background now).
+- **sky + world + 2D UI (world mode):** the world frame above, then `vx_ui_draw(handle, verts,
+  n)` after `vx_scene_end` and before `vx_frame_end`. `vx_ui_draw` reuses the open main render
+  pass (starts it if nothing was drawn), so the UI is alpha-blended on top of the world with no
+  clear in between.
+
+## 2D UI pipeline (`ui2d.hlsl`, `vx_text.c`)
+
+The UI is one flat vertex batch drawn in a single call, plus a CPU-side text emitter that
+writes glyph quads into the same batch.
+
+- **Vertex (`VxUiVertex`, 20 B, align 4):** `x, y` f32×2 pixel coordinates (origin top-left,
+  +y down) → `POSITION R32G32_FLOAT` @0; `u, v` f32×2 atlas uv → `TEXCOORD0 R32G32_FLOAT` @8;
+  `rgba` u32 → `COLOR0 R8G8B8A8_UNORM` @16 (R bits 0..7, A bits 24..31; RGB is sRGB-encoded,
+  A is linear coverage). Quads are 4 consecutive vertices in order TL, TR, BR, BL; the shim owns
+  a shared index buffer with the pattern `0,1,2, 0,2,3` repeated for up to
+  `VX_MAX_UI_VERTICES / 4` quads. A triangle is emitted as a quad slot with its 4th vertex
+  duplicated from the 3rd (degenerate second triangle). Paint order = vertex order.
+- **Draw call:** `vx_ui_draw(handle, verts, n)` copies the batch into the current back
+  buffer's slot of a mapped UPLOAD vertex ring (`3 × 16384 × 20 B`), copies any dirty atlas rows
+  (see below), binds the UI PSO/root signature, SRV heap + UI atlas descriptor, root constants
+  `b0 = (screen_w, screen_h, 0, 0)`, the full-client viewport/scissor, and issues
+  `DrawIndexedInstanced((n/4)*6, 1, 0, 0, 0)`. `n` must be a non-zero multiple of 4 and
+  ≤ `VX_MAX_UI_VERTICES` (16384). There is **no scissor/clipping per quad** — callers keep
+  geometry on screen.
+- **Root signature / PSO:** param 0 = root constants `b0` (4 dwords: screen size); param 1 =
+  descriptor table with one SRV (`t0`, pixel visibility); static sampler `s0` (linear, clamp,
+  pixel visibility). Blend: `SrcBlend = ONE`, `DestBlend = INV_SRC_ALPHA`, `SrcBlendAlpha = ONE`,
+  `DestBlendAlpha = INV_SRC_ALPHA` (the PS outputs premultiplied alpha). Depth test/write off,
+  `CULL_NONE`, `DepthClipEnable = FALSE`, RTV `B8G8R8A8_UNORM_SRGB`, DSV format `D32_FLOAT`
+  (unused). Root signature cost 4 + 1 = 5 DWORDs.
+- **Shader color:** the PS samples the atlas (`RGBA8 UNORM`: white RGB, coverage in A), decodes
+  the vertex RGB with the exact sRGB→linear curve, multiplies by `color.a * atlas.a`, and
+  returns `(linear_rgb * a, a)`; the sRGB RTV re-encodes, so token bytes like `#141414` appear
+  exactly as designed.
+- **Atlas:** one `1024×1024` `R8G8B8A8_UNORM` texture (`VX_UI_ATLAS_DIM`), heap DEFAULT,
+  initial state `PIXEL_SHADER_RESOURCE`, SRV in the fixed heap slot `VX_SRV_UI_SLOT = 65`
+  (heap cap is now 66). Texel `(0,0)` is opaque white `(255,255,255,255)` and is what solid
+  fills sample (`uv = 0.5/1024 = UI_WHITE_UV`). A mapped 4 MB UPLOAD buffer mirrors the atlas
+  on the CPU; glyph rasterization only writes the alpha byte, so RGB stays white everywhere.
+  Dirty row range `[y0, y1)` is tracked (`vx_text_take_dirty`); `vx_ui_draw` transitions the
+  atlas `PIXEL_SHADER_RESOURCE → COPY_DEST`, copies those full-width rows from the UPLOAD
+  mirror, and transitions back.
+- **Text pipeline (`vx_text.c`):** per app one `IDWriteFactory3` (shared) + system font
+  collection. Faces: weights 400/500/600 of `Geist` (fallbacks `Segoe UI Variable Text`,
+  `Segoe UI`), matching weights of `Segoe UI` (fallback) and `Segoe UI Symbol` (symbols such as
+  `▾` U+25BE and `⋯` U+22EF). Per code point the primary face is used if
+  `IDWriteFont::HasCharacter` is true, else the matching fallback / symbol face. Advances come
+  from `GetDesignGlyphMetrics` scaled by `size_px / designUnitsPerEm` (1:1 logical pixels, no
+  96/72 scaling, no kerning pairs). Glyphs are rasterized with
+  `IDWriteFactory3::CreateGlyphRunAnalysis` (`NATURAL_SYMMETRIC`, `GRID_FIT_MODE_ENABLED`,
+  `GRAYSCALE`, `CreateAlphaTexture(ALIASED_1x1)`) with 4 horizontal subpixel bins
+  (`baselineX = subbin * 0.25`, integer baseline y) into a 4-vertex quad per glyph, shelf-packed
+  into the atlas and cached by `(face, em_q4, glyph id, subbin)` (8192-entry open-addressed
+  table). `vx_text_measure` returns `round(width*64) | round(height*64) << 32` (line height =
+  ascent + descent); `y` in `vx_text_emit` is the top of that line box. One call emits up to
+  `cap/4` glyphs (Blood's `App.batch_text` uses a 64-glyph scratch buffer).
+- **Input / relative mouse capture:** `vx_set_mouse_capture(handle, on)` (Win32:
+  `ShowCursor(FALSE)`, `SetCapture`, `ClipCursor` to the client rect, `SetCursorPos` to the
+  client center, `WM_SETCURSOR → NULL`). While captured, `WM_MOUSEMOVE` accumulates the offset
+  from the client center into `cap_dx/cap_dy`, recenters the cursor and suppresses absolute
+  `VX_EV_MOUSE_MOVE` events; `vx_mouse_delta(handle, out2)` reads + clears the accumulated
+  `(dx, dy)` in pixels. `vx_set_mouse_capture(handle, false)` (or focus loss / window destroy)
+  releases clip + capture, shows the cursor again and restores it to the client center.
+- **Stats:** `VX_STATS_FLAG_UI = 0x20` (`Stats.ui`) is set when the UI PSO + atlas + text engine
+  initialized. If UI PSO/resource creation fails the app still runs and `vx_ui_draw` returns
+  false with an error; `vx_text_emit`/`vx_text_measure` return 0.
 
 ## C ABI (`vx_gpu.h`)
 
@@ -265,7 +337,12 @@ Blood `extern service` pass `(ptr, size_t count)`; fixed-size pointer params use
 | `bool vx_mesh_destroy(u64 h, u64 mesh_id)` | Waits GPU idle, releases VB/IB, invalidates the id (generation bump on next reuse). Between frames only. |
 | `u64 vx_texarray_create(u64 h, u32 width, u32 height, u32 layers, const u8 *rgba, size_t rgba_len)` | Creates the sRGB `Texture2DArray` + CPU mip chain + SRV (see above). `1 <= width,height <= 16384`, `1 <= layers <= 2048`, `rgba_len == width*height*4*layers`. Between frames only. Returns a non-zero id or 0. Table capacity: `VX_MAX_TEXARRAYS = 64` (also the SRV slot index). |
 | `bool vx_texarray_destroy(u64 h, u64 tex_id)` | Waits GPU idle, releases the texture (its SRV slot becomes reusable). Between frames only. |
-| `bool vx_stats(u64 h, VxStats *out)` | Adapter in use, size, frame count, device-removed count, present mode, flags, last frame CPU ms. |
+| `bool vx_ui_draw(u64 h, const VxUiVertex *verts, size_t count)` | Draws one 2D UI batch on top of the current frame (non-zero multiple of 4, ≤ 16384): copies verts to the per-back-buffer UPLOAD ring, uploads dirty atlas rows, binds the UI PSO and draws in vertex order. Starts the render pass if nothing was drawn yet. Call between `vx_frame_begin` and `vx_frame_end`, after `vx_scene_end` when a scene was drawn. |
+| `u32 vx_text_emit(u64 h, f32 x, f32 y, const char *text, f32 size_px, u32 weight, u32 rgba, VxUiVertex *out, u32 cap)` | Shapes + rasterizes one line (top-left `(x, y)`, weights 400/500/600) and writes 4 vertices per visible glyph into `out` (up to `cap/4` glyphs). New glyphs are rasterized into the atlas and uploaded at the next `vx_ui_draw`. Returns vertices written. |
+| `u64 vx_text_measure(u64 h, const char *text, f32 size_px, u32 weight)` | Returns `round(width*64) | round(height*64) << 32` (width and ascent+descent line height in 1/64 px). |
+| `bool vx_set_mouse_capture(u64 h, bool on)` | Enables/disables relative mouse mode (cursor hidden/clipped/recentered; movement accumulates into `vx_mouse_delta`). Focus loss releases capture. |
+| `bool vx_mouse_delta(u64 h, f32 *out2)` | Reads and clears the accumulated relative mouse delta `(dx, dy)` in pixels. |
+| `bool vx_stats(u64 h, VxStats *out)` | Adapter in use, size, frame count, device-removed count, present mode, flags (incl. `VX_STATS_FLAG_UI = 0x20`), last frame CPU ms. |
 | `void vx_app_destroy(u64 h)` | Waits GPU idle (unless device removed), destroys window, releases every resource (meshes, texture arrays, depth, heaps, pipelines). Idempotent. |
 | `const char *vx_last_error(void)` | Static last-error string. |
 
@@ -275,7 +352,8 @@ Blood `extern service` pass `(ptr, size_t count)`; fixed-size pointer params use
 |---|---|
 | `VxAdapterInfo` (144 B, align 8) | `index: u32`, `flags: u32`, `dedicated_vram: u64`, `name: [u8; 128]` at offset 16. Flags: `INTEGRATED=1`, `SOFTWARE=2`, `DEFAULT=4`. Integrated is inferred from `DedicatedVideoMemory <= 1 GiB && SharedSystemMemory > DedicatedVideoMemory`; software covers `DXGI_ADAPTER_FLAG_SOFTWARE` and vendor `0x1414` device `0x008C`. |
 | `VxEvent` (32 B, align 4) | `kind`, `flags`, `a`, `b`, `x`, `y`, `w`, `h`. Kinds: `CLOSE=1`, `RESIZE=2`, `KEY_DOWN=3`, `KEY_UP=4`, `MOUSE_MOVE=5`, `MOUSE_DOWN=6`, `MOUSE_UP=7`, `FOCUS=8`, `MOUSE_WHEEL=9`. Key flags bit 0 = repeat. Mouse button `a`: 1 left, 2 right, 3 middle. |
-| `VxStats` (160 B, align 4) | `adapter_name[128]`, `width`, `height`, `frame_count`, `device_removed_count`, `present_mode` (0 vsync, 1 tearing), `flags` (bit 0 `VX_STATS_FLAG_GRADIENT`, bit 1 `VX_STATS_FLAG_WORLD`, bit 2 `VX_STATS_FLAG_SKY`, bit 3 `VX_STATS_FLAG_SHADOWS`, bit 4 `VX_STATS_FLAG_WORLD_BLEND` = translucent world blend PSO active), `last_frame_cpu_ms: f32`, `last_frame_gpu_ms: f32` (reserved 0). |
+| `VxStats` (160 B, align 4) | `adapter_name[128]`, `width`, `height`, `frame_count`, `device_removed_count`, `present_mode` (0 vsync, 1 tearing), `flags` (bit 0 `VX_STATS_FLAG_GRADIENT`, bit 1 `VX_STATS_FLAG_WORLD`, bit 2 `VX_STATS_FLAG_SKY`, bit 3 `VX_STATS_FLAG_SHADOWS`, bit 4 `VX_STATS_FLAG_WORLD_BLEND` = translucent world blend PSO active, bit 5 `VX_STATS_FLAG_UI` = 2D UI PSO + atlas active), `last_frame_cpu_ms: f32`, `last_frame_gpu_ms: f32` (reserved 0). |
+| `VxUiVertex` (20 B, align 4) | `x, y: f32` @0, `u, v: f32` @8, `rgba: u32` @16 (R low byte, A high byte; RGB sRGB-encoded, A linear). See the UI section above. |
 | `VxWorldVertex` (32 B, align 4) | `pos: f32[3]` @0, `normal: i8[3]` @12, `flags: u8` @15, `uv: f32[2]` @16, `layer: u32` @24, `tint: u32` @28. See the vertex format table above. |
 | `VxSceneParams` (232 B, align 4) | `view_proj[16]` @0, `camera_pos[3]` @64, `sun_dir[3]` @76, `sun_color[3]` @88, `sky_zenith[3]` @100, `sky_horizon[3]` @112, `ground_color[3]` @124, `fog_color[3]` @136, `fog_start` @148, `fog_end` @152, `exposure` @156, `ambient_strength` @160, `shadow_strength` @164, `light_view_proj[16]` @168. Linear HDR RGB colors; column-major matrices. |
 
@@ -301,12 +379,13 @@ Blood `extern service` pass `(ptr, size_t count)`; fixed-size pointer params use
   memory is copied before returning. Uploads and destroys are rejected while a frame is open;
   destroys wait for GPU idle. Mesh ids and texture-array ids carry a 16-bit generation so stale
   ids are rejected after destroy.
-- **Pipelines:** gradient, world, sky, and shadow PSOs are created at startup (plus the shadow
-  map resource and the mapped 3×256 B scene constant buffer). If the gradient pipeline fails the
-  app keeps a clear-only fallback (`Stats.gradient = false`); if the world pipeline fails the app
-  still runs (`Stats.world = false`, `vx_scene_begin` fails with an error); a failed sky or
-  shadow pipeline degrades to the clear background / unshadowed sun (`Stats.sky`,
-  `Stats.shadows`).
+- **Pipelines:** gradient, world, sky, shadow, and 2D UI PSOs are created at startup (plus the
+  shadow map resource, the mapped 3×256 B scene constant buffer, and the UI atlas + mapped
+  vertex ring + shared quad index buffer + DirectWrite text engine). If the gradient pipeline
+  fails the app keeps a clear-only fallback (`Stats.gradient = false`); if the world pipeline
+  fails the app still runs (`Stats.world = false`, `vx_scene_begin` fails with an error); a
+  failed sky, shadow, or UI pipeline degrades to the clear background / unshadowed sun / no UI
+  (`Stats.sky`, `Stats.shadows`, `Stats.ui`; `vx_ui_draw` fails with an error).
 - **Errors / device removal:** every failure sets `vx_last_error()`; Present/Resize/Reset/upload
   failure with `DXGI_ERROR_DEVICE_REMOVED`/`DEVICE_RESET` or a non-`S_OK` `GetDeviceRemovedReason`
   sets the device-removed bit/count. Recovery (recreating device/swapchain) is not implemented.
@@ -351,6 +430,32 @@ pub fn App.draw_mesh(a: App, id: MeshId, model: [f32; 16]) -> bool needs { Vx }
 pub fn App.draw_mesh_blend(a: App, id: MeshId, model: [f32; 16]) -> bool needs { Vx }
 pub fn App.end_scene(a: App) -> bool needs { Vx }
 
+// Stage 3: 2D UI batch, DirectWrite text, relative mouse capture.
+@derive(Eq, Show, Copy)
+pub struct UiVertex { x: f32, y: f32, u: f32, v: f32, rgba: u32 }       // 20 B, mirrors VxUiVertex
+pub fn UiVertex.new(x, y, u, v, rgba: u32) -> UiVertex
+pub struct UiBatch { verts: Vec<UiVertex> }
+pub fn UiBatch.new() -> UiBatch
+pub fn UiBatch.clear(mut b: UiBatch)
+pub fn UiBatch.quad(mut b, x, y, w, h, u0, v0, u1, v1, rgba: u32)    // 4 verts TL,TR,BR,BL
+pub fn UiBatch.rect(mut b, x, y, w, h, rgba: u32)                     // white texel
+pub fn UiBatch.tri(mut b, ax, ay, bx, by, cx, cy, rgba: u32)          // 4-vert quad slot (4th = 3rd)
+pub fn App.ui_draw(a: App, batch: UiBatch) -> bool needs { Vx }       // one draw call, on top
+pub fn App.text_size(a: App, text: str, size_px: f32, weight: u32) -> (f32, f32) needs { std.mem.Arena, Vx }
+pub fn App.batch_text(a: App, mut batch: UiBatch, x, y, text: str, size_px: f32, weight: u32, rgba: u32)
+    needs { std.mem.Arena, Vx }                                       // up to 64 glyphs / call
+pub fn App.set_mouse_capture(a: App, on: bool) -> bool needs { Vx }
+pub fn App.mouse_delta(a: App) -> (f32, f32) needs { Vx }             // reads + clears (dx, dy)
+pub const UI_MAX_VERTICES: u32 = 16384u32
+pub const UI_ATLAS_DIM: u32 = 1024u32
+pub const UI_WHITE_UV: f32 = 0.00048828125f32
+pub const TEXT_REGULAR: u32 = 400u32
+pub const TEXT_MEDIUM: u32 = 500u32
+pub const TEXT_SEMIBOLD: u32 = 600u32
+pub const MOUSE_LEFT: u8 = 1u8
+pub const MOUSE_RIGHT: u8 = 2u8
+pub const MOUSE_MIDDLE: u8 = 3u8
+
 // Scene look record + presets (pass radius * 16 as scene_radius).
 pub struct SceneParams {
     view_proj: [f32; 16], camera_pos: [f32; 3], sun_dir: [f32; 3], sun_color: [f32; 3],
@@ -388,12 +493,13 @@ Types: `Adapter { index, flags, dedicated_vram, name }` with `is_integrated()`, 
 `is_default()`; `Event` (`Close`, `Resize`, `KeyDown`, `KeyUp`, `MouseMove`, `MouseDown`,
 `MouseUp`, `MouseWheel`, `Focus`); `FrameEnd { ok, device_removed, frame_count }`;
 `Stats { adapter_name, width, height, frame_count, device_removed_count, present_tearing,
-gradient, world, sky, shadows, world_blend, last_frame_cpu_ms }`; `MeshId { raw: u64 }`,
+gradient, world, sky, shadows, world_blend, ui, last_frame_cpu_ms }`; `MeshId { raw: u64 }`,
 `TexArrayId { raw: u64 }`; `WorldVertex { pos, normal, pad, uv, layer, tint }`;
 `SceneParams`; `GpuError.CreateFailed(str)` / `GpuError.UploadFailed(str)` (messages come from
 `vx_last_error()`). Constants mirror the C header (`ADAPTER_*`, `APP_*`, `EV_*`, `KEY_REPEAT`,
-`KEY_ESCAPE`, `FRAME_*`, `STATS_FLAG_GRADIENT/WORLD/SKY/SHADOWS`, `SHADOW_MAP_SIZE = 2048`,
-`TINT_WHITE`).
+`KEY_ESCAPE`, `FRAME_*`, `STATS_FLAG_GRADIENT/WORLD/SKY/SHADOWS/WORLD_BLEND/UI`,
+`SHADOW_MAP_SIZE = 2048`, `TINT_WHITE`, `UI_MAX_VERTICES`, `UI_ATLAS_DIM`, `UI_WHITE_UV`,
+`TEXT_REGULAR/MEDIUM/SEMIBOLD`, `MOUSE_LEFT/RIGHT/MIDDLE`, `TEXT_CALL_MAX_GLYPHS`).
 
 `app` (`app/app.blood`) is the demo exe: `voxel [--demo mesh|gradient] [--adapter N] [--w N]
 [--h N] [--frames N] [--tearing] [--help]`. It prints the adapter list, opens "Voxel", polls
@@ -405,16 +511,28 @@ average fps, adapter, size, demo mode, layer/mesh info, present mode, last CPU f
   `mcdata.Tints.from_pack(pack)` once and meshes chunks in parallel with
   `std.tasks.par_map` (`TintLookup.from_tints` precomputed biome colors; `ChunkSet`,
   `MeshTable` and `TintLookup` captured as cheap `view`s), then uploads opaque+cutout meshes
-  and (when present) separate translucent meshes. Each frame builds the orbit camera (radius
-  40, elevation 38°, angular speed 0.09 rad/s), the Golden Hour sun + orthographic light
-  view-projection (half-extent `radius*16*1.25`, centered at pivot + 4 Y, eye 260 blocks toward
-  the sun, near 1 / far 520), and `SceneParams.golden_hour(view_proj, eye, light_vp,
-  radius*16)`. Frame order: `shadow_begin(light_vp)` → `shadow_draw_mesh` for every opaque and
-  translucent chunk → `shadow_end` → `begin_scene(tex, params)` → `draw_mesh` for every opaque
-  chunk → translucent chunks sorted back-to-front by chunk-center distance to the eye via
-  `draw_mesh_blend` → `end_scene`. The load report adds `states:` counts, a `translucent:`
-  geometry line, and `post: golden hour, exposure 0.56, ACES, sky on, shadows: on 2048,
-  translucent blend on`.
+  and (when present) separate translucent meshes. From M5 on, world mode also renders the
+  **Quick mode UI shell** (`app/quick_mode.blood`, `app/ui.blood`, `app/theme.blood`): a 48px
+  top bar (mark, "Voxel", world chip, look preset chip, Quick/Studio, amber Render 4K, ⋯),
+  two quiet canvas chips, the 1:1 frame guide with dimmed surroundings + gallery hairline +
+  credits/logo placeholders, the centered bottom dock (recipe, Light slider, filter, aspect,
+  + Effect, Logo) and a 28px status bar (adapter, client size, measured fps, "Auto quality:
+  High"). The camera is a static Golden Hour orbit at start (azimuth 0.72 rad, elevation 38°,
+  distance 40 blocks) driven by `QuickState`: RMB drag orbits (`vx_set_mouse_capture` +
+  `App.mouse_delta`, elevation clamped −5°..85°), the wheel zooms 12..120 blocks, the Light
+  slider drags time 0..24h (continuous warm-dawn → white-noon → blue-night rig), and clicks
+  cycle looks (Golden Hour → Clean Daylight → Blue Hour → Starry Night), recipe/filter labels
+  and the 16:9 ↔ 1:1 aspect. `--theme dark|light`, `--aspect 16:9|1:1` and `--preset ID`
+  choose the initial state (used for screenshots). Each frame: `q.tick` (relative deltas) →
+  shadow pass (light view-projection from the current rig's sun direction, half-extent
+  `radius*16*1.25`, centered at pivot + 4 Y, eye 260 blocks toward the sun, near 1 / far 520)
+  → `begin_scene(tex, params)` (rig mapped onto `gpu.SceneParams` with `radius*16` as the fog
+  radius) → `draw_mesh` for every opaque chunk → translucent chunks sorted back-to-front via
+  `draw_mesh_blend` → `end_scene` → build `gpu.UiBatch` + `draw_quick` → `App.ui_draw(batch)`
+  → `frame_end`. The load report adds `states:` counts, a `translucent:` geometry line, and
+  `post: golden hour, exposure 0.56, ACES, sky on, shadows: on 2048, translucent blend on`;
+  the summary appends `, UI` when the UI pipeline is active. `--frames N` still renders the UI
+  and exits cleanly; `--demo mesh` / `--demo gradient` are unchanged (no UI).
 - **`--demo mesh` (default):** uploads a procedural 4-layer 16×16 RGBA texture array (layer 0
   grass-green 4×4 checker, layer 1 stone-grey noise with cracks, layer 2 warm amber 2×2 tiles,
   layer 3 dark slate with grid lines) and two meshes: a 5×5 platform of unit cubes (grass top,
@@ -431,7 +549,7 @@ average fps, adapter, size, demo mode, layer/mesh info, present mode, last CPU f
 ## Shader rebuild
 
 The shaders are compiled offline; runtime compiles 0 shaders and loads no `d3dcompiler` DLL.
-To change `first_light.hlsl`, `world.hlsl`, `sky.hlsl`, or `shadow.hlsl`:
+To change `first_light.hlsl`, `world.hlsl`, `sky.hlsl`, `shadow.hlsl`, or `ui2d.hlsl`:
 
 ```powershell
 pwsh -File gpu/shaders/build.ps1
@@ -439,10 +557,11 @@ pwsh -File gpu/shaders/build.ps1
 ```
 
 The script finds `dxc.exe` via `DXC`, `PATH`, or `%ProgramFiles(x86)%\Windows Kits\10\bin\*\x64`,
-compiles `first_light_vs`/`first_light_ps`, `world_vs`/`world_ps`, `sky_vs`/`sky_ps`, and
-`shadow_vs` (`vs_6_0`/`ps_6_0`) with `-O3 -WX -Qstrip_debug -Qstrip_reflect`, verifies each DXBC
-container header, and rewrites `gpu/native/first_light_dxil.inc`, `world_dxil.inc`,
-`sky_dxil.inc`, and `shadow_dxil.inc` (LF line endings, source SHA-256 in the manifest comment).
+compiles `first_light_vs`/`first_light_ps`, `world_vs`/`world_ps`, `sky_vs`/`sky_ps`,
+`shadow_vs`, and `ui2d_vs`/`ui2d_ps` (`vs_6_0`/`ps_6_0`) with `-O3 -WX -Qstrip_debug
+-Qstrip_reflect`, verifies each DXBC container header, and rewrites
+`gpu/native/first_light_dxil.inc`, `world_dxil.inc`, `sky_dxil.inc`, `shadow_dxil.inc`, and
+`ui2d_dxil.inc` (LF line endings, source SHA-256 in the manifest comment).
 If a pipeline fails at startup the shim logs it (with `VX_LOG=1`) and degrades gracefully:
 gradient → clear-only fallback; world → `vx_scene_begin` fails; sky → clear color behind the
 world; shadow → sun unshadowed. `Stats.gradient`, `Stats.world`, `Stats.sky`, and
@@ -496,9 +615,20 @@ world; shadow → sun unshadowed. `Stats.gradient`, `Stats.world`, `Stats.sky`, 
   settings.json integration. Vsync is delegated to DXGI (`Present(1, 0)` + waitable object);
   occluded/background windows may present faster than the display refresh because DXGI does not
   throttle them.
-- **Input:** keyboard/mouse/wheel/focus/close/resize events only. No raw mouse input (`WM_INPUT`),
-  no text/IME/char events, no cursor confinement, no drag-and-drop, no touchpad precision scroll,
-  no key repeat filtering beyond the repeat flag.
+- **Input:** keyboard/mouse/wheel/focus/close/resize events plus relative mouse mode
+  (`vx_set_mouse_capture` / `vx_mouse_delta`, implemented with cursor hide + `ClipCursor` +
+  recenter deltas, not `WM_INPUT` raw input). No text/IME/char events, no cursor-shape API
+  (`SetCursor` kind), no drag-and-drop, no touchpad precision scroll, no key repeat filtering
+  beyond the repeat flag.
+- **2D UI gaps:** one 1024×1024 RGBA8 atlas per app (no growth/eviction; when full, new glyphs
+  are skipped), one texture and one PSO for all UI, **no scissor/clipping per quad** (callers
+  must keep geometry on screen; text is truncated by the 64-glyph per-call cap), no rotation or
+  gradients, rounded corners are CPU triangle fans (6 segments per corner, no analytic AA), no
+  kerning and no complex-script shaping / bidi (per-code-point face selection with Geist →
+  Segoe UI → Segoe UI Symbol fallback; BMP only), physical pixels only (no DPI scaling of the
+  UI itself; `UI scale` is 1:1 pixels), the UI batch is capped at 16,384 vertices per draw, and
+  the font family is resolved by name from the system collection (a machine without Geist falls
+  back to Segoe UI Variable Text / Segoe UI).
 - **GPU stats:** `last_frame_gpu_ms` is reserved (0); no timestamp queries, no VRAM query
   (`IDXGIAdapter3::QueryVideoMemoryInfo`), no fence-latency histograms.
 - **Multi-window / multi-adapter:** one app per device; adapter switching requires destroy +

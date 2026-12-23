@@ -40,9 +40,12 @@
 #define VX_SWAPCHAIN_BUFFERS 3u
 #define VX_NAME_CAP 128u
 #define VX_ERROR_CAP 512u
-#define VX_SRV_HEAP_CAP 65u        // slot 0 = shadow map; slots 1..64 = one per texture array
+#define VX_SRV_HEAP_CAP 66u        // slot 0 = shadow map; slots 1..64 = texture arrays; slot 65 = UI atlas
 #define VX_SRV_SHADOW_SLOT 0u      // fixed SRV slot of the sun shadow map
 #define VX_SRV_TEXARRAY_BASE 1u    // texture array table slot i -> SRV slot 1 + i
+#define VX_SRV_UI_SLOT 65u         // fixed SRV slot of the 2D UI glyph/fill atlas
+#define VX_UI_ATLAS_BYTES ((size_t)VX_UI_ATLAS_DIM * (size_t)VX_UI_ATLAS_DIM * 4u)
+#define VX_UI_VERTEX_BYTES 20u     // sizeof(VxUiVertex), asserted in vx_gpu.c
 #define VX_WORLD_CAMERA_DWORDS 20u // view_proj[16] + camera xyz + reserve
 #define VX_WORLD_MODEL_DWORDS 20u  // model[16] + tint RGBA
 #define VX_SHADOW_LIGHT_DWORDS 16u // light_view_proj[16]
@@ -95,6 +98,10 @@ typedef struct VxTexArray {
     bool alive;
 } VxTexArray;
 
+// DirectWrite text engine (vx_text.c): per-app glyph atlas cache + faces, writing glyph
+// coverage into the app's mapped UI atlas upload buffer. Opaque to the other translation units.
+typedef struct VxText VxText;
+
 // One live app: Win32 window state + event queue (owned by vx_win32.c semantics) and the
 // D3D12 device, swapchain and frame state (owned by vx_gpu.c).
 typedef struct VxApp {
@@ -105,6 +112,12 @@ typedef struct VxApp {
     bool quit_requested;
     bool window_destroyed;
     VxPendingEvents events;
+    // Relative mouse mode (RMB drag-look): cursor hidden/clipped/recentered, deltas accumulated.
+    bool mouse_captured;
+    int32_t cap_cx;
+    int32_t cap_cy;
+    float cap_dx;
+    float cap_dy;
 
     // --- Device / swapchain (vx_gpu.c) ---
     ID3D12Device *device;
@@ -161,7 +174,19 @@ typedef struct VxApp {
     ID3D12Resource *scene_cb;
     uint8_t *scene_cb_mapped;
 
-    // --- Shader-visible CBV/SRV/UAV heap: slot 0 shadow map, slots 1..64 texture arrays ---
+    // --- 2D UI pipeline: pixel-space quads + glyph/fill atlas, premultiplied alpha, depth off ---
+    ID3D12RootSignature *ui_root_sig;
+    ID3D12PipelineState *ui_pso;
+    bool has_ui;
+    ID3D12Resource *ui_atlas;        // 1024x1024 R8G8B8A8_UNORM, PIXEL_SHADER_RESOURCE for life
+    ID3D12Resource *ui_atlas_upload; // mapped UPLOAD buffer mirroring ui_atlas (4 MB)
+    uint8_t *ui_atlas_mapped;
+    ID3D12Resource *ui_vb;           // per-back-buffer UPLOAD vertex ring (VX_MAX_UI_VERTICES each)
+    uint8_t *ui_vb_mapped;
+    ID3D12Resource *ui_ib;           // mapped UPLOAD index buffer: quad pattern 0,1,2,0,2,3
+    VxText *text;
+
+    // --- Shader-visible CBV/SRV/UAV heap: slot 0 shadow map, slots 1..64 texture arrays, 65 UI ---
     ID3D12DescriptorHeap *srv_heap;
     uint32_t srv_inc;
 
@@ -205,3 +230,13 @@ void vx_win32_destroy_window(VxApp *a);
 uint32_t vx_win32_poll(VxApp *a, VxEvent *out, uint32_t cap);
 bool vx_win32_set_title(VxApp *a, const char *title_utf8);
 void vx_win32_push_event(VxApp *a, const VxEvent *ev);
+bool vx_win32_set_mouse_capture(VxApp *a, bool on);
+bool vx_win32_mouse_delta(VxApp *a, float out[2]);
+
+// --- vx_text.c (DirectWrite glyph atlas + single-line shaper/measurer) ---
+VxText *vx_text_create(uint8_t *atlas_rgba);
+void vx_text_destroy(VxText *t);
+uint32_t vx_text_emit_line(VxText *t, float x, float y, const char *text_utf8, float size_px,
+                           uint32_t weight, uint32_t rgba, VxUiVertex *out, uint32_t cap);
+uint64_t vx_text_measure_line(VxText *t, const char *text_utf8, float size_px, uint32_t weight);
+bool vx_text_take_dirty(VxText *t, uint32_t *y0, uint32_t *y1);
