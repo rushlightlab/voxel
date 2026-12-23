@@ -16,6 +16,7 @@ cinematic, "made in Blender/C4D" style stills and renders without ever leaving t
 | [design/palette.html](design/palette.html) · [design/palette.png](design/palette.png) | Visual color-token sheet for dark and light themes (swatches, hex values, components in use) |
 | [design/icon/](design/icon/) | App icon: white viewfinder brackets framing an amber cube on a charcoal tile — `voxel.ico` (16→256), `voxel-icon.svg`, PNG exports, tile-less marks, [preview](design/icon/preview.png) |
 | [docs/blood-windows-setup.md](docs/blood-windows-setup.md) | How to get Blood running on this Windows machine (bootstrap from WSL2 + LLVM; no Windows release ZIP exists yet) |
+| [docs/legal-notes.md](docs/legal-notes.md) | Practical legal, brand & compliance guardrails: no Mojang assets bundled (read at runtime from your own install/packs), naming rules, shader-effect originality, release checklist |
 
 ## The short version
 
@@ -49,3 +50,7 @@ cinematic, "made in Blender/C4D" style stills and renders without ever leaving t
 ## Working title
 
 `Voxel` / `voxel.exe` — placeholder until a real name is picked.
+
+Voxel is an unofficial third-party tool. It is not an official Minecraft product; it is not approved by or
+associated with Mojang or Microsoft. It ships no Minecraft assets — it reads them from your own installation or a
+resource pack you choose.
