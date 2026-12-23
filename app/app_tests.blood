@@ -286,7 +286,7 @@ test "look_rig presets map onto SceneParams" {
     let id = [0.0f32; 16]
     id[0u64] = 1.0f32
     let eye: [f32; 3] = [1.0f32, 2.0f32, 3.0f32]
-    let p = rig_to_params(clean, id, eye, id, 100.0f32)
+    let p = rig_to_params(clean, id, eye, id, 100.0f32, 3.5f32)
     assert p.camera_pos[0u64] == 1.0f32 && p.camera_pos[1u64] == 2.0f32 && p.camera_pos[2u64] == 3.0f32
     assert p.sun_dir[1u64] == clean.sun_dir[1u64]
     assert p.sun_color[0u64] == clean.sun_color[0u64]
@@ -300,6 +300,86 @@ test "look_rig presets map onto SceneParams" {
     assert p.ambient_strength == clean.ambient_strength
     assert p.shadow_strength == clean.shadow_strength
     assert p.view_proj[0u64] == 1.0f32 && p.light_view_proj[0u64] == 1.0f32
+    // New HDR post + sky fields are copied straight from the rig; time_seconds comes from the arg.
+    assert p.time_seconds == 3.5f32
+    assert p.bloom_threshold == clean.bloom_threshold
+    assert p.bloom_intensity == clean.bloom_intensity
+    assert p.saturation == clean.saturation
+    assert p.contrast == clean.contrast
+    assert p.warmth == clean.warmth
+    assert p.vignette == clean.vignette
+    assert p.cloud_cover == clean.cloud_cover
+    assert p.cloud_speed == clean.cloud_speed
+    assert p.moon_dir[1u64] == clean.moon_dir[1u64]
+    assert p.moon_intensity == clean.moon_intensity
+    assert p.stars == clean.stars
+}
+
+test "look rigs carry distinct HDR post, cloud, moon and star settings" {
+    let golden = look_rig("golden_hour")
+    assert near(golden.cloud_cover, 0.35f32)
+    assert near(golden.bloom_intensity, 0.22f32)
+    assert near(golden.bloom_threshold, 1.0f32)
+    assert near(golden.saturation, 1.05f32)
+    assert near(golden.contrast, 1.04f32)
+    assert golden.warmth > 0.0f32 && golden.warmth < 0.1f32
+    assert near(golden.vignette, 0.08f32)
+    assert golden.cloud_speed > 0.0f32
+    assert golden.moon_intensity == 0.0f32 && golden.stars == 0.0f32
+    assert golden.moon_dir[1u64] < 0.0f32 // opposite the sun -> below the horizon by day
+
+    let clean = look_rig("clean_daylight")
+    assert near(clean.cloud_cover, 0.30f32)
+    assert near(clean.bloom_intensity, 0.15f32)
+    assert clean.bloom_intensity < golden.bloom_intensity
+    assert clean.moon_intensity == 0.0f32 && clean.stars == 0.0f32
+
+    let blue = look_rig("blue_hour")
+    assert near(blue.cloud_cover, 0.45f32)
+    assert blue.moon_intensity > 0.0f32 && blue.moon_intensity < 0.6f32
+    assert blue.stars > 0.0f32 && blue.stars < 0.6f32
+    assert blue.moon_dir[1u64] > 0.0f32 // moon above the horizon at dusk
+    assert blue.vignette > golden.vignette
+
+    let starry = look_rig("starry_night")
+    assert near(starry.cloud_cover, 0.12f32)
+    assert near(starry.bloom_intensity, 0.25f32)
+    assert near(starry.vignette, 0.15f32)
+    assert starry.moon_intensity >= 1.0f32
+    assert starry.stars >= 1.0f32
+    assert starry.moon_dir[1u64] > 0.0f32
+    let mlen: f32 = std.f32.sqrt(
+        starry.moon_dir[0u64] * starry.moon_dir[0u64] + starry.moon_dir[1u64] * starry.moon_dir[1u64]
+            + starry.moon_dir[2u64] * starry.moon_dir[2u64],
+    )
+    assert near(mlen, 1.0f32)
+
+    // The Light slider keeps clouds/bloom/grade constant across the day and turns moon/stars on
+    // only when the sun is below the horizon.
+    let midnight = time_rig(0.0f32)
+    let noon = time_rig(12.0f32)
+    assert midnight.cloud_cover == noon.cloud_cover
+    assert midnight.bloom_intensity == noon.bloom_intensity
+    assert midnight.bloom_threshold == noon.bloom_threshold
+    assert midnight.saturation == noon.saturation && midnight.contrast == noon.contrast
+    assert midnight.vignette == noon.vignette && midnight.warmth == noon.warmth
+    assert midnight.stars > 0.8f32 && midnight.moon_intensity > 0.8f32
+    assert noon.stars == 0.0f32 && noon.moon_intensity == 0.0f32
+    // Every look rig stays within the documented ranges.
+    let ids = look_cycle()
+    for id in ids {
+        let r = look_rig(id)
+        assert r.bloom_threshold >= 0.5f32 && r.bloom_threshold <= 2.0f32
+        assert r.bloom_intensity >= 0.0f32 && r.bloom_intensity <= 0.6f32
+        assert r.saturation >= 0.8f32 && r.saturation <= 1.3f32
+        assert r.contrast >= 0.8f32 && r.contrast <= 1.3f32
+        assert r.warmth >= -0.1f32 && r.warmth <= 0.1f32
+        assert r.vignette >= 0.0f32 && r.vignette <= 0.3f32
+        assert r.cloud_cover >= 0.0f32 && r.cloud_cover <= 1.0f32
+        assert r.cloud_speed >= 0.0f32 && r.cloud_speed <= 2.0f32
+        assert r.moon_intensity >= 0.0f32 && r.moon_intensity <= 1.5f32
+        assert r.stars >= 0.0f32 && r.stars <= 1.5f32
+    }
 }
 
 test "clock formatting and slider mapping" {

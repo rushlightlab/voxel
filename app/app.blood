@@ -140,7 +140,7 @@ priv fn usage() -> str {
     let s: str = ""
     s.push("usage: voxel [--world <folder>] [--jar <path>] [--radius N] [--demo mesh|gradient]\n")
     s.push("             [--adapter N] [--w N] [--h N] [--frames N] [--tearing] [--help]\n")
-    s.push("             [--theme dark|light] [--aspect 16:9|1:1] [--preset ID]\n")
+    s.push("             [--theme dark|light] [--aspect 16:9|1:1] [--preset ID] [--elev DEG]\n")
     s.push("  --world DIR   render a Minecraft Java world around the player/spawn instead of the demo\n")
     s.push("  --jar PATH    client jar with blockstates/models/textures (default: auto-detect)\n")
     s.push("  --radius N    chunk radius around the pivot in world mode (default: 4, max: 8)\n")
@@ -153,6 +153,7 @@ priv fn usage() -> str {
     s.push("  --theme NAME  Quick mode UI theme: dark (default) or light\n")
     s.push("  --aspect A    16:9 (default full frame) or 1:1 (square gallery frame guide)\n")
     s.push("  --preset ID   initial Quick look: golden_hour, clean_daylight, blue_hour, starry_night\n")
+    s.push("  --elev DEG    initial orbit camera elevation in degrees, -5..85 (default: 38)\n")
     return s
 }
 
@@ -641,6 +642,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     let has_aspect_arg: bool = false
     let preset_arg: str = ""
     let has_preset_arg: bool = false
+    let elev_deg: f32 = 38.0f32
     let ai: u64 = 0u64
     while ai < args.len() {
         let a: str = args[ai]
@@ -742,6 +744,15 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 }
             }
             ai += 1u64
+        } else if a == "--elev" && ai + 1u64 < args.len() {
+            let v = parse_i64(args[ai + 1u64]) ?? 999i64
+            if v >= -5i64 && v <= 85i64 {
+                elev_deg = v.to_f32()
+            } else {
+                let _ = write_out("error: --elev expects an integer in -5..85 degrees\n")
+                return 2u8
+            }
+            ai += 1u64
         } else if a == "--tearing" {
             tearing = true
         } else {
@@ -823,6 +834,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     if has_aspect_arg {
         q.aspect = aspect_arg
     }
+    q.elevation_deg = elev_deg
 
     let cur_w: u32 = st0.width
     let cur_h: u32 = st0.height
@@ -983,10 +995,19 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         let state_opaque: u64 = 0u64
         let state_cutout: u64 = 0u64
         let state_trans: u64 = 0u64
+        let state_water: u64 = 0u64
+        let trans_kinds: str = ""
         for se in table.entries {
             if se.opaque { state_opaque += 1u64 }
             if se.cutout { state_cutout += 1u64 }
-            if se.translucent { state_trans += 1u64 }
+            if se.translucent {
+                state_trans += 1u64
+                if mesh.name_is_water(se.name) { state_water += 1u64 }
+                if trans_kinds.len() < 80u64 {
+                    if trans_kinds.len() > 0u64 { trans_kinds.push(" ") }
+                    trans_kinds.push(se.name)
+                }
+            }
         }
 
         let t_tex = std.sys.Clock.now()
@@ -1076,12 +1097,14 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         load_msg.push("sections: ${world_sections} total, ${world_nonempty} non-empty\n")
         load_msg.push("states: ${state_total} (${state_opaque} opaque cubes, ${state_cutout} cutout, ${state_trans} translucent)\n")
         load_msg.push("geometry: ${world_quads} quads, ${world_verts} vertices, ${world_indices} indices\n")
-        load_msg.push("translucent: ${world_trans_quads} quads, ${world_trans_verts} vertices, ${trans_mesh_ids.len()} meshes\n")
+        load_msg.push("translucent: ${world_trans_quads} quads, ${world_trans_verts} vertices, ${trans_mesh_ids.len()} meshes (${state_water} water states: ${trans_kinds})\n")
         load_msg.push("textures: ${world_layers} layers (${world_missing_textures} missing), ${world_missing_models} missing models\n")
         let post_line: str = "post: golden hour, exposure 0.56, ACES"
+        if st0.post { post_line.push(", HDR scene") } else { post_line.push(", HDR scene off") }
+        if st0.bloom { post_line.push(", bloom 1/2+1/4") } else { post_line.push(", bloom off") }
         if has_sky { post_line.push(", sky on") } else { post_line.push(", sky off") }
         if has_shadows { post_line.push(", shadows: on 2048") } else { post_line.push(", shadows: off") }
-        if st0.world_blend { post_line.push(", translucent blend on") } else { post_line.push(", translucent blend off") }
+        if st0.world_blend { post_line.push(", translucent water/glass on") } else { post_line.push(", translucent blend off") }
         post_line.push("\n")
         load_msg.push(post_line)
         if table.missing_model_names.len() > 0u64 {
@@ -1250,20 +1273,8 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                     si += 1u64
                 }
                 if !draw_ok { break }
-                // Translucent meshes also cast shadows.
-                let sti: u64 = 0u64
-                while sti < trans_mesh_ids.len() {
-                    let o = trans_origins.view_of()[sti]
-                    let model = mat4_translate(o[0u64], o[1u64], o[2u64])
-                    if !app.shadow_draw_mesh(trans_mesh_ids.view_of()[sti], model) {
-                        fail_msg = gpu.last_error()
-                        exit_code = 3u8
-                        draw_ok = false
-                        break
-                    }
-                    sti += 1u64
-                }
-                if !draw_ok { break }
+                // Translucent meshes (water/glass/ice) are not shadow casters: water must not
+                // shadow its own surface and glass should not cast solid-quad shadows.
                 if !app.shadow_end() {
                     fail_msg = gpu.last_error()
                     exit_code = 3u8
@@ -1271,7 +1282,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 }
             }
             // Pass 2: main pass = sky (fullscreen, depth off) -> world meshes.
-            let params = rig_to_params(rig, view_proj, eye, light_vp, rad_blocks)
+            let params = rig_to_params(rig, view_proj, eye, light_vp, rad_blocks, elapsed_s)
             if !app.begin_scene(tex_id, params) {
                 fail_msg = gpu.last_error()
                 exit_code = 3u8
@@ -1376,6 +1387,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 }
             }
             let params = gpu.SceneParams.golden_hour(view_proj, eye, light_vp, 24.0f32)
+            params.time_seconds = elapsed_s
             if !app.begin_scene(tex_id, params) {
                 fail_msg = gpu.last_error()
                 exit_code = 3u8
@@ -1469,9 +1481,11 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         summary.push_u64(mesh_ids.len())
         summary.push(" meshes")
         if st.world { summary.push(", world PSO") } else { summary.push(", world PSO unavailable") }
-        if st.world_blend { summary.push(", blend PSO") }
+        if st.world_blend { summary.push(", translucent PSO") }
         if st.sky { summary.push(", sky") }
         if st.shadows { summary.push(", shadows 2048") }
+        if st.post { summary.push(", HDR post") }
+        if st.bloom { summary.push(", bloom") }
         if st.ui { summary.push(", UI") }
         summary.push(", ")
         summary.push_u64(trans_mesh_ids.len())

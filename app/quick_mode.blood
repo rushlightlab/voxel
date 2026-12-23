@@ -28,6 +28,31 @@ pub struct LightRig {
     pub shadow_strength: f32,
     pub fog_start_k: f32,
     pub fog_end_k: f32,
+    /// HDR post chain (bloom + ACES + grade) look controls.
+    pub bloom_threshold: f32,
+    pub bloom_intensity: f32,
+    pub saturation: f32,
+    pub contrast: f32,
+    pub warmth: f32,
+    pub vignette: f32,
+    /// Sky cloud deck + moon/stars.
+    pub cloud_cover: f32,
+    pub cloud_speed: f32,
+    pub moon_dir: [f32; 3],
+    pub moon_intensity: f32,
+    pub stars: f32,
+}
+
+/// Moon direction for the default orbit camera (elevation ~9 deg, azimuth -48.7 deg -> up-left
+/// of the view): visible in the upper sky band at low camera elevations.
+pub fn night_moon_dir() -> [f32; 3] {
+    sun_dir_from(6.0f32, -48.7f32)
+}
+
+/// Moon direction opposite the sun (below the horizon while the sun is up, so daytime presets
+/// never show the moon).
+priv fn moon_opposite_sun(sun: [f32; 3]) -> [f32; 3] {
+    [-sun[0u64], -sun[1u64], -sun[2u64]]
 }
 
 /// Unit sun direction from elevation/azimuth degrees: `az` is measured from -Z toward +X
@@ -119,6 +144,18 @@ pub fn time_rig(t: f32) -> LightRig {
         shadow_strength: shadow_strength,
         fog_start_k: 0.65f32,
         fog_end_k: 1.55f32,
+        // The Light slider changes the light/sky colors only: clouds, bloom and grade stay put.
+        bloom_threshold: 1.0f32,
+        bloom_intensity: 0.20f32,
+        saturation: 1.04f32,
+        contrast: 1.04f32,
+        warmth: 0.03f32,
+        vignette: 0.08f32,
+        cloud_cover: 0.32f32,
+        cloud_speed: 0.35f32,
+        moon_dir: night_moon_dir(),
+        moon_intensity: 0.9f32 * night,
+        stars: 0.9f32 * night,
     }
 }
 
@@ -203,6 +240,17 @@ pub fn look_rig(id: str) -> LightRig {
             shadow_strength: 1.0f32,
             fog_start_k: 0.60f32,
             fog_end_k: 1.40f32,
+            bloom_threshold: 1.10f32,
+            bloom_intensity: 0.15f32,
+            saturation: 1.02f32,
+            contrast: 1.02f32,
+            warmth: 0.0f32,
+            vignette: 0.04f32,
+            cloud_cover: 0.30f32,
+            cloud_speed: 0.32f32,
+            moon_dir: moon_opposite_sun(gpu.noon_sun_dir()),
+            moon_intensity: 0.0f32,
+            stars: 0.0f32,
         }
     }
     if id == "blue_hour" {
@@ -218,6 +266,17 @@ pub fn look_rig(id: str) -> LightRig {
             shadow_strength: 0.35f32,
             fog_start_k: 0.55f32,
             fog_end_k: 1.45f32,
+            bloom_threshold: 0.95f32,
+            bloom_intensity: 0.20f32,
+            saturation: 1.08f32,
+            contrast: 1.06f32,
+            warmth: 0.02f32,
+            vignette: 0.10f32,
+            cloud_cover: 0.45f32,
+            cloud_speed: 0.28f32,
+            moon_dir: night_moon_dir(),
+            moon_intensity: 0.35f32,
+            stars: 0.35f32,
         }
     }
     if id == "starry_night" {
@@ -233,6 +292,17 @@ pub fn look_rig(id: str) -> LightRig {
             shadow_strength: 0.0f32,
             fog_start_k: 0.60f32,
             fog_end_k: 1.50f32,
+            bloom_threshold: 0.95f32,
+            bloom_intensity: 0.25f32,
+            saturation: 1.0f32,
+            contrast: 1.05f32,
+            warmth: 0.0f32,
+            vignette: 0.15f32,
+            cloud_cover: 0.12f32,
+            cloud_speed: 0.18f32,
+            moon_dir: night_moon_dir(),
+            moon_intensity: 1.0f32,
+            stars: 1.0f32,
         }
     }
     // Golden Hour (default): matches gpu.SceneParams.golden_hour.
@@ -248,12 +318,25 @@ pub fn look_rig(id: str) -> LightRig {
         shadow_strength: 1.0f32,
         fog_start_k: 0.65f32,
         fog_end_k: 1.55f32,
+        bloom_threshold: 1.0f32,
+        bloom_intensity: 0.22f32,
+        saturation: 1.05f32,
+        contrast: 1.04f32,
+        warmth: 0.03f32,
+        vignette: 0.08f32,
+        cloud_cover: 0.35f32,
+        cloud_speed: 0.35f32,
+        moon_dir: moon_opposite_sun(gpu.golden_hour_sun_dir()),
+        moon_intensity: 0.0f32,
+        stars: 0.0f32,
     }
 }
 
-/// Builds `gpu.SceneParams` from a rig + camera/light matrices and the fog radius (blocks).
+/// Builds `gpu.SceneParams` from a rig + camera/light matrices, the fog radius (blocks) and the
+/// animation clock (seconds, drives water ripples/cloud drift/star twinkle).
 pub fn rig_to_params(
     rig: LightRig, view_proj: [f32; 16], eye: [f32; 3], light_vp: [f32; 16], scene_radius: f32,
+    time_seconds: f32,
 ) -> gpu.SceneParams {
     gpu.SceneParams {
         view_proj: view_proj,
@@ -270,6 +353,18 @@ pub fn rig_to_params(
         ambient_strength: rig.ambient_strength,
         shadow_strength: rig.shadow_strength,
         light_view_proj: light_vp,
+        time_seconds: time_seconds,
+        bloom_threshold: rig.bloom_threshold,
+        bloom_intensity: rig.bloom_intensity,
+        saturation: rig.saturation,
+        contrast: rig.contrast,
+        warmth: rig.warmth,
+        vignette: rig.vignette,
+        cloud_cover: rig.cloud_cover,
+        cloud_speed: rig.cloud_speed,
+        moon_dir: rig.moon_dir,
+        moon_intensity: rig.moon_intensity,
+        stars: rig.stars,
     }
 }
 

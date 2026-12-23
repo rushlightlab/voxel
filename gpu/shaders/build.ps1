@@ -1,6 +1,7 @@
 # Compiles the Voxel shaders (first_light.hlsl -> native/first_light_dxil.inc, world.hlsl ->
 # native/world_dxil.inc, sky.hlsl -> native/sky_dxil.inc, shadow.hlsl ->
-# native/shadow_dxil.inc, ui2d.hlsl -> native/ui2d_dxil.inc) to signed Shader Model 6.0 DXIL
+# native/shadow_dxil.inc, ui2d.hlsl -> native/ui2d_dxil.inc, water.hlsl ->
+# native/water_dxil.inc, post.hlsl -> native/post_dxil.inc) to signed Shader Model 6.0 DXIL
 # with dxc. The generated .inc files
 # are checked in and embedded by vx_gpu.c, so runtime compiles 0 shaders.
 #
@@ -98,6 +99,23 @@ $targets = @(
         Specs = @(
             @{ Entry = 'ui2d_vs'; Profile = 'vs_6_0' },
             @{ Entry = 'ui2d_ps'; Profile = 'ps_6_0' }
+        )
+    },
+    @{
+        Src = 'water.hlsl'; Inc = 'water_dxil.inc'
+        Specs = @(
+            @{ Entry = 'water_vs'; Profile = 'vs_6_0' },
+            @{ Entry = 'water_ps'; Profile = 'ps_6_0' }
+        )
+    },
+    @{
+        Src = 'post.hlsl'; Inc = 'post_dxil.inc'
+        Specs = @(
+            @{ Entry = 'post_vs'; Profile = 'vs_6_0' },
+            @{ Entry = 'bright_ps'; Profile = 'ps_6_0' },
+            @{ Entry = 'down_ps'; Profile = 'ps_6_0' },
+            @{ Entry = 'blur_ps'; Profile = 'ps_6_0' },
+            @{ Entry = 'composite_ps'; Profile = 'ps_6_0' }
         )
     }
 )

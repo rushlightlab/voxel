@@ -1,0 +1,262 @@
+// Voxel translucent shader (gpu/shaders/water.hlsl): one PSO for the translucent pass, with two
+// per-pixel material branches selected by the vertex `flags` byte:
+//   * WATER (bit 4, 0x10): animated procedural ripple normals on top faces, Schlick fresnel
+//     (F0 = 0.02), analytic sky reflection + sun glint/specular (3x3 PCF shadowed), screen-space
+//     refraction of the opaque scene copy offset by the ripple normal, depth-aware Beer-Lambert
+//     absorption from the scene depth buffer (`inv_view_proj` reconstructs the scene point),
+//     distance fog, alpha = 1 (the refracted/reflected result is already opaque-looking).
+//   * GLASS / ICE / other translucents (no WATER bit): fresnel sky reflection + tinted
+//     transmission of the scene copy (small normal-offset refraction) blended with a frosted
+//     albedo term from the texture alpha; alpha = 1.
+//
+// Outputs LINEAR HDR into the RGBA16F scene target (post.hlsl owns exposure/bloom/ACES/grade).
+//
+// Root signature (see create_water_pipeline in vx_gpu.c):
+//   b0 root constants: 20 dwords = view_proj[16] + camera.xyz + reserve
+//   b1 root constants: 20 dwords = model[16] + tint RGBA
+//   b2 root CBV:       512 B SceneConstants (camera, sun/sky/ground/fog, light_view_proj,
+//                      inv_view_proj, g_sky_extra.y = time_seconds, .zw = screen size)
+//   t0 descriptor table: 1 SRV = Texture2DArray albedo (R8G8B8A8_UNORM_SRGB)
+//   t1 descriptor table: 1 SRV = shadow map (R32_FLOAT view of D32_FLOAT, heap slot 0)
+//   t2 descriptor table: 1 SRV = scene_copy (RGBA16F, opaque scene copy for refraction)
+//   t3 descriptor table: 1 SRV = scene depth (R32_FLOAT view of D32_FLOAT, heap slot 67)
+//   s0 static sampler: trilinear, wrap UV, clamp W (albedo; scene copy is clamped manually)
+//   s1 static sampler: comparison LESS_EQUAL, border OPAQUE_WHITE (shadow map), pixel
+//
+// Compiled offline to signed SM 6.0 DXIL by gpu/shaders/build.ps1 -> gpu/native/water_dxil.inc.
+
+cbuffer WaterCamera : register(b0) {
+    column_major float4x4 g_view_proj;
+    float4 g_camera; // xyz = world-space camera position, w = reserved
+};
+
+cbuffer WaterModel : register(b1) {
+    column_major float4x4 g_model;
+    float4 g_tint;
+};
+
+// Must match VxSceneGpu in gpu/native/vx_internal.h.
+cbuffer WaterScene : register(b2) {
+    column_major float4x4 g_light_view_proj;
+    column_major float4x4 g_inv_view_proj;
+    float4 g_camera_pos;
+    float4 g_sun_dir;
+    float4 g_sun_color;
+    float4 g_sky_zenith;
+    float4 g_sky_horizon;
+    float4 g_ground_color;
+    float4 g_fog;       // rgb = fog color, w = fog start
+    float4 g_params;    // x exposure, y ambient_strength, z shadow_strength, w fog end
+    float4 g_post;      // x bloom_threshold, y bloom_intensity, z saturation, w contrast
+    float4 g_post2;     // x warmth, y vignette, z cloud_cover, w cloud_speed
+    float4 g_moon;      // xyz = unit direction toward the moon, w = moon_intensity
+    float4 g_sky_extra; // x stars, y time_seconds, z screen_w, w screen_h
+};
+
+Texture2DArray g_albedo : register(t0);
+Texture2D<float> g_shadow : register(t1);
+Texture2D<float4> g_scene_copy : register(t2);
+Texture2D<float> g_scene_depth : register(t3);
+SamplerState g_sampler : register(s0);
+SamplerComparisonState g_shadow_sampler : register(s1);
+
+static const float SHADOW_MAP_SIZE = 2048.0;
+static const uint FLAG_AO_MASK = 3u;
+static const uint FLAG_CUTOUT = 4u;
+static const uint FLAG_TRANSLUCENT = 8u;
+static const uint FLAG_WATER = 16u;
+
+struct WaterVSIn {
+    float3 pos   : POSITION;
+    float4 normal : NORMAL;
+    float2 uv    : TEXCOORD0;
+    uint layer   : TEXLAYER0;
+    float4 tint  : COLOR0;
+    uint flags   : TEXFLAGS0;
+};
+
+struct WaterVSOut {
+    float4 pos              : SV_Position;
+    float3 normal           : NORMAL;
+    float2 uv               : TEXCOORD0;
+    nointerpolation uint layer : TEXLAYER0;
+    float4 tint             : COLOR0;
+    float3 world_pos        : TEXCOORD1;
+    nointerpolation uint flags : TEXFLAGS0;
+};
+
+WaterVSOut water_vs(WaterVSIn i) {
+    WaterVSOut o;
+    float4 world = mul(g_model, float4(i.pos, 1.0));
+    o.pos = mul(g_view_proj, world);
+    o.normal = normalize(mul((float3x3)g_model, i.normal.xyz));
+    o.uv = i.uv;
+    o.layer = i.layer;
+    o.tint = i.tint * g_tint;
+    o.world_pos = world.xyz;
+    o.flags = i.flags;
+    return o;
+}
+
+// 3x3 PCF shadow lookup (same bias/taps as world.hlsl).
+float shadow_visibility(float3 world_pos, float3 n, float ndl) {
+    float3 offset_pos = world_pos + n * (0.04 + 0.04 * (1.0 - ndl));
+    float4 lp = mul(g_light_view_proj, float4(offset_pos, 1.0));
+    float3 ndc = lp.xyz / lp.w;
+    float2 uv = ndc.xy * float2(0.5, -0.5) + 0.5;
+    if (any(uv < 0.0) || any(uv > 1.0) || ndc.z < 0.0 || ndc.z > 1.0) {
+        return 1.0;
+    }
+    float bias = 0.00022 + 0.00080 * (1.0 - ndl);
+    float ref_depth = ndc.z - bias;
+    float2 texel = 1.0 / SHADOW_MAP_SIZE;
+    float sum = 0.0;
+    [unroll] for (int y = -1; y <= 1; y++) {
+        [unroll] for (int x = -1; x <= 1; x++) {
+            sum += g_shadow.SampleCmpLevelZero(g_shadow_sampler, uv + float2((float)x, (float)y) * texel, ref_depth);
+        }
+    }
+    return sum * (1.0 / 9.0);
+}
+
+// Analytic sky radiance along direction d (same gradient / haze / sun-side scatter as sky.hlsl,
+// without the cloud/moon/star layers). Used for water and glass sky reflections.
+float3 sky_radiance(float3 d, float3 sun_dir, float3 sun_col, float3 zenith, float3 horizon, float3 fog) {
+    float up = d.y;
+    float t = pow(saturate(up), 0.32);
+    float3 c = lerp(horizon, zenith, t);
+    float below = saturate(-up * 1.8);
+    below = below * below * (3.0 - 2.0 * below);
+    c = lerp(c, fog, below);
+    float sun_cos = saturate(dot(d, sun_dir));
+    float2 dh = normalize(d.xz + float2(1e-5, 0.0));
+    float2 sh = normalize(sun_dir.xz + float2(1e-5, 0.0));
+    float az = saturate(dot(dh, sh));
+    float hb = pow(1.0 - saturate(abs(up)), 3.0);
+    float3 sun_tint = sun_col / max(max(sun_col.r, sun_col.g), max(sun_col.b, 1e-4));
+    c += sun_tint * (pow(az, 3.0) * hb * 0.42);
+    return c;
+}
+
+float3 apply_fog(float3 color, float dist) {
+    float fog_t = saturate((dist - g_fog.w) / max(g_params.w - g_fog.w, 0.001));
+    fog_t = fog_t * fog_t * (3.0 - 2.0 * fog_t);
+    return lerp(color, g_fog.rgb, fog_t);
+}
+
+float4 water_ps(WaterVSOut i) : SV_Target {
+    float4 tex = g_albedo.Sample(g_sampler, float3(i.uv, (float)i.layer));
+    if ((i.flags & FLAG_CUTOUT) != 0u) {
+        clip(tex.a - 0.5);
+    }
+    uint flags = i.flags;
+    float3 vtint = pow(saturate(i.tint.rgb), 2.2);
+    float3 albedo = tex.rgb * vtint;
+
+    float3 cam = g_camera_pos.xyz;
+    float3 world_pos = i.world_pos;
+    float3 to_cam = cam - world_pos;
+    float dist = length(to_cam);
+    float3 V = to_cam / max(dist, 1e-4);
+    float3 N0 = normalize(i.normal);
+    float3 sun_dir = normalize(g_sun_dir.xyz);
+    float3 sun_col = g_sun_color.rgb;
+    float time_s = g_sky_extra.y;
+    float2 screen = g_sky_extra.zw;
+    float2 screen_uv = i.pos.xy / screen;
+
+    float shadow_strength = saturate(g_params.z);
+
+    if ((flags & FLAG_WATER) != 0u) {
+        // ---- Water: ripples only bend top faces; side faces keep the geometric normal ----
+        float top = smoothstep(0.55, 0.92, N0.y);
+        float3 N = N0;
+        if (top > 0.001) {
+            float2 p = world_pos.xz;
+            float t = time_s;
+            // Three scrolling directional wave trains: gradients of soft sines (lake / pond).
+            // Frequencies are tuned so a 4-block pond shows several ripples, not one long swell.
+            float2 g1 = float2(0.80, 0.60) * cos(dot(p, float2(0.55, 0.35)) * 1.15 + t * 1.35);
+            float2 g2 = float2(-0.50, 0.86) * cos(dot(p, float2(-0.32, 0.61)) * 2.60 + t * 1.95 + 1.3);
+            float2 g3 = float2(0.30, -0.95) * cos(dot(p, float2(0.92, -0.71)) * 4.70 + t * 2.70 + 4.1);
+            float2 wg = g1 * 0.46 + g2 * 0.34 + g3 * 0.20;
+            N = normalize(N0 + float3(wg.x, 0.0, wg.y) * (0.135 * top));
+        }
+
+        float ndv = saturate(dot(N, V));
+        float F0 = 0.03;
+        float F = F0 + (1.0 - F0) * pow(1.0 - ndv, 4.0);
+
+        float ndl_sun = saturate(dot(N, sun_dir));
+        float shadow = lerp(1.0, shadow_visibility(world_pos, N, ndl_sun), shadow_strength);
+
+        // Reflection: analytic sky along the mirrored view vector + shadowed sun glint/specular.
+        float3 R = reflect(-V, N);
+        float3 R2 = normalize(float3(R.x, max(R.y, 0.06), R.z));
+        float3 sky = sky_radiance(R2, sun_dir, sun_col, g_sky_zenith.rgb, g_sky_horizon.rgb, g_fog.rgb);
+        float rcos = saturate(dot(R2, sun_dir));
+        float3 H = normalize(V + sun_dir);
+        float nh = saturate(dot(N, H));
+        float glint = pow(rcos, 90.0) * 0.40 + pow(rcos, 12.0) * 0.08 + smoothstep(0.99975, 0.99993, rcos) * 2.0;
+        float spec = pow(nh, 420.0) * 3.2 + pow(nh, 56.0) * 0.12;
+        float3 reflection = sky + sun_col * ((glint + spec) * shadow);
+
+        // Refraction: sample the opaque scene copy at a small ripple-perturbed screen uv.
+        float2 offs = N.xz * (0.032 * clamp(26.0 / max(dist, 1.0), 0.35, 1.8));
+        float2 ruv = clamp(screen_uv + offs, float2(0.002, 0.002), float2(0.998, 0.998));
+        float3 refr = g_scene_copy.SampleLevel(g_sampler, ruv, 0).rgb;
+
+        // Depth behind the water: reconstruct the scene point at ruv from scene depth and
+        // compare its view-ray distance to the water surface distance.
+        int2 px = int2(clamp(ruv * screen, float2(0.0, 0.0), screen - float2(1.0, 1.0)));
+        float sz = g_scene_depth.Load(int3(px, 0));
+        float delta = 48.0;
+        if (sz < 0.999999) {
+            float2 sndc = float2(ruv.x * 2.0 - 1.0, 1.0 - ruv.y * 2.0);
+            float4 wph = mul(g_inv_view_proj, float4(sndc, sz, 1.0));
+            float3 swp = wph.xyz / wph.w;
+            delta = max(length(swp - cam) - dist, 0.0);
+        }
+        // Beer-Lambert absorption (red fastest): shallow water stays clear, deep water turns
+        // blue-teal. Tint with the sampled biome/water colour so the pond reads cool even when
+        // it is only a block or two deep.
+        float3 absorb = exp(-float3(1.15, 0.36, 0.22) * delta);
+        float3 tint_mod = lerp(float3(1.0, 1.0, 1.0), saturate(albedo * 1.5 + 0.12), 0.42);
+        float3 transmitted = refr * absorb * tint_mod;
+
+        float3 color = lerp(transmitted, reflection, F);
+        color = apply_fog(color, dist);
+        return float4(color, 1.0);
+    }
+
+    // ---- Glass / stained glass / ice / slime / honey (non-water translucents) ----
+    float3 N = N0;
+    float ndv = saturate(dot(N, V));
+    float F = 0.04 + 0.96 * pow(1.0 - ndv, 5.0);
+    float ndl_sun = saturate(dot(N, sun_dir));
+    float shadow = lerp(1.0, shadow_visibility(world_pos, N, ndl_sun), shadow_strength);
+
+    float3 R = reflect(-V, N);
+    float3 R2 = normalize(float3(R.x, max(R.y, 0.08), R.z));
+    float3 sky = sky_radiance(R2, sun_dir, sun_col, g_sky_zenith.rgb, g_sky_horizon.rgb, g_fog.rgb);
+    float3 H = normalize(V + sun_dir);
+    float nh = saturate(dot(N, H));
+    float spec = pow(nh, 240.0) * 2.4 + pow(nh, 36.0) * 0.08;
+    float3 reflection = sky + sun_col * (spec * shadow);
+
+    float2 ruv = clamp(screen_uv + N.xy * 0.012, float2(0.002, 0.002), float2(0.998, 0.998));
+    float3 refr = g_scene_copy.SampleLevel(g_sampler, ruv, 0).rgb;
+    float3 tinted = refr * lerp(float3(1.0, 1.0, 1.0), saturate(albedo * 1.9 + 0.05), 0.55);
+
+    // Frosted / opaque part from the texture alpha (ice, slime, honey, stained glass borders).
+    float hemi = N.y * 0.5 + 0.5;
+    float3 sky_amb = lerp(g_sky_horizon.rgb, g_sky_zenith.rgb, 0.85);
+    float3 ambient = lerp(g_ground_color.rgb, sky_amb, hemi) * g_params.y;
+    float3 lit = albedo * (ambient + sun_col * (ndl_sun * shadow));
+    float frost = saturate(tex.a) * 0.32;
+    float3 transmitted = lerp(tinted, lit, frost);
+
+    float3 color = lerp(transmitted, reflection, F);
+    color = apply_fog(color, dist);
+    return float4(color, 1.0);
+}

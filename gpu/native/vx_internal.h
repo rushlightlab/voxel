@@ -40,17 +40,31 @@
 #define VX_SWAPCHAIN_BUFFERS 3u
 #define VX_NAME_CAP 128u
 #define VX_ERROR_CAP 512u
-#define VX_SRV_HEAP_CAP 66u        // slot 0 = shadow map; slots 1..64 = texture arrays; slot 65 = UI atlas
+#define VX_SRV_HEAP_CAP 73u        // 0 shadow, 1..64 tex arrays, 65 UI, 66..72 HDR/post fixed SRVs
 #define VX_SRV_SHADOW_SLOT 0u      // fixed SRV slot of the sun shadow map
 #define VX_SRV_TEXARRAY_BASE 1u    // texture array table slot i -> SRV slot 1 + i
 #define VX_SRV_UI_SLOT 65u         // fixed SRV slot of the 2D UI glyph/fill atlas
+#define VX_SRV_SCENE_COPY_SLOT 66u // RGBA16F copy of the opaque scene (water/glass refraction)
+#define VX_SRV_SCENE_DEPTH_SLOT 67u // R32_FLOAT view of the scene D32_FLOAT depth buffer
+#define VX_SRV_HDR_SCENE_SLOT 68u  // RGBA16F linear HDR scene target (post bright/composite)
+#define VX_SRV_BLOOM_HALF_A_SLOT 69u
+#define VX_SRV_BLOOM_HALF_B_SLOT 70u
+#define VX_SRV_BLOOM_QUARTER_A_SLOT 71u
+#define VX_SRV_BLOOM_QUARTER_B_SLOT 72u
+// RTV heap: slots 0..2 = swapchain back buffers, 3 = HDR scene, 4..7 = bloom ping-pong targets.
+#define VX_RTV_HDR_SLOT 3u
+#define VX_RTV_BLOOM_HALF_A_SLOT 4u
+#define VX_RTV_BLOOM_HALF_B_SLOT 5u
+#define VX_RTV_BLOOM_QUARTER_A_SLOT 6u
+#define VX_RTV_BLOOM_QUARTER_B_SLOT 7u
 #define VX_UI_ATLAS_BYTES ((size_t)VX_UI_ATLAS_DIM * (size_t)VX_UI_ATLAS_DIM * 4u)
 #define VX_UI_VERTEX_BYTES 20u     // sizeof(VxUiVertex), asserted in vx_gpu.c
 #define VX_WORLD_CAMERA_DWORDS 20u // view_proj[16] + camera xyz + reserve
 #define VX_WORLD_MODEL_DWORDS 20u  // model[16] + tint RGBA
 #define VX_SHADOW_LIGHT_DWORDS 16u // light_view_proj[16]
 #define VX_SHADOW_MODEL_DWORDS 16u // model[16]
-#define VX_SCENE_CB_BYTES 256u     // per-frame SceneConstants slot (one per back buffer)
+#define VX_POST_CONST_DWORDS 12u   // p0 (threshold/intensity/sat/contrast), p1 (warm/vig/aspect/exp), p2 (dir, texel)
+#define VX_SCENE_CB_BYTES 512u     // per-frame SceneConstants slot (one per back buffer, 256-aligned)
 #define VX_SCENE_CB_SLOTS VX_SWAPCHAIN_BUFFERS
 
 typedef struct VxPendingEvents {
@@ -70,11 +84,12 @@ typedef struct VxMesh {
 } VxMesh;
 
 // Per-frame scene constants uploaded to the mapped constant-buffer slot for the current back
-// buffer; read as WorldScene (b2) by world.hlsl and SkyScene (b0) by sky.hlsl. Exactly 256
-// bytes, every field float4-aligned (must match the HLSL cbuffer layouts byte-for-byte).
+// buffer; read as WorldScene (b2) by world.hlsl, WaterScene (b2) by water.hlsl and SkyScene
+// (b0) by sky.hlsl. Exactly 512 bytes, every field float4-aligned (must match the HLSL cbuffer
+// layouts byte-for-byte; trailing reserved bytes pad to a 256-byte multiple for root CBVs).
 typedef struct VxSceneGpu {
     float light_view_proj[16]; // 0    column-major world -> light clip
-    float inv_view_proj[16];   // 64   column-major inverse of camera view_proj (sky rays)
+    float inv_view_proj[16];   // 64   column-major inverse of camera view_proj (sky/water rays)
     float camera_pos[4];       // 128  xyz = eye
     float sun_dir[4];          // 144  xyz = unit vector toward the sun
     float sun_color[4];        // 160  rgb = linear sun radiance
@@ -83,6 +98,11 @@ typedef struct VxSceneGpu {
     float ground_color[4];     // 208  rgb = linear ground bounce
     float fog[4];              // 224  rgb = linear fog color, w = fog start
     float params[4];           // 240  x exposure, y ambient, z shadow_strength, w fog end
+    float post[4];             // 256  x bloom_threshold, y bloom_intensity, z saturation, w contrast
+    float post2[4];            // 272  x warmth, y vignette, z cloud_cover, w cloud_speed
+    float moon[4];             // 288  xyz = unit vector toward the moon, w = moon_intensity
+    float sky_extra[4];        // 304  x stars, y time_seconds, z screen_w, w screen_h
+    float reserved[48];        // 320..511 pad to 512 B
 } VxSceneGpu;
 
 // One uploaded Texture2DArray: DEFAULT-heap sRGB texture with a full mip chain, SRV in slot
@@ -142,8 +162,18 @@ typedef struct VxApp {
     bool tearing_present;
     bool vsync;
 
-    // --- Depth buffer (D32_FLOAT, recreated with the swapchain size) ---
-    ID3D12Resource *depth;
+    // --- Scene depth (D32_FLOAT, recreated with the swapchain size; DSV slots 0 writable + 2
+    //     read-only, SRV slot 67) and HDR scene targets (RGBA16F, recreated with the swapchain) ---
+    ID3D12Resource *scene_depth;
+    ID3D12Resource *hdr_scene;   // linear HDR scene color (SRV slot 68), PSR after post
+    ID3D12Resource *scene_copy;  // opaque scene copy for refraction (SRV slot 66)
+    ID3D12Resource *bloom_half[2];
+    ID3D12Resource *bloom_quarter[2];
+    uint32_t bloom_half_w;
+    uint32_t bloom_half_h;
+    uint32_t bloom_quarter_w;
+    uint32_t bloom_quarter_h;
+    bool hdr_is_psr; // hdr_scene currently in PIXEL_SHADER_RESOURCE (else RENDER_TARGET)
     ID3D12DescriptorHeap *dsv_heap;
 
     // --- First-light pipeline ---
@@ -153,10 +183,24 @@ typedef struct VxApp {
 
     // --- World pipeline (camera/model root constants, scene CBV, SRV tables, 2 static samplers) ---
     ID3D12RootSignature *world_root_sig;
-    ID3D12PipelineState *world_pso;       // opaque + cutout: blend off, depth write on
-    ID3D12PipelineState *world_blend_pso; // translucent: alpha blend, depth write off
+    ID3D12PipelineState *world_pso;       // opaque + cutout: blend off, depth write on (HDR RTV)
+    ID3D12PipelineState *world_blend_pso; // translucent fallback: alpha blend, depth write off
     bool has_world;
     bool has_world_blend;
+
+    // --- Water/glass translucent pipeline (own root sig: + scene_copy t2 + scene_depth t3) ---
+    ID3D12RootSignature *water_root_sig;
+    ID3D12PipelineState *water_pso;
+    bool has_water;
+
+    // --- HDR post chain (fullscreen passes: bright -> blur -> down -> composite -> sRGB RTV) ---
+    ID3D12RootSignature *post_root_sig;
+    ID3D12PipelineState *post_bright_pso;    // RGBA16F bloom target
+    ID3D12PipelineState *post_down_pso;      // RGBA16F bloom target
+    ID3D12PipelineState *post_blur_pso;      // RGBA16F bloom target
+    ID3D12PipelineState *post_composite_pso; // swapchain sRGB RTV
+    bool has_post;
+    bool has_bloom;
 
     // --- Sky pipeline (fullscreen triangle, root CBV b0, depth off/write off) ---
     ID3D12RootSignature *sky_root_sig;
@@ -201,12 +245,23 @@ typedef struct VxApp {
 
     // --- Frame state ---
     bool in_frame;
-    bool frame_pass_started; // back buffer transitioned + cleared for this frame
+    bool frame_pass_started;    // any pass (HDR scene or swapchain overlay) started this frame
     bool scene_active;
-    bool shadow_active;      // between vx_shadow_begin and vx_shadow_end
-    bool frame_shadow_valid; // a shadow pass completed in this frame
+    bool scene_pass_started;    // HDR scene pass bound + cleared this frame
+    bool scene_copied;          // hdr_scene copied to scene_copy, depth transitioned read-only
+    bool overlay_pass_started;  // swapchain back buffer is RENDER_TARGET this frame
+    bool post_done;             // post chain ran this frame (back buffer holds the graded image)
+    bool shadow_active;         // between vx_shadow_begin and vx_shadow_end
+    bool frame_shadow_valid;    // a shadow pass completed in this frame
     uint32_t frame_buffer_index;
     bool frame_drew;
+    // Scene bindings saved at vx_scene_begin so later draws can rebind root state.
+    float scene_cam[VX_WORLD_CAMERA_DWORDS]; // view_proj[16] + camera xyz
+    D3D12_GPU_VIRTUAL_ADDRESS scene_cb_va;
+    uint32_t scene_tex_slot;
+    float scene_exposure;
+    float scene_bloom[4]; // post p0: threshold, intensity, saturation, contrast
+    float scene_grade[4]; // post p1: warmth, vignette, aspect, exposure
     bool device_removed;
     uint32_t device_removed_count;
     LARGE_INTEGER frame_ts;

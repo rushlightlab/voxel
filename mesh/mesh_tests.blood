@@ -499,11 +499,12 @@ test "full-cube opaque culling: snow/stone opaque, glass/leaves/water not" {
     assert m_sg.translucent_quads == 5u64
     assert m_sg.translucent_vertices.len() == 20u64
     assert m_sg.translucent_indices.len() == 30u64
-    // Every translucent vertex carries the translucent flag and full-bright AO.
+    // Every translucent vertex carries the translucent flag and full-bright AO; glass is not water.
     let i: u64 = 0u64
     while i < m_sg.translucent_vertices.len() {
         let v: view gpu.WorldVertex = m_sg.translucent_vertices.view_of()[i]
         assert (v.flags & gpu.VERTEX_TRANSLUCENT) != 0u8
+        assert (v.flags & gpu.VERTEX_WATER) == 0u8
         assert (v.flags & gpu.VERTEX_AO_MASK) == gpu.VERTEX_AO_MAX
         i += 1u64
     }
@@ -516,6 +517,89 @@ test "full-cube opaque culling: snow/stone opaque, glass/leaves/water not" {
     let m_ww = mesh_chunk_at(set_ww, 0i32, 0i32, table, TintLookup.none())
     assert m_ww.quads == 0u64
     assert m_ww.translucent_quads == 10u64
+    // Water vertices carry both the translucent flag and the WATER flag (bit 4) for water.hlsl.
+    let wi: u64 = 0u64
+    while wi < m_ww.translucent_vertices.len() {
+        let v: view gpu.WorldVertex = m_ww.translucent_vertices.view_of()[wi]
+        assert (v.flags & gpu.VERTEX_TRANSLUCENT) != 0u8
+        assert (v.flags & gpu.VERTEX_WATER) != 0u8
+        assert (v.flags & gpu.VERTEX_AO_MASK) == gpu.VERTEX_AO_MAX
+        wi += 1u64
+    }
+    assert name_is_water("minecraft:water")
+    assert name_is_water("minecraft:waterlogged_oak_slab")
+    assert !name_is_water("minecraft:glass")
+    assert !name_is_water("minecraft:ice")
+    }
+}
+
+test "water flag: water/waterlogged vertices carry VERTEX_WATER, glass and ice do not" {
+    provide { std.sys.SystemFs } {
+    let pack = tint_pack()
+    let registry = mcdata.BlockStateRegistry.new()
+    let air_id = registry.intern("minecraft:air", Vec.new<mcdata.Property>())
+    let glass_id = registry.intern("minecraft:glass", Vec.new<mcdata.Property>())
+    let ice_id = registry.intern("minecraft:ice", Vec.new<mcdata.Property>())
+    let water_id = registry.intern("minecraft:water", Vec.new<mcdata.Property>())
+    let logged_id = registry.intern("minecraft:waterlogged_oak_slab", Vec.new<mcdata.Property>())
+    let table = bake_registry(pack, registry)
+    assert table.state_is_translucent(water_id)
+    assert table.state_is_translucent(logged_id)
+    assert table.state_is_translucent(glass_id)
+    assert table.state_is_translucent(ice_id)
+
+    // Water: 6 translucent quads, every vertex translucent + water, never cutout.
+    let wsec = make_section(0i32, air_id, [(0u64, water_id)])
+    let wset = ChunkSet.new()
+    wset.insert(ChunkData { cx: 0i32, cz: 0i32, sections: [wsec] })
+    let mw = mesh_chunk_at(wset, 0i32, 0i32, table, TintLookup.none())
+    assert mw.quads == 0u64
+    assert mw.translucent_quads == 6u64
+    let wi: u64 = 0u64
+    while wi < mw.translucent_vertices.len() {
+        let v: view gpu.WorldVertex = mw.translucent_vertices.view_of()[wi]
+        assert (v.flags & gpu.VERTEX_TRANSLUCENT) != 0u8
+        assert (v.flags & gpu.VERTEX_WATER) != 0u8
+        assert (v.flags & gpu.VERTEX_CUTOUT) == 0u8
+        wi += 1u64
+    }
+
+    // Waterlogged blocks match the water keyword too (water branch).
+    let lsec = make_section(0i32, air_id, [(0u64, logged_id)])
+    let lset = ChunkSet.new()
+    lset.insert(ChunkData { cx: 0i32, cz: 0i32, sections: [lsec] })
+    let ml = mesh_chunk_at(lset, 0i32, 0i32, table, TintLookup.none())
+    let li: u64 = 0u64
+    while li < ml.translucent_vertices.len() {
+        let v: view gpu.WorldVertex = ml.translucent_vertices.view_of()[li]
+        assert (v.flags & gpu.VERTEX_WATER) != 0u8
+        li += 1u64
+    }
+
+    // Glass and ice stay in the translucent pass but keep the water bit clear.
+    let gsec = make_section(0i32, air_id, [(0u64, glass_id)])
+    let gset = ChunkSet.new()
+    gset.insert(ChunkData { cx: 0i32, cz: 0i32, sections: [gsec] })
+    let mg = mesh_chunk_at(gset, 0i32, 0i32, table, TintLookup.none())
+    assert mg.translucent_quads == 6u64
+    let gi: u64 = 0u64
+    while gi < mg.translucent_vertices.len() {
+        let v: view gpu.WorldVertex = mg.translucent_vertices.view_of()[gi]
+        assert (v.flags & gpu.VERTEX_TRANSLUCENT) != 0u8
+        assert (v.flags & gpu.VERTEX_WATER) == 0u8
+        gi += 1u64
+    }
+    let isec = make_section(0i32, air_id, [(0u64, ice_id)])
+    let iset = ChunkSet.new()
+    iset.insert(ChunkData { cx: 0i32, cz: 0i32, sections: [isec] })
+    let mi = mesh_chunk_at(iset, 0i32, 0i32, table, TintLookup.none())
+    let ii: u64 = 0u64
+    while ii < mi.translucent_vertices.len() {
+        let v: view gpu.WorldVertex = mi.translucent_vertices.view_of()[ii]
+        assert (v.flags & gpu.VERTEX_TRANSLUCENT) != 0u8
+        assert (v.flags & gpu.VERTEX_WATER) == 0u8
+        ii += 1u64
+    }
     }
 }
 

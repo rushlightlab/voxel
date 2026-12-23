@@ -44,10 +44,14 @@ pub const STATS_FLAG_WORLD: u32 = 2u32
 pub const STATS_FLAG_SKY: u32 = 4u32
 // VxStats.flags bit: sun shadow map (2048x2048 D32_FLOAT) + shadow PSO active.
 pub const STATS_FLAG_SHADOWS: u32 = 8u32
-// VxStats.flags bit: translucent world blend PSO (alpha blend, depth write off) active.
+// VxStats.flags bit: translucent PSO (water/glass shader, or the fallback blend PSO) active.
 pub const STATS_FLAG_WORLD_BLEND: u32 = 16u32
 // VxStats.flags bit: 2D UI batch PSO + glyph atlas active.
 pub const STATS_FLAG_UI: u32 = 32u32
+// VxStats.flags bit: HDR scene target + post chain (bloom/ACES/grade) active.
+pub const STATS_FLAG_POST: u32 = 64u32
+// VxStats.flags bit: bloom bright/blur/down passes active (with POST).
+pub const STATS_FLAG_BLOOM: u32 = 128u32
 
 // 2D UI limits / constants (mirror vx_gpu.h).
 /// Maximum vertices in one `App.ui_draw` batch (4 per quad, 4096 quads).
@@ -75,8 +79,10 @@ pub const VERTEX_AO_MASK: u8 = 3u8
 pub const VERTEX_AO_MAX: u8 = 3u8
 // WorldVertex.flags bit 2: alpha cutout (PS clips alpha below 0.5).
 pub const VERTEX_CUTOUT: u8 = 4u8
-// WorldVertex.flags bit 3: translucent (PS scales alpha for blending, blend PSO).
+// WorldVertex.flags bit 3: translucent (water/glass/ice/panes/slime/honey; blend PSO).
 pub const VERTEX_TRANSLUCENT: u8 = 8u8
+// WorldVertex.flags bit 4: water block (water shader ripples/fresnel/refraction/absorption).
+pub const VERTEX_WATER: u8 = 16u8
 
 /// Edge length of the fixed sun shadow map (VX_SHADOW_MAP_SIZE).
 pub const SHADOW_MAP_SIZE: u32 = 2048u32
@@ -171,6 +177,8 @@ pub struct Stats {
     pub shadows: bool,
     pub world_blend: bool,
     pub ui: bool,
+    pub post: bool,
+    pub bloom: bool,
     pub last_frame_cpu_ms: f32,
 }
 
@@ -230,10 +238,11 @@ pub fn UiBatch.tri(mut b: UiBatch, ax: f32, ay: f32, bx: f32, by: f32, cx: f32, 
     b.verts.push(UiVertex.new(cx, cy, UI_WHITE_UV, UI_WHITE_UV, rgba))
 }
 
-/// Lighting/look parameters for `App.begin_scene`: camera + sun matrices and linear HDR colors
-/// (pre-exposure / pre-tonemap). Build one with a preset (`SceneParams.golden_hour`,
-/// `SceneParams.noon`, `SceneParams.overcast`) or construct it directly. Matrices are
-/// column-major 4x4.
+/// Lighting/look parameters for `App.begin_scene`: camera + sun matrices, linear HDR colors
+/// (pre-exposure / pre-tonemap), the animation clock, HDR post (bloom + ACES + grade) controls,
+/// cloud deck settings and the moon/star sky parameters. Build one with a preset
+/// (`SceneParams.golden_hour`, `SceneParams.noon`, `SceneParams.overcast`) or construct it
+/// directly. Matrices are column-major 4x4.
 @derive(Eq, Show)
 pub struct SceneParams {
     /// Camera view-projection (camera -> clip).
@@ -256,7 +265,7 @@ pub struct SceneParams {
     pub fog_start: f32,
     /// Distance-fog end in world blocks.
     pub fog_end: f32,
-    /// Exposure multiplier applied before ACES tone mapping.
+    /// Exposure multiplier applied in the post pass before ACES tone mapping.
     pub exposure: f32,
     /// Hemisphere ambient scale.
     pub ambient_strength: f32,
@@ -264,6 +273,30 @@ pub struct SceneParams {
     pub shadow_strength: f32,
     /// Sun orthographic view-projection (world -> light clip, D3D z in [0,1]).
     pub light_view_proj: [f32; 16],
+    /// Animation clock in seconds (water ripples, cloud drift, star twinkle).
+    pub time_seconds: f32,
+    /// Linear HDR luminance above which pixels feed bloom (soft knee).
+    pub bloom_threshold: f32,
+    /// Bloom composite strength (0 = bloom off).
+    pub bloom_intensity: f32,
+    /// Post tonemap saturation around luma (1 = neutral).
+    pub saturation: f32,
+    /// Post tonemap contrast around mid grey (1 = neutral).
+    pub contrast: f32,
+    /// Post warmth channel gain: r *= 1 + warmth, b *= 1 - warmth (0 = neutral).
+    pub warmth: f32,
+    /// 0..1 vignette corner darkening (0 = off).
+    pub vignette: f32,
+    /// 0..1 procedural cloud deck coverage (0 = clear sky).
+    pub cloud_cover: f32,
+    /// Cloud wind drift in cloud-plane units per second.
+    pub cloud_speed: f32,
+    /// Unit vector pointing TOWARD the moon.
+    pub moon_dir: [f32; 3],
+    /// 0..1 moon disc + glow strength (0 = no moon).
+    pub moon_intensity: f32,
+    /// 0..1 night starfield strength.
+    pub stars: f32,
 }
 
 /// Unit sun direction for the Golden Hour preset: elevation ~28 deg, azimuth front-right
@@ -297,6 +330,18 @@ pub fn SceneParams.golden_hour(
         ambient_strength: 1.0f32,
         shadow_strength: 1.0f32,
         light_view_proj: light_view_proj,
+        time_seconds: 0.0f32,
+        bloom_threshold: 1.0f32,
+        bloom_intensity: 0.22f32,
+        saturation: 1.05f32,
+        contrast: 1.04f32,
+        warmth: 0.03f32,
+        vignette: 0.08f32,
+        cloud_cover: 0.35f32,
+        cloud_speed: 0.35f32,
+        moon_dir: [-0.6811f32, -0.4707f32, 0.5609f32],
+        moon_intensity: 0.0f32,
+        stars: 0.0f32,
     }
 }
 
@@ -319,6 +364,18 @@ pub fn SceneParams.noon(
         ambient_strength: 0.90f32,
         shadow_strength: 1.0f32,
         light_view_proj: light_view_proj,
+        time_seconds: 0.0f32,
+        bloom_threshold: 1.10f32,
+        bloom_intensity: 0.15f32,
+        saturation: 1.02f32,
+        contrast: 1.02f32,
+        warmth: 0.0f32,
+        vignette: 0.04f32,
+        cloud_cover: 0.30f32,
+        cloud_speed: 0.32f32,
+        moon_dir: [-0.3500f32, -0.8400f32, 0.4150f32],
+        moon_intensity: 0.0f32,
+        stars: 0.0f32,
     }
 }
 
@@ -342,6 +399,18 @@ pub fn SceneParams.overcast(
         ambient_strength: 1.15f32,
         shadow_strength: 0.55f32,
         light_view_proj: light_view_proj,
+        time_seconds: 0.0f32,
+        bloom_threshold: 1.25f32,
+        bloom_intensity: 0.10f32,
+        saturation: 0.95f32,
+        contrast: 1.0f32,
+        warmth: -0.02f32,
+        vignette: 0.05f32,
+        cloud_cover: 0.82f32,
+        cloud_speed: 0.40f32,
+        moon_dir: [-0.2700f32, -0.8900f32, 0.3650f32],
+        moon_intensity: 0.0f32,
+        stars: 0.0f32,
     }
 }
 
@@ -362,6 +431,18 @@ priv fn scene_params_raw(p: SceneParams) -> SceneParamsRaw {
         ambient_strength: p.ambient_strength,
         shadow_strength: p.shadow_strength,
         light_view_proj: p.light_view_proj,
+        time_seconds: p.time_seconds,
+        bloom_threshold: p.bloom_threshold,
+        bloom_intensity: p.bloom_intensity,
+        saturation: p.saturation,
+        contrast: p.contrast,
+        warmth: p.warmth,
+        vignette: p.vignette,
+        cloud_cover: p.cloud_cover,
+        cloud_speed: p.cloud_speed,
+        moon_dir: p.moon_dir,
+        moon_intensity: p.moon_intensity,
+        stars: p.stars,
     }
 }
 
@@ -679,7 +760,8 @@ pub fn App.stats(a: App) -> Stats needs { Vx } {
         return Stats {
             adapter_name: "", width: 0u32, height: 0u32, frame_count: 0u32,
             device_removed_count: 0u32, present_tearing: false, gradient: false, world: false,
-            sky: false, shadows: false, world_blend: false, ui: false, last_frame_cpu_ms: 0.0f32,
+            sky: false, shadows: false, world_blend: false, ui: false, post: false, bloom: false,
+            last_frame_cpu_ms: 0.0f32,
         }
     }
     Stats {
@@ -695,6 +777,8 @@ pub fn App.stats(a: App) -> Stats needs { Vx } {
         shadows: (raw.flags & STATS_FLAG_SHADOWS) != 0u32,
         world_blend: (raw.flags & STATS_FLAG_WORLD_BLEND) != 0u32,
         ui: (raw.flags & STATS_FLAG_UI) != 0u32,
+        post: (raw.flags & STATS_FLAG_POST) != 0u32,
+        bloom: (raw.flags & STATS_FLAG_BLOOM) != 0u32,
         last_frame_cpu_ms: raw.last_frame_cpu_ms,
     }
 }

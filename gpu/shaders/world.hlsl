@@ -1,13 +1,14 @@
 // Voxel world shader (gpu/shaders/world.hlsl): textured block meshes sampled from a
 // Texture2DArray with linear-space lighting: directional sun (3x3 PCF shadow map), hemisphere
 // ambient (sky -> ground bounce), per-vertex ambient occlusion, biome tints, distance fog toward
-// the horizon haze color, exposure and ACES filmic tone mapping. The B8G8R8A8_UNORM_SRGB RTV
-// encodes the final linear color to sRGB.
+// the horizon haze color. Outputs LINEAR HDR into the RGBA16F scene target; exposure, bloom,
+// ACES tone mapping and grading happen in the post pass (post.hlsl).
 //
-// One pixel shader serves both world PSOs (opaque+cutout and translucent blend):
+// One pixel shader serves both opaque/cutout and translucent world PSOs (translucent water/glass
+// uses water.hlsl + its own PSO when available; the translucent world PSO remains the fallback):
 //   * Vertex `flags` (R8_UINT, byte 3 of the normal): bits 0..1 = AO level (0 darkest .. 3
 //     unoccluded), bit 2 = alpha cutout (clip alpha below 0.5), bit 3 = translucent (PS scales
-//     the sampled alpha for blending; the blend PSO disables depth write).
+//     the sampled alpha for blending), bit 4 = water (used by water.hlsl), bits 5..7 = 0.
 //   * Vertex `tint` RGB is an sRGB-encoded color multiplier (biome grass/foliage/water tints,
 //     or white); the PS decodes sRGB -> linear (pow 2.2) before multiplying the linear albedo.
 //
@@ -18,13 +19,12 @@
 //   * Clip space is Direct3D (z in [0, 1]); world space is right-handed, +Y up.
 //   * Front faces are wound counter-clockwise when viewed from outside.
 //   * Color: albedo = _SRGB texture sample (hardware decodes to linear) * linear tints. Fog color
-//     and all light colors in SceneConstants are linear HDR (pre-exposure). Exposure + ACES run
-//     last, and the shader outputs linear 0..1; the sRGB RTV encodes it (no double gamma).
+//     and all light colors in SceneConstants are linear HDR (pre-exposure).
 //
 // Root signature (see create_world_pipeline in vx_gpu.c):
-//   b0 root constants: 20 dwords = view_proj[16] + camera.xyz + time
+//   b0 root constants: 20 dwords = view_proj[16] + camera.xyz + reserve
 //   b1 root constants: 20 dwords = model[16] + tint RGBA (multiplied with vertex tint)
-//   b2 root CBV:       256 B SceneConstants (light_view_proj, sun/sky/ground/fog, exposure...)
+//   b2 root CBV:       512 B SceneConstants (light/camera/sun/sky/ground/fog/post/sky extras)
 //   t0 descriptor table: 1 SRV = Texture2DArray albedo (R8G8B8A8_UNORM_SRGB, full mip chain)
 //   t1 descriptor table: 1 SRV = shadow map (R32_FLOAT view of D32_FLOAT, fixed heap slot 0)
 //   s0 static sampler:  trilinear, wrap UV, clamp W (array slice)
@@ -34,7 +34,7 @@
 
 cbuffer WorldCamera : register(b0) {
     column_major float4x4 g_view_proj;
-    float4 g_camera; // xyz = world-space camera position, w = time in seconds
+    float4 g_camera; // xyz = world-space camera position, w = reserved
 };
 
 cbuffer WorldModel : register(b1) {
@@ -42,10 +42,10 @@ cbuffer WorldModel : register(b1) {
     float4 g_tint; // per-draw linear tint multiplied with the vertex tint
 };
 
-// Must match VxSceneGpu in gpu/native/vx_internal.h (256 bytes, float4-aligned fields).
+// Must match VxSceneGpu in gpu/native/vx_internal.h (512 bytes, float4-aligned fields).
 cbuffer WorldScene : register(b2) {
     column_major float4x4 g_light_view_proj; // sun orthographic view-proj (light clip space)
-    column_major float4x4 g_inv_view_proj;   // inverse camera view-proj (sky only)
+    column_major float4x4 g_inv_view_proj;   // inverse camera view-proj (sky/water rays)
     float4 g_camera_pos;  // xyz = eye position (world)
     float4 g_sun_dir;     // xyz = unit vector pointing TOWARD the sun
     float4 g_sun_color;   // rgb = linear sun radiance (color * intensity)
@@ -54,6 +54,10 @@ cbuffer WorldScene : register(b2) {
     float4 g_ground_color;// rgb = linear ground-bounce ambient
     float4 g_fog;         // rgb = linear fog color (pre-tonemap), w = fog start (world blocks)
     float4 g_params;      // x exposure, y ambient_strength, z shadow_strength, w fog end
+    float4 g_post;        // x bloom_threshold, y bloom_intensity, z saturation, w contrast
+    float4 g_post2;       // x warmth, y vignette, z cloud_cover, w cloud_speed
+    float4 g_moon;        // xyz = unit vector toward the moon, w = moon_intensity
+    float4 g_sky_extra;   // x stars, y time_seconds, z screen_w, w screen_h
 };
 
 Texture2DArray g_albedo : register(t0);
@@ -74,7 +78,7 @@ struct WorldVSIn {
     float2 uv    : TEXCOORD0;  // f32x2, offset 16
     uint layer   : TEXLAYER0;  // u32, offset 24
     float4 tint  : COLOR0;     // R8G8B8A8_UNORM, offset 28 (RGB sRGB multiplier, A opacity)
-    uint flags   : TEXFLAGS0;  // R8_UINT, offset 15 (AO bits + cutout/translucent flags)
+    uint flags   : TEXFLAGS0;  // R8_UINT, offset 15 (AO bits + cutout/translucent/water flags)
 };
 
 struct WorldVSOut {
@@ -99,16 +103,6 @@ WorldVSOut world_vs(WorldVSIn i) {
     o.world_pos = world.xyz;
     o.flags = i.flags;
     return o;
-}
-
-// Narkowicz ACES fitted curve: soft highlight rolloff, no crushed blacks after exposure.
-float3 tonemap_aces(float3 x) {
-    const float a = 2.51;
-    const float b = 0.03;
-    const float c = 2.43;
-    const float d = 0.59;
-    const float e = 0.14;
-    return saturate((x * (a * x + b)) / (x * (c * x + d) + e));
 }
 
 // 3x3 PCF shadow lookup (manual taps, hardware comparison filter via SampleCmpLevelZero).
@@ -168,20 +162,19 @@ float4 world_ps(WorldVSOut i) : SV_Target {
     float3 color = albedo * (sun + ambient) * ao;
 
     // Distance fog toward the linear (pre-tonemap) haze color so distant terrain melts into the
-    // sky shader's below-horizon color (both are exposure + ACES tone mapped identically).
+    // sky shader's below-horizon color (both stay linear HDR until the post pass).
     float dist = length(i.world_pos - g_camera_pos.xyz);
     float fog_t = saturate((dist - g_fog.w) / max(g_params.w - g_fog.w, 0.001));
     fog_t = fog_t * fog_t * (3.0 - 2.0 * fog_t);
     color = lerp(color, g_fog.rgb, fog_t);
 
-    // Translucent geometry (water/ice/glass): blend factor from sampled alpha scaled so water
-    // reads as clear water instead of opaque; opaque/cutout output alpha is ignored (blend off).
+    // Translucent fallback geometry: blend factor from sampled alpha scaled so it reads as clear
+    // glass instead of opaque; opaque/cutout output alpha is ignored (blend off).
     float alpha = tex.a;
     if ((flags & FLAG_TRANSLUCENT) != 0u) {
         alpha = saturate(tex.a) * TRANSLUCENT_ALPHA;
     }
 
-    // Exposure -> filmic tone map. Output is linear 0..1; the _SRGB RTV encodes sRGB.
-    color = tonemap_aces(color * g_params.x);
+    // Linear HDR output (pre-exposure, pre-tonemap): the post pass owns exposure + ACES + grade.
     return float4(color, alpha);
 }

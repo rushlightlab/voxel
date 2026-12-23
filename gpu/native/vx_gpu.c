@@ -9,6 +9,8 @@
 #include "sky_dxil.inc"
 #include "shadow_dxil.inc"
 #include "ui2d_dxil.inc"
+#include "water_dxil.inc"
+#include "post_dxil.inc"
 #include <math.h>
 
 _Static_assert(sizeof(VxAdapterInfo) == 144u, "VxAdapterInfo ABI size");
@@ -21,13 +23,22 @@ _Static_assert(offsetof(VxWorldVertex, flags) == 15u, "VxWorldVertex.flags offse
 _Static_assert(offsetof(VxWorldVertex, uv) == 16u, "VxWorldVertex.uv offset");
 _Static_assert(offsetof(VxWorldVertex, layer) == 24u, "VxWorldVertex.layer offset");
 _Static_assert(offsetof(VxWorldVertex, tint) == 28u, "VxWorldVertex.tint offset");
-_Static_assert(sizeof(VxSceneParams) == 232u, "VxSceneParams ABI size");
+_Static_assert(sizeof(VxSceneParams) == 288u, "VxSceneParams ABI size");
 _Static_assert(offsetof(VxSceneParams, light_view_proj) == 168u, "VxSceneParams.light_view_proj offset");
-_Static_assert(sizeof(VxSceneGpu) == VX_SCENE_CB_BYTES, "VxSceneGpu matches 256-byte cbuffer slot");
+_Static_assert(offsetof(VxSceneParams, time_seconds) == 232u, "VxSceneParams.time_seconds offset");
+_Static_assert(offsetof(VxSceneParams, moon_dir) == 268u, "VxSceneParams.moon_dir offset");
+_Static_assert(offsetof(VxSceneParams, stars) == 284u, "VxSceneParams.stars offset");
+_Static_assert(sizeof(VxSceneGpu) == VX_SCENE_CB_BYTES, "VxSceneGpu matches 512-byte cbuffer slot");
 _Static_assert(offsetof(VxSceneGpu, camera_pos) == 128u, "VxSceneGpu.camera_pos offset");
 _Static_assert(offsetof(VxSceneGpu, sun_dir) == 144u, "VxSceneGpu.sun_dir offset");
 _Static_assert(offsetof(VxSceneGpu, fog) == 224u, "VxSceneGpu.fog offset");
 _Static_assert(offsetof(VxSceneGpu, params) == 240u, "VxSceneGpu.params offset");
+_Static_assert(offsetof(VxSceneGpu, post) == 256u, "VxSceneGpu.post offset");
+_Static_assert(offsetof(VxSceneGpu, post2) == 272u, "VxSceneGpu.post2 offset");
+_Static_assert(offsetof(VxSceneGpu, moon) == 288u, "VxSceneGpu.moon offset");
+_Static_assert(offsetof(VxSceneGpu, sky_extra) == 304u, "VxSceneGpu.sky_extra offset");
+_Static_assert(VX_SWAPCHAIN_BUFFERS == 3u, "RTV slots 3..7 assume 3 swapchain buffers");
+_Static_assert(VX_RTV_HDR_SLOT == VX_SWAPCHAIN_BUFFERS, "hdr RTV slot follows swapchain RTVs");
 _Static_assert(sizeof(VxUiVertex) == VX_UI_VERTEX_BYTES, "VxUiVertex ABI size");
 _Static_assert(offsetof(VxUiVertex, u) == 8u, "VxUiVertex.u offset");
 _Static_assert(offsetof(VxUiVertex, rgba) == 16u, "VxUiVertex.rgba offset");
@@ -543,7 +554,7 @@ static bool create_world_pipeline(VxApp *a) {
     d.DepthStencilState.StencilEnable = FALSE;
     d.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
     d.NumRenderTargets = 1u;
-    d.RTVFormats[0] = DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+    d.RTVFormats[0] = DXGI_FORMAT_R16G16B16A16_FLOAT; // linear HDR scene target
     d.DSVFormat = DXGI_FORMAT_D32_FLOAT;
     d.SampleDesc.Count = 1u;
     d.SampleDesc.Quality = 0u;
@@ -577,8 +588,264 @@ static bool create_world_pipeline(VxApp *a) {
     return true;
 }
 
+// Water/glass translucent PSO: same camera/model root constants, scene CBV and albedo/shadow
+// SRV tables as the world PSO, plus two extra 1-SRV tables for the opaque scene copy (t2, used
+// for refraction) and the scene depth buffer (t3, used for depth-based absorption). Alpha
+// blend SRC_ALPHA / INV_SRC_ALPHA, depth test on, depth write off, renders into the HDR scene.
+static bool create_water_pipeline(VxApp *a) {
+    D3D12_ROOT_PARAMETER params[7];
+    memset(params, 0, sizeof(params));
+    params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    params[0].Constants.ShaderRegister = 0u;
+    params[0].Constants.Num32BitValues = VX_WORLD_CAMERA_DWORDS;
+    params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+
+    params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    params[1].Constants.ShaderRegister = 1u;
+    params[1].Constants.Num32BitValues = VX_WORLD_MODEL_DWORDS;
+    params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+
+    params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+    params[2].Descriptor.ShaderRegister = 2u;
+    params[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+
+    D3D12_DESCRIPTOR_RANGE ranges[4];
+    memset(ranges, 0, sizeof(ranges));
+    for (uint32_t i = 0u; i < 4u; i++) {
+        ranges[i].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+        ranges[i].NumDescriptors = 1u;
+        ranges[i].BaseShaderRegister = i; // t0 albedo, t1 shadow, t2 scene copy, t3 scene depth
+        ranges[i].RegisterSpace = 0u;
+        ranges[i].OffsetInDescriptorsFromTableStart = 0u;
+        params[3u + i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        params[3u + i].DescriptorTable.NumDescriptorRanges = 1u;
+        params[3u + i].DescriptorTable.pDescriptorRanges = &ranges[i];
+        params[3u + i].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    }
+
+    D3D12_STATIC_SAMPLER_DESC samplers[2];
+    memset(samplers, 0, sizeof(samplers));
+    samplers[0].Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+    samplers[0].AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
+    samplers[0].AddressV = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
+    samplers[0].AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    samplers[0].ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
+    samplers[0].BorderColor = D3D12_STATIC_BORDER_COLOR_TRANSPARENT_BLACK;
+    samplers[0].MinLOD = 0.0f;
+    samplers[0].MaxLOD = D3D12_FLOAT32_MAX;
+    samplers[0].ShaderRegister = 0u;
+    samplers[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    samplers[1].Filter = D3D12_FILTER_COMPARISON_MIN_MAG_MIP_LINEAR;
+    samplers[1].AddressU = D3D12_TEXTURE_ADDRESS_MODE_BORDER;
+    samplers[1].AddressV = D3D12_TEXTURE_ADDRESS_MODE_BORDER;
+    samplers[1].AddressW = D3D12_TEXTURE_ADDRESS_MODE_BORDER;
+    samplers[1].ComparisonFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL;
+    samplers[1].BorderColor = D3D12_STATIC_BORDER_COLOR_OPAQUE_WHITE;
+    samplers[1].MinLOD = 0.0f;
+    samplers[1].MaxLOD = 0.0f;
+    samplers[1].ShaderRegister = 1u;
+    samplers[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+
+    D3D12_ROOT_SIGNATURE_DESC rsd;
+    memset(&rsd, 0, sizeof(rsd));
+    rsd.NumParameters = 7u;
+    rsd.pParameters = params;
+    rsd.NumStaticSamplers = 2u;
+    rsd.pStaticSamplers = samplers;
+    rsd.Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
+
+    ID3DBlob *sig = NULL;
+    ID3DBlob *err = NULL;
+    HRESULT hr = D3D12SerializeRootSignature(&rsd, D3D_ROOT_SIGNATURE_VERSION_1_0, &sig, &err);
+    if (FAILED(hr) || !sig) {
+        vx_log("water root signature serialize failed (0x%08lX): %s", (unsigned long)hr,
+               (err && ID3D10Blob_GetBufferPointer(err)) ? (const char *)ID3D10Blob_GetBufferPointer(err) : "");
+        COM_RELEASE(err);
+        return false;
+    }
+    COM_RELEASE(err);
+    hr = ID3D12Device_CreateRootSignature(a->device, 0u, ID3D10Blob_GetBufferPointer(sig),
+                                          ID3D10Blob_GetBufferSize(sig), &IID_ID3D12RootSignature,
+                                          (void **)&a->water_root_sig);
+    COM_RELEASE(sig);
+    if (FAILED(hr) || !a->water_root_sig) {
+        vx_log("water CreateRootSignature failed (0x%08lX)", (unsigned long)hr);
+        COM_RELEASE(a->water_root_sig);
+        return false;
+    }
+
+    const D3D12_INPUT_ELEMENT_DESC il[6] = {
+        { "POSITION", 0u, DXGI_FORMAT_R32G32B32_FLOAT, 0u, (UINT)offsetof(VxWorldVertex, pos),
+          D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0u },
+        { "NORMAL", 0u, DXGI_FORMAT_R8G8B8A8_SNORM, 0u, (UINT)offsetof(VxWorldVertex, normal),
+          D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0u },
+        { "TEXFLAGS", 0u, DXGI_FORMAT_R8_UINT, 0u, (UINT)offsetof(VxWorldVertex, flags),
+          D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0u },
+        { "TEXCOORD", 0u, DXGI_FORMAT_R32G32_FLOAT, 0u, (UINT)offsetof(VxWorldVertex, uv),
+          D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0u },
+        { "TEXLAYER", 0u, DXGI_FORMAT_R32_UINT, 0u, (UINT)offsetof(VxWorldVertex, layer),
+          D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0u },
+        { "COLOR", 0u, DXGI_FORMAT_R8G8B8A8_UNORM, 0u, (UINT)offsetof(VxWorldVertex, tint),
+          D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0u },
+    };
+
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC d;
+    memset(&d, 0, sizeof(d));
+    d.pRootSignature = a->water_root_sig;
+    d.VS.pShaderBytecode = vx_dxil_water_vs;
+    d.VS.BytecodeLength = sizeof(vx_dxil_water_vs);
+    d.PS.pShaderBytecode = vx_dxil_water_ps;
+    d.PS.BytecodeLength = sizeof(vx_dxil_water_ps);
+    d.InputLayout.pInputElementDescs = il;
+    d.InputLayout.NumElements = 6u;
+    d.BlendState.AlphaToCoverageEnable = FALSE;
+    d.BlendState.IndependentBlendEnable = FALSE;
+    d.BlendState.RenderTarget[0].BlendEnable = TRUE;
+    d.BlendState.RenderTarget[0].SrcBlend = D3D12_BLEND_SRC_ALPHA;
+    d.BlendState.RenderTarget[0].DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
+    d.BlendState.RenderTarget[0].BlendOp = D3D12_BLEND_OP_ADD;
+    d.BlendState.RenderTarget[0].SrcBlendAlpha = D3D12_BLEND_ONE;
+    d.BlendState.RenderTarget[0].DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
+    d.BlendState.RenderTarget[0].BlendOpAlpha = D3D12_BLEND_OP_ADD;
+    d.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+    d.SampleMask = UINT_MAX;
+    d.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+    d.RasterizerState.CullMode = D3D12_CULL_MODE_BACK;
+    d.RasterizerState.FrontCounterClockwise = TRUE;
+    d.RasterizerState.DepthClipEnable = TRUE;
+    d.DepthStencilState.DepthEnable = TRUE;
+    d.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+    d.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS;
+    d.DepthStencilState.StencilEnable = FALSE;
+    d.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    d.NumRenderTargets = 1u;
+    d.RTVFormats[0] = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    d.DSVFormat = DXGI_FORMAT_D32_FLOAT;
+    d.SampleDesc.Count = 1u;
+    d.SampleDesc.Quality = 0u;
+
+    hr = ID3D12Device_CreateGraphicsPipelineState(a->device, &d, &IID_ID3D12PipelineState, (void **)&a->water_pso);
+    if (FAILED(hr) || !a->water_pso) {
+        vx_log("water CreateGraphicsPipelineState failed (0x%08lX); using the translucent world PSO", (unsigned long)hr);
+        COM_RELEASE(a->water_pso);
+        COM_RELEASE(a->water_root_sig);
+        return false;
+    }
+    return true;
+}
+
+// HDR post chain: root constants b0 (12 dwords: threshold/intensity/sat/contrast, warmth/
+// vignette/aspect/exposure, blur dir + source texel), three 1-SRV tables (t0 source, t1 half
+// bloom, t2 quarter bloom) and one linear clamp sampler s0. Passes that write the RGBA16F bloom
+// targets use bright/down/blur PSOs; the final composite targets the swapchain sRGB RTV.
+static bool create_post_pipeline(VxApp *a) {
+    D3D12_ROOT_PARAMETER params[4];
+    memset(params, 0, sizeof(params));
+    params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    params[0].Constants.ShaderRegister = 0u;
+    params[0].Constants.RegisterSpace = 0u;
+    params[0].Constants.Num32BitValues = VX_POST_CONST_DWORDS;
+    params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+
+    D3D12_DESCRIPTOR_RANGE ranges[3];
+    memset(ranges, 0, sizeof(ranges));
+    for (uint32_t i = 0u; i < 3u; i++) {
+        ranges[i].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+        ranges[i].NumDescriptors = 1u;
+        ranges[i].BaseShaderRegister = i;
+        ranges[i].RegisterSpace = 0u;
+        ranges[i].OffsetInDescriptorsFromTableStart = 0u;
+        params[1u + i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        params[1u + i].DescriptorTable.NumDescriptorRanges = 1u;
+        params[1u + i].DescriptorTable.pDescriptorRanges = &ranges[i];
+        params[1u + i].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    }
+
+    D3D12_STATIC_SAMPLER_DESC smp;
+    memset(&smp, 0, sizeof(smp));
+    smp.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+    smp.AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    smp.AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    smp.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    smp.ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
+    smp.BorderColor = D3D12_STATIC_BORDER_COLOR_TRANSPARENT_BLACK;
+    smp.MinLOD = 0.0f;
+    smp.MaxLOD = D3D12_FLOAT32_MAX;
+    smp.ShaderRegister = 0u;
+    smp.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+
+    D3D12_ROOT_SIGNATURE_DESC rsd;
+    memset(&rsd, 0, sizeof(rsd));
+    rsd.NumParameters = 4u;
+    rsd.pParameters = params;
+    rsd.NumStaticSamplers = 1u;
+    rsd.pStaticSamplers = &smp;
+    rsd.Flags = D3D12_ROOT_SIGNATURE_FLAG_NONE;
+
+    ID3DBlob *sig = NULL;
+    ID3DBlob *err = NULL;
+    HRESULT hr = D3D12SerializeRootSignature(&rsd, D3D_ROOT_SIGNATURE_VERSION_1_0, &sig, &err);
+    if (FAILED(hr) || !sig) {
+        vx_log("post root signature serialize failed (0x%08lX): %s", (unsigned long)hr,
+               (err && ID3D10Blob_GetBufferPointer(err)) ? (const char *)ID3D10Blob_GetBufferPointer(err) : "");
+        COM_RELEASE(err);
+        return false;
+    }
+    COM_RELEASE(err);
+    hr = ID3D12Device_CreateRootSignature(a->device, 0u, ID3D10Blob_GetBufferPointer(sig),
+                                          ID3D10Blob_GetBufferSize(sig), &IID_ID3D12RootSignature,
+                                          (void **)&a->post_root_sig);
+    COM_RELEASE(sig);
+    if (FAILED(hr) || !a->post_root_sig) {
+        vx_log("post CreateRootSignature failed (0x%08lX)", (unsigned long)hr);
+        COM_RELEASE(a->post_root_sig);
+        return false;
+    }
+
+    const struct {
+        const uint8_t *code;
+        size_t len;
+        DXGI_FORMAT rtv;
+        ID3D12PipelineState **out;
+    } passes[4] = {
+        { vx_dxil_bright_ps, sizeof(vx_dxil_bright_ps), DXGI_FORMAT_R16G16B16A16_FLOAT, &a->post_bright_pso },
+        { vx_dxil_down_ps, sizeof(vx_dxil_down_ps), DXGI_FORMAT_R16G16B16A16_FLOAT, &a->post_down_pso },
+        { vx_dxil_blur_ps, sizeof(vx_dxil_blur_ps), DXGI_FORMAT_R16G16B16A16_FLOAT, &a->post_blur_pso },
+        { vx_dxil_composite_ps, sizeof(vx_dxil_composite_ps), DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, &a->post_composite_pso },
+    };
+    for (uint32_t i = 0u; i < 4u; i++) {
+        D3D12_GRAPHICS_PIPELINE_STATE_DESC d;
+        memset(&d, 0, sizeof(d));
+        d.pRootSignature = a->post_root_sig;
+        d.VS.pShaderBytecode = vx_dxil_post_vs;
+        d.VS.BytecodeLength = sizeof(vx_dxil_post_vs);
+        d.PS.pShaderBytecode = passes[i].code;
+        d.PS.BytecodeLength = passes[i].len;
+        d.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+        d.SampleMask = UINT_MAX;
+        d.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+        d.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+        d.RasterizerState.DepthClipEnable = FALSE;
+        d.DepthStencilState.DepthEnable = FALSE;
+        d.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+        d.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS;
+        d.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+        d.NumRenderTargets = 1u;
+        d.RTVFormats[0] = passes[i].rtv;
+        d.SampleDesc.Count = 1u;
+        d.SampleDesc.Quality = 0u;
+        hr = ID3D12Device_CreateGraphicsPipelineState(a->device, &d, &IID_ID3D12PipelineState, (void **)passes[i].out);
+        if (FAILED(hr) || !*passes[i].out) {
+            vx_log("post CreateGraphicsPipelineState(%u) failed (0x%08lX)", i, (unsigned long)hr);
+            COM_RELEASE(*passes[i].out);
+            return false;
+        }
+    }
+    return true;
+}
+
 // Sky PSO: SV_VertexID fullscreen triangle, one root CBV (b0 = SceneConstants), depth test and
-// write disabled so it fills the cleared back buffer behind the world.
+// write disabled so it fills the cleared HDR scene behind the world.
 static bool create_sky_pipeline(VxApp *a) {
     D3D12_ROOT_PARAMETER param;
     memset(&param, 0, sizeof(param));
@@ -648,7 +915,7 @@ static bool create_sky_pipeline(VxApp *a) {
     d.DepthStencilState.StencilEnable = FALSE;
     d.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
     d.NumRenderTargets = 1u;
-    d.RTVFormats[0] = DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+    d.RTVFormats[0] = DXGI_FORMAT_R16G16B16A16_FLOAT; // linear HDR scene target
     d.DSVFormat = DXGI_FORMAT_D32_FLOAT;
     d.SampleDesc.Count = 1u;
     d.SampleDesc.Quality = 0u;
@@ -1027,7 +1294,8 @@ static bool create_rtvs(VxApp *a) {
     return true;
 }
 
-// DSV heap slots: 0 = main D32_FLOAT depth (recreated on resize), 1 = fixed shadow map.
+// DSV heap slots: 0 = writable scene D32_FLOAT depth (recreated on resize), 1 = fixed shadow
+// map, 2 = read-only view of the scene depth for the translucent water/glass pass.
 static D3D12_CPU_DESCRIPTOR_HANDLE dsv_slot_handle(VxApp *a, uint32_t slot) {
     D3D12_CPU_DESCRIPTOR_HANDLE h;
     ID3D12DescriptorHeap_GetCPUDescriptorHandleForHeapStart(a->dsv_heap, &h);
@@ -1038,6 +1306,7 @@ static D3D12_CPU_DESCRIPTOR_HANDLE dsv_slot_handle(VxApp *a, uint32_t slot) {
 
 static D3D12_CPU_DESCRIPTOR_HANDLE dsv_handle(VxApp *a) { return dsv_slot_handle(a, 0u); }
 static D3D12_CPU_DESCRIPTOR_HANDLE shadow_dsv_handle(VxApp *a) { return dsv_slot_handle(a, 1u); }
+static D3D12_CPU_DESCRIPTOR_HANDLE dsv_ro_handle(VxApp *a) { return dsv_slot_handle(a, 2u); }
 
 static D3D12_CPU_DESCRIPTOR_HANDLE srv_cpu_handle(VxApp *a, uint32_t slot) {
     D3D12_CPU_DESCRIPTOR_HANDLE h;
@@ -1053,15 +1322,17 @@ static D3D12_GPU_DESCRIPTOR_HANDLE srv_gpu_handle(VxApp *a, uint32_t slot) {
     return h;
 }
 
-// (Re)creates the D32_FLOAT depth buffer + its single DSV at the current back-buffer size.
-// Safe to call on resize after waiting for GPU idle; releases the previous texture first.
+// (Re)creates the D32_FLOAT scene depth buffer, its writable DSV (slot 0), its read-only DSV
+// (slot 2, used while the translucent pass depth-tests and samples the scene depth) and its
+// R32_FLOAT SRV (SRV heap slot 67). Safe to call on resize after waiting for GPU idle; releases
+// the previous texture first.
 static bool create_depth(VxApp *a) {
-    COM_RELEASE(a->depth);
+    COM_RELEASE(a->scene_depth);
     if (!a->dsv_heap) {
         D3D12_DESCRIPTOR_HEAP_DESC hd;
         memset(&hd, 0, sizeof(hd));
         hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_DSV;
-        hd.NumDescriptors = 2u; // slot 0 = main depth, slot 1 = fixed shadow map
+        hd.NumDescriptors = 3u; // 0 writable scene depth, 1 shadow map, 2 read-only scene depth
         hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
         HRESULT hr = ID3D12Device_CreateDescriptorHeap(a->device, &hd, &IID_ID3D12DescriptorHeap,
                                                        (void **)&a->dsv_heap);
@@ -1097,11 +1368,11 @@ static bool create_depth(VxApp *a) {
 
     HRESULT hr = ID3D12Device_CreateCommittedResource(a->device, &hp, D3D12_HEAP_FLAG_NONE, &d,
                                                       D3D12_RESOURCE_STATE_DEPTH_WRITE, &cv,
-                                                      &IID_ID3D12Resource, (void **)&a->depth);
-    if (FAILED(hr) || !a->depth) {
+                                                      &IID_ID3D12Resource, (void **)&a->scene_depth);
+    if (FAILED(hr) || !a->scene_depth) {
         vx_set_error("CreateCommittedResource(depth %ux%u) failed (0x%08lX)", a->width, a->height,
                      (unsigned long)hr);
-        COM_RELEASE(a->depth);
+        COM_RELEASE(a->scene_depth);
         return false;
     }
 
@@ -1110,7 +1381,126 @@ static bool create_depth(VxApp *a) {
     dd.Format = DXGI_FORMAT_D32_FLOAT;
     dd.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
     dd.Flags = D3D12_DSV_FLAG_NONE;
-    ID3D12Device_CreateDepthStencilView(a->device, a->depth, &dd, dsv_handle(a));
+    ID3D12Device_CreateDepthStencilView(a->device, a->scene_depth, &dd, dsv_handle(a));
+    dd.Flags = D3D12_DSV_FLAG_READ_ONLY_DEPTH;
+    ID3D12Device_CreateDepthStencilView(a->device, a->scene_depth, &dd, dsv_ro_handle(a));
+
+    if (a->srv_heap) {
+        D3D12_SHADER_RESOURCE_VIEW_DESC srv;
+        memset(&srv, 0, sizeof(srv));
+        srv.Format = DXGI_FORMAT_R32_FLOAT; // depth SRV reads D32_FLOAT as R32_FLOAT
+        srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+        srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        srv.Texture2D.MostDetailedMip = 0u;
+        srv.Texture2D.MipLevels = 1u;
+        srv.Texture2D.PlaneSlice = 0u;
+        srv.Texture2D.ResourceMinLODClamp = 0.0f;
+        ID3D12Device_CreateShaderResourceView(a->device, a->scene_depth, &srv,
+                                              srv_cpu_handle(a, VX_SRV_SCENE_DEPTH_SLOT));
+    }
+    return true;
+}
+
+// Creates one RGBA16F render-target texture (initial PIXEL_SHADER_RESOURCE) for the HDR scene,
+// scene copy or bloom chain. Returns NULL on failure.
+static ID3D12Resource *create_hdr_texture(VxApp *a, uint32_t w, uint32_t h) {
+    D3D12_HEAP_PROPERTIES hp;
+    memset(&hp, 0, sizeof(hp));
+    hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+    hp.CreationNodeMask = 1u;
+    hp.VisibleNodeMask = 1u;
+    D3D12_RESOURCE_DESC d;
+    memset(&d, 0, sizeof(d));
+    d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    d.Width = w;
+    d.Height = h;
+    d.DepthOrArraySize = 1u;
+    d.MipLevels = 1u;
+    d.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    d.SampleDesc.Count = 1u;
+    d.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+    d.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+    ID3D12Resource *res = NULL;
+    HRESULT hr = ID3D12Device_CreateCommittedResource(a->device, &hp, D3D12_HEAP_FLAG_NONE, &d,
+                                                      D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, NULL,
+                                                      &IID_ID3D12Resource, (void **)&res);
+    if (FAILED(hr) || !res) {
+        vx_set_error("CreateCommittedResource(HDR %ux%u) failed (0x%08lX)", w, h, (unsigned long)hr);
+        COM_RELEASE(res);
+        return NULL;
+    }
+    return res;
+}
+
+static void create_hdr_rtv_srv(VxApp *a, ID3D12Resource *res, uint32_t rtv_slot, uint32_t srv_slot) {
+    D3D12_RENDER_TARGET_VIEW_DESC rd;
+    memset(&rd, 0, sizeof(rd));
+    rd.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    rd.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
+    ID3D12Device_CreateRenderTargetView(a->device, res, &rd, rtv_handle(a, rtv_slot));
+    D3D12_SHADER_RESOURCE_VIEW_DESC srv;
+    memset(&srv, 0, sizeof(srv));
+    srv.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    srv.Texture2D.MostDetailedMip = 0u;
+    srv.Texture2D.MipLevels = 1u;
+    srv.Texture2D.PlaneSlice = 0u;
+    srv.Texture2D.ResourceMinLODClamp = 0.0f;
+    ID3D12Device_CreateShaderResourceView(a->device, res, &srv, srv_cpu_handle(a, srv_slot));
+}
+
+// (Re)creates the HDR scene target (client size RGBA16F), the opaque-scene copy used for water
+// and glass refraction (client size RGBA16F) and the half/quarter-res bloom ping-pong targets,
+// with their RTVs (slots 3..7) and fixed SRV slots 66..72. Safe on resize after GPU idle.
+static bool create_scene_targets(VxApp *a) {
+    if (!a || !a->device || !a->rtv_heap || !a->srv_heap) return false;
+    COM_RELEASE(a->hdr_scene);
+    COM_RELEASE(a->scene_copy);
+    COM_RELEASE(a->bloom_half[0]);
+    COM_RELEASE(a->bloom_half[1]);
+    COM_RELEASE(a->bloom_quarter[0]);
+    COM_RELEASE(a->bloom_quarter[1]);
+    uint32_t w = a->width > 0u ? a->width : 1u;
+    uint32_t h = a->height > 0u ? a->height : 1u;
+    a->bloom_half_w = w > 1u ? (w >> 1) : 1u;
+    a->bloom_half_h = h > 1u ? (h >> 1) : 1u;
+    a->bloom_quarter_w = w > 3u ? (w >> 2) : 1u;
+    a->bloom_quarter_h = h > 3u ? (h >> 2) : 1u;
+
+    a->hdr_scene = create_hdr_texture(a, w, h);
+    a->scene_copy = create_hdr_texture(a, w, h);
+    a->bloom_half[0] = create_hdr_texture(a, a->bloom_half_w, a->bloom_half_h);
+    a->bloom_half[1] = create_hdr_texture(a, a->bloom_half_w, a->bloom_half_h);
+    a->bloom_quarter[0] = create_hdr_texture(a, a->bloom_quarter_w, a->bloom_quarter_h);
+    a->bloom_quarter[1] = create_hdr_texture(a, a->bloom_quarter_w, a->bloom_quarter_h);
+    if (!a->hdr_scene || !a->scene_copy || !a->bloom_half[0] || !a->bloom_half[1] ||
+        !a->bloom_quarter[0] || !a->bloom_quarter[1]) {
+        COM_RELEASE(a->hdr_scene);
+        COM_RELEASE(a->scene_copy);
+        COM_RELEASE(a->bloom_half[0]);
+        COM_RELEASE(a->bloom_half[1]);
+        COM_RELEASE(a->bloom_quarter[0]);
+        COM_RELEASE(a->bloom_quarter[1]);
+        return false;
+    }
+    create_hdr_rtv_srv(a, a->hdr_scene, VX_RTV_HDR_SLOT, VX_SRV_HDR_SCENE_SLOT);
+    create_hdr_rtv_srv(a, a->bloom_half[0], VX_RTV_BLOOM_HALF_A_SLOT, VX_SRV_BLOOM_HALF_A_SLOT);
+    create_hdr_rtv_srv(a, a->bloom_half[1], VX_RTV_BLOOM_HALF_B_SLOT, VX_SRV_BLOOM_HALF_B_SLOT);
+    create_hdr_rtv_srv(a, a->bloom_quarter[0], VX_RTV_BLOOM_QUARTER_A_SLOT, VX_SRV_BLOOM_QUARTER_A_SLOT);
+    create_hdr_rtv_srv(a, a->bloom_quarter[1], VX_RTV_BLOOM_QUARTER_B_SLOT, VX_SRV_BLOOM_QUARTER_B_SLOT);
+    // scene_copy has no RTV; just its SRV (slot 66).
+    D3D12_SHADER_RESOURCE_VIEW_DESC srv;
+    memset(&srv, 0, sizeof(srv));
+    srv.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    srv.Texture2D.MostDetailedMip = 0u;
+    srv.Texture2D.MipLevels = 1u;
+    srv.Texture2D.ResourceMinLODClamp = 0.0f;
+    ID3D12Device_CreateShaderResourceView(a->device, a->scene_copy, &srv,
+                                          srv_cpu_handle(a, VX_SRV_SCENE_COPY_SLOT));
+    a->hdr_is_psr = true;
     return true;
 }
 
@@ -1323,7 +1713,7 @@ static bool init_gpu(VxApp *a, int32_t adapter_index, uint32_t flags) {
     D3D12_DESCRIPTOR_HEAP_DESC rhd;
     memset(&rhd, 0, sizeof(rhd));
     rhd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
-    rhd.NumDescriptors = VX_SWAPCHAIN_BUFFERS;
+    rhd.NumDescriptors = VX_SWAPCHAIN_BUFFERS + 5u; // back buffers + HDR scene + 4 bloom targets
     rhd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
     rhd.NodeMask = 0u;
     hr = ID3D12Device_CreateDescriptorHeap(a->device, &rhd, &IID_ID3D12DescriptorHeap, (void **)&a->rtv_heap);
@@ -1420,6 +1810,29 @@ static bool init_gpu(VxApp *a, int32_t adapter_index, uint32_t flags) {
         vx_log("sky pipeline unavailable; clear color shows behind the world");
     }
 
+    if (create_water_pipeline(a)) {
+        a->has_water = true;
+    } else {
+        COM_RELEASE(a->water_pso);
+        COM_RELEASE(a->water_root_sig);
+        a->has_water = false;
+        vx_log("water pipeline unavailable; translucent meshes use the world blend PSO");
+    }
+
+    if (create_post_pipeline(a)) {
+        a->has_post = true;
+        a->has_bloom = true;
+    } else {
+        COM_RELEASE(a->post_bright_pso);
+        COM_RELEASE(a->post_down_pso);
+        COM_RELEASE(a->post_blur_pso);
+        COM_RELEASE(a->post_composite_pso);
+        COM_RELEASE(a->post_root_sig);
+        a->has_post = false;
+        a->has_bloom = false;
+        vx_log("post pipeline unavailable; HDR scenes cannot be drawn");
+    }
+
     if (create_shadow_pipeline(a)) {
         a->has_shadow = true;
     } else {
@@ -1436,6 +1849,12 @@ static bool init_gpu(VxApp *a, int32_t adapter_index, uint32_t flags) {
         COM_RELEASE(a->shadow_root_sig);
         a->has_shadow = false;
         vx_log("shadow map unavailable; sun is unshadowed");
+    }
+    if (a->has_post && !create_scene_targets(a)) {
+        a->has_post = false;
+        a->has_bloom = false;
+        a->has_water = false;
+        vx_log("HDR scene targets unavailable; vx_scene_begin will fail");
     }
 
     if (create_ui_pipeline(a) && create_ui_resources(a)) {
@@ -1463,9 +1882,9 @@ static bool init_gpu(VxApp *a, int32_t adapter_index, uint32_t flags) {
         return false;
     }
 
-    vx_log("adapter \"%s\" (%ux%u): vsync=%d tearing=%d gradient=%d world=%d sky=%d shadow=%d ui=%d", (const char *)a->adapter_name,
+    vx_log("adapter \"%s\" (%ux%u): vsync=%d tearing=%d gradient=%d world=%d sky=%d shadow=%d ui=%d water=%d post=%d", (const char *)a->adapter_name,
            a->width, a->height, (int)a->vsync, (int)a->tearing_present, (int)a->has_gradient, (int)a->has_world,
-           (int)a->has_sky, (int)a->has_shadow, (int)a->has_ui);
+           (int)a->has_sky, (int)a->has_shadow, (int)a->has_ui, (int)a->has_water, (int)a->has_post);
     return true;
 }
 
@@ -2086,7 +2505,13 @@ static void release_app(VxApp *a) {
         COM_RELEASE(a->allocs[i]);
         COM_RELEASE(a->sc_bufs[i]);
     }
-    COM_RELEASE(a->depth);
+    COM_RELEASE(a->scene_depth);
+    COM_RELEASE(a->hdr_scene);
+    COM_RELEASE(a->scene_copy);
+    COM_RELEASE(a->bloom_half[0]);
+    COM_RELEASE(a->bloom_half[1]);
+    COM_RELEASE(a->bloom_quarter[0]);
+    COM_RELEASE(a->bloom_quarter[1]);
     COM_RELEASE(a->shadow_map);
     COM_RELEASE(a->dsv_heap);
     COM_RELEASE(a->pso);
@@ -2094,6 +2519,13 @@ static void release_app(VxApp *a) {
     COM_RELEASE(a->world_pso);
     COM_RELEASE(a->world_blend_pso);
     COM_RELEASE(a->world_root_sig);
+    COM_RELEASE(a->water_pso);
+    COM_RELEASE(a->water_root_sig);
+    COM_RELEASE(a->post_bright_pso);
+    COM_RELEASE(a->post_down_pso);
+    COM_RELEASE(a->post_blur_pso);
+    COM_RELEASE(a->post_composite_pso);
+    COM_RELEASE(a->post_root_sig);
     COM_RELEASE(a->sky_pso);
     COM_RELEASE(a->sky_root_sig);
     COM_RELEASE(a->shadow_pso);
@@ -2246,7 +2678,17 @@ bool vx_app_resize(uint64_t handle, uint32_t width, uint32_t height) {
     a->width = width;
     a->height = height;
     if (!create_rtvs(a)) return false;
-    return create_depth(a);
+    if (!create_depth(a)) return false;
+    if (a->has_post) {
+        if (!create_scene_targets(a)) {
+            a->has_post = false;
+            a->has_bloom = false;
+            a->has_water = false;
+            vx_set_error("vx_app_resize: HDR scene targets recreation failed");
+            return false;
+        }
+    }
+    return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -2297,6 +2739,10 @@ bool vx_frame_begin(uint64_t handle) {
     a->frame_drew = false;
     a->frame_pass_started = false;
     a->scene_active = false;
+    a->scene_pass_started = false;
+    a->scene_copied = false;
+    a->overlay_pass_started = false;
+    a->post_done = false;
     a->shadow_active = false;
     a->frame_shadow_valid = false;
     a->in_frame = true;
@@ -2304,44 +2750,25 @@ bool vx_frame_begin(uint64_t handle) {
     return true;
 }
 
-// Starts the frame's render pass once: transitions the current back buffer PRESENT ->
-// RENDER_TARGET, clears color + depth, binds the RTV (and DSV when present), and sets the
-// viewport/scissor to the full client area. Later draw calls in the frame reuse it, so the
-// world is never cleared over.
-static bool ensure_pass(VxApp *a) {
-    if (!a || !a->in_frame || !a->cmd) return false;
-    // A shadow pass left open by the caller ends here so the main pass never starts with the
-    // shadow DSV still bound.
-    if (a->shadow_active) {
-        a->shadow_active = false;
-        if (a->shadow_map && !a->shadow_in_psr) {
-            barrier_transition(a->cmd, a->shadow_map, D3D12_RESOURCE_STATE_DEPTH_WRITE,
-                               D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-            a->shadow_in_psr = true;
-        }
-        a->frame_shadow_valid = true;
+// ---------------------------------------------------------------------------
+// Pass state: HDR scene pass (sky -> opaque -> copy -> translucent) + swapchain overlay pass
+// (post output, gradient, 2D UI)
+// ---------------------------------------------------------------------------
+
+// A shadow pass left open by the caller ends here so another pass never starts with the shadow
+// DSV still bound.
+static void close_open_shadow(VxApp *a) {
+    if (!a || !a->shadow_active) return;
+    a->shadow_active = false;
+    if (a->shadow_map && !a->shadow_in_psr) {
+        barrier_transition(a->cmd, a->shadow_map, D3D12_RESOURCE_STATE_DEPTH_WRITE,
+                           D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        a->shadow_in_psr = true;
     }
-    if (a->frame_pass_started) return true;
-    uint32_t bi = a->frame_buffer_index;
-    if (bi >= a->buffer_count || !a->sc_bufs[bi]) return false;
+    a->frame_shadow_valid = true;
+}
 
-    ID3D12GraphicsCommandList *cmd = a->cmd;
-    ID3D12Resource *rt = a->sc_bufs[bi];
-    D3D12_CPU_DESCRIPTOR_HANDLE rtv = rtv_handle(a, bi);
-
-    barrier_transition(cmd, rt, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET);
-
-    const float clear[4] = { 0.020f, 0.026f, 0.045f, 1.0f };
-    ID3D12GraphicsCommandList_ClearRenderTargetView(cmd, rtv, clear, 0u, NULL);
-    D3D12_CPU_DESCRIPTOR_HANDLE dsv;
-    bool has_dsv = false;
-    if (a->depth && a->dsv_heap) {
-        dsv = dsv_handle(a);
-        ID3D12GraphicsCommandList_ClearDepthStencilView(cmd, dsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0u, 0u, NULL);
-        has_dsv = true;
-    }
-    ID3D12GraphicsCommandList_OMSetRenderTargets(cmd, 1u, &rtv, FALSE, has_dsv ? &dsv : NULL);
-
+static void set_full_viewport(VxApp *a) {
     D3D12_VIEWPORT vp;
     vp.TopLeftX = 0.0f;
     vp.TopLeftY = 0.0f;
@@ -2354,17 +2781,190 @@ static bool ensure_pass(VxApp *a) {
     sc.top = 0;
     sc.right = (LONG)a->width;
     sc.bottom = (LONG)a->height;
-    ID3D12GraphicsCommandList_RSSetViewports(cmd, 1u, &vp);
-    ID3D12GraphicsCommandList_RSSetScissorRects(cmd, 1u, &sc);
+    ID3D12GraphicsCommandList_RSSetViewports(a->cmd, 1u, &vp);
+    ID3D12GraphicsCommandList_RSSetScissorRects(a->cmd, 1u, &sc);
+}
 
+// Starts the HDR scene pass once: transitions hdr_scene to RENDER_TARGET, clears it (linear
+// dark clear) + the scene depth, binds the HDR RTV + writable depth DSV, sets the viewport.
+static bool begin_scene_pass(VxApp *a) {
+    if (!a || !a->in_frame || !a->cmd) return false;
+    if (a->scene_pass_started) return true;
+    if (!a->hdr_scene || !a->scene_depth || !a->dsv_heap || !a->has_post || !a->post_composite_pso) {
+        vx_set_error("vx_scene_begin: HDR scene/post pipeline unavailable");
+        return false;
+    }
+    close_open_shadow(a);
+    ID3D12GraphicsCommandList *cmd = a->cmd;
+    if (a->hdr_is_psr) {
+        barrier_transition(cmd, a->hdr_scene, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                           D3D12_RESOURCE_STATE_RENDER_TARGET);
+        a->hdr_is_psr = false;
+    }
+    D3D12_CPU_DESCRIPTOR_HANDLE rtv = rtv_handle(a, VX_RTV_HDR_SLOT);
+    D3D12_CPU_DESCRIPTOR_HANDLE dsv = dsv_handle(a);
+    const float clear[4] = { 0.020f, 0.026f, 0.045f, 1.0f }; // linear HDR
+    ID3D12GraphicsCommandList_ClearRenderTargetView(cmd, rtv, clear, 0u, NULL);
+    ID3D12GraphicsCommandList_ClearDepthStencilView(cmd, dsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0u, 0u, NULL);
+    ID3D12GraphicsCommandList_OMSetRenderTargets(cmd, 1u, &rtv, FALSE, &dsv);
+    set_full_viewport(a);
+    a->scene_pass_started = true;
     a->frame_pass_started = true;
     return true;
+}
+
+// Starts the swapchain overlay pass (back buffer PRESENT -> RENDER_TARGET, RTV only, no DSV).
+// Called by post (no clear: it overwrites every pixel), by the gradient demo and by the 2D UI.
+static bool begin_overlay_pass(VxApp *a, bool clear) {
+    if (!a || !a->in_frame || !a->cmd) return false;
+    if (a->overlay_pass_started) return true;
+    close_open_shadow(a);
+    uint32_t bi = a->frame_buffer_index;
+    if (bi >= a->buffer_count || !a->sc_bufs[bi]) return false;
+    ID3D12GraphicsCommandList *cmd = a->cmd;
+    ID3D12Resource *rt = a->sc_bufs[bi];
+    D3D12_CPU_DESCRIPTOR_HANDLE rtv = rtv_handle(a, bi);
+    barrier_transition(cmd, rt, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    if (clear) {
+        const float clear_rgba[4] = { 0.020f, 0.026f, 0.045f, 1.0f };
+        ID3D12GraphicsCommandList_ClearRenderTargetView(cmd, rtv, clear_rgba, 0u, NULL);
+    }
+    ID3D12GraphicsCommandList_OMSetRenderTargets(cmd, 1u, &rtv, FALSE, NULL);
+    set_full_viewport(a);
+    a->overlay_pass_started = true;
+    a->frame_pass_started = true;
+    return true;
+}
+
+// Copies the HDR scene into scene_copy and flips the scene depth to read-only PSR state, once per
+// scene, right before the first translucent draw. Re-binds the HDR RTV with the read-only DSV.
+static bool ensure_scene_copy(VxApp *a) {
+    if (!a || !a->scene_pass_started || a->scene_copied) return true;
+    if (!a->hdr_scene || !a->scene_copy || !a->scene_depth || !a->dsv_heap) return false;
+    ID3D12GraphicsCommandList *cmd = a->cmd;
+    barrier_transition(cmd, a->hdr_scene, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    barrier_transition(cmd, a->scene_copy, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+    D3D12_TEXTURE_COPY_LOCATION src;
+    memset(&src, 0, sizeof(src));
+    src.pResource = a->hdr_scene;
+    src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    src.SubresourceIndex = 0u;
+    D3D12_TEXTURE_COPY_LOCATION dst;
+    memset(&dst, 0, sizeof(dst));
+    dst.pResource = a->scene_copy;
+    dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    dst.SubresourceIndex = 0u;
+    ID3D12GraphicsCommandList_CopyTextureRegion(cmd, &dst, 0u, 0u, 0u, &src, NULL);
+    barrier_transition(cmd, a->hdr_scene, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    barrier_transition(cmd, a->scene_copy, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    barrier_transition(cmd, a->scene_depth, D3D12_RESOURCE_STATE_DEPTH_WRITE,
+                       D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    D3D12_CPU_DESCRIPTOR_HANDLE rtv = rtv_handle(a, VX_RTV_HDR_SLOT);
+    D3D12_CPU_DESCRIPTOR_HANDLE ro = dsv_ro_handle(a);
+    ID3D12GraphicsCommandList_OMSetRenderTargets(cmd, 1u, &rtv, FALSE, &ro);
+    a->scene_copied = true;
+    return true;
+}
+
+static void post_draw_fullscreen(VxApp *a, ID3D12PipelineState *pso, uint32_t rtv_slot, ID3D12Resource *target,
+                                 const float p2[4], uint32_t t0_slot, uint32_t t1_slot, uint32_t t2_slot) {
+    ID3D12GraphicsCommandList *cmd = a->cmd;
+    if (target) {
+        // Bloom target: idle in PIXEL_SHADER_RESOURCE, render target only for this pass.
+        barrier_transition(cmd, target, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    }
+    D3D12_CPU_DESCRIPTOR_HANDLE rtv = rtv_handle(a, rtv_slot);
+    ID3D12GraphicsCommandList_OMSetRenderTargets(cmd, 1u, &rtv, FALSE, NULL);
+    ID3D12GraphicsCommandList_SetPipelineState(cmd, pso);
+    float pc[VX_POST_CONST_DWORDS];
+    memcpy(&pc[0], a->scene_bloom, 4u * sizeof(float));
+    memcpy(&pc[4], a->scene_grade, 4u * sizeof(float));
+    memcpy(&pc[8], p2, 4u * sizeof(float));
+    ID3D12GraphicsCommandList_SetGraphicsRoot32BitConstants(cmd, 0u, VX_POST_CONST_DWORDS, pc, 0u);
+    ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(cmd, 1u, srv_gpu_handle(a, t0_slot));
+    if (t1_slot != UINT32_MAX) ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(cmd, 2u, srv_gpu_handle(a, t1_slot));
+    if (t2_slot != UINT32_MAX) ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(cmd, 3u, srv_gpu_handle(a, t2_slot));
+    ID3D12GraphicsCommandList_IASetPrimitiveTopology(cmd, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ID3D12GraphicsCommandList_DrawInstanced(cmd, 3u, 1u, 0u, 0u);
+    if (target) {
+        barrier_transition(cmd, target, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    }
+}
+
+// Bloom + composite: hdr_scene (PSR) -> half bright -> half blur H/V -> quarter down -> quarter
+// blur H/V -> composite to the swapchain sRGB RTV. Called once per scene at scene_end.
+static bool run_post(VxApp *a) {
+    if (!a || !a->has_post || !a->post_root_sig || !a->post_composite_pso) return false;
+    ID3D12GraphicsCommandList *cmd = a->cmd;
+    if (!a->hdr_is_psr) {
+        barrier_transition(cmd, a->hdr_scene, D3D12_RESOURCE_STATE_RENDER_TARGET,
+                           D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        a->hdr_is_psr = true;
+    }
+    if (!begin_overlay_pass(a, false)) return false;
+    set_full_viewport(a);
+    ID3D12DescriptorHeap *heaps[1] = { a->srv_heap };
+    ID3D12GraphicsCommandList_SetDescriptorHeaps(cmd, 1u, heaps);
+    ID3D12GraphicsCommandList_SetGraphicsRootSignature(cmd, a->post_root_sig);
+
+    float inv_w = 1.0f / (float)(a->width > 0u ? a->width : 1u);
+    float inv_h = 1.0f / (float)(a->height > 0u ? a->height : 1u);
+    float hw = (float)(a->bloom_half_w > 0u ? a->bloom_half_w : 1u);
+    float hh = (float)(a->bloom_half_h > 0u ? a->bloom_half_h : 1u);
+    float qw = (float)(a->bloom_quarter_w > 0u ? a->bloom_quarter_w : 1u);
+    float qh = (float)(a->bloom_quarter_h > 0u ? a->bloom_quarter_h : 1u);
+
+    // 1. Bright-pass + half-res downsample of the HDR scene.
+    float p_bright[4] = { 0.0f, 0.0f, inv_w, inv_h };
+    post_draw_fullscreen(a, a->post_bright_pso, VX_RTV_BLOOM_HALF_A_SLOT, a->bloom_half[0], p_bright,
+                         VX_SRV_HDR_SCENE_SLOT, UINT32_MAX, UINT32_MAX);
+    // 2-3. Half-res separable blur (H: half[0] -> half[1], V: half[1] -> half[0]).
+    float p_h[4] = { 1.0f / hw, 0.0f, 0.0f, 0.0f };
+    float p_v[4] = { 0.0f, 1.0f / hh, 0.0f, 0.0f };
+    post_draw_fullscreen(a, a->post_blur_pso, VX_RTV_BLOOM_HALF_B_SLOT, a->bloom_half[1], p_h,
+                         VX_SRV_BLOOM_HALF_A_SLOT, UINT32_MAX, UINT32_MAX);
+    post_draw_fullscreen(a, a->post_blur_pso, VX_RTV_BLOOM_HALF_A_SLOT, a->bloom_half[0], p_v,
+                         VX_SRV_BLOOM_HALF_B_SLOT, UINT32_MAX, UINT32_MAX);
+    // 4. Quarter-res downsample of the half-res bloom.
+    float p_down[4] = { 0.0f, 0.0f, 1.0f / hw, 1.0f / hh };
+    post_draw_fullscreen(a, a->post_down_pso, VX_RTV_BLOOM_QUARTER_A_SLOT, a->bloom_quarter[0], p_down,
+                         VX_SRV_BLOOM_HALF_A_SLOT, UINT32_MAX, UINT32_MAX);
+    // 5-6. Quarter-res separable blur.
+    float p_qh[4] = { 1.0f / qw, 0.0f, 0.0f, 0.0f };
+    float p_qv[4] = { 0.0f, 1.0f / qh, 0.0f, 0.0f };
+    post_draw_fullscreen(a, a->post_blur_pso, VX_RTV_BLOOM_QUARTER_B_SLOT, a->bloom_quarter[1], p_qh,
+                         VX_SRV_BLOOM_QUARTER_A_SLOT, UINT32_MAX, UINT32_MAX);
+    post_draw_fullscreen(a, a->post_blur_pso, VX_RTV_BLOOM_QUARTER_A_SLOT, a->bloom_quarter[0], p_qv,
+                         VX_SRV_BLOOM_QUARTER_B_SLOT, UINT32_MAX, UINT32_MAX);
+    // 7. Composite: HDR + bloom -> exposure -> ACES -> grade -> swapchain sRGB RTV.
+    float p_comp[4] = { 0.0f, 0.0f, inv_w, inv_h };
+    post_draw_fullscreen(a, a->post_composite_pso, a->frame_buffer_index, NULL, p_comp,
+                         VX_SRV_HDR_SCENE_SLOT, VX_SRV_BLOOM_HALF_A_SLOT, VX_SRV_BLOOM_QUARTER_A_SLOT);
+    a->post_done = true;
+    return true;
+}
+
+// Ends the active scene: restores the scene depth to DEPTH_WRITE if the translucent copy flipped
+// it, transitions the HDR target to PSR and runs the post chain onto the swapchain.
+static void finish_scene(VxApp *a) {
+    if (!a) return;
+    a->scene_active = false;
+    if (!a->scene_pass_started) return;
+    bool had_copy = a->scene_copied;
+    a->scene_pass_started = false;
+    a->scene_copied = false;
+    if (had_copy && a->scene_depth) {
+        barrier_transition(a->cmd, a->scene_depth,
+                           D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                           D3D12_RESOURCE_STATE_DEPTH_WRITE);
+    }
+    if (!a->post_done) (void)run_post(a);
 }
 
 bool vx_frame_draw(uint64_t handle, float time_seconds) {
     VxApp *a = app_from_handle(handle);
     if (!a || !a->in_frame || !a->cmd) return false;
-    if (!ensure_pass(a)) return false;
+    if (!begin_overlay_pass(a, true)) return false;
 
     ID3D12GraphicsCommandList *cmd = a->cmd;
     if (a->pso && a->root_sig) {
@@ -2399,7 +2999,7 @@ bool vx_shadow_begin(uint64_t handle, const float *light_view_proj16) {
         vx_set_error("vx_shadow_begin: shadow pipeline unavailable");
         return false;
     }
-    if (a->frame_pass_started) {
+    if (a->frame_pass_started || a->scene_pass_started || a->overlay_pass_started) {
         vx_set_error("vx_shadow_begin: shadow pass must run before the main pass (before vx_scene_begin / vx_frame_draw)");
         return false;
     }
@@ -2503,6 +3103,32 @@ bool vx_shadow_end(uint64_t handle) {
     return true;
 }
 
+static float clampf(float x, float lo, float hi) {
+    if (x < lo) return lo;
+    if (x > hi) return hi;
+    return x;
+}
+
+// Binds the root state shared by the world and water PSOs: pipeline, root signature, SRV heap,
+// camera root constants, scene CBV and the albedo/shadow SRV tables (plus the scene_copy and
+// scene_depth tables for the water PSO).
+static void bind_world_state(VxApp *a, ID3D12PipelineState *pso, ID3D12RootSignature *rs, bool water) {
+    ID3D12GraphicsCommandList *cmd = a->cmd;
+    ID3D12GraphicsCommandList_SetPipelineState(cmd, pso);
+    ID3D12GraphicsCommandList_SetGraphicsRootSignature(cmd, rs);
+    ID3D12DescriptorHeap *heaps[1] = { a->srv_heap };
+    ID3D12GraphicsCommandList_SetDescriptorHeaps(cmd, 1u, heaps);
+    ID3D12GraphicsCommandList_SetGraphicsRoot32BitConstants(cmd, 0u, VX_WORLD_CAMERA_DWORDS, a->scene_cam, 0u);
+    ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(cmd, 2u, a->scene_cb_va);
+    ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(cmd, 3u, srv_gpu_handle(a, a->scene_tex_slot));
+    ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(cmd, 4u, srv_gpu_handle(a, VX_SRV_SHADOW_SLOT));
+    if (water) {
+        ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(cmd, 5u, srv_gpu_handle(a, VX_SRV_SCENE_COPY_SLOT));
+        ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(cmd, 6u, srv_gpu_handle(a, VX_SRV_SCENE_DEPTH_SLOT));
+    }
+    ID3D12GraphicsCommandList_IASetPrimitiveTopology(cmd, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+}
+
 bool vx_scene_begin(uint64_t handle, uint64_t tex_id, const VxSceneParams *params) {
     g_last_error[0] = '\0';
     VxApp *a = app_from_handle(handle);
@@ -2514,6 +3140,10 @@ bool vx_scene_begin(uint64_t handle, uint64_t tex_id, const VxSceneParams *param
         vx_set_error("vx_scene_begin: world pipeline unavailable");
         return false;
     }
+    if (!a->has_post || !a->hdr_scene || !a->post_root_sig) {
+        vx_set_error("vx_scene_begin: HDR scene/post pipeline unavailable");
+        return false;
+    }
     VxTexArray *t = texarray_from_id(a, tex_id);
     if (!t) {
         vx_set_error("vx_scene_begin: invalid or stale texture array id");
@@ -2523,9 +3153,9 @@ bool vx_scene_begin(uint64_t handle, uint64_t tex_id, const VxSceneParams *param
         vx_set_error("vx_scene_begin: null params pointer");
         return false;
     }
-    if (!ensure_pass(a)) return false;
+    if (!begin_scene_pass(a)) return false;
 
-    // Pack the per-frame SceneConstants into this back buffer's 256-byte CB slot. frame_begin
+    // Pack the per-frame SceneConstants into this back buffer's 512-byte CB slot. frame_begin
     // already waited on this slot's fence, so overwriting it is safe.
     uint32_t bi = a->frame_buffer_index;
     if (bi >= VX_SCENE_CB_SLOTS) bi = 0u;
@@ -2570,9 +3200,56 @@ bool vx_scene_begin(uint64_t handle, uint64_t tex_id, const VxSceneParams *param
     g.params[1] = params->ambient_strength;
     g.params[2] = shadow_strength;
     g.params[3] = params->fog_end;
+
+    // Post chain + sky/water extras (clamped to sane ranges).
+    float bloom_threshold = clampf(params->bloom_threshold, 0.0f, 32.0f);
+    float bloom_intensity = clampf(params->bloom_intensity, 0.0f, 4.0f);
+    float saturation = clampf(params->saturation, 0.0f, 2.0f);
+    float contrast = clampf(params->contrast, 0.0f, 2.0f);
+    float warmth = clampf(params->warmth, -0.5f, 0.5f);
+    float vignette = clampf(params->vignette, 0.0f, 0.9f);
+    float cloud_cover = clampf(params->cloud_cover, 0.0f, 1.0f);
+    float cloud_speed = clampf(params->cloud_speed, -4.0f, 4.0f);
+    float moon_intensity = clampf(params->moon_intensity, 0.0f, 4.0f);
+    float stars = clampf(params->stars, 0.0f, 4.0f);
+    float aspect = a->height > 0u ? (float)a->width / (float)a->height : 1.0f;
+    g.post[0] = bloom_threshold;
+    g.post[1] = bloom_intensity;
+    g.post[2] = saturation;
+    g.post[3] = contrast;
+    g.post2[0] = warmth;
+    g.post2[1] = vignette;
+    g.post2[2] = cloud_cover;
+    g.post2[3] = cloud_speed;
+    g.moon[0] = params->moon_dir[0];
+    g.moon[1] = params->moon_dir[1];
+    g.moon[2] = params->moon_dir[2];
+    g.moon[3] = moon_intensity;
+    g.sky_extra[0] = stars;
+    g.sky_extra[1] = params->time_seconds;
+    g.sky_extra[2] = (float)a->width;
+    g.sky_extra[3] = (float)a->height;
     memcpy(a->scene_cb_mapped + (size_t)bi * VX_SCENE_CB_BYTES, &g, sizeof(g));
     D3D12_GPU_VIRTUAL_ADDRESS cb_va =
         ID3D12Resource_GetGPUVirtualAddress(a->scene_cb) + (uint64_t)bi * VX_SCENE_CB_BYTES;
+
+    // Save the scene bindings for the opaque/translucent draw helpers.
+    memcpy(a->scene_cam, params->view_proj, 16u * sizeof(float));
+    a->scene_cam[16] = params->camera_pos[0];
+    a->scene_cam[17] = params->camera_pos[1];
+    a->scene_cam[18] = params->camera_pos[2];
+    a->scene_cam[19] = 0.0f;
+    a->scene_cb_va = cb_va;
+    a->scene_tex_slot = t->srv_slot;
+    a->scene_exposure = params->exposure;
+    a->scene_bloom[0] = bloom_threshold;
+    a->scene_bloom[1] = bloom_intensity;
+    a->scene_bloom[2] = saturation;
+    a->scene_bloom[3] = contrast;
+    a->scene_grade[0] = warmth;
+    a->scene_grade[1] = vignette;
+    a->scene_grade[2] = aspect;
+    a->scene_grade[3] = params->exposure;
 
     ID3D12GraphicsCommandList *cmd = a->cmd;
 
@@ -2586,22 +3263,7 @@ bool vx_scene_begin(uint64_t handle, uint64_t tex_id, const VxSceneParams *param
     }
 
     // 2. World: camera root constants, scene CBV, albedo + shadow SRV tables.
-    float cam[VX_WORLD_CAMERA_DWORDS];
-    memcpy(cam, params->view_proj, 16u * sizeof(float));
-    cam[16] = params->camera_pos[0];
-    cam[17] = params->camera_pos[1];
-    cam[18] = params->camera_pos[2];
-    cam[19] = 0.0f;
-
-    ID3D12GraphicsCommandList_SetPipelineState(cmd, a->world_pso);
-    ID3D12GraphicsCommandList_SetGraphicsRootSignature(cmd, a->world_root_sig);
-    ID3D12DescriptorHeap *heaps[1] = { a->srv_heap };
-    ID3D12GraphicsCommandList_SetDescriptorHeaps(cmd, 1u, heaps);
-    ID3D12GraphicsCommandList_SetGraphicsRoot32BitConstants(cmd, 0u, VX_WORLD_CAMERA_DWORDS, cam, 0u);
-    ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(cmd, 2u, cb_va);
-    ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(cmd, 3u, srv_gpu_handle(a, t->srv_slot));
-    ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(cmd, 4u, srv_gpu_handle(a, VX_SRV_SHADOW_SLOT));
-    ID3D12GraphicsCommandList_IASetPrimitiveTopology(cmd, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    bind_world_state(a, a->world_pso, a->world_root_sig, false);
     a->scene_active = true;
     a->frame_drew = true;
     return true;
@@ -2609,9 +3271,19 @@ bool vx_scene_begin(uint64_t handle, uint64_t tex_id, const VxSceneParams *param
 
 static bool draw_world_mesh(VxApp *a, VxMesh *m, const float *model16, bool blend) {
     ID3D12GraphicsCommandList *cmd = a->cmd;
-    ID3D12PipelineState *pso = a->world_pso;
-    if (blend && a->world_blend_pso) pso = a->world_blend_pso;
-    if (pso) ID3D12GraphicsCommandList_SetPipelineState(cmd, pso);
+    if (blend) {
+        bool use_water = a->has_water && a->water_pso && a->water_root_sig && a->hdr_scene &&
+                         a->scene_copy && a->scene_depth;
+        if (use_water) {
+            if (!ensure_scene_copy(a)) return false;
+            bind_world_state(a, a->water_pso, a->water_root_sig, true);
+        } else {
+            ID3D12PipelineState *pso = a->world_blend_pso ? a->world_blend_pso : a->world_pso;
+            bind_world_state(a, pso, a->world_root_sig, false);
+        }
+    } else {
+        bind_world_state(a, a->world_pso, a->world_root_sig, false);
+    }
     float draw[VX_WORLD_MODEL_DWORDS];
     memcpy(draw, model16, 16u * sizeof(float));
     draw[16] = 1.0f; // tint RGBA (multiplied with the vertex tint)
@@ -2684,7 +3356,7 @@ bool vx_draw_mesh_blend(uint64_t handle, uint64_t mesh_id, const float *model16)
 bool vx_scene_end(uint64_t handle) {
     VxApp *a = app_from_handle(handle);
     if (!a || !a->in_frame || !a->scene_active) return false;
-    a->scene_active = false;
+    finish_scene(a);
     return true;
 }
 
@@ -2696,14 +3368,19 @@ uint64_t vx_frame_end(uint64_t handle) {
         a->in_frame = false;
         return 0ull;
     }
-    // A frame that drew nothing still needs the pass started (clear) before the PRESENT barrier.
-    // ensure_pass also closes any shadow pass the caller left open.
-    if (!a->frame_pass_started) (void)ensure_pass(a);
-    if (a->frame_pass_started && a->sc_bufs[bi]) {
+    // Finish any open scene (post chain), then make sure the swapchain overlay pass started
+    // (clear for empty/UI-only frames) before transitioning the back buffer to PRESENT.
+    if (a->scene_active || a->scene_pass_started) finish_scene(a);
+    if (!a->overlay_pass_started) (void)begin_overlay_pass(a, true);
+    if (a->overlay_pass_started && a->sc_bufs[bi]) {
         barrier_transition(a->cmd, a->sc_bufs[bi], D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
     }
     a->in_frame = false;
     a->scene_active = false;
+    a->scene_pass_started = false;
+    a->scene_copied = false;
+    a->overlay_pass_started = false;
+    a->post_done = false;
     a->shadow_active = false;
     a->frame_pass_started = false;
 
@@ -2780,7 +3457,9 @@ bool vx_ui_draw(uint64_t handle, const VxUiVertex *verts, size_t vertex_count) {
                      (unsigned)VX_MAX_UI_VERTICES);
         return false;
     }
-    if (!ensure_pass(a)) return false;
+    // UI draws on the swapchain overlay pass (after post); an still-open scene finishes first.
+    if (a->scene_active || a->scene_pass_started) finish_scene(a);
+    if (!begin_overlay_pass(a, true)) return false;
     ID3D12GraphicsCommandList *cmd = a->cmd;
     uint32_t bi = a->frame_buffer_index;
     if (bi >= VX_SWAPCHAIN_BUFFERS) bi = 0u;
@@ -2901,9 +3580,11 @@ bool vx_stats(uint64_t handle, VxStats *out) {
     out->frame_count = a->frame_count;
     out->device_removed_count = a->device_removed_count;
     out->present_mode = a->tearing_present ? VX_PRESENT_TEARING : VX_PRESENT_VSYNC;
+    bool blend_on = a->has_water || a->has_world_blend;
     out->flags = (a->has_gradient ? VX_STATS_FLAG_GRADIENT : 0u) | (a->has_world ? VX_STATS_FLAG_WORLD : 0u) |
                  (a->has_sky ? VX_STATS_FLAG_SKY : 0u) | (a->has_shadow ? VX_STATS_FLAG_SHADOWS : 0u) |
-                 (a->has_world_blend ? VX_STATS_FLAG_WORLD_BLEND : 0u) | (a->has_ui ? VX_STATS_FLAG_UI : 0u);
+                 (blend_on ? VX_STATS_FLAG_WORLD_BLEND : 0u) | (a->has_ui ? VX_STATS_FLAG_UI : 0u) |
+                 (a->has_post ? VX_STATS_FLAG_POST : 0u) | (a->has_bloom ? VX_STATS_FLAG_BLOOM : 0u);
     out->last_frame_cpu_ms = (float)a->last_frame_cpu_ms;
     out->last_frame_gpu_ms = 0.0f;
     return true;

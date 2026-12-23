@@ -139,6 +139,12 @@ pub fn name_is_translucent(name: str) -> bool {
     false
 }
 
+/// True for water blocks (water, flowing/waterlogged water): translucent vertices get the
+/// `VERTEX_WATER` flag so the translucent shader runs its ripple/fresnel/refraction branch.
+pub fn name_is_water(name: str) -> bool {
+    std.text.contains(name, "water")
+}
+
 /// Opaque-neighbor candidate: not air and not in the transparent keyword list. The final
 /// `StateMesh.opaque` flag also requires the baked model to be a full 0..1 cube, so snow
 /// blocks, grass blocks, dirt, stone, concrete, ... count as opaque while plants/fences/slabs/
@@ -684,7 +690,7 @@ pub fn bake_registry(pack: mcdata.Pack, registry: mcdata.BlockStateRegistry) -> 
         // whose block name is not in the transparent keyword list.
         let opaque: bool = !is_air && !translucent && name_is_opaque(name)
             && quads_form_full_cube(quads.view_of())
-        let tint_kind: u8 = if std.text.contains(name, "water") {
+        let tint_kind: u8 = if name_is_water(name) {
             2u8
         } else if std.text.contains(name, "leaves") || std.text.contains(name, "vine") {
             1u8
@@ -1103,6 +1109,7 @@ pub fn mesh_chunk(
                 }
             }
             let is_trans: bool = entry.translucent
+            let is_water: bool = is_trans && name_is_water(entry.name)
             let tint_kind: u8 = entry.tint_kind
             let group: u32 = sinfo >> 8u32
             let ox: f32 = lx.to_f32()
@@ -1162,7 +1169,11 @@ pub fn mesh_chunk(
                     let layer_cut: bool = lu < cutout_layer_count && cutout_layers[lu]
                     let cutout: bool = !is_trans && (sinfo & 4u32) != 0u32 && layer_cut
                     let base_flags: u8 = if is_trans {
-                        gpu.VERTEX_TRANSLUCENT
+                        if is_water {
+                            gpu.VERTEX_TRANSLUCENT | gpu.VERTEX_WATER
+                        } else {
+                            gpu.VERTEX_TRANSLUCENT
+                        }
                     } else if cutout {
                         gpu.VERTEX_CUTOUT
                     } else {

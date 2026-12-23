@@ -43,7 +43,8 @@ pub struct StatsRaw {
 /// `pos` f32x3 at 0; `normal` snorm8 xyz at 12 (byte 3 is `flags`, read as TEXFLAGS0 R8_UINT
 /// and overlapping NORMAL.w); `uv` f32x2 at 16; `layer` (Texture2DArray slice) u32 at 24;
 /// `tint` RGBA8 UNORM (R = bits 0..7, A = bits 24..31) at 28 (RGB sRGB-encoded multiplier).
-/// `flags`: bits 0..1 = AO level (0..3), bit 2 (0x04) = alpha cutout, bit 3 (0x08) = translucent.
+/// `flags`: bits 0..1 = AO level (0..3), bit 2 (0x04) = alpha cutout, bit 3 (0x08) = translucent,
+/// bit 4 (0x10) = water (water shader branch; glass/ice/other translucents leave it clear).
 @repr(C) @derive(Eq, Show, abi.C, Copy)
 pub struct WorldVertex {
     pub pos: [f32; 3]
@@ -54,8 +55,10 @@ pub struct WorldVertex {
     pub tint: u32
 }
 
-/// `VxSceneParams`: 232 bytes, align 4 (no padding), mirroring `VxSceneParams` in `vx_gpu.h`.
-/// Linear HDR RGB colors (pre-exposure / pre-tonemap); column-major 4x4 matrices.
+/// `VxSceneParams`: 288 bytes, align 4 (no padding), mirroring `VxSceneParams` in `vx_gpu.h`.
+/// Linear HDR RGB colors (pre-exposure / pre-tonemap); column-major 4x4 matrices. The tail after
+/// `light_view_proj` carries the animation clock, HDR post/Bloom + grade controls, cloud deck
+/// settings and the moon/stars sky parameters.
 @repr(C) @derive(Eq, Show, abi.C)
 pub struct SceneParamsRaw {
     view_proj: [f32; 16]
@@ -72,6 +75,18 @@ pub struct SceneParamsRaw {
     ambient_strength: f32
     shadow_strength: f32
     light_view_proj: [f32; 16]
+    time_seconds: f32
+    bloom_threshold: f32
+    bloom_intensity: f32
+    saturation: f32
+    contrast: f32
+    warmth: f32
+    vignette: f32
+    cloud_cover: f32
+    cloud_speed: f32
+    moon_dir: [f32; 3]
+    moon_intensity: f32
+    stars: f32
 }
 
 /// `VxUiVertex`: 20 bytes, align 4, matching the UI PSO input layout byte-for-byte.

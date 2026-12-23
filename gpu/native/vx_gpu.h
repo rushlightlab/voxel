@@ -50,8 +50,10 @@ extern "C" {
 #define VX_STATS_FLAG_WORLD 0x2u    // world mesh PSO (depth + Texture2DArray) is active
 #define VX_STATS_FLAG_SKY 0x4u      // sky PSO (gradient + sun disc) is active
 #define VX_STATS_FLAG_SHADOWS 0x8u  // 2048x2048 sun shadow map + depth-only shadow PSO are active
-#define VX_STATS_FLAG_WORLD_BLEND 0x10u // translucent world PSO (alpha blend, depth write off) is active
+#define VX_STATS_FLAG_WORLD_BLEND 0x10u // translucent PSO (water/glass or fallback blend) is active
 #define VX_STATS_FLAG_UI 0x20u // 2D UI batch PSO + glyph atlas are active
+#define VX_STATS_FLAG_POST 0x40u // HDR scene target + post chain (bloom/ACES/grade) are active
+#define VX_STATS_FLAG_BLOOM 0x80u // bloom bright/blur/down passes are active (with POST)
 
 // Fixed shadow-map edge length (D32_FLOAT, one directional sun cascade around the orbit pivot).
 #define VX_SHADOW_MAP_SIZE 2048u
@@ -101,7 +103,8 @@ typedef struct VxStats {
 //   offset 12: normal[3]  i8 snorm [-127..127] NORMAL R8G8B8A8_SNORM (byte 3 shares flags)
 //   offset 15: flags      u8               TEXFLAGS0 R8_UINT
 //       bits 0..1 = AO level (0 darkest .. 3 unoccluded), bit 2 (0x04) = alpha cutout
-//       (clip alpha < 0.5), bit 3 (0x08) = translucent (scaled alpha for blending), bits 4..7 = 0
+//       (clip alpha < 0.5), bit 3 (0x08) = translucent, bit 4 (0x10) = water (water.hlsl water
+//       branch: ripples/fresnel/refraction/absorption vs the glass/ice branch), bits 5..7 = 0
 //   offset 16: uv[2]      f32x2            TEXCOORD0 R32G32_FLOAT
 //   offset 24: layer      u32              TEXLAYER0 R32_UINT (Texture2DArray slice)
 //   offset 28: tint       u32 (RGBA8, UNORM: R = bits 0..7, A = bits 24..31) COLOR0 R8G8B8A8_UNORM
@@ -116,7 +119,7 @@ typedef struct VxWorldVertex {
     uint32_t tint;
 } VxWorldVertex;
 
-// Scene look parameters (232 bytes, align 4, no padding), passed to vx_scene_begin. All colors
+// Scene look parameters (288 bytes, align 4, no padding), passed to vx_scene_begin. All colors
 // are linear HDR (pre-exposure / pre-tonemap) RGB. Matrices are column-major 4x4.
 //   view_proj[16]      camera view-projection (camera -> clip)
 //   camera_pos[3]      world-space eye position
@@ -127,10 +130,22 @@ typedef struct VxWorldVertex {
 //   ground_color[3]    linear ground-bounce ambient color
 //   fog_color[3]       linear fog/haze color (pre-tonemap; matches the sky's below-horizon haze)
 //   fog_start/fog_end  distance-fog range in world blocks (camera distance)
-//   exposure           exposure multiplier applied before ACES tone mapping
+//   exposure           exposure multiplier applied in the post pass before ACES tone mapping
 //   ambient_strength   hemisphere ambient scale
 //   shadow_strength    0..1: how strongly the shadow map darkens the sun term (0 = lit)
 //   light_view_proj[16] sun orthographic view-projection (world -> light clip, D3D z in [0,1])
+//   time_seconds       animation clock (water ripples, cloud drift, star twinkle)
+//   bloom_threshold    linear HDR luminance above which pixels feed bloom (soft knee)
+//   bloom_intensity    bloom composite strength (0 = bloom off)
+//   saturation         post tonemap saturation around luma (1 = neutral)
+//   contrast           post tonemap contrast around mid grey (1 = neutral)
+//   warmth             post channel gain: r *= 1+warmth, b *= 1-warmth (0 = neutral)
+//   vignette           0..1 corner darkening (0 = off)
+//   cloud_cover        0..1 cloud deck coverage (0 = clear sky)
+//   cloud_speed        cloud wind drift in cloud-plane units per second
+//   moon_dir[3]        unit vector pointing TOWARD the moon
+//   moon_intensity     0..1 moon disc + glow strength (0 = no moon)
+//   stars              0..1 night starfield strength
 typedef struct VxSceneParams {
     float view_proj[16];
     float camera_pos[3];
@@ -146,6 +161,18 @@ typedef struct VxSceneParams {
     float ambient_strength;
     float shadow_strength;
     float light_view_proj[16];
+    float time_seconds;
+    float bloom_threshold;
+    float bloom_intensity;
+    float saturation;
+    float contrast;
+    float warmth;
+    float vignette;
+    float cloud_cover;
+    float cloud_speed;
+    float moon_dir[3];
+    float moon_intensity;
+    float stars;
 } VxSceneParams;
 
 // Mesh table / texture-array table limits (per app).

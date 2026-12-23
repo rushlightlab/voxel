@@ -14,23 +14,26 @@ the render loop, and from M5 the **Quick mode** UI shell over the live world. `m
 | `theme.blood` | Design tokens from `docs/ui-drafts.md` ("Colors — dark and light themes"): `Theme.dark()` / `Theme.light()` / `theme_for(name)`, RGBA8 packing helpers (`rgba`, `rgb`, `with_alpha`), `clamp01`, `lerpf`. |
 | `ui.blood` | 2D primitives over `gpu.UiBatch` (rects, rounded rects via CPU triangle fans, circles, panels, outlines, text helpers) and the Voxel widgets: `chip`, `primary_button`, `plain_text_toggle`, `slider`, plus `Rect` + `hit(rect, x, y)`. |
 | `quick_mode.blood` | Quick mode state, layout, interaction and drawing: light rigs (`time_rig`, `look_rig`, `rig_to_params`), preset/recipe/filter/aspect cycles, orbit camera helpers, `QuickState`, `QuickLayout.compute`, `QuickState.on_event`, `QuickState.tick`, `draw_quick`. |
-| `app_tests.blood` | 15 pure-logic tests (tokens, hit testing, time→sun arc, time/preset rigs, `SceneParams` mapping, clock formatting, slider mapping, aspect + frame-guide geometry, orbit drag / zoom clamps, recipe/filter cycles, `QuickState` transitions). |
+| `app_tests.blood` | 16 pure-logic tests (tokens, hit testing, time→sun arc, time/preset rigs incl. HDR post/cloud/moon/star values, `SceneParams` mapping, clock formatting, slider mapping, aspect + frame-guide geometry, orbit drag / zoom clamps, recipe/filter cycles, `QuickState` transitions). |
 
 ## Flags
 
 ```
 voxel [--world <folder>] [--jar <path>] [--radius N] [--demo mesh|gradient]
       [--adapter N] [--w N] [--h N] [--frames N] [--tearing] [--help]
-      [--theme dark|light] [--aspect 16:9|1:1] [--preset ID]
+      [--theme dark|light] [--aspect 16:9|1:1] [--preset ID] [--elev DEG]
 ```
 
 - `--world DIR` — render a Minecraft Java world around the player/spawn (the only mode with the
   Quick mode UI shell). `--jar`, `--radius` (0..8, default 4) as before.
-- `--demo mesh|gradient` — demo modes, unchanged (no UI drawn).
+- `--demo mesh|gradient` — demo modes, unchanged (no UI drawn; mesh demo renders through the
+  HDR/post chain).
 - `--theme dark|light` — Quick mode tokens (default dark).
 - `--aspect 16:9|1:1` — initial output frame; `1:1` shows the square gallery frame guide.
 - `--preset ID` — initial look: `golden_hour` (default), `clean_daylight`, `blue_hour`,
   `starry_night` (ids or labels, case-insensitive).
+- `--elev DEG` — initial orbit camera elevation in degrees, −5..85 (default 38; low values like
+  `10`/`12` show the sky above the terrain for sky/night captures).
 - `--frames N`, `--w N`, `--h N`, `--adapter N`, `--tearing`, `--help` as before. `--frames N`
   still renders the UI each frame and exits with code 0; ESC / `WM_CLOSE` exit; the title bar
   refreshes ~2×/s (`Voxel · <short adapter> · <fps> fps`).
@@ -76,9 +79,15 @@ Layout follows `docs/ui-drafts.md` "Draft 1 — Quick mode", scaled to the live 
   `Custom ▾` while a dragged time is active; clicking the look chip returns to preset lighting
   and moves the slider/readout to that preset's `time_hours` from `scene.builtin_presets()`.
 - **Look chip** — cycles presets and maps each to a `SceneParams` rig: Golden Hour (existing
-  `gpu.golden_hour_sun_dir()` values), Clean Daylight (noon preset), Blue Hour (low warm rim,
-  cool twilight sky/fog, exposure 0.78, ambient 1.25), Starry Night (sun below the horizon so
-  the sky shows stars, dim blue ambient-only night, exposure 1.10, ambient 1.65, no key shadow).
+  `gpu.golden_hour_sun_dir()` values, clouds 0.35, bloom 0.22 @ threshold 1.0, saturation
+  1.05, contrast 1.04, warmth 0.03, vignette 0.08), Clean Daylight (noon preset, clouds 0.30,
+  bloom 0.15 @ 1.10, subtle grade), Blue Hour (low warm rim, cool twilight sky/fog, exposure
+  0.78, ambient 1.25, clouds 0.45, bloom 0.20 @ 0.95, slight moon 0.35 + stars 0.35), Starry
+  Night (sun below the horizon so the sky shows stars, moon on at ~6° elevation up-left of the
+  default view, stars 1.0, clouds 0.12, bloom 0.25 @ 0.95, vignette 0.15, dim blue
+  ambient-only night, exposure 1.10, ambient 1.65, no key shadow). The Light slider
+  (`time_rig`) interpolates the sun/sky/fog colours and turns moon/stars on at night while
+  keeping the cloud cover/speed, bloom and grade fixed.
 - **Recipe / filter chips** — cycle labels (recipes and filters are labels only in this shell).
 - **Aspect chip** — toggles 16:9 ↔ 1:1, showing/hiding the frame guide live.
 - **Render 4K** — press flash only (no output yet). **Quick / Studio** — display state only
@@ -96,4 +105,7 @@ Layout follows `docs/ui-drafts.md` "Draft 1 — Quick mode", scaled to the live 
 - Physical pixels only (no DPI scaling of the UI); font falls back Geist → Segoe UI Variable
   Text → Segoe UI with Segoe UI / Segoe UI Symbol for symbols (`▾ ⋯ × ·`).
 - `--frames N` with world mode is the smoke path (`captures\m5-ui.png`,
-  `captures\m5-ui-1x1.png` were captured from a 1280×760 outer window → 1264×721 client).
+  `captures\m5-ui-1x1.png`, `captures\m5-water.png`, `captures\m5-sky.png` and
+  `captures\m5-night.png` were captured from a 1280×760 outer window → 1264×721 client).
+- Water reflections are analytic sky only (no SSR/planar reflections), clouds are a single
+  procedural fbm deck, and the post chain is bloom + ACES + a simple grade (no TAA/DOF/grain).
