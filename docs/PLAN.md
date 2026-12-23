@@ -1268,7 +1268,7 @@ and Studio panel mock-ups in this plan are information architecture, not the fin
 
 **Rough visual direction (ASCII, v0.1):** [ui-drafts.md](ui-drafts.md) — Quick mode (default), the Style picker, the
 Add-layer palette, Studio Finishing, Studio Look, and the first-run state, plus proposed tokens (neutral charcoal
-surfaces, single amber accent, Switzer + tabular numerals, custom 20 px icons, flat borderless controls, no dock
+surfaces, single amber accent, Geist + tabular numerals, custom 20 px icons, flat borderless controls, no dock
 shadows, sentence-case labels) and the list of `avoid/` patterns we are steering clear of.
 
 ---
