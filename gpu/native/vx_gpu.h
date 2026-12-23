@@ -8,6 +8,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -46,6 +47,7 @@ extern "C" {
 
 // VxStats.flags bits.
 #define VX_STATS_FLAG_GRADIENT 0x1u // first-light DXIL gradient PSO is active (else clear only)
+#define VX_STATS_FLAG_WORLD 0x2u    // world mesh PSO (depth + Texture2DArray) is active
 
 // VxStats.present_mode values.
 #define VX_PRESENT_VSYNC 0u
@@ -81,6 +83,27 @@ typedef struct VxStats {
     float last_frame_gpu_ms;   // reserved (0 for now)
 } VxStats;
 
+// World vertex format (32 bytes, align 4), consumed by the world PSO input layout:
+//   offset  0: pos[3]     f32x3            POSITION  R32G32B32_FLOAT
+//   offset 12: normal[3]  i8 snorm [-127..127] NORMAL R8G8B8A8_SNORM (byte 3 is padding)
+//   offset 15: pad        u8 (0)
+//   offset 16: uv[2]      f32x2            TEXCOORD0 R32G32_FLOAT
+//   offset 24: layer      u32              TEXLAYER0 R32_UINT (Texture2DArray slice)
+//   offset 28: tint       u32 (RGBA8, UNORM: R = bits 0..7, A = bits 24..31) COLOR0 R8G8B8A8_UNORM
+// Front faces are wound counter-clockwise viewed from outside (right-handed, +Y up).
+typedef struct VxWorldVertex {
+    float pos[3];
+    int8_t normal[3];
+    uint8_t pad;
+    float uv[2];
+    uint32_t layer;
+    uint32_t tint;
+} VxWorldVertex;
+
+// Mesh table / texture-array table limits (per app).
+#define VX_MAX_MESHES 4096u
+#define VX_MAX_TEXARRAYS 64u
+
 /// Enumerates DXGI adapters. Order: high-performance preference first (IDXGIFactory6::
 /// EnumAdapterByGpuPreference with DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE), then any remaining
 /// adapters from EnumAdapters1 (including software/WARP), de-duplicated by LUID. The first
@@ -106,21 +129,68 @@ bool vx_app_should_quit(uint64_t handle);
 /// Sets the window title from UTF-8 (SetWindowTextW).
 bool vx_app_set_title(uint64_t handle, const char *title_utf8);
 
-/// Resizes the swapchain to a new client size in pixels; w/h must be non-zero.
+/// Resizes the swapchain to a new client size in pixels; w/h must be non-zero. Recreates the
+/// RTVs and the D32_FLOAT depth buffer at the new size.
 bool vx_app_resize(uint64_t handle, uint32_t width, uint32_t height);
 
 /// Frame begin: waits for frame pacing + the fence for this back buffer, resets its command
-/// allocator, and opens the command list. Returns false if the device is lost or busy.
+/// allocator, and opens the command list. Returns false if the device is lost or busy. The
+/// render pass itself (back buffer transition, color + depth clear, viewport) starts lazily on
+/// the first draw call of the frame.
 bool vx_frame_begin(uint64_t handle);
 
-/// Records the first-light draw into the open command list: transitions the current back buffer
-/// PRESENT -> RENDER_TARGET, clears it, and (when available) draws the fullscreen gradient with
-/// `time_seconds` as the animation clock. Returns false if no frame is open.
+/// Records the first-light gradient draw into the open command list (starts the render pass if
+/// it has not started yet: clear color + depth, bind the back buffer RTV + depth DSV). Should be
+/// called before vx_scene_begin when both the gradient background and world meshes are drawn.
+/// Returns false if no frame is open.
 bool vx_frame_draw(uint64_t handle, float time_seconds);
 
-/// Frame end: closes the command list, executes it, signals the fence, and presents (vsync or
-/// tearing). Returns the packed VX_FRAME_* result (0 if no frame was open).
+/// Begins a textured 3D scene: starts the render pass if needed, binds the world PSO, depth
+/// state (D32_FLOAT, LESS, write on), the shader-visible SRV heap + the texture array's SRV
+/// table, and the camera root constants. `view_proj16` is a column-major 4x4 matrix (element
+/// (r,c) at index c*4+r), `camera_pos3` is the world-space eye position. Meshes drawn afterwards
+/// (vx_draw_mesh) are depth-tested against each other and against the cleared depth buffer.
+bool vx_scene_begin(uint64_t handle, uint64_t tex_id, const float *view_proj16, const float *camera_pos3);
+
+/// Draws a previously uploaded mesh with the world PSO. `model16` is a column-major 4x4 model
+/// matrix (rigid or uniform scale; normals use its 3x3). Must be between vx_scene_begin and
+/// vx_scene_end.
+bool vx_draw_mesh(uint64_t handle, uint64_t mesh_id, const float *model16);
+
+/// Ends the scene opened by vx_scene_begin. No more meshes may be drawn until the next
+/// vx_scene_begin. Returns false if no scene was active.
+bool vx_scene_end(uint64_t handle);
+
+/// Frame end: starts the (empty) render pass if nothing was drawn this frame, transitions the
+/// back buffer RENDER_TARGET -> PRESENT, closes the command list, executes it, signals the
+/// fence, and presents (vsync or tearing). Returns the packed VX_FRAME_* result (0 if no frame
+/// was open).
 uint64_t vx_frame_end(uint64_t handle);
+
+/// Uploads a static world mesh: copies `vertex_count` VxWorldVertex and `index_count` uint32
+/// indices (must be non-zero, indices reference vertices) into DEFAULT-heap vertex/index
+/// buffers via UPLOAD-heap staging with a fence wait. The caller's memory is copied before the
+/// call returns. Must be called between frames (not while a frame is open). Returns a non-zero
+/// mesh id (slot + generation) on success, 0 on failure (sets vx_last_error()).
+uint64_t vx_mesh_upload(uint64_t handle, const VxWorldVertex *vertices, size_t vertex_count,
+                        const uint32_t *indices, size_t index_count);
+
+/// Destroys a mesh uploaded by vx_mesh_upload. Waits for GPU idle; must be called between
+/// frames. Returns false for an invalid/stale id.
+bool vx_mesh_destroy(uint64_t handle, uint64_t mesh_id);
+
+/// Creates a Texture2DArray (DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, width x height x layers) with a
+/// full mip chain down to 1x1 (2x2 box filter generated on the CPU from the uploaded slices, in
+/// stored sRGB-encoded space). `rgba` holds `layers` tightly packed width*height*4 slices; the
+/// data is copied into a UPLOAD-heap staging buffer and copied to a DEFAULT-heap texture with a
+/// fence wait. Creates an SRV in the shader-visible SRV heap. Must be called between frames.
+/// Returns a non-zero texture array id on success, 0 on failure (sets vx_last_error()).
+uint64_t vx_texarray_create(uint64_t handle, uint32_t width, uint32_t height, uint32_t layers,
+                            const uint8_t *rgba, size_t rgba_len);
+
+/// Destroys a texture array created by vx_texarray_create (frees its SRV slot). Waits for GPU
+/// idle; must be called between frames. Returns false for an invalid/stale id.
+bool vx_texarray_destroy(uint64_t handle, uint64_t tex_id);
 
 /// Copies the current statistics into `out`. Returns false for an invalid handle or NULL out.
 bool vx_stats(uint64_t handle, VxStats *out);

@@ -40,12 +40,38 @@
 #define VX_SWAPCHAIN_BUFFERS 3u
 #define VX_NAME_CAP 128u
 #define VX_ERROR_CAP 512u
+#define VX_SRV_HEAP_CAP 64u
+#define VX_WORLD_CAMERA_DWORDS 20u // view_proj[16] + camera xyz + reserve
+#define VX_WORLD_MODEL_DWORDS 20u  // model[16] + tint RGBA
 
 typedef struct VxPendingEvents {
     VxEvent items[VX_MAX_PENDING_EVENTS];
     uint32_t head;
     uint32_t count;
 } VxPendingEvents;
+
+// One uploaded mesh: DEFAULT-heap vertex/index buffers, permanently in the VB/IB states.
+typedef struct VxMesh {
+    ID3D12Resource *vb;
+    ID3D12Resource *ib;
+    uint32_t vertex_count;
+    uint32_t index_count;
+    uint16_t gen;
+    bool alive;
+} VxMesh;
+
+// One uploaded Texture2DArray: DEFAULT-heap sRGB texture with a full mip chain, SRV in slot
+// `srv_slot` of the app's shader-visible SRV heap.
+typedef struct VxTexArray {
+    ID3D12Resource *res;
+    uint32_t srv_slot;
+    uint32_t width;
+    uint32_t height;
+    uint32_t layers;
+    uint32_t mips;
+    uint32_t gen;
+    bool alive;
+} VxTexArray;
 
 // One live app: Win32 window state + event queue (owned by vx_win32.c semantics) and the
 // D3D12 device, swapchain and frame state (owned by vx_gpu.c).
@@ -81,13 +107,37 @@ typedef struct VxApp {
     bool tearing_present;
     bool vsync;
 
+    // --- Depth buffer (D32_FLOAT, recreated with the swapchain size) ---
+    ID3D12Resource *depth;
+    ID3D12DescriptorHeap *dsv_heap;
+
     // --- First-light pipeline ---
     ID3D12RootSignature *root_sig;
     ID3D12PipelineState *pso;
     bool has_gradient;
 
+    // --- World pipeline (camera/model root constants, SRV table, static sampler) ---
+    ID3D12RootSignature *world_root_sig;
+    ID3D12PipelineState *world_pso;
+    bool has_world;
+
+    // --- Shader-visible CBV/SRV/UAV heap: one slot per live texture array (+ future SRVs) ---
+    ID3D12DescriptorHeap *srv_heap;
+    uint32_t srv_inc;
+
+    // --- Upload path (fence-synced staging copies, used between frames) ---
+    ID3D12CommandAllocator *upload_alloc;
+    ID3D12GraphicsCommandList *upload_cmd;
+    uint64_t upload_fence_value;
+
+    // --- Resource tables ---
+    VxMesh meshes[VX_MAX_MESHES];
+    VxTexArray texarrays[VX_MAX_TEXARRAYS];
+
     // --- Frame state ---
     bool in_frame;
+    bool frame_pass_started; // back buffer transitioned + cleared for this frame
+    bool scene_active;
     uint32_t frame_buffer_index;
     bool frame_drew;
     bool device_removed;

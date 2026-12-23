@@ -39,6 +39,19 @@ pub struct StatsRaw {
     last_frame_gpu_ms: f32
 }
 
+/// `VxWorldVertex`: 32 bytes, align 4, matching the world PSO input layout byte-for-byte.
+/// `pos` f32x3 at 0; `normal` snorm8 xyz at 12 (byte 3 = `pad`); `uv` f32x2 at 16; `layer`
+/// (Texture2DArray slice) u32 at 24; `tint` RGBA8 UNORM (R = bits 0..7, A = bits 24..31) at 28.
+@repr(C) @derive(Eq, Show, abi.C, Copy)
+pub struct WorldVertex {
+    pub pos: [f32; 3]
+    pub normal: [i8; 3]
+    pub pad: u8
+    pub uv: [f32; 2]
+    pub layer: u32
+    pub tint: u32
+}
+
 /// Native D3D12/Win32 shim (`gpu/native/vx_gpu.c`, `vx_win32.c`). Provided by `main` / tests with
 /// `provide { gpu.Vx }`; the dependency on `gpu` needs `allow_ffi: true`.
 @derive(abi.C)
@@ -55,4 +68,12 @@ pub extern service Vx {
     fn stats(handle: u64, mut out: StatsRaw) -> bool = "vx_stats"
     fn app_destroy(handle: u64) = "vx_app_destroy"
     fn last_error() -> std.ffi.CStr = "vx_last_error"
+    fn mesh_upload(handle: u64, vertices: [WorldVertex], indices: [u32]) -> u64 = "vx_mesh_upload"
+    fn mesh_destroy(handle: u64, mesh_id: u64) -> bool = "vx_mesh_destroy"
+    fn texarray_create(handle: u64, width: u32, height: u32, layers: u32, rgba: [u8]) -> u64 = "vx_texarray_create"
+    fn texarray_destroy(handle: u64, tex_id: u64) -> bool = "vx_texarray_destroy"
+    // `@ptr` slices pass a single pointer (no length); the callee reads the fixed 16/3 floats.
+    fn scene_begin(handle: u64, tex_id: u64, @ptr view_proj: [f32], @ptr camera_pos: [f32]) -> bool = "vx_scene_begin"
+    fn draw_mesh(handle: u64, mesh_id: u64, @ptr model: [f32]) -> bool = "vx_draw_mesh"
+    fn scene_end(handle: u64) -> bool = "vx_scene_end"
 }

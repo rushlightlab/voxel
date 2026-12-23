@@ -1,5 +1,6 @@
-# Compiles gpu/shaders/first_light.hlsl to signed Shader Model 6.0 DXIL with dxc and writes
-# gpu/native/first_light_dxil.inc (checked in; vx_gpu.c embeds it, so runtime compiles 0 shaders).
+# Compiles the Voxel shaders (first_light.hlsl -> native/first_light_dxil.inc, world.hlsl ->
+# native/world_dxil.inc) to signed Shader Model 6.0 DXIL with dxc. The generated .inc files are
+# checked in and embedded by vx_gpu.c, so runtime compiles 0 shaders.
 #
 # Usage (from anywhere):
 #   pwsh -File gpu/shaders/build.ps1
@@ -10,12 +11,7 @@ $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $gpuDir = Split-Path -Parent $here
 $nativeDir = Join-Path $gpuDir 'native'
-$src = Join-Path $here 'first_light.hlsl'
-$outInc = Join-Path $nativeDir 'first_light_dxil.inc'
 
-if (-not (Test-Path -LiteralPath $src)) {
-    throw "shader source not found: $src"
-}
 if (-not (Test-Path -LiteralPath $nativeDir)) {
     New-Item -ItemType Directory -Path $nativeDir | Out-Null
 }
@@ -66,37 +62,58 @@ function Format-CSharpByteArray {
     return $sb.ToString()
 }
 
-$specs = @(
-    @{ Entry = 'first_light_vs'; Profile = 'vs_6_0' },
-    @{ Entry = 'first_light_ps'; Profile = 'ps_6_0' }
+# Each shader source produces one .inc with its VS/PS (or entry) byte arrays.
+$targets = @(
+    @{
+        Src = 'first_light.hlsl'; Inc = 'first_light_dxil.inc'
+        Specs = @(
+            @{ Entry = 'first_light_vs'; Profile = 'vs_6_0' },
+            @{ Entry = 'first_light_ps'; Profile = 'ps_6_0' }
+        )
+    },
+    @{
+        Src = 'world.hlsl'; Inc = 'world_dxil.inc'
+        Specs = @(
+            @{ Entry = 'world_vs'; Profile = 'vs_6_0' },
+            @{ Entry = 'world_ps'; Profile = 'ps_6_0' }
+        )
+    }
 )
 
-$body = [System.Text.StringBuilder]::new()
-foreach ($spec in $specs) {
-    $entry = $spec.Entry
-    $profile = $spec.Profile
-    $dxil = Join-Path $tmp "$entry.dxil"
-    & $dxc -T $profile -E $entry -O3 -WX -Qstrip_debug -Qstrip_reflect -Fo $dxil $src
-    if ($LASTEXITCODE -ne 0) { throw "dxc failed for $entry ($profile), exit $LASTEXITCODE" }
-    $bytes = [IO.File]::ReadAllBytes($dxil)
-    if ($bytes.Length -lt 28 -or $bytes[0] -ne 0x44 -or $bytes[1] -ne 0x58 -or $bytes[2] -ne 0x42 -or $bytes[3] -ne 0x43) {
-        throw "$entry.dxil is not a DXBC/DXIL container"
+foreach ($target in $targets) {
+    $src = Join-Path $here $target.Src
+    $outInc = Join-Path $nativeDir $target.Inc
+    if (-not (Test-Path -LiteralPath $src)) {
+        throw "shader source not found: $src"
     }
-    [void]$body.Append((Format-CSharpByteArray -Entry $entry -Bytes $bytes))
+    $body = [System.Text.StringBuilder]::new()
+    foreach ($spec in $target.Specs) {
+        $entry = $spec.Entry
+        $profile = $spec.Profile
+        $dxil = Join-Path $tmp "$entry.dxil"
+        & $dxc -T $profile -E $entry -O3 -WX -Qstrip_debug -Qstrip_reflect -Fo $dxil $src
+        if ($LASTEXITCODE -ne 0) { throw "dxc failed for $entry ($profile), exit $LASTEXITCODE" }
+        $bytes = [IO.File]::ReadAllBytes($dxil)
+        if ($bytes.Length -lt 28 -or $bytes[0] -ne 0x44 -or $bytes[1] -ne 0x58 -or $bytes[2] -ne 0x42 -or $bytes[3] -ne 0x43) {
+            throw "$entry.dxil is not a DXBC/DXIL container"
+        }
+        [void]$body.Append((Format-CSharpByteArray -Entry $entry -Bytes $bytes))
+    }
+    $srcHash = (Get-FileHash -LiteralPath $src -Algorithm SHA256).Hash.ToLowerInvariant()
+    $bodyText = $body.ToString().Replace("`r`n", "`n")
+    $profiles = ($target.Specs | ForEach-Object { $_.Profile }) -join ' / '
+    $header = @(
+        "// Offline-compiled signed DXIL (Shader Model 6.0) bytecode for gpu/shaders/$($target.Src)."
+        "// Regenerate with: pwsh -File gpu/shaders/build.ps1 (dxc -T $profiles -O3 -WX -Qstrip_debug -Qstrip_reflect)."
+        "// Source SHA-256: $srcHash"
+        '// Runtime startup compiles 0 shaders and loads 0 external shader-compiler DLLs.'
+        '#pragma once'
+        '#include <stdint.h>'
+        ''
+    ) -join "`n"
+    $final = ($header + "`n" + $bodyText).Replace("`r`n", "`n")
+    [IO.File]::WriteAllText($outInc, $final, [System.Text.UTF8Encoding]::new($false))
+    Write-Output "wrote $outInc"
 }
 
-$srcHash = (Get-FileHash -LiteralPath $src -Algorithm SHA256).Hash.ToLowerInvariant()
-$bodyText = $body.ToString().Replace("`r`n", "`n")
-$header = @(
-    '// Offline-compiled signed DXIL (Shader Model 6.0) bytecode for gpu/shaders/first_light.hlsl.'
-    '// Regenerate with: pwsh -File gpu/shaders/build.ps1 (dxc -T vs_6_0 / ps_6_0 -O3 -WX -Qstrip_debug -Qstrip_reflect).'
-    "// Source SHA-256: $srcHash"
-    '// Runtime startup compiles 0 shaders and loads 0 external shader-compiler DLLs.'
-    '#pragma once'
-    '#include <stdint.h>'
-    ''
-) -join "`n"
-$final = ($header + "`n" + $bodyText).Replace("`r`n", "`n")
-[IO.File]::WriteAllText($outInc, $final, [System.Text.UTF8Encoding]::new($false))
 Remove-Item -LiteralPath $tmp -Recurse -Force
-Write-Output "wrote $outInc"

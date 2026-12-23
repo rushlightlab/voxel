@@ -1,8 +1,14 @@
-/// `app`: first-light Voxel executable (`voxel.exe`). Enumerates DXGI adapters, opens a "Voxel"
-/// window on the selected (or default high-performance) adapter, renders the animated first-light
-/// gradient until closed (WM_CLOSE / ESC) or `--frames N` elapse, then prints a summary.
+/// `app`: Voxel demo executable (`voxel.exe`). Enumerates DXGI adapters, opens a "Voxel" window
+/// on the selected (or default high-performance) adapter, and renders until closed (WM_CLOSE /
+/// ESC) or `--frames N` elapse, then prints a summary.
 ///
-/// Usage: voxel [--adapter N] [--w N] [--h N] [--frames N] [--tearing]
+/// Demo modes (`--demo mesh` default, `--demo gradient`):
+///   mesh     - textured voxel scene: procedural 16x16 RGBA Texture2DArray (4 layers), a 5x5
+///              grass/stone platform plus 3 colored props (two meshes), perspective camera
+///              orbiting the scene, depth-tested world PSO with directional + ambient lighting.
+///   gradient - the first-light fullscreen aurora gradient shader.
+///
+/// Usage: voxel [--demo mesh|gradient] [--adapter N] [--w N] [--h N] [--frames N] [--tearing]
 namespace app
 
 priv const DEFAULT_W: u32 = 1280u32
@@ -113,7 +119,8 @@ priv fn short_adapter(full: str) -> str {
 
 priv fn usage() -> str {
     let s: str = ""
-    s.push("usage: voxel [--adapter N] [--w N] [--h N] [--frames N] [--tearing] [--help]\n")
+    s.push("usage: voxel [--demo mesh|gradient] [--adapter N] [--w N] [--h N] [--frames N] [--tearing] [--help]\n")
+    s.push("  --demo NAME   mesh (default: textured voxel scene) or gradient (first-light shader)\n")
     s.push("  --adapter N   DXGI adapter index from the list (default: Auto / high performance)\n")
     s.push("  --w N         client width in pixels (default: 1280)\n")
     s.push("  --h N         client height in pixels (default: 720)\n")
@@ -122,8 +129,309 @@ priv fn usage() -> str {
     return s
 }
 
+// ---------------------------------------------------------------------------
+// Small vector / column-major 4x4 matrix math (matching the GPU conventions).
+// Element (row r, col c) lives at index c*4 + r; translation is at indices 12..14.
+// ---------------------------------------------------------------------------
+
+priv fn vec3_sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    return [a[0u64] - b[0u64], a[1u64] - b[1u64], a[2u64] - b[2u64]]
+}
+
+priv fn vec3_dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+    return a[0u64] * b[0u64] + a[1u64] * b[1u64] + a[2u64] * b[2u64]
+}
+
+priv fn vec3_cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    return [
+        a[1u64] * b[2u64] - a[2u64] * b[1u64],
+        a[2u64] * b[0u64] - a[0u64] * b[2u64],
+        a[0u64] * b[1u64] - a[1u64] * b[0u64],
+    ]
+}
+
+priv fn vec3_norm(a: [f32; 3]) -> [f32; 3] {
+    let len: f32 = std.f32.sqrt(vec3_dot(a, a))
+    if len <= 0.0f32 { return [0.0f32, 0.0f32, 1.0f32] }
+    return [a[0u64] / len, a[1u64] / len, a[2u64] / len]
+}
+
+priv fn mat4_identity() -> [f32; 16] {
+    let m: [f32; 16] = [0.0f32; 16]
+    m[0u64] = 1.0f32
+    m[5u64] = 1.0f32
+    m[10u64] = 1.0f32
+    m[15u64] = 1.0f32
+    return m
+}
+
+priv fn mat4_translate(x: f32, y: f32, z: f32) -> [f32; 16] {
+    let m = mat4_identity()
+    m[12u64] = x
+    m[13u64] = y
+    m[14u64] = z
+    return m
+}
+
+/// Column-major matrix product a * b (so `mat4_mul(proj, view)` transforms view space -> clip).
+priv fn mat4_mul(a: [f32; 16], b: [f32; 16]) -> [f32; 16] {
+    let r: [f32; 16] = [0.0f32; 16]
+    let c: u64 = 0u64
+    while c < 4u64 {
+        let row: u64 = 0u64
+        while row < 4u64 {
+            let sum: f32 = 0.0f32
+            let k: u64 = 0u64
+            while k < 4u64 {
+                sum += a[row + k * 4u64] * b[k + c * 4u64]
+                k += 1u64
+            }
+            r[row + c * 4u64] = sum
+            row += 1u64
+        }
+        c += 1u64
+    }
+    return r
+}
+
+/// Right-handed perspective projection with Direct3D depth range z in [0, 1].
+priv fn mat4_perspective(fov_y_rad: f32, aspect: f32, near: f32, far: f32) -> [f32; 16] {
+    let m: [f32; 16] = [0.0f32; 16]
+    let half: f32 = fov_y_rad * 0.5f32
+    let f: f32 = std.f32.cos(half) / std.f32.sin(half)
+    m[0u64] = f / aspect
+    m[5u64] = f
+    m[10u64] = far / (near - far)
+    m[11u64] = -1.0f32
+    m[14u64] = (near * far) / (near - far)
+    return m
+}
+
+/// Right-handed look-at view matrix (world space, +Y up, camera looks down -Z).
+priv fn mat4_look_at(eye: [f32; 3], target: [f32; 3], up: [f32; 3]) -> [f32; 16] {
+    let fwd = vec3_norm(vec3_sub(target, eye))
+    let side = vec3_norm(vec3_cross(fwd, up))
+    let up2 = vec3_cross(side, fwd)
+    let m: [f32; 16] = [0.0f32; 16]
+    // Row 0 = side, row 1 = up2, row 2 = -fwd, row 3 = translation (column-major storage).
+    m[0u64] = side[0u64]
+    m[4u64] = side[1u64]
+    m[8u64] = side[2u64]
+    m[1u64] = up2[0u64]
+    m[5u64] = up2[1u64]
+    m[9u64] = up2[2u64]
+    m[2u64] = -fwd[0u64]
+    m[6u64] = -fwd[1u64]
+    m[10u64] = -fwd[2u64]
+    m[12u64] = -vec3_dot(side, eye)
+    m[13u64] = -vec3_dot(up2, eye)
+    m[14u64] = vec3_dot(fwd, eye)
+    m[15u64] = 1.0f32
+    return m
+}
+
+// ---------------------------------------------------------------------------
+// Procedural texture array: 4 layers of 16x16 RGBA8 (sRGB-encoded bytes)
+//   layer 0: grass-green 4x4 checker with per-pixel jitter
+//   layer 1: stone-grey noise with darker cracks
+//   layer 2: warm amber tiles
+//   layer 3: dark slate with subtle grid lines
+// ---------------------------------------------------------------------------
+
+priv const TEX_SIZE: u32 = 16u32
+priv const TEX_LAYERS: u32 = 4u32
+
+priv fn hash2(x: u32, y: u32, seed: u32) -> u32 {
+    let h: u32 = x * 17u32 + y * 31u32 + seed * 53u32 + 1u32
+    h = h ^ (h >> 5u32)
+    h = std.u32.wrapping_mul(h, 2246822519u32)
+    h = h ^ (h >> 13u32)
+    return h
+}
+
+priv fn clamp_u8(v: i32) -> u8 {
+    if v < 0i32 { return 0u8 }
+    if v > 255i32 { return 255u8 }
+    return v.to_u8()
+}
+
+priv fn push_px(mut out: Vec<u8>, r: i32, g: i32, b: i32) {
+    out.push(clamp_u8(r))
+    out.push(clamp_u8(g))
+    out.push(clamp_u8(b))
+    out.push(255u8)
+}
+
+/// Builds the layer-major RGBA8 pixel data: layer 0 fully, then layer 1, etc. Each layer is
+/// `TEX_SIZE * TEX_SIZE * 4` bytes in row-major order (matching `App.texarray_create`).
+priv fn build_texture_rgba() -> Vec<u8> {
+    let out: Vec<u8> = []
+    // Layer 0: grass-green checker (4x4 pixel tiles) with per-pixel jitter.
+    let y: u32 = 0u32
+    while y < TEX_SIZE {
+        let x: u32 = 0u32
+        while x < TEX_SIZE {
+            let n: u32 = hash2(x, y, 11u32)
+            let j: i32 = ((n >> 8u32) & 31u32).to_i32() - 16i32
+            let tile: u32 = ((x >> 2u32) + (y >> 2u32)) & 1u32
+            let r0: i32 = if tile == 0u32 { 104i32 } else { 78i32 }
+            let g0: i32 = if tile == 0u32 { 178i32 } else { 146i32 }
+            let b0: i32 = if tile == 0u32 { 72i32 } else { 56i32 }
+            push_px(mut out, r0 + j, g0 + j, b0 + (j / 2i32))
+            x += 1u32
+        }
+        y += 1u32
+    }
+    // Layer 1: stone-grey noise with occasional dark cracks.
+    y = 0u32
+    while y < TEX_SIZE {
+        let x: u32 = 0u32
+        while x < TEX_SIZE {
+            let n: u32 = hash2(x, y, 23u32)
+            let j: i32 = ((n >> 8u32) & 31u32).to_i32() - 16i32
+            let crack: bool = (hash2(x, y, 5u32) & 63u32) == 0u32
+            let sr: i32 = if crack { 78i32 } else { 132i32 }
+            push_px(mut out, sr + j, sr + j, sr + 4i32 + j)
+            x += 1u32
+        }
+        y += 1u32
+    }
+    // Layer 2: warm amber tiles (2x2 checker, warm highlights).
+    y = 0u32
+    while y < TEX_SIZE {
+        let x: u32 = 0u32
+        while x < TEX_SIZE {
+            let n: u32 = hash2(x, y, 37u32)
+            let fine: i32 = (n & 15u32).to_i32() - 8i32
+            let atile: u32 = ((x >> 1u32) + (y >> 1u32)) & 1u32
+            let ar: i32 = if atile == 0u32 { 238i32 } else { 214i32 }
+            let ag: i32 = if atile == 0u32 { 158i32 } else { 132i32 }
+            let ab: i32 = if atile == 0u32 { 54i32 } else { 38i32 }
+            push_px(mut out, ar + fine, ag + fine, ab + (fine / 2i32))
+            x += 1u32
+        }
+        y += 1u32
+    }
+    // Layer 3: dark slate with a thin grid line every 8 pixels.
+    y = 0u32
+    while y < TEX_SIZE {
+        let x: u32 = 0u32
+        while x < TEX_SIZE {
+            let n: u32 = hash2(x, y, 53u32)
+            let fine: i32 = (n & 15u32).to_i32() - 8i32
+            let line: bool = (x & 7u32) == 0u32 || (y & 7u32) == 0u32
+            let dr: i32 = if line { 40i32 } else { 64i32 }
+            let dg: i32 = if line { 48i32 } else { 76i32 }
+            let db: i32 = if line { 66i32 } else { 98i32 }
+            push_px(mut out, dr + fine, dg + fine, db + fine)
+            x += 1u32
+        }
+        y += 1u32
+    }
+    return out
+}
+
+// ---------------------------------------------------------------------------
+// Voxel scene mesh: CCW-from-outside quads (u x v = normal), y-up, unit cubes.
+// ---------------------------------------------------------------------------
+
+priv fn push_quad(
+    mut verts: Vec<gpu.WorldVertex>, mut idx: Vec<u32>,
+    origin: [f32; 3], du: [f32; 3], dv: [f32; 3],
+    normal: [i8; 3], layer: u32, tint: u32,
+) {
+    let base: u32 = verts.len().to_u32()
+    let p0: [f32; 3] = origin
+    let p1: [f32; 3] = [origin[0u64] + du[0u64], origin[1u64] + du[1u64], origin[2u64] + du[2u64]]
+    let p2: [f32; 3] = [
+        origin[0u64] + du[0u64] + dv[0u64],
+        origin[1u64] + du[1u64] + dv[1u64],
+        origin[2u64] + du[2u64] + dv[2u64],
+    ]
+    let p3: [f32; 3] = [origin[0u64] + dv[0u64], origin[1u64] + dv[1u64], origin[2u64] + dv[2u64]]
+    verts.push(gpu.WorldVertex.new(p0, normal, [0.0f32, 0.0f32], layer, tint))
+    verts.push(gpu.WorldVertex.new(p1, normal, [1.0f32, 0.0f32], layer, tint))
+    verts.push(gpu.WorldVertex.new(p2, normal, [1.0f32, 1.0f32], layer, tint))
+    verts.push(gpu.WorldVertex.new(p3, normal, [0.0f32, 1.0f32], layer, tint))
+    idx.push(base)
+    idx.push(base + 1u32)
+    idx.push(base + 2u32)
+    idx.push(base)
+    idx.push(base + 2u32)
+    idx.push(base + 3u32)
+}
+
+/// Adds an axis-aligned cube [x0,x0+s] x [y0,y0+sy] x [z0,z0+s] with a per-face layer choice
+/// (top / sides / bottom) and one RGBA8 tint for all six faces.
+priv fn push_cube(
+    mut verts: Vec<gpu.WorldVertex>, mut idx: Vec<u32>,
+    x0: f32, y0: f32, z0: f32, s: f32, sy: f32,
+    top_layer: u32, side_layer: u32, bottom_layer: u32, tint: u32,
+) {
+    let x1: f32 = x0 + s
+    let y1: f32 = y0 + sy
+    let z1: f32 = z0 + s
+    let n_top: [i8; 3] = [0i8, 127i8, 0i8]
+    let n_bottom: [i8; 3] = [0i8, -127i8, 0i8]
+    let n_px: [i8; 3] = [127i8, 0i8, 0i8]
+    let n_nx: [i8; 3] = [-127i8, 0i8, 0i8]
+    let n_pz: [i8; 3] = [0i8, 0i8, 127i8]
+    let n_nz: [i8; 3] = [0i8, 0i8, -127i8]
+
+    // +Y top: u = +Z, v = +X, u x v = +Y.
+    push_quad(mut verts, mut idx, [x0, y1, z0], [0.0f32, 0.0f32, s], [s, 0.0f32, 0.0f32],
+        n_top, top_layer, tint)
+    // -Y bottom: u = +X, v = +Z, u x v = -Y.
+    push_quad(mut verts, mut idx, [x0, y0, z0], [s, 0.0f32, 0.0f32], [0.0f32, 0.0f32, s],
+        n_bottom, bottom_layer, tint)
+    // +Z front: u = +X, v = +Y.
+    push_quad(mut verts, mut idx, [x0, y0, z1], [s, 0.0f32, 0.0f32], [0.0f32, sy, 0.0f32],
+        n_pz, side_layer, tint)
+    // -Z back: u = -X, v = +Y.
+    push_quad(mut verts, mut idx, [x1, y0, z0], [-s, 0.0f32, 0.0f32], [0.0f32, sy, 0.0f32],
+        n_nz, side_layer, tint)
+    // +X right: u = -Z, v = +Y.
+    push_quad(mut verts, mut idx, [x1, y0, z1], [0.0f32, 0.0f32, -s], [0.0f32, sy, 0.0f32],
+        n_px, side_layer, tint)
+    // -X left: u = +Z, v = +Y.
+    push_quad(mut verts, mut idx, [x0, y0, z0], [0.0f32, 0.0f32, s], [0.0f32, sy, 0.0f32],
+        n_nx, side_layer, tint)
+}
+
+/// 5x5 platform of 1x1x1 cubes: grass (layer 0) on top, stone (layer 1) on sides/bottom.
+priv fn build_platform_mesh() -> (Vec<gpu.WorldVertex>, Vec<u32>) {
+    let verts: Vec<gpu.WorldVertex> = []
+    let idx: Vec<u32> = []
+    let cz: u32 = 0u32
+    while cz < 5u32 {
+        let cx: u32 = 0u32
+        while cx < 5u32 {
+            push_cube(mut verts, mut idx, cx.to_f32(), 0.0f32, cz.to_f32(), 1.0f32, 1.0f32,
+                0u32, 1u32, 1u32, gpu.TINT_WHITE)
+            cx += 1u32
+        }
+        cz += 1u32
+    }
+    return (verts, idx)
+}
+
+/// Three colored props sitting on the platform: two amber (layer 2) and one dark slate
+/// (layer 3, tinted cool via its vertex tint to exercise the tint attribute).
+priv fn build_props_mesh() -> (Vec<gpu.WorldVertex>, Vec<u32>) {
+    let verts: Vec<gpu.WorldVertex> = []
+    let idx: Vec<u32> = []
+    let white: u32 = gpu.TINT_WHITE
+    let warm: u32 = gpu.tint_rgb(1.0f32, 0.93f32, 0.82f32)
+    let cool: u32 = gpu.tint_rgb(0.72f32, 0.86f32, 1.0f32)
+    push_cube(mut verts, mut idx, 1.15f32, 1.0f32, 1.15f32, 0.7f32, 0.7f32, 2u32, 2u32, 2u32, white)
+    push_cube(mut verts, mut idx, 1.90f32, 1.0f32, 2.65f32, 0.7f32, 0.7f32, 2u32, 2u32, 2u32, warm)
+    push_cube(mut verts, mut idx, 3.15f32, 1.0f32, 1.90f32, 0.7f32, 0.7f32, 3u32, 3u32, 3u32, cool)
+    return (verts, idx)
+}
+
 priv fn run() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.mem.Arena, gpu.Vx } {
     let args = std.os.args()
+    let demo: str = "mesh"
     let adapter_index: i32 = -1i32
     let want_w: u32 = DEFAULT_W
     let want_h: u32 = DEFAULT_H
@@ -135,6 +443,15 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.mem.A
         if a == "--help" || a == "-h" {
             let _ = write_out(usage())
             return 0u8
+        } else if a == "--demo" && ai + 1u64 < args.len() {
+            let d: str = args[ai + 1u64]
+            if d == "mesh" || d == "gradient" {
+                demo = d.clone()
+            } else {
+                let _ = write_out("error: --demo expects 'mesh' or 'gradient'\n")
+                return 2u8
+            }
+            ai += 1u64
         } else if a == "--adapter" && ai + 1u64 < args.len() {
             let v = parse_i64(args[ai + 1u64]) ?? -2i64
             if v >= -1i64 && v <= 63i64 {
@@ -184,6 +501,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.mem.A
         }
         ai += 1u64
     }
+    let is_mesh: bool = demo == "mesh"
 
     // 1. Adapter list.
     let list = gpu.adapters()
@@ -214,6 +532,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.mem.A
         e => {
             let detail: str = match e {
                 .CreateFailed(m) => m,
+                .UploadFailed(m) => m,
             }
             let msg: str = "error: could not create the window/GPU device: "
             msg.push(detail)
@@ -230,10 +549,73 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.mem.A
     open_msg.push(st0.adapter_name)
     open_msg.push("\"")
     open_msg.push(mode_note)
+    open_msg.push(", demo ")
+    open_msg.push(demo)
     open_msg.push("\n")
     let _ = write_out(open_msg)
 
-    // 3. Render loop.
+    let cur_w: u32 = st0.width
+    let cur_h: u32 = st0.height
+    let tex_id: gpu.TexArrayId = gpu.TexArrayId { raw: 0u64 }
+    let platform_id: gpu.MeshId = gpu.MeshId { raw: 0u64 }
+    let props_id: gpu.MeshId = gpu.MeshId { raw: 0u64 }
+    let total_verts: u64 = 0u64
+    let total_indices: u64 = 0u64
+
+    // 3. Mesh demo uploads: procedural texture array + two static meshes (between frames).
+    if is_mesh {
+        let rgba = build_texture_rgba()
+        tex_id = app.texarray_create(TEX_SIZE, TEX_SIZE, TEX_LAYERS, rgba.view_of()) catch {
+            e => {
+                let detail: str = match e {
+                    .CreateFailed(m) => m,
+                    .UploadFailed(m) => m,
+                }
+                let msg: str = "error: texture array upload failed: "
+                msg.push(detail)
+                msg.push("\n")
+                let _ = write_out(msg)
+                app.destroy()
+                return 1u8
+            }
+        }
+        let plat = build_platform_mesh()
+        platform_id = app.mesh_upload(plat.0.view_of(), plat.1.view_of()) catch {
+            e => {
+                let detail: str = match e {
+                    .CreateFailed(m) => m,
+                    .UploadFailed(m) => m,
+                }
+                let msg: str = "error: platform mesh upload failed: "
+                msg.push(detail)
+                msg.push("\n")
+                let _ = write_out(msg)
+                app.destroy()
+                return 1u8
+            }
+        }
+        let props = build_props_mesh()
+        props_id = app.mesh_upload(props.0.view_of(), props.1.view_of()) catch {
+            e => {
+                let detail: str = match e {
+                    .CreateFailed(m) => m,
+                    .UploadFailed(m) => m,
+                }
+                let msg: str = "error: props mesh upload failed: "
+                msg.push(detail)
+                msg.push("\n")
+                let _ = write_out(msg)
+                app.destroy()
+                return 1u8
+            }
+        }
+        total_verts = plat.0.len() + props.0.len()
+        total_indices = plat.1.len() + props.1.len()
+        let upload_msg: str = "uploaded ${TEX_LAYERS} texture layers (${TEX_SIZE}x${TEX_SIZE} sRGB), mesh ${platform_id.raw} (${plat.0.len()} verts), mesh ${props_id.raw} (${props.0.len()} verts)\n"
+        let _ = write_out(upload_msg)
+    }
+
+    // 4. Render loop.
     let t_start = std.sys.Clock.now()
     let last_title_ns = t_start
     let title_window_start = t_start
@@ -242,6 +624,11 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.mem.A
     let running: bool = true
     let exit_code: u8 = 0u8
     let fail_msg: str = ""
+
+    let fov_y: f32 = 45.0f32 * (std.f32.PI / 180.0f32)
+    let near_plane: f32 = 0.1f32
+    let far_plane: f32 = 100.0f32
+    let identity = mat4_identity()
 
     while running {
         let events = app.poll()
@@ -255,6 +642,8 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.mem.A
                 }
                 .Resize { w, h } => {
                     let _ = app.resize(w, h)
+                    cur_w = w
+                    cur_h = h
                 }
                 _ => {}
             }
@@ -271,7 +660,42 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.mem.A
         }
         let now_ns = std.sys.Clock.now()
         let elapsed_s: f32 = ((now_ns - t_start).to_f64() / 1_000_000_000.0f64).to_f32()
-        let _ = app.draw(elapsed_s)
+        if !is_mesh {
+            let _ = app.draw(elapsed_s)
+        } else {
+            // Slow orbit around the platform, looking at its center (eye ~ (6, 5.6, 9.6)
+            // a few seconds in).
+            let angle: f32 = 0.72f32 + elapsed_s * 0.12f32
+            let eye: [f32; 3] = [
+                2.5f32 + 7.8f32 * std.f32.cos(angle),
+                5.6f32,
+                2.5f32 + 7.8f32 * std.f32.sin(angle),
+            ]
+            let target: [f32; 3] = [2.5f32, 0.9f32, 2.5f32]
+            let up: [f32; 3] = [0.0f32, 1.0f32, 0.0f32]
+            let aspect: f32 = if cur_h > 0u32 { cur_w.to_f32() / cur_h.to_f32() } else { 1.0f32 }
+            let view = mat4_look_at(eye, target, up)
+            let proj = mat4_perspective(fov_y, aspect, near_plane, far_plane)
+            let view_proj = mat4_mul(proj, view)
+            if !app.begin_scene(tex_id, view_proj, eye) {
+                fail_msg = gpu.last_error()
+                exit_code = 3u8
+                break
+            }
+            if !app.draw_mesh(platform_id, identity) {
+                fail_msg = gpu.last_error()
+                exit_code = 3u8
+                break
+            }
+            let bob: f32 = 0.08f32 * std.f32.sin(elapsed_s * 1.6f32)
+            let props_model = mat4_translate(0.0f32, bob, 0.0f32)
+            if !app.draw_mesh(props_id, props_model) {
+                fail_msg = gpu.last_error()
+                exit_code = 3u8
+                break
+            }
+            let _ = app.end_scene()
+        }
         let fe = app.frame_end()
         if !fe.ok {
             if fe.device_removed {
@@ -303,10 +727,15 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.mem.A
         }
     }
 
-    // 4. Summary.
+    // 5. Summary (release uploaded resources before destroying the app).
     let end_ns = std.sys.Clock.now()
     let total_ns: u64 = if end_ns > t_start { end_ns - t_start } else { 1u64 }
     let st = app.stats()
+    if is_mesh {
+        if platform_id.raw != 0u64 { let _ = app.mesh_destroy(platform_id) }
+        if props_id.raw != 0u64 { let _ = app.mesh_destroy(props_id) }
+        if tex_id.raw != 0u64 { let _ = app.texarray_destroy(tex_id) }
+    }
     app.destroy()
 
     let secs_cs: u64 = total_ns / 10_000_000u64
@@ -325,8 +754,23 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.mem.A
     summary.push_u64(st.width.to_u64())
     summary.push("x")
     summary.push_u64(st.height.to_u64())
-    summary.push(", ")
-    if st.gradient { summary.push("gradient shader") } else { summary.push("clear only") }
+    if is_mesh {
+        summary.push(", demo mesh, ")
+        summary.push_u64(TEX_LAYERS.to_u64())
+        summary.push(" layers, mesh #")
+        summary.push_u64(platform_id.raw)
+        summary.push(" + #")
+        summary.push_u64(props_id.raw)
+        summary.push(" (")
+        summary.push_u64(total_verts)
+        summary.push(" verts, ")
+        summary.push_u64(total_indices)
+        summary.push(" indices)")
+        if st.world { summary.push(", world PSO") } else { summary.push(", world PSO unavailable") }
+    } else {
+        summary.push(", demo gradient")
+        if st.gradient { summary.push(", gradient shader") } else { summary.push(", clear only") }
+    }
     if st.present_tearing { summary.push(", tearing") } else { summary.push(", vsync") }
     if st.last_frame_cpu_ms > 0.0f32 {
         summary.push(", last CPU frame ")

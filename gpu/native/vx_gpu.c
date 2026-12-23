@@ -5,11 +5,17 @@
 // No runtime shader compilation, no callbacks into Blood during a frame, no stdout output.
 #include "vx_internal.h"
 #include "first_light_dxil.inc"
+#include "world_dxil.inc"
 
 _Static_assert(sizeof(VxAdapterInfo) == 144u, "VxAdapterInfo ABI size");
 _Static_assert(offsetof(VxAdapterInfo, name) == 16u, "VxAdapterInfo.name offset");
 _Static_assert(sizeof(VxEvent) == 32u, "VxEvent ABI size");
 _Static_assert(sizeof(VxStats) == 160u, "VxStats ABI size");
+_Static_assert(sizeof(VxWorldVertex) == 32u, "VxWorldVertex ABI size");
+_Static_assert(offsetof(VxWorldVertex, normal) == 12u, "VxWorldVertex.normal offset");
+_Static_assert(offsetof(VxWorldVertex, uv) == 16u, "VxWorldVertex.uv offset");
+_Static_assert(offsetof(VxWorldVertex, layer) == 24u, "VxWorldVertex.layer offset");
+_Static_assert(offsetof(VxWorldVertex, tint) == 28u, "VxWorldVertex.tint offset");
 
 #define COM_RELEASE(p)                                                                                                 \
     do {                                                                                                               \
@@ -353,6 +359,142 @@ static bool create_pipeline(VxApp *a) {
     return true;
 }
 
+// World PSO: depth test + write on, CCW front faces (right-handed world, +Y up), textured via a
+// Texture2DArray sampled with a static trilinear sampler.
+static bool create_world_pipeline(VxApp *a) {
+    D3D12_ROOT_PARAMETER params[3];
+    memset(params, 0, sizeof(params));
+    params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    params[0].Constants.ShaderRegister = 0u;
+    params[0].Constants.RegisterSpace = 0u;
+    params[0].Constants.Num32BitValues = VX_WORLD_CAMERA_DWORDS;
+    params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+
+    params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    params[1].Constants.ShaderRegister = 1u;
+    params[1].Constants.RegisterSpace = 0u;
+    params[1].Constants.Num32BitValues = VX_WORLD_MODEL_DWORDS;
+    params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+
+    D3D12_DESCRIPTOR_RANGE srv_range;
+    memset(&srv_range, 0, sizeof(srv_range));
+    srv_range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+    srv_range.NumDescriptors = 1u;
+    srv_range.BaseShaderRegister = 0u;
+    srv_range.RegisterSpace = 0u;
+    srv_range.OffsetInDescriptorsFromTableStart = 0u;
+    params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    params[2].DescriptorTable.NumDescriptorRanges = 1u;
+    params[2].DescriptorTable.pDescriptorRanges = &srv_range;
+    params[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+
+    D3D12_STATIC_SAMPLER_DESC samp;
+    memset(&samp, 0, sizeof(samp));
+    samp.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+    samp.AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
+    samp.AddressV = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
+    samp.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    samp.MipLODBias = 0.0f;
+    samp.MaxAnisotropy = 1u;
+    samp.ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
+    samp.BorderColor = D3D12_STATIC_BORDER_COLOR_TRANSPARENT_BLACK;
+    samp.MinLOD = 0.0f;
+    samp.MaxLOD = D3D12_FLOAT32_MAX;
+    samp.ShaderRegister = 0u;
+    samp.RegisterSpace = 0u;
+    samp.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+
+    D3D12_ROOT_SIGNATURE_DESC rsd;
+    memset(&rsd, 0, sizeof(rsd));
+    rsd.NumParameters = 3u;
+    rsd.pParameters = params;
+    rsd.NumStaticSamplers = 1u;
+    rsd.pStaticSamplers = &samp;
+    rsd.Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
+
+    ID3DBlob *sig = NULL;
+    ID3DBlob *err = NULL;
+    HRESULT hr = D3D12SerializeRootSignature(&rsd, D3D_ROOT_SIGNATURE_VERSION_1_0, &sig, &err);
+    if (FAILED(hr) || !sig) {
+        vx_log("world root signature serialize failed (0x%08lX): %s", (unsigned long)hr,
+               (err && ID3D10Blob_GetBufferPointer(err)) ? (const char *)ID3D10Blob_GetBufferPointer(err) : "");
+        COM_RELEASE(err);
+        return false;
+    }
+    COM_RELEASE(err);
+
+    hr = ID3D12Device_CreateRootSignature(a->device, 0u, ID3D10Blob_GetBufferPointer(sig),
+                                          ID3D10Blob_GetBufferSize(sig), &IID_ID3D12RootSignature,
+                                          (void **)&a->world_root_sig);
+    COM_RELEASE(sig);
+    if (FAILED(hr) || !a->world_root_sig) {
+        vx_log("world CreateRootSignature failed (0x%08lX)", (unsigned long)hr);
+        COM_RELEASE(a->world_root_sig);
+        return false;
+    }
+
+    const D3D12_INPUT_ELEMENT_DESC il[5] = {
+        { "POSITION", 0u, DXGI_FORMAT_R32G32B32_FLOAT, 0u, (UINT)offsetof(VxWorldVertex, pos),
+          D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0u },
+        { "NORMAL", 0u, DXGI_FORMAT_R8G8B8A8_SNORM, 0u, (UINT)offsetof(VxWorldVertex, normal),
+          D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0u },
+        { "TEXCOORD", 0u, DXGI_FORMAT_R32G32_FLOAT, 0u, (UINT)offsetof(VxWorldVertex, uv),
+          D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0u },
+        { "TEXLAYER", 0u, DXGI_FORMAT_R32_UINT, 0u, (UINT)offsetof(VxWorldVertex, layer),
+          D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0u },
+        { "COLOR", 0u, DXGI_FORMAT_R8G8B8A8_UNORM, 0u, (UINT)offsetof(VxWorldVertex, tint),
+          D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0u },
+    };
+
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC d;
+    memset(&d, 0, sizeof(d));
+    d.pRootSignature = a->world_root_sig;
+    d.VS.pShaderBytecode = vx_dxil_world_vs;
+    d.VS.BytecodeLength = sizeof(vx_dxil_world_vs);
+    d.PS.pShaderBytecode = vx_dxil_world_ps;
+    d.PS.BytecodeLength = sizeof(vx_dxil_world_ps);
+    d.InputLayout.pInputElementDescs = il;
+    d.InputLayout.NumElements = 5u;
+    d.BlendState.AlphaToCoverageEnable = FALSE;
+    d.BlendState.IndependentBlendEnable = FALSE;
+    d.BlendState.RenderTarget[0].BlendEnable = FALSE;
+    d.BlendState.RenderTarget[0].LogicOpEnable = FALSE;
+    d.BlendState.RenderTarget[0].SrcBlend = D3D12_BLEND_ONE;
+    d.BlendState.RenderTarget[0].DestBlend = D3D12_BLEND_ZERO;
+    d.BlendState.RenderTarget[0].BlendOp = D3D12_BLEND_OP_ADD;
+    d.BlendState.RenderTarget[0].SrcBlendAlpha = D3D12_BLEND_ONE;
+    d.BlendState.RenderTarget[0].DestBlendAlpha = D3D12_BLEND_ZERO;
+    d.BlendState.RenderTarget[0].BlendOpAlpha = D3D12_BLEND_OP_ADD;
+    d.BlendState.RenderTarget[0].LogicOp = D3D12_LOGIC_OP_NOOP;
+    d.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+    d.SampleMask = UINT_MAX;
+    d.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+    d.RasterizerState.CullMode = D3D12_CULL_MODE_BACK;
+    d.RasterizerState.FrontCounterClockwise = TRUE; // CCW from outside is front-facing
+    d.RasterizerState.DepthClipEnable = TRUE;
+    d.RasterizerState.MultisampleEnable = FALSE;
+    d.RasterizerState.AntialiasedLineEnable = FALSE;
+    d.DepthStencilState.DepthEnable = TRUE;
+    d.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
+    d.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS;
+    d.DepthStencilState.StencilEnable = FALSE;
+    d.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    d.NumRenderTargets = 1u;
+    d.RTVFormats[0] = DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+    d.DSVFormat = DXGI_FORMAT_D32_FLOAT;
+    d.SampleDesc.Count = 1u;
+    d.SampleDesc.Quality = 0u;
+
+    hr = ID3D12Device_CreateGraphicsPipelineState(a->device, &d, &IID_ID3D12PipelineState, (void **)&a->world_pso);
+    if (FAILED(hr) || !a->world_pso) {
+        vx_log("world CreateGraphicsPipelineState failed (0x%08lX)", (unsigned long)hr);
+        COM_RELEASE(a->world_pso);
+        COM_RELEASE(a->world_root_sig);
+        return false;
+    }
+    return true;
+}
+
 static D3D12_CPU_DESCRIPTOR_HANDLE rtv_handle(VxApp *a, uint32_t slot) {
     D3D12_CPU_DESCRIPTOR_HANDLE h;
     ID3D12DescriptorHeap_GetCPUDescriptorHandleForHeapStart(a->rtv_heap, &h);
@@ -373,6 +515,87 @@ static bool create_rtvs(VxApp *a) {
         }
         ID3D12Device_CreateRenderTargetView(a->device, a->sc_bufs[i], &rd, rtv_handle(a, i));
     }
+    return true;
+}
+
+static D3D12_CPU_DESCRIPTOR_HANDLE dsv_handle(VxApp *a) {
+    D3D12_CPU_DESCRIPTOR_HANDLE h;
+    ID3D12DescriptorHeap_GetCPUDescriptorHandleForHeapStart(a->dsv_heap, &h);
+    return h;
+}
+
+static D3D12_CPU_DESCRIPTOR_HANDLE srv_cpu_handle(VxApp *a, uint32_t slot) {
+    D3D12_CPU_DESCRIPTOR_HANDLE h;
+    ID3D12DescriptorHeap_GetCPUDescriptorHandleForHeapStart(a->srv_heap, &h);
+    h.ptr += (SIZE_T)slot * (SIZE_T)a->srv_inc;
+    return h;
+}
+
+static D3D12_GPU_DESCRIPTOR_HANDLE srv_gpu_handle(VxApp *a, uint32_t slot) {
+    D3D12_GPU_DESCRIPTOR_HANDLE h;
+    ID3D12DescriptorHeap_GetGPUDescriptorHandleForHeapStart(a->srv_heap, &h);
+    h.ptr += (SIZE_T)slot * (SIZE_T)a->srv_inc;
+    return h;
+}
+
+// (Re)creates the D32_FLOAT depth buffer + its single DSV at the current back-buffer size.
+// Safe to call on resize after waiting for GPU idle; releases the previous texture first.
+static bool create_depth(VxApp *a) {
+    COM_RELEASE(a->depth);
+    if (!a->dsv_heap) {
+        D3D12_DESCRIPTOR_HEAP_DESC hd;
+        memset(&hd, 0, sizeof(hd));
+        hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_DSV;
+        hd.NumDescriptors = 1u;
+        hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
+        HRESULT hr = ID3D12Device_CreateDescriptorHeap(a->device, &hd, &IID_ID3D12DescriptorHeap,
+                                                       (void **)&a->dsv_heap);
+        if (FAILED(hr) || !a->dsv_heap) {
+            vx_set_error("CreateDescriptorHeap(DSV) failed (0x%08lX)", (unsigned long)hr);
+            return false;
+        }
+    }
+
+    D3D12_HEAP_PROPERTIES hp;
+    memset(&hp, 0, sizeof(hp));
+    hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+    hp.CreationNodeMask = 1u;
+    hp.VisibleNodeMask = 1u;
+
+    D3D12_RESOURCE_DESC d;
+    memset(&d, 0, sizeof(d));
+    d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    d.Width = a->width;
+    d.Height = a->height;
+    d.DepthOrArraySize = 1u;
+    d.MipLevels = 1u;
+    d.Format = DXGI_FORMAT_D32_FLOAT;
+    d.SampleDesc.Count = 1u;
+    d.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+    d.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
+
+    D3D12_CLEAR_VALUE cv;
+    memset(&cv, 0, sizeof(cv));
+    cv.Format = DXGI_FORMAT_D32_FLOAT;
+    cv.DepthStencil.Depth = 1.0f;
+    cv.DepthStencil.Stencil = 0u;
+
+    HRESULT hr = ID3D12Device_CreateCommittedResource(a->device, &hp, D3D12_HEAP_FLAG_NONE, &d,
+                                                      D3D12_RESOURCE_STATE_DEPTH_WRITE, &cv,
+                                                      &IID_ID3D12Resource, (void **)&a->depth);
+    if (FAILED(hr) || !a->depth) {
+        vx_set_error("CreateCommittedResource(depth %ux%u) failed (0x%08lX)", a->width, a->height,
+                     (unsigned long)hr);
+        COM_RELEASE(a->depth);
+        return false;
+    }
+
+    D3D12_DEPTH_STENCIL_VIEW_DESC dd;
+    memset(&dd, 0, sizeof(dd));
+    dd.Format = DXGI_FORMAT_D32_FLOAT;
+    dd.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
+    dd.Flags = D3D12_DSV_FLAG_NONE;
+    ID3D12Device_CreateDepthStencilView(a->device, a->depth, &dd, dsv_handle(a));
     return true;
 }
 
@@ -560,6 +783,34 @@ static bool init_gpu(VxApp *a, int32_t adapter_index, uint32_t flags) {
     }
     (void)ID3D12GraphicsCommandList_Close(a->cmd);
 
+    // Upload allocator + command list (fence-synced staging copies for meshes/texture arrays).
+    hr = ID3D12Device_CreateCommandAllocator(a->device, D3D12_COMMAND_LIST_TYPE_DIRECT,
+                                             &IID_ID3D12CommandAllocator, (void **)&a->upload_alloc);
+    if (FAILED(hr) || !a->upload_alloc) {
+        vx_set_error("CreateCommandAllocator(upload) failed (0x%08lX)", (unsigned long)hr);
+        return false;
+    }
+    hr = ID3D12Device_CreateCommandList(a->device, 0u, D3D12_COMMAND_LIST_TYPE_DIRECT, a->upload_alloc, NULL,
+                                        &IID_ID3D12GraphicsCommandList, (void **)&a->upload_cmd);
+    if (FAILED(hr) || !a->upload_cmd) {
+        vx_set_error("CreateCommandList(upload) failed (0x%08lX)", (unsigned long)hr);
+        return false;
+    }
+    (void)ID3D12GraphicsCommandList_Close(a->upload_cmd);
+
+    // Shader-visible CBV/SRV/UAV heap: one SRV slot per texture array (plus room for future SRVs).
+    D3D12_DESCRIPTOR_HEAP_DESC shd;
+    memset(&shd, 0, sizeof(shd));
+    shd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+    shd.NumDescriptors = VX_SRV_HEAP_CAP;
+    shd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+    hr = ID3D12Device_CreateDescriptorHeap(a->device, &shd, &IID_ID3D12DescriptorHeap, (void **)&a->srv_heap);
+    if (FAILED(hr) || !a->srv_heap) {
+        vx_set_error("CreateDescriptorHeap(SRV) failed (0x%08lX)", (unsigned long)hr);
+        return false;
+    }
+    a->srv_inc = ID3D12Device_GetDescriptorHandleIncrementSize(a->device, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+
     if (create_pipeline(a)) {
         a->has_gradient = true;
     } else {
@@ -571,10 +822,20 @@ static bool init_gpu(VxApp *a, int32_t adapter_index, uint32_t flags) {
         vx_log("gradient pipeline unavailable; using clear-only fallback");
     }
 
-    if (!create_rtvs(a)) return false;
+    if (create_world_pipeline(a)) {
+        a->has_world = true;
+    } else {
+        COM_RELEASE(a->world_pso);
+        COM_RELEASE(a->world_root_sig);
+        a->has_world = false;
+        vx_log("world pipeline unavailable; meshes cannot be drawn");
+    }
 
-    vx_log("adapter \"%s\" (%ux%u): vsync=%d tearing=%d gradient=%d", (const char *)a->adapter_name, a->width,
-           a->height, (int)a->vsync, (int)a->tearing_present, (int)a->has_gradient);
+    if (!create_rtvs(a)) return false;
+    if (!create_depth(a)) return false;
+
+    vx_log("adapter \"%s\" (%ux%u): vsync=%d tearing=%d gradient=%d world=%d", (const char *)a->adapter_name,
+           a->width, a->height, (int)a->vsync, (int)a->tearing_present, (int)a->has_gradient, (int)a->has_world);
     return true;
 }
 
@@ -630,18 +891,534 @@ static void barrier_transition(ID3D12GraphicsCommandList *cmd, ID3D12Resource *r
 }
 
 // ---------------------------------------------------------------------------
+// Resource ids (slot in low 16 bits, 16-bit generation in high bits; 0 invalid)
+// ---------------------------------------------------------------------------
+
+static uint64_t res_id_make(uint32_t slot, uint32_t gen) {
+    return ((uint64_t)(gen & 0xFFFFu) << 16) | (uint64_t)(slot + 1u);
+}
+
+static bool res_id_decode(uint64_t id, uint32_t *slot_out, uint32_t *gen_out) {
+    uint32_t low = (uint32_t)(id & 0xFFFFu);
+    if (low == 0u) return false;
+    *slot_out = low - 1u;
+    *gen_out = (uint32_t)((id >> 16) & 0xFFFFu);
+    return true;
+}
+
+static VxMesh *mesh_from_id(VxApp *a, uint64_t id) {
+    uint32_t slot = 0u, gen = 0u;
+    if (!a || !res_id_decode(id, &slot, &gen) || slot >= VX_MAX_MESHES) return NULL;
+    VxMesh *m = &a->meshes[slot];
+    if (!m->alive || m->gen != gen) return NULL;
+    return m;
+}
+
+static VxTexArray *texarray_from_id(VxApp *a, uint64_t id) {
+    uint32_t slot = 0u, gen = 0u;
+    if (!a || !res_id_decode(id, &slot, &gen) || slot >= VX_MAX_TEXARRAYS) return NULL;
+    VxTexArray *t = &a->texarrays[slot];
+    if (!t->alive || t->gen != gen) return NULL;
+    return t;
+}
+
+static uint64_t align_up_u64(uint64_t x, uint64_t a) { return (x + (a - 1u)) & ~(a - 1u); }
+
+// ---------------------------------------------------------------------------
+// Upload path: reset the dedicated upload allocator/list, record copies, execute on the shared
+// queue, signal the shared fence and wait for it. Only valid between frames.
+// ---------------------------------------------------------------------------
+
+static bool upload_begin(VxApp *a) {
+    if (!a || !a->upload_alloc || !a->upload_cmd) {
+        vx_set_error("upload path unavailable");
+        return false;
+    }
+    if (a->in_frame) {
+        vx_set_error("GPU uploads must happen between frames");
+        return false;
+    }
+    if (a->device_removed) {
+        vx_set_error("D3D12 device removed/reset");
+        return false;
+    }
+    HRESULT reason = ID3D12Device_GetDeviceRemovedReason(a->device);
+    if (reason != S_OK) {
+        mark_device_removed(a, reason);
+        return false;
+    }
+    wait_fence_value(a, a->upload_fence_value);
+    HRESULT hr = ID3D12CommandAllocator_Reset(a->upload_alloc);
+    if (FAILED(hr)) {
+        if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) mark_device_removed(a, hr);
+        else vx_set_error("upload CommandAllocator::Reset failed (0x%08lX)", (unsigned long)hr);
+        return false;
+    }
+    hr = ID3D12GraphicsCommandList_Reset(a->upload_cmd, a->upload_alloc, NULL);
+    if (FAILED(hr)) {
+        if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) mark_device_removed(a, hr);
+        else vx_set_error("upload GraphicsCommandList::Reset failed (0x%08lX)", (unsigned long)hr);
+        return false;
+    }
+    return true;
+}
+
+static bool upload_end(VxApp *a) {
+    HRESULT hr = ID3D12GraphicsCommandList_Close(a->upload_cmd);
+    if (FAILED(hr)) {
+        if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) mark_device_removed(a, hr);
+        else vx_set_error("upload GraphicsCommandList::Close failed (0x%08lX)", (unsigned long)hr);
+        return false;
+    }
+    ID3D12CommandList *lists[1] = { (ID3D12CommandList *)a->upload_cmd };
+    ID3D12CommandQueue_ExecuteCommandLists(a->queue, 1u, lists);
+    uint64_t sig = ++a->fence_next;
+    hr = ID3D12CommandQueue_Signal(a->queue, a->fence, sig);
+    if (FAILED(hr)) {
+        if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) mark_device_removed(a, hr);
+        else vx_set_error("upload CommandQueue::Signal failed (0x%08lX)", (unsigned long)hr);
+        return false;
+    }
+    a->upload_fence_value = sig;
+    wait_fence_value(a, sig);
+    return true;
+}
+
+static ID3D12Resource *create_buffer_resource(ID3D12Device *dev, D3D12_HEAP_TYPE heap,
+                                              D3D12_RESOURCE_STATES initial, uint64_t bytes) {
+    D3D12_HEAP_PROPERTIES hp;
+    memset(&hp, 0, sizeof(hp));
+    hp.Type = heap;
+    hp.CreationNodeMask = 1u;
+    hp.VisibleNodeMask = 1u;
+    D3D12_RESOURCE_DESC d;
+    memset(&d, 0, sizeof(d));
+    d.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    d.Width = bytes;
+    d.Height = 1u;
+    d.DepthOrArraySize = 1u;
+    d.MipLevels = 1u;
+    d.Format = DXGI_FORMAT_UNKNOWN;
+    d.SampleDesc.Count = 1u;
+    d.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    ID3D12Resource *r = NULL;
+    HRESULT hr = ID3D12Device_CreateCommittedResource(dev, &hp, D3D12_HEAP_FLAG_NONE, &d, initial, NULL,
+                                                      &IID_ID3D12Resource, (void **)&r);
+    if (FAILED(hr) || !r) return NULL;
+    return r;
+}
+
+// ---------------------------------------------------------------------------
+// Meshes: DEFAULT-heap vertex/index buffers uploaded through UPLOAD staging + fence wait
+// ---------------------------------------------------------------------------
+
+uint64_t vx_mesh_upload(uint64_t handle, const VxWorldVertex *vertices, size_t vertex_count,
+                        const uint32_t *indices, size_t index_count) {
+    g_last_error[0] = '\0';
+    VxApp *a = app_from_handle(handle);
+    if (!a || !a->device) {
+        vx_set_error("vx_mesh_upload: invalid app handle");
+        return 0u;
+    }
+    if (!vertices || vertex_count == 0u || vertex_count > 0xFFFFFFFFu) {
+        vx_set_error("vx_mesh_upload: vertices must be non-empty");
+        return 0u;
+    }
+    if (!indices || index_count == 0u || index_count > 0xFFFFFFFFu || (index_count % 3u) != 0u) {
+        vx_set_error("vx_mesh_upload: indices must be a non-empty multiple of 3");
+        return 0u;
+    }
+    for (size_t i = 0u; i < index_count; i++) {
+        if (indices[i] >= vertex_count) {
+            vx_set_error("vx_mesh_upload: index %zu out of range (%u vertices)", i, (unsigned)vertex_count);
+            return 0u;
+        }
+    }
+
+    uint32_t slot = VX_MAX_MESHES;
+    for (uint32_t i = 0u; i < VX_MAX_MESHES; i++) {
+        if (!a->meshes[i].alive) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot >= VX_MAX_MESHES) {
+        vx_set_error("vx_mesh_upload: mesh table full (max %u live meshes)", VX_MAX_MESHES);
+        return 0u;
+    }
+
+    uint64_t vb_bytes = (uint64_t)vertex_count * sizeof(VxWorldVertex);
+    uint64_t ib_bytes = (uint64_t)index_count * sizeof(uint32_t);
+    uint64_t vb_alloc = align_up_u64(vb_bytes, 256u);
+    uint64_t ib_alloc = align_up_u64(ib_bytes, 256u);
+
+    ID3D12Resource *vb = create_buffer_resource(a->device, D3D12_HEAP_TYPE_DEFAULT,
+                                                D3D12_RESOURCE_STATE_COPY_DEST, vb_alloc);
+    ID3D12Resource *ib = create_buffer_resource(a->device, D3D12_HEAP_TYPE_DEFAULT,
+                                                D3D12_RESOURCE_STATE_COPY_DEST, ib_alloc);
+    ID3D12Resource *vb_up = create_buffer_resource(a->device, D3D12_HEAP_TYPE_UPLOAD,
+                                                   D3D12_RESOURCE_STATE_GENERIC_READ, vb_alloc);
+    ID3D12Resource *ib_up = create_buffer_resource(a->device, D3D12_HEAP_TYPE_UPLOAD,
+                                                   D3D12_RESOURCE_STATE_GENERIC_READ, ib_alloc);
+    if (!vb || !ib || !vb_up || !ib_up) {
+        vx_set_error("vx_mesh_upload: buffer allocation failed");
+        COM_RELEASE(vb);
+        COM_RELEASE(ib);
+        COM_RELEASE(vb_up);
+        COM_RELEASE(ib_up);
+        return 0u;
+    }
+
+    void *p = NULL;
+    ID3D12Resource_Map(vb_up, 0u, NULL, &p);
+    if (p) memcpy(p, vertices, (size_t)vb_bytes);
+    ID3D12Resource_Unmap(vb_up, 0u, NULL);
+    p = NULL;
+    ID3D12Resource_Map(ib_up, 0u, NULL, &p);
+    if (p) memcpy(p, indices, (size_t)ib_bytes);
+    ID3D12Resource_Unmap(ib_up, 0u, NULL);
+
+    if (!upload_begin(a)) {
+        COM_RELEASE(vb);
+        COM_RELEASE(ib);
+        COM_RELEASE(vb_up);
+        COM_RELEASE(ib_up);
+        return 0u;
+    }
+    ID3D12GraphicsCommandList *cmd = a->upload_cmd;
+    ID3D12GraphicsCommandList_CopyBufferRegion(cmd, vb, 0u, vb_up, 0u, vb_bytes);
+    ID3D12GraphicsCommandList_CopyBufferRegion(cmd, ib, 0u, ib_up, 0u, ib_bytes);
+
+    D3D12_RESOURCE_BARRIER barriers[2];
+    memset(barriers, 0, sizeof(barriers));
+    barriers[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    barriers[0].Transition.pResource = vb;
+    barriers[0].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    barriers[0].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+    barriers[0].Transition.StateAfter = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER;
+    barriers[1].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    barriers[1].Transition.pResource = ib;
+    barriers[1].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    barriers[1].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+    barriers[1].Transition.StateAfter = D3D12_RESOURCE_STATE_INDEX_BUFFER;
+    ID3D12GraphicsCommandList_ResourceBarrier(cmd, 2u, barriers);
+
+    bool ok = upload_end(a);
+    COM_RELEASE(vb_up);
+    COM_RELEASE(ib_up);
+    if (!ok) {
+        COM_RELEASE(vb);
+        COM_RELEASE(ib);
+        return 0u;
+    }
+
+    VxMesh *m = &a->meshes[slot];
+    m->gen = (uint16_t)((m->gen + 1u) & 0xFFFFu);
+    if (m->gen == 0u) m->gen = 1u;
+    m->vb = vb;
+    m->ib = ib;
+    m->vertex_count = (uint32_t)vertex_count;
+    m->index_count = (uint32_t)index_count;
+    m->alive = true;
+    return res_id_make(slot, m->gen);
+}
+
+bool vx_mesh_destroy(uint64_t handle, uint64_t mesh_id) {
+    g_last_error[0] = '\0';
+    VxApp *a = app_from_handle(handle);
+    if (!a) return false;
+    if (a->in_frame) {
+        vx_set_error("vx_mesh_destroy must be called between frames");
+        return false;
+    }
+    VxMesh *m = mesh_from_id(a, mesh_id);
+    if (!m) {
+        vx_set_error("vx_mesh_destroy: invalid or stale mesh id");
+        return false;
+    }
+    wait_gpu_idle(a);
+    COM_RELEASE(m->vb);
+    COM_RELEASE(m->ib);
+    m->vertex_count = 0u;
+    m->index_count = 0u;
+    m->alive = false;
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Texture arrays: R8G8B8A8_UNORM_SRGB Texture2DArray, CPU 2x2 box mip chain, one SRV per slot
+// ---------------------------------------------------------------------------
+
+uint64_t vx_texarray_create(uint64_t handle, uint32_t width, uint32_t height, uint32_t layers,
+                            const uint8_t *rgba, size_t rgba_len) {
+    g_last_error[0] = '\0';
+    VxApp *a = app_from_handle(handle);
+    if (!a || !a->device) {
+        vx_set_error("vx_texarray_create: invalid app handle");
+        return 0u;
+    }
+    if (width == 0u || height == 0u || width > 16384u || height > 16384u) {
+        vx_set_error("vx_texarray_create: width/height must be in 1..16384");
+        return 0u;
+    }
+    if (layers == 0u || layers > 2048u) {
+        vx_set_error("vx_texarray_create: layers must be in 1..2048");
+        return 0u;
+    }
+    uint64_t slice_bytes = (uint64_t)width * (uint64_t)height * 4u;
+    uint64_t need_bytes = slice_bytes * (uint64_t)layers;
+    if (!rgba || (uint64_t)rgba_len != need_bytes) {
+        vx_set_error("vx_texarray_create: rgba buffer must be exactly %llu bytes (layers x width x height x 4)",
+                     (unsigned long long)need_bytes);
+        return 0u;
+    }
+
+    uint32_t slot = VX_MAX_TEXARRAYS;
+    for (uint32_t i = 0u; i < VX_MAX_TEXARRAYS; i++) {
+        if (!a->texarrays[i].alive) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot >= VX_MAX_TEXARRAYS) {
+        vx_set_error("vx_texarray_create: texture array table full (max %u live arrays)", VX_MAX_TEXARRAYS);
+        return 0u;
+    }
+
+    // Full mip chain down to 1x1.
+    uint32_t mips = 1u;
+    {
+        uint32_t md = width > height ? width : height;
+        while (md > 1u) {
+            md >>= 1;
+            mips++;
+        }
+    }
+    uint64_t level_base[16];
+    uint64_t row_pitch[16];
+    uint64_t slice_pitch[16];
+    uint32_t level_w[16];
+    uint32_t level_h[16];
+    uint64_t total = 0u;
+    uint32_t lw = width, lh = height;
+    for (uint32_t l = 0u; l < mips; l++) {
+        level_w[l] = lw;
+        level_h[l] = lh;
+        row_pitch[l] = align_up_u64((uint64_t)lw * 4u, 256u);
+        slice_pitch[l] = align_up_u64(row_pitch[l] * (uint64_t)lh, 512u);
+        level_base[l] = total;
+        total += slice_pitch[l] * (uint64_t)layers;
+        lw = lw > 1u ? (lw >> 1) : 1u;
+        lh = lh > 1u ? (lh >> 1) : 1u;
+    }
+
+    ID3D12Resource *staging = create_buffer_resource(a->device, D3D12_HEAP_TYPE_UPLOAD,
+                                                     D3D12_RESOURCE_STATE_GENERIC_READ, total);
+    uint8_t *buf0 = (uint8_t *)malloc((size_t)slice_bytes);
+    uint8_t *buf1 = (uint8_t *)malloc((size_t)slice_bytes);
+    if (!staging || !buf0 || !buf1) {
+        vx_set_error("vx_texarray_create: out of memory for staging");
+        COM_RELEASE(staging);
+        free(buf0);
+        free(buf1);
+        return 0u;
+    }
+
+    void *mapped = NULL;
+    ID3D12Resource_Map(staging, 0u, NULL, &mapped);
+    if (!mapped) {
+        vx_set_error("vx_texarray_create: Map(staging) failed");
+        COM_RELEASE(staging);
+        free(buf0);
+        free(buf1);
+        return 0u;
+    }
+    uint8_t *dst_base = (uint8_t *)mapped;
+    memset(dst_base, 0, (size_t)total);
+
+    // Box-filter each layer's mip chain on the CPU (in stored sRGB-encoded space) and scatter
+    // every subresource into the staging layout (256-byte row pitch, 512-byte slice pitch).
+    for (uint32_t layer = 0u; layer < layers; layer++) {
+        memcpy(buf0, rgba + (size_t)layer * (size_t)slice_bytes, (size_t)slice_bytes);
+        uint8_t *cur = buf0;
+        uint8_t *nxt = buf1;
+        lw = width;
+        lh = height;
+        for (uint32_t l = 0u; l < mips; l++) {
+            uint8_t *dst = dst_base + level_base[l] + (uint64_t)layer * slice_pitch[l];
+            for (uint32_t y = 0u; y < lh; y++) {
+                memcpy(dst + (uint64_t)y * row_pitch[l], cur + (uint64_t)y * (uint64_t)lw * 4u, (size_t)lw * 4u);
+            }
+            if (l + 1u >= mips) break;
+            uint32_t nlw = lw > 1u ? (lw >> 1) : 1u;
+            uint32_t nlh = lh > 1u ? (lh >> 1) : 1u;
+            for (uint32_t dy = 0u; dy < nlh; dy++) {
+                uint32_t sy0 = dy * 2u < lh ? dy * 2u : lh - 1u;
+                uint32_t sy1 = (dy * 2u + 1u) < lh ? dy * 2u + 1u : lh - 1u;
+                for (uint32_t dx = 0u; dx < nlw; dx++) {
+                    uint32_t sx0 = dx * 2u < lw ? dx * 2u : lw - 1u;
+                    uint32_t sx1 = (dx * 2u + 1u) < lw ? dx * 2u + 1u : lw - 1u;
+                    const uint8_t *p00 = cur + ((uint64_t)sy0 * lw + sx0) * 4u;
+                    const uint8_t *p10 = cur + ((uint64_t)sy0 * lw + sx1) * 4u;
+                    const uint8_t *p01 = cur + ((uint64_t)sy1 * lw + sx0) * 4u;
+                    const uint8_t *p11 = cur + ((uint64_t)sy1 * lw + sx1) * 4u;
+                    uint8_t *q = nxt + ((uint64_t)dy * nlw + dx) * 4u;
+                    for (uint32_t c = 0u; c < 4u; c++) {
+                        uint32_t sum = (uint32_t)p00[c] + (uint32_t)p10[c] + (uint32_t)p01[c] + (uint32_t)p11[c];
+                        q[c] = (uint8_t)((sum + 2u) / 4u);
+                    }
+                }
+            }
+            uint8_t *tmp = cur;
+            cur = nxt;
+            nxt = tmp;
+            lw = nlw;
+            lh = nlh;
+        }
+    }
+    ID3D12Resource_Unmap(staging, 0u, NULL);
+    free(buf0);
+    free(buf1);
+
+    D3D12_HEAP_PROPERTIES hp;
+    memset(&hp, 0, sizeof(hp));
+    hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+    hp.CreationNodeMask = 1u;
+    hp.VisibleNodeMask = 1u;
+
+    D3D12_RESOURCE_DESC td;
+    memset(&td, 0, sizeof(td));
+    td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    td.Width = width;
+    td.Height = height;
+    td.DepthOrArraySize = (UINT16)layers;
+    td.MipLevels = (UINT16)mips;
+    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+    td.SampleDesc.Count = 1u;
+    td.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+    td.Flags = D3D12_RESOURCE_FLAG_NONE;
+
+    ID3D12Resource *res = NULL;
+    HRESULT hr = ID3D12Device_CreateCommittedResource(a->device, &hp, D3D12_HEAP_FLAG_NONE, &td,
+                                                      D3D12_RESOURCE_STATE_COPY_DEST, NULL,
+                                                      &IID_ID3D12Resource, (void **)&res);
+    if (FAILED(hr) || !res) {
+        vx_set_error("vx_texarray_create: CreateCommittedResource failed (0x%08lX)", (unsigned long)hr);
+        COM_RELEASE(res);
+        COM_RELEASE(staging);
+        return 0u;
+    }
+
+    if (!upload_begin(a)) {
+        COM_RELEASE(res);
+        COM_RELEASE(staging);
+        return 0u;
+    }
+    ID3D12GraphicsCommandList *cmd = a->upload_cmd;
+    for (uint32_t l = 0u; l < mips; l++) {
+        for (uint32_t layer = 0u; layer < layers; layer++) {
+            D3D12_TEXTURE_COPY_LOCATION src;
+            memset(&src, 0, sizeof(src));
+            src.pResource = staging;
+            src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+            src.PlacedFootprint.Offset = level_base[l] + (uint64_t)layer * slice_pitch[l];
+            src.PlacedFootprint.Footprint.Format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+            src.PlacedFootprint.Footprint.Width = level_w[l];
+            src.PlacedFootprint.Footprint.Height = level_h[l];
+            src.PlacedFootprint.Footprint.Depth = 1u;
+            src.PlacedFootprint.Footprint.RowPitch = (UINT)row_pitch[l];
+
+            D3D12_TEXTURE_COPY_LOCATION dst;
+            memset(&dst, 0, sizeof(dst));
+            dst.pResource = res;
+            dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+            dst.SubresourceIndex = l + layer * mips;
+            ID3D12GraphicsCommandList_CopyTextureRegion(cmd, &dst, 0u, 0u, 0u, &src, NULL);
+        }
+    }
+    barrier_transition(cmd, res, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+
+    bool ok = upload_end(a);
+    COM_RELEASE(staging);
+    if (!ok) {
+        COM_RELEASE(res);
+        return 0u;
+    }
+    if (a->srv_heap) {
+        D3D12_SHADER_RESOURCE_VIEW_DESC srv;
+        memset(&srv, 0, sizeof(srv));
+        srv.Format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+        srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+        srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        srv.Texture2DArray.MostDetailedMip = 0u;
+        srv.Texture2DArray.MipLevels = mips;
+        srv.Texture2DArray.FirstArraySlice = 0u;
+        srv.Texture2DArray.ArraySize = layers;
+        srv.Texture2DArray.PlaneSlice = 0u;
+        ID3D12Device_CreateShaderResourceView(a->device, res, &srv, srv_cpu_handle(a, slot));
+    }
+
+    VxTexArray *t = &a->texarrays[slot];
+    t->gen = (t->gen + 1u) & 0xFFFFu;
+    if (t->gen == 0u) t->gen = 1u;
+    t->res = res;
+    t->srv_slot = slot;
+    t->width = width;
+    t->height = height;
+    t->layers = layers;
+    t->mips = mips;
+    t->alive = true;
+    return res_id_make(slot, t->gen);
+}
+
+bool vx_texarray_destroy(uint64_t handle, uint64_t tex_id) {
+    g_last_error[0] = '\0';
+    VxApp *a = app_from_handle(handle);
+    if (!a) return false;
+    if (a->in_frame) {
+        vx_set_error("vx_texarray_destroy must be called between frames");
+        return false;
+    }
+    VxTexArray *t = texarray_from_id(a, tex_id);
+    if (!t) {
+        vx_set_error("vx_texarray_destroy: invalid or stale texture array id");
+        return false;
+    }
+    wait_gpu_idle(a);
+    COM_RELEASE(t->res);
+    t->alive = false;
+    return true;
+}
+
+// ---------------------------------------------------------------------------
 // Lifecycle
 // ---------------------------------------------------------------------------
 
 static void release_app(VxApp *a) {
     vx_win32_destroy_window(a);
     COM_RELEASE(a->cmd);
+    for (uint32_t i = 0u; i < VX_MAX_MESHES; i++) {
+        COM_RELEASE(a->meshes[i].vb);
+        COM_RELEASE(a->meshes[i].ib);
+        a->meshes[i].alive = false;
+    }
+    for (uint32_t i = 0u; i < VX_MAX_TEXARRAYS; i++) {
+        COM_RELEASE(a->texarrays[i].res);
+        a->texarrays[i].alive = false;
+    }
+    COM_RELEASE(a->upload_cmd);
+    COM_RELEASE(a->upload_alloc);
     for (uint32_t i = 0u; i < VX_SWAPCHAIN_BUFFERS; i++) {
         COM_RELEASE(a->allocs[i]);
         COM_RELEASE(a->sc_bufs[i]);
     }
+    COM_RELEASE(a->depth);
+    COM_RELEASE(a->dsv_heap);
     COM_RELEASE(a->pso);
     COM_RELEASE(a->root_sig);
+    COM_RELEASE(a->world_pso);
+    COM_RELEASE(a->world_root_sig);
+    COM_RELEASE(a->srv_heap);
     COM_RELEASE(a->rtv_heap);
     COM_RELEASE(a->swapchain);
     if (a->frame_waitable) {
@@ -765,7 +1542,8 @@ bool vx_app_resize(uint64_t handle, uint32_t width, uint32_t height) {
     }
     a->width = width;
     a->height = height;
-    return create_rtvs(a);
+    if (!create_rtvs(a)) return false;
+    return create_depth(a);
 }
 
 // ---------------------------------------------------------------------------
@@ -814,14 +1592,20 @@ bool vx_frame_begin(uint64_t handle) {
 
     a->frame_buffer_index = bi;
     a->frame_drew = false;
+    a->frame_pass_started = false;
+    a->scene_active = false;
     a->in_frame = true;
     QueryPerformanceCounter(&a->frame_ts);
     return true;
 }
 
-bool vx_frame_draw(uint64_t handle, float time_seconds) {
-    VxApp *a = app_from_handle(handle);
+// Starts the frame's render pass once: transitions the current back buffer PRESENT ->
+// RENDER_TARGET, clears color + depth, binds the RTV (and DSV when present), and sets the
+// viewport/scissor to the full client area. Later draw calls in the frame reuse it, so the
+// world is never cleared over.
+static bool ensure_pass(VxApp *a) {
     if (!a || !a->in_frame || !a->cmd) return false;
+    if (a->frame_pass_started) return true;
     uint32_t bi = a->frame_buffer_index;
     if (bi >= a->buffer_count || !a->sc_bufs[bi]) return false;
 
@@ -833,7 +1617,14 @@ bool vx_frame_draw(uint64_t handle, float time_seconds) {
 
     const float clear[4] = { 0.020f, 0.026f, 0.045f, 1.0f };
     ID3D12GraphicsCommandList_ClearRenderTargetView(cmd, rtv, clear, 0u, NULL);
-    ID3D12GraphicsCommandList_OMSetRenderTargets(cmd, 1u, &rtv, FALSE, NULL);
+    D3D12_CPU_DESCRIPTOR_HANDLE dsv;
+    bool has_dsv = false;
+    if (a->depth && a->dsv_heap) {
+        dsv = dsv_handle(a);
+        ID3D12GraphicsCommandList_ClearDepthStencilView(cmd, dsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0u, 0u, NULL);
+        has_dsv = true;
+    }
+    ID3D12GraphicsCommandList_OMSetRenderTargets(cmd, 1u, &rtv, FALSE, has_dsv ? &dsv : NULL);
 
     D3D12_VIEWPORT vp;
     vp.TopLeftX = 0.0f;
@@ -850,6 +1641,16 @@ bool vx_frame_draw(uint64_t handle, float time_seconds) {
     ID3D12GraphicsCommandList_RSSetViewports(cmd, 1u, &vp);
     ID3D12GraphicsCommandList_RSSetScissorRects(cmd, 1u, &sc);
 
+    a->frame_pass_started = true;
+    return true;
+}
+
+bool vx_frame_draw(uint64_t handle, float time_seconds) {
+    VxApp *a = app_from_handle(handle);
+    if (!a || !a->in_frame || !a->cmd) return false;
+    if (!ensure_pass(a)) return false;
+
+    ID3D12GraphicsCommandList *cmd = a->cmd;
     if (a->pso && a->root_sig) {
         ID3D12GraphicsCommandList_SetPipelineState(cmd, a->pso);
         ID3D12GraphicsCommandList_SetGraphicsRootSignature(cmd, a->root_sig);
@@ -863,18 +1664,119 @@ bool vx_frame_draw(uint64_t handle, float time_seconds) {
         ID3D12GraphicsCommandList_IASetPrimitiveTopology(cmd, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         ID3D12GraphicsCommandList_DrawInstanced(cmd, 3u, 1u, 0u, 0u);
     }
-
-    barrier_transition(cmd, rt, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
     a->frame_drew = true;
+    return true;
+}
+
+bool vx_scene_begin(uint64_t handle, uint64_t tex_id, const float *view_proj16, const float *camera_pos3) {
+    g_last_error[0] = '\0';
+    VxApp *a = app_from_handle(handle);
+    if (!a || !a->in_frame || !a->cmd) {
+        vx_set_error("vx_scene_begin: no frame is open");
+        return false;
+    }
+    if (!a->world_pso || !a->world_root_sig || !a->srv_heap) {
+        vx_set_error("vx_scene_begin: world pipeline unavailable");
+        return false;
+    }
+    VxTexArray *t = texarray_from_id(a, tex_id);
+    if (!t) {
+        vx_set_error("vx_scene_begin: invalid or stale texture array id");
+        return false;
+    }
+    if (!view_proj16 || !camera_pos3) {
+        vx_set_error("vx_scene_begin: null view_proj or camera_pos pointer");
+        return false;
+    }
+    if (!ensure_pass(a)) return false;
+
+    ID3D12GraphicsCommandList *cmd = a->cmd;
+    float cam[VX_WORLD_CAMERA_DWORDS];
+    memcpy(cam, view_proj16, 16u * sizeof(float));
+    cam[16] = camera_pos3[0];
+    cam[17] = camera_pos3[1];
+    cam[18] = camera_pos3[2];
+    cam[19] = 0.0f;
+
+    ID3D12GraphicsCommandList_SetPipelineState(cmd, a->world_pso);
+    ID3D12GraphicsCommandList_SetGraphicsRootSignature(cmd, a->world_root_sig);
+    ID3D12DescriptorHeap *heaps[1] = { a->srv_heap };
+    ID3D12GraphicsCommandList_SetDescriptorHeaps(cmd, 1u, heaps);
+    ID3D12GraphicsCommandList_SetGraphicsRoot32BitConstants(cmd, 0u, VX_WORLD_CAMERA_DWORDS, cam, 0u);
+    ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(cmd, 2u, srv_gpu_handle(a, t->srv_slot));
+    ID3D12GraphicsCommandList_IASetPrimitiveTopology(cmd, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    a->scene_active = true;
+    return true;
+}
+
+bool vx_draw_mesh(uint64_t handle, uint64_t mesh_id, const float *model16) {
+    g_last_error[0] = '\0';
+    VxApp *a = app_from_handle(handle);
+    if (!a || !a->in_frame || !a->cmd) {
+        vx_set_error("vx_draw_mesh: no frame is open");
+        return false;
+    }
+    if (!a->scene_active) {
+        vx_set_error("vx_draw_mesh: call vx_scene_begin first");
+        return false;
+    }
+    VxMesh *m = mesh_from_id(a, mesh_id);
+    if (!m) {
+        vx_set_error("vx_draw_mesh: invalid or stale mesh id");
+        return false;
+    }
+    if (!model16) {
+        vx_set_error("vx_draw_mesh: null model pointer");
+        return false;
+    }
+
+    ID3D12GraphicsCommandList *cmd = a->cmd;
+    float draw[VX_WORLD_MODEL_DWORDS];
+    memcpy(draw, model16, 16u * sizeof(float));
+    draw[16] = 1.0f; // tint RGBA (multiplied with the vertex tint)
+    draw[17] = 1.0f;
+    draw[18] = 1.0f;
+    draw[19] = 1.0f;
+    ID3D12GraphicsCommandList_SetGraphicsRoot32BitConstants(cmd, 1u, VX_WORLD_MODEL_DWORDS, draw, 0u);
+
+    D3D12_VERTEX_BUFFER_VIEW vb;
+    vb.BufferLocation = ID3D12Resource_GetGPUVirtualAddress(m->vb);
+    vb.SizeInBytes = (UINT)((uint64_t)m->vertex_count * sizeof(VxWorldVertex));
+    vb.StrideInBytes = (UINT)sizeof(VxWorldVertex);
+    ID3D12GraphicsCommandList_IASetVertexBuffers(cmd, 0u, 1u, &vb);
+    D3D12_INDEX_BUFFER_VIEW ib;
+    ib.BufferLocation = ID3D12Resource_GetGPUVirtualAddress(m->ib);
+    ib.SizeInBytes = (UINT)((uint64_t)m->index_count * sizeof(uint32_t));
+    ib.Format = DXGI_FORMAT_R32_UINT;
+    ID3D12GraphicsCommandList_IASetIndexBuffer(cmd, &ib);
+    ID3D12GraphicsCommandList_DrawIndexedInstanced(cmd, m->index_count, 1u, 0u, 0, 0);
+    a->frame_drew = true;
+    return true;
+}
+
+bool vx_scene_end(uint64_t handle) {
+    VxApp *a = app_from_handle(handle);
+    if (!a || !a->in_frame || !a->scene_active) return false;
+    a->scene_active = false;
     return true;
 }
 
 uint64_t vx_frame_end(uint64_t handle) {
     VxApp *a = app_from_handle(handle);
     if (!a || !a->in_frame || !a->cmd) return 0ull;
-    a->in_frame = false;
     uint32_t bi = a->frame_buffer_index;
-    if (bi >= a->buffer_count) return 0ull;
+    if (bi >= a->buffer_count) {
+        a->in_frame = false;
+        return 0ull;
+    }
+    // A frame that drew nothing still needs the pass started (clear) before the PRESENT barrier.
+    if (!a->frame_pass_started) (void)ensure_pass(a);
+    if (a->frame_pass_started && a->sc_bufs[bi]) {
+        barrier_transition(a->cmd, a->sc_bufs[bi], D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
+    }
+    a->in_frame = false;
+    a->scene_active = false;
+    a->frame_pass_started = false;
 
     HRESULT hr = ID3D12GraphicsCommandList_Close(a->cmd);
     if (FAILED(hr)) {
@@ -936,7 +1838,7 @@ bool vx_stats(uint64_t handle, VxStats *out) {
     out->frame_count = a->frame_count;
     out->device_removed_count = a->device_removed_count;
     out->present_mode = a->tearing_present ? VX_PRESENT_TEARING : VX_PRESENT_VSYNC;
-    out->flags = a->has_gradient ? VX_STATS_FLAG_GRADIENT : 0u;
+    out->flags = (a->has_gradient ? VX_STATS_FLAG_GRADIENT : 0u) | (a->has_world ? VX_STATS_FLAG_WORLD : 0u);
     out->last_frame_cpu_ms = (float)a->last_frame_cpu_ms;
     out->last_frame_gpu_ms = 0.0f;
     return true;
