@@ -12,6 +12,7 @@ cinematic, "made in Blender/C4D" style stills and renders without ever leaving t
 |---|---|
 | [docs/PLAN.md](docs/PLAN.md) | The full plan: architecture, renderer design, every tool/feature, settings, UI, performance, milestones, risks |
 | [docs/art-direction.md](docs/art-direction.md) | The visual target, derived from the two C4D+Octane portfolios ([Imagine Creations 2016](https://imgur.com/gallery/imagine-creations-portafolio-dK2uY), [Cmelvard Creations 2018](https://imgur.com/a/cmelvard-creations-render-portfolio-2018-yJCP3)): the ten signatures, what each needs in Voxel, camera-filter/FX recipes, frame templates and 22 built-in look presets |
+| [docs/ui-drafts.md](docs/ui-drafts.md) | ASCII rough drafts of the UI: Quick mode, Studio (Finishing / Look), style picker, add-layer palette, first-run state, tokens and the design rules applied |
 | [docs/blood-windows-setup.md](docs/blood-windows-setup.md) | How to get Blood running on this Windows machine (bootstrap from WSL2 + LLVM; no Windows release ZIP exists yet) |
 
 ## The short version

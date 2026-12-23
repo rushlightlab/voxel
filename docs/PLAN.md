@@ -1259,6 +1259,11 @@ viewport and the Studio Look/Finishing workspace) in code first, render them at 
 references and check every control state — real content only, no placeholder lorem. The Quick-bar, Finishing stack
 and Studio panel mock-ups in this plan are information architecture, not the final visual design.
 
+**Rough visual direction (ASCII, v0.1):** [ui-drafts.md](ui-drafts.md) — Quick mode (default), the Style picker, the
+Add-layer palette, Studio Finishing, Studio Look, and the first-run state, plus proposed tokens (neutral charcoal
+surfaces, single amber accent, Switzer + tabular numerals, custom 20 px icons, flat borderless controls, no dock
+shadows, sentence-case labels) and the list of `avoid/` patterns we are steering clear of.
+
 ---
 
 ## 10. Performance plan
