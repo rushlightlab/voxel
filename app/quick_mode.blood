@@ -35,12 +35,22 @@ pub struct LightRig {
     pub contrast: f32,
     pub warmth: f32,
     pub vignette: f32,
-    /// Sky cloud deck + moon/stars.
+    /// Sky volumetric clouds + moon/stars: slab base altitude (world Y, blocks), slab thickness
+    /// (blocks), coverage 0..1 and wind drift speed.
     pub cloud_cover: f32,
     pub cloud_speed: f32,
+    pub cloud_altitude: f32,
+    pub cloud_thickness: f32,
     pub moon_dir: [f32; 3],
     pub moon_intensity: f32,
     pub stars: f32,
+    /// Weather/atmosphere particles: kind (0 none, 1 snow, 2 dust motes/sparkles, 3 embers),
+    /// density 0..1, size scale, speed scale and bokeh fraction/size 0..1.
+    pub particle_kind: u32,
+    pub particle_amount: f32,
+    pub particle_size: f32,
+    pub particle_speed: f32,
+    pub particle_bokeh: f32,
     /// Backdrop override (0 Sky, 1 StudioWhite, 2 Solid, 3 Gradient) + linear HDR colors.
     pub backdrop_kind: u32,
     pub backdrop_a: [f32; 3],
@@ -190,9 +200,16 @@ pub fn time_rig(t: f32) -> LightRig {
         vignette: 0.08f32,
         cloud_cover: 0.32f32,
         cloud_speed: 0.35f32,
+        cloud_altitude: 128.0f32,
+        cloud_thickness: 64.0f32,
         moon_dir: night_moon_dir(),
         moon_intensity: 0.9f32 * night,
         stars: 0.9f32 * night,
+        particle_kind: 2u32,
+        particle_amount: 0.20f32,
+        particle_size: 1.0f32,
+        particle_speed: 0.6f32,
+        particle_bokeh: 0.15f32,
         backdrop_kind: 0u32,
         backdrop_a: [1.0f32, 1.0f32, 1.0f32],
         backdrop_b: [0.0f32, 0.0f32, 0.0f32],
@@ -348,9 +365,16 @@ priv fn rig_neutral() -> LightRig {
         vignette: 0.05f32,
         cloud_cover: 0.30f32,
         cloud_speed: 0.35f32,
+        cloud_altitude: 128.0f32,
+        cloud_thickness: 64.0f32,
         moon_dir: night_moon_dir(),
         moon_intensity: 0.0f32,
         stars: 0.0f32,
+        particle_kind: 2u32,
+        particle_amount: 0.20f32,
+        particle_size: 1.0f32,
+        particle_speed: 0.6f32,
+        particle_bokeh: 0.15f32,
         backdrop_kind: 0u32,
         backdrop_a: [1.0f32, 1.0f32, 1.0f32],
         backdrop_b: [0.0f32, 0.0f32, 0.0f32],
@@ -408,11 +432,18 @@ pub fn look_rig(id: str) -> LightRig {
         r.contrast = 1.02f32
         r.warmth = 0.0f32
         r.vignette = 0.04f32
-        r.cloud_cover = 0.30f32
-        r.cloud_speed = 0.32f32
+        r.cloud_cover = 0.45f32
+        r.cloud_speed = 0.50f32
+        r.cloud_altitude = 130.0f32
+        r.cloud_thickness = 70.0f32
         r.moon_dir = moon_opposite_sun(gpu.noon_sun_dir())
         r.moon_intensity = 0.0f32
         r.stars = 0.0f32
+        r.particle_kind = 2u32
+        r.particle_amount = 0.18f32
+        r.particle_size = 0.9f32
+        r.particle_speed = 0.6f32
+        r.particle_bokeh = 0.1f32
         r.emissive_gain = 1.0f32
         r.leaf_translucency = 0.45f32
         r.godray_intensity = 0.12f32
@@ -443,10 +474,17 @@ pub fn look_rig(id: str) -> LightRig {
         r.warmth = 0.02f32
         r.vignette = 0.10f32
         r.cloud_cover = 0.45f32
-        r.cloud_speed = 0.28f32
+        r.cloud_speed = 0.45f32
+        r.cloud_altitude = 125.0f32
+        r.cloud_thickness = 55.0f32
         r.moon_dir = night_moon_dir()
         r.moon_intensity = 0.35f32
         r.stars = 0.35f32
+        r.particle_kind = 2u32
+        r.particle_amount = 0.16f32
+        r.particle_size = 1.0f32
+        r.particle_speed = 0.6f32
+        r.particle_bokeh = 0.15f32
         r.emissive_gain = 1.0f32
         r.leaf_translucency = 0.40f32
         r.godray_intensity = 0.30f32
@@ -477,10 +515,17 @@ pub fn look_rig(id: str) -> LightRig {
         r.warmth = 0.0f32
         r.vignette = 0.15f32
         r.cloud_cover = 0.12f32
-        r.cloud_speed = 0.18f32
+        r.cloud_speed = 0.35f32
+        r.cloud_altitude = 130.0f32
+        r.cloud_thickness = 50.0f32
         r.moon_dir = night_moon_dir()
         r.moon_intensity = 1.0f32
         r.stars = 1.0f32
+        r.particle_kind = 2u32
+        r.particle_amount = 0.14f32
+        r.particle_size = 1.0f32
+        r.particle_speed = 0.5f32
+        r.particle_bokeh = 0.2f32
         r.emissive_gain = 1.4f32
         r.leaf_translucency = 0.15f32
         r.godray_intensity = 0.25f32
@@ -513,8 +558,15 @@ pub fn look_rig(id: str) -> LightRig {
         r.vignette = 0.03f32
         r.cloud_cover = 0.0f32
         r.cloud_speed = 0.0f32
+        r.cloud_altitude = 0.0f32
+        r.cloud_thickness = 0.0f32
         r.moon_intensity = 0.0f32
         r.stars = 0.0f32
+        r.particle_kind = 0u32
+        r.particle_amount = 0.0f32
+        r.particle_size = 1.0f32
+        r.particle_speed = 1.0f32
+        r.particle_bokeh = 0.0f32
         r.backdrop_kind = 1u32
         r.backdrop_a = [2.05f32, 2.05f32, 2.10f32]
         r.backdrop_b = [2.05f32, 2.05f32, 2.10f32]
@@ -556,10 +608,17 @@ pub fn look_rig(id: str) -> LightRig {
         r.contrast = 1.02f32
         r.warmth = -0.04f32
         r.vignette = 0.08f32
-        r.cloud_cover = 0.80f32
-        r.cloud_speed = 0.35f32
+        r.cloud_cover = 0.82f32
+        r.cloud_speed = 0.60f32
+        r.cloud_altitude = 110.0f32
+        r.cloud_thickness = 85.0f32
         r.moon_intensity = 0.0f32
         r.stars = 0.0f32
+        r.particle_kind = 1u32
+        r.particle_amount = 0.65f32
+        r.particle_size = 1.1f32
+        r.particle_speed = 0.9f32
+        r.particle_bokeh = 0.75f32
         r.mist_color = [0.82f32, 0.84f32, 0.90f32]
         r.mist_density = 0.45f32
         r.mist_base_offset = -8.0f32
@@ -596,10 +655,17 @@ pub fn look_rig(id: str) -> LightRig {
         r.contrast = 0.88f32
         r.warmth = 0.06f32
         r.vignette = 0.06f32
-        r.cloud_cover = 0.0f32
-        r.cloud_speed = 0.0f32
+        r.cloud_cover = 0.35f32
+        r.cloud_speed = 0.40f32
+        r.cloud_altitude = 120.0f32
+        r.cloud_thickness = 50.0f32
         r.moon_intensity = 0.0f32
         r.stars = 0.0f32
+        r.particle_kind = 2u32
+        r.particle_amount = 0.45f32
+        r.particle_size = 1.2f32
+        r.particle_speed = 0.8f32
+        r.particle_bokeh = 0.55f32
         r.backdrop_kind = 3u32
         r.backdrop_a = [0.70f32, 0.62f32, 0.98f32]
         r.backdrop_b = [1.22f32, 0.84f32, 0.93f32]
@@ -643,11 +709,18 @@ pub fn look_rig(id: str) -> LightRig {
         r.contrast = 1.22f32
         r.warmth = 0.0f32
         r.vignette = 0.35f32
-        r.cloud_cover = 0.80f32
-        r.cloud_speed = 0.30f32
+        r.cloud_cover = 0.55f32
+        r.cloud_speed = 0.50f32
+        r.cloud_altitude = 115.0f32
+        r.cloud_thickness = 70.0f32
         r.moon_dir = night_moon_dir()
         r.moon_intensity = 0.25f32
         r.stars = 0.0f32
+        r.particle_kind = 2u32
+        r.particle_amount = 0.38f32
+        r.particle_size = 1.0f32
+        r.particle_speed = 0.6f32
+        r.particle_bokeh = 0.2f32
         r.mist_color = [0.30f32, 0.32f32, 0.38f32]
         r.mist_density = 0.35f32
         r.mist_base_offset = -8.0f32
@@ -688,11 +761,18 @@ pub fn look_rig(id: str) -> LightRig {
     r.contrast = 1.04f32
     r.warmth = 0.03f32
     r.vignette = 0.08f32
-    r.cloud_cover = 0.35f32
-    r.cloud_speed = 0.35f32
+    r.cloud_cover = 0.40f32
+    r.cloud_speed = 0.55f32
+    r.cloud_altitude = 120.0f32
+    r.cloud_thickness = 55.0f32
     r.moon_dir = moon_opposite_sun(gpu.golden_hour_sun_dir())
     r.moon_intensity = 0.0f32
     r.stars = 0.0f32
+    r.particle_kind = 2u32
+    r.particle_amount = 0.28f32
+    r.particle_size = 1.0f32
+    r.particle_speed = 0.7f32
+    r.particle_bokeh = 0.2f32
     r.emissive_gain = 1.0f32
     r.leaf_translucency = 0.60f32
     r.godray_intensity = 0.45f32
@@ -735,9 +815,16 @@ pub fn time_in_rig(base: LightRig, t: f32) -> LightRig {
         vignette: base.vignette,
         cloud_cover: base.cloud_cover,
         cloud_speed: base.cloud_speed,
+        cloud_altitude: base.cloud_altitude,
+        cloud_thickness: base.cloud_thickness,
         moon_dir: tm.moon_dir,
         moon_intensity: tm.moon_intensity,
         stars: tm.stars,
+        particle_kind: base.particle_kind,
+        particle_amount: base.particle_amount,
+        particle_size: base.particle_size,
+        particle_speed: base.particle_speed,
+        particle_bokeh: base.particle_bokeh,
         backdrop_kind: base.backdrop_kind,
         backdrop_a: base.backdrop_a,
         backdrop_b: base.backdrop_b,
@@ -801,6 +888,8 @@ pub fn rig_to_params(
         vignette: rig.vignette,
         cloud_cover: rig.cloud_cover,
         cloud_speed: rig.cloud_speed,
+        cloud_altitude: rig.cloud_altitude,
+        cloud_thickness: rig.cloud_thickness,
         moon_dir: rig.moon_dir,
         moon_intensity: rig.moon_intensity,
         stars: rig.stars,
@@ -834,6 +923,11 @@ pub fn rig_to_params(
         foam: rig.foam,
         water_level: -1000.0f32,
         fxaa: rig.fxaa,
+        particle_kind: rig.particle_kind.to_f32(),
+        particle_amount: rig.particle_amount,
+        particle_size: rig.particle_size,
+        particle_speed: rig.particle_speed,
+        particle_bokeh: rig.particle_bokeh,
     }
 }
 

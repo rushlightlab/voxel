@@ -225,6 +225,8 @@ priv fn usage() -> str {
     s.push("  --out DIR     in-app still output directory (default: %USERPROFILE%\\Pictures\\Voxel)\n")
     s.push("  --lights MODE emissive local lights + god rays: on (default) or off (A/B captures)\n")
     s.push("  --fxaa MODE   FXAA anti-aliasing pass: on (default) or off (A/B captures)\n")
+    s.push("  --particles M atmosphere particles: on/rig (default), off/none, snow, dust, embers\n")
+    s.push("  --weather M   alias of --particles (none/clear, snow, dust, embers)\n")
     s.push("  controls: Tab/C camera mode, RMB orbit/look, Shift+RMB/MMB pan, wheel zoom,\n")
     s.push("            Fly WASD + Q/E (+Shift x4, Ctrl x0.25), Home spawn/player focus,\n")
     s.push("            [ / ] time -/+ 1 h, H hide UI, F9 render still, Esc release mouse\n")
@@ -692,6 +694,34 @@ priv fn apply_world_params(
     }
     if !fxaa_on {
         out.fxaa = 0.0f32
+    }
+    out
+}
+
+/// Parses `--particles` / `--weather`: -1 = invalid, 0 = off/none/clear, 1 = snow, 2 = dust
+/// motes/sparkles, 3 = embers, 4 = keep the rig's particles ("on"/"auto"/"rig"). Pure.
+pub fn parse_particle_arg(arg: str) -> i32 {
+    let low = std.text.lower(arg)
+    if low == "on" || low == "1" || low == "true" || low == "auto" || low == "rig" { return 4i32 }
+    if low == "off" || low == "0" || low == "false" || low == "none" || low == "clear" { return 0i32 }
+    if low == "snow" || low == "snowfall" { return 1i32 }
+    if low == "dust" || low == "dust_motes" || low == "motes" || low == "sparkles" || low == "petals" { return 2i32 }
+    if low == "embers" || low == "ember" || low == "ash" { return 3i32 }
+    -1i32
+}
+
+/// Applies a `--particles` / `--weather` override to a SceneParams record: mode 0..3 forces the
+/// particle kind (mode 0 also zeroes the amount; modes 1..3 lift a zero amount to 0.45 so the
+/// override is visible), mode < 0 or > 3 keeps the rig unchanged. Pure helper (testable).
+pub fn apply_particle_override(p: gpu.SceneParams, mode: i32) -> gpu.SceneParams {
+    let out = p
+    if mode >= 0i32 && mode <= 3i32 {
+        out.particle_kind = mode.to_f32()
+        if mode == 0i32 {
+            out.particle_amount = 0.0f32
+        } else if out.particle_amount <= 0.001f32 {
+            out.particle_amount = 0.45f32
+        }
     }
     out
 }
@@ -1437,7 +1467,7 @@ priv fn render_current_still(
     radius: i64, elapsed_s: f32, lights_on: bool, mesh_ids: [gpu.MeshId], mesh_origins: [[f32; 3]],
     trans_mesh_ids: [gpu.MeshId], trans_origins: [[f32; 3]], template: StillTemplate, credits: str,
     mark: str, has_logo: bool, logo_w: u32, logo_h: u32, logo_rgba: [u8],
-    has_water: bool, water_level_y: f32, fxaa_on: bool,
+    has_water: bool, water_level_y: f32, fxaa_on: bool, particle_mode: i32,
 ) -> Result<Vec<u8>, str> needs { std.mem.Arena, gpu.Vx } {
     let eye: [f32; 3] = camera_shade_eye(
         q.camera_mode, q.pivot, q.azimuth, q.elevation_deg, q.distance, q.fly_pos,
@@ -1452,12 +1482,15 @@ priv fn render_current_still(
     let half_ext: f32 = rad_blocks * 1.25f32
     let light_center: [f32; 3] = [world_pivot[0u64], world_pivot[1u64] + 4.0f32, world_pivot[2u64]]
     let light_vp = light_view_proj(rig.sun_dir, light_center, half_ext)
-    let params = apply_world_params(
-        rig_to_params(
-            rig, view_proj, eye, light_vp, rad_blocks, elapsed_s, world_pivot[1u64],
-            camera_focus_dist(q.camera_mode, q.distance),
+    let params = apply_particle_override(
+        apply_world_params(
+            rig_to_params(
+                rig, view_proj, eye, light_vp, rad_blocks, elapsed_s, world_pivot[1u64],
+                camera_focus_dist(q.camera_mode, q.distance),
+            ),
+            has_water, water_level_y, fxaa_on,
         ),
-        has_water, water_level_y, fxaa_on,
+        particle_mode,
     )
     if !lights_on {
         params.godray_intensity = 0.0f32
@@ -1533,6 +1566,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     let has_out_arg: bool = false
     let lights_on: bool = true
     let fxaa_on: bool = true
+    let particle_mode: i32 = 4i32
     let ai: u64 = 0u64
     while ai < args.len() {
         let a: str = args[ai]
@@ -1797,6 +1831,14 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 let _ = write_out("error: --fxaa expects 'on' or 'off'\n")
                 return 2u8
             }
+            ai += 1u64
+        } else if (a == "--particles" || a == "--weather") && ai + 1u64 < args.len() {
+            let pm = parse_particle_arg(args[ai + 1u64])
+            if pm < 0i32 {
+                let _ = write_out("error: --particles/--weather expects on, off/none, snow, dust or embers\n")
+                return 2u8
+            }
+            particle_mode = pm
             ai += 1u64
         } else if a == "--tearing" {
             tearing = true
@@ -2362,12 +2404,15 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             }
             let _ = app.set_lights(frame_lights)
             // Pass 2: main pass = sky (fullscreen, depth off) -> world meshes.
-            let params = apply_world_params(
-                rig_to_params(
-                    rig, view_proj, eye, light_vp, rad_blocks, elapsed_s, world_pivot[1u64],
-                    camera_focus_dist(q.camera_mode, q.distance),
+            let params = apply_particle_override(
+                apply_world_params(
+                    rig_to_params(
+                        rig, view_proj, eye, light_vp, rad_blocks, elapsed_s, world_pivot[1u64],
+                        camera_focus_dist(q.camera_mode, q.distance),
+                    ),
+                    rs.has_water, rs.water_level_y, fxaa_on,
                 ),
-                rs.has_water, rs.water_level_y, fxaa_on,
+                particle_mode,
             )
             if !lights_on {
                 params.godray_intensity = 0.0f32
@@ -2523,7 +2568,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 app, rs.tex_id, sw, sh, q, world_pivot, radius, elapsed_s, lights_on,
                 rs.mesh_ids.view_of(), rs.mesh_origins.view_of(), rs.trans_mesh_ids.view_of(),
                 rs.trans_origins.view_of(), tpl, credits_arg, mark_arg, has_logo, logo.w, logo.h,
-                logo.rgba.view_of(), rs.has_water, rs.water_level_y, fxaa_on,
+                logo.rgba.view_of(), rs.has_water, rs.water_level_y, fxaa_on, particle_mode,
             )
             let png_bytes: Vec<u8> = match png_result {
                 .Ok(b) => b,

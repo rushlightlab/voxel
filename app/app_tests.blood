@@ -329,7 +329,7 @@ test "look_rig presets map onto SceneParams" {
 
 test "look rigs carry distinct HDR post, cloud, moon and star settings" {
     let golden = look_rig("golden_hour")
-    assert near(golden.cloud_cover, 0.35f32)
+    assert near(golden.cloud_cover, 0.40f32)
     assert near(golden.bloom_intensity, 0.22f32)
     assert near(golden.bloom_threshold, 1.0f32)
     assert near(golden.saturation, 1.05f32)
@@ -341,7 +341,7 @@ test "look rigs carry distinct HDR post, cloud, moon and star settings" {
     assert golden.moon_dir[1u64] < 0.0f32 // opposite the sun -> below the horizon by day
 
     let clean = look_rig("clean_daylight")
-    assert near(clean.cloud_cover, 0.30f32)
+    assert near(clean.cloud_cover, 0.45f32)
     assert near(clean.bloom_intensity, 0.15f32)
     assert clean.bloom_intensity < golden.bloom_intensity
     assert clean.moon_intensity == 0.0f32 && clean.stars == 0.0f32
@@ -1766,6 +1766,170 @@ test "bracket keys time step -/+ 1 hour wraps and flips look chip to Custom" {
     assert look_chip_label(q) == "Custom ▾"
     q.step_time(1.0f32)
     assert near(q.time_hours, 17.333f32)
+}
+
+// ---------------------------------------------------------------------------
+// Atmosphere pass: volumetric cloud slab fields, weather/atmosphere particle rigs, flags
+// ---------------------------------------------------------------------------
+
+test "atmosphere rigs: cloud slab altitude/thickness/cover/speed + particle presets per look" {
+    let golden = look_rig("golden_hour")
+    assert golden.cloud_altitude == 120.0f32 && golden.cloud_thickness == 55.0f32
+    assert near(golden.cloud_cover, 0.40f32) && near(golden.cloud_speed, 0.55f32)
+    assert golden.particle_kind == 2u32 && near(golden.particle_amount, 0.28f32)
+    assert golden.particle_size == 1.0f32 && near(golden.particle_speed, 0.7f32)
+    assert near(golden.particle_bokeh, 0.2f32)
+
+    let clean = look_rig("clean_daylight")
+    assert clean.cloud_altitude == 130.0f32 && clean.cloud_thickness == 70.0f32
+    assert near(clean.cloud_cover, 0.45f32) && near(clean.cloud_speed, 0.50f32)
+    assert clean.particle_kind == 2u32 && near(clean.particle_amount, 0.18f32)
+    assert near(clean.particle_size, 0.9f32) && near(clean.particle_speed, 0.6f32)
+    assert near(clean.particle_bokeh, 0.1f32)
+
+    let blue = look_rig("blue_hour")
+    assert blue.cloud_altitude == 125.0f32 && blue.cloud_thickness == 55.0f32
+    assert near(blue.cloud_cover, 0.45f32) && near(blue.cloud_speed, 0.45f32)
+    assert blue.particle_kind == 2u32 && near(blue.particle_amount, 0.16f32)
+    assert blue.particle_size == 1.0f32 && near(blue.particle_speed, 0.6f32)
+    assert near(blue.particle_bokeh, 0.15f32)
+
+    let starry = look_rig("starry_night")
+    assert starry.cloud_altitude == 130.0f32 && starry.cloud_thickness == 50.0f32
+    assert near(starry.cloud_cover, 0.12f32) && near(starry.cloud_speed, 0.35f32)
+    assert starry.particle_kind == 2u32 && near(starry.particle_amount, 0.14f32)
+    assert starry.particle_size == 1.0f32 && near(starry.particle_speed, 0.5f32)
+    assert near(starry.particle_bokeh, 0.2f32)
+
+    // Diorama White: studio backdrop -> no clouds and no particles (card stays unchanged).
+    let dio = look_rig("diorama_white")
+    assert dio.cloud_altitude == 0.0f32 && dio.cloud_thickness == 0.0f32
+    assert dio.cloud_cover == 0.0f32 && dio.cloud_speed == 0.0f32
+    assert dio.particle_kind == 0u32 && dio.particle_amount == 0.0f32
+    assert dio.particle_size == 1.0f32 && dio.particle_speed == 1.0f32 && dio.particle_bokeh == 0.0f32
+
+    // Snow Spires: dense overcast slab + falling snow with heavy big-soft-bokeh discs.
+    let snow = look_rig("snow_spires")
+    assert snow.cloud_altitude == 110.0f32 && snow.cloud_thickness == 85.0f32
+    assert near(snow.cloud_cover, 0.82f32) && near(snow.cloud_speed, 0.6f32)
+    assert snow.particle_kind == 1u32 && near(snow.particle_amount, 0.65f32)
+    assert near(snow.particle_size, 1.1f32) && near(snow.particle_speed, 0.9f32)
+    assert near(snow.particle_bokeh, 0.75f32)
+
+    // Pastel Dream: gradient backdrop (sky skipped), strong sparkle/dust particles.
+    let pastel = look_rig("pastel_dream")
+    assert pastel.cloud_altitude == 120.0f32 && pastel.cloud_thickness == 50.0f32
+    assert near(pastel.cloud_cover, 0.35f32) && near(pastel.cloud_speed, 0.4f32)
+    assert pastel.particle_kind == 2u32 && near(pastel.particle_amount, 0.45f32)
+    assert near(pastel.particle_size, 1.2f32) && near(pastel.particle_speed, 0.8f32)
+    assert near(pastel.particle_bokeh, 0.55f32)
+
+    let noir = look_rig("noir")
+    assert noir.cloud_altitude == 115.0f32 && noir.cloud_thickness == 70.0f32
+    assert near(noir.cloud_cover, 0.55f32) && near(noir.cloud_speed, 0.5f32)
+    assert noir.particle_kind == 2u32 && near(noir.particle_amount, 0.38f32)
+    assert noir.particle_size == 1.0f32 && near(noir.particle_speed, 0.6f32)
+    assert near(noir.particle_bokeh, 0.2f32)
+
+    // Every rig stays within the documented ranges.
+    for id in look_cycle() {
+        let r = look_rig(id)
+        assert r.cloud_altitude >= 0.0f32 && r.cloud_altitude <= 200.0f32
+        assert r.cloud_thickness >= 0.0f32 && r.cloud_thickness <= 128.0f32
+        assert r.cloud_cover >= 0.0f32 && r.cloud_cover <= 1.0f32
+        assert r.cloud_speed >= 0.0f32 && r.cloud_speed <= 1.0f32
+        assert r.particle_kind <= 3u32
+        assert r.particle_amount >= 0.0f32 && r.particle_amount <= 1.0f32
+        assert r.particle_size >= 0.5f32 && r.particle_size <= 2.0f32
+        assert r.particle_speed >= 0.2f32 && r.particle_speed <= 2.0f32
+        assert r.particle_bokeh >= 0.0f32 && r.particle_bokeh <= 1.0f32
+        if id == "diorama_white" {
+            assert r.particle_kind == 0u32 && r.particle_amount == 0.0f32
+            assert r.cloud_thickness == 0.0f32
+        } else if id == "snow_spires" {
+            assert r.particle_kind == 1u32 && r.particle_bokeh > 0.5f32
+        } else {
+            assert r.particle_kind == 2u32
+        }
+    }
+}
+
+test "rig_to_params copies atmosphere fields; time_in_rig and apply_filter preserve them" {
+    let idmat = [0.0f32; 16]
+    idmat[0u64] = 1.0f32
+    let eye: [f32; 3] = [1.0f32, 2.0f32, 3.0f32]
+    let snow = look_rig("snow_spires")
+    let p = rig_to_params(snow, idmat, eye, idmat, 100.0f32, 3.5f32, 64.0f32, 40.0f32)
+    assert p.cloud_altitude == snow.cloud_altitude && p.cloud_thickness == snow.cloud_thickness
+    assert p.cloud_cover == snow.cloud_cover && p.cloud_speed == snow.cloud_speed
+    assert p.particle_kind == 1.0f32
+    assert p.particle_amount == snow.particle_amount && p.particle_size == snow.particle_size
+    assert p.particle_speed == snow.particle_speed && p.particle_bokeh == snow.particle_bokeh
+
+    // Light slider keeps the preset's cloud slab + particles across the day.
+    let timed = time_in_rig(snow, 22.0f32)
+    assert timed.cloud_altitude == snow.cloud_altitude && timed.cloud_thickness == snow.cloud_thickness
+    assert timed.cloud_cover == snow.cloud_cover && timed.cloud_speed == snow.cloud_speed
+    assert timed.particle_kind == snow.particle_kind && timed.particle_amount == snow.particle_amount
+    assert timed.particle_size == snow.particle_size && timed.particle_speed == snow.particle_speed
+    assert timed.particle_bokeh == snow.particle_bokeh
+    let pt = rig_to_params(timed, idmat, eye, idmat, 100.0f32, 3.5f32, 64.0f32, 40.0f32)
+    assert pt.particle_kind == 1.0f32 && pt.particle_amount == snow.particle_amount
+    assert pt.cloud_altitude == snow.cloud_altitude && pt.cloud_thickness == snow.cloud_thickness
+
+    // Camera filters keep the rig's atmosphere untouched.
+    let filtered = apply_filter(look_rig("pastel_dream"), filter_at(filter_index_of("vivid")))
+    let base = look_rig("pastel_dream")
+    assert filtered.cloud_altitude == base.cloud_altitude && filtered.cloud_thickness == base.cloud_thickness
+    assert filtered.particle_kind == base.particle_kind && filtered.particle_amount == base.particle_amount
+    assert filtered.particle_size == base.particle_size && filtered.particle_speed == base.particle_speed
+    assert filtered.particle_bokeh == base.particle_bokeh
+
+    // time_rig defaults are sane (dust motes, mid slab, no weird zeros).
+    let tr = time_rig(12.0f32)
+    assert tr.cloud_altitude == 128.0f32 && tr.cloud_thickness == 64.0f32
+    assert tr.particle_kind == 2u32 && near(tr.particle_amount, 0.20f32)
+    assert tr.particle_size == 1.0f32 && near(tr.particle_speed, 0.6f32) && near(tr.particle_bokeh, 0.15f32)
+}
+
+test "parse_particle_arg and apply_particle_override: on/off/snow/dust/embers overrides" {
+    assert parse_particle_arg("on") == 4i32
+    assert parse_particle_arg("rig") == 4i32
+    assert parse_particle_arg("off") == 0i32
+    assert parse_particle_arg("none") == 0i32
+    assert parse_particle_arg("Clear") == 0i32
+    assert parse_particle_arg("snow") == 1i32
+    assert parse_particle_arg("Snowfall") == 1i32
+    assert parse_particle_arg("dust") == 2i32
+    assert parse_particle_arg("sparkles") == 2i32
+    assert parse_particle_arg("embers") == 3i32
+    assert parse_particle_arg("ash") == 3i32
+    assert parse_particle_arg("bogus") == -1i32
+    assert parse_particle_arg("") == -1i32
+
+    let idmat = [0.0f32; 16]
+    idmat[0u64] = 1.0f32
+    let eye: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
+    let snow_params = rig_to_params(look_rig("snow_spires"), idmat, eye, idmat, 64.0f32, 0.0f32, 64.0f32, 40.0f32)
+    // Keep (mode 4 / negative) leaves the rig's particles untouched.
+    let kept = apply_particle_override(snow_params, 4i32)
+    assert kept.particle_kind == 1.0f32 && kept.particle_amount == snow_params.particle_amount
+    let kept2 = apply_particle_override(snow_params, -1i32)
+    assert kept2.particle_kind == 1.0f32
+    // Off zeroes kind + amount for A/B captures.
+    let off = apply_particle_override(snow_params, 0i32)
+    assert off.particle_kind == 0.0f32 && off.particle_amount == 0.0f32
+    // Forcing another kind overrides only the kind (keeps the rig's density/size/bokeh).
+    let dust = apply_particle_override(snow_params, 2i32)
+    assert dust.particle_kind == 2.0f32 && dust.particle_amount == snow_params.particle_amount
+    assert dust.particle_bokeh == snow_params.particle_bokeh
+    // Forcing a kind on a rig with zero amount (diorama) lifts the amount so it is visible.
+    let dio_params = rig_to_params(look_rig("diorama_white"), idmat, eye, idmat, 64.0f32, 0.0f32, 64.0f32, 40.0f32)
+    assert dio_params.particle_kind == 0.0f32 && dio_params.particle_amount == 0.0f32
+    let forced = apply_particle_override(dio_params, 3i32)
+    assert forced.particle_kind == 3.0f32 && forced.particle_amount == 0.45f32
+    let still_off = apply_particle_override(dio_params, 0i32)
+    assert still_off.particle_kind == 0.0f32 && still_off.particle_amount == 0.0f32
 }
 
 test "held-key bitset helpers: set, clear, word boundary, range guards" {

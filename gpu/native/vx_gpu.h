@@ -126,7 +126,7 @@ typedef struct VxWorldVertex {
     uint32_t tint;
 } VxWorldVertex;
 
-// Scene look parameters (464 bytes, align 4, no padding), passed to vx_scene_begin. All colors
+// Scene look parameters (496 bytes, align 4, no padding), passed to vx_scene_begin. All colors
 // are linear HDR (pre-exposure / pre-tonemap) RGB. Matrices are column-major 4x4.
 //   view_proj[16]      camera view-projection (camera -> clip)
 //   camera_pos[3]      world-space eye position
@@ -193,6 +193,15 @@ typedef struct VxWorldVertex {
 //   water_level        highest water surface Y in the loaded region (<= -900 = no water)
 //   fxaa               1 = FXAA pass on (default), 0 = composite writes the sRGB target directly
 //   pad3[1]            padding to 464 bytes (16-byte multiple)
+// Atmosphere pass tail (volumetric clouds + weather particles; appended after the 464-byte record):
+//   cloud_altitude     world Y of the cloud slab base (blocks, e.g. 110..140; 0/thickness 0 = off)
+//   cloud_thickness    cloud slab thickness in blocks (e.g. 40..90; <= 1 disables clouds)
+//   particle_kind      0 = none, 1 = snow, 2 = dust motes / sparkles, 3 = embers
+//   particle_amount    0..1 particle density (0 = off)
+//   particle_size      0.5..2 particle radius scale (clamped 0.25..4)
+//   particle_speed     0.2..2 animation speed scale (clamped 0.05..4)
+//   particle_bokeh     0..1 fraction/size of big soft bokeh discs / glow halos (snow uses high bokeh)
+//   pad4[1]            padding to 496 bytes (16-byte multiple)
 typedef struct VxSceneParams {
     float view_proj[16];
     float camera_pos[3];
@@ -253,6 +262,14 @@ typedef struct VxSceneParams {
     float water_level;       // 452
     float fxaa;              // 456
     float pad3[1];           // 460..463: pad to 464 bytes (16-byte multiple)
+    float cloud_altitude;    // 464
+    float cloud_thickness;   // 468
+    float particle_kind;     // 472
+    float particle_amount;   // 476
+    float particle_size;     // 480
+    float particle_speed;    // 484
+    float particle_bokeh;    // 488
+    float pad4[1];           // 492..495: pad to 496 bytes (16-byte multiple)
 } VxSceneParams;
 
 // World-space coloured local light for vx_set_lights (32 bytes, align 4). `pos` is the world

@@ -73,7 +73,7 @@
 #define VX_SHADOW_LIGHT_DWORDS 16u // light_view_proj[16]
 #define VX_SHADOW_MODEL_DWORDS 16u // model[16]
 #define VX_POST_CONST_DWORDS 12u   // p0 (threshold/intensity/sat/contrast), p1 (warm/vig/aspect/exp), p2 (dir, texel)
-#define VX_SCENE_CB_BYTES 512u     // per-frame SceneConstants slot (one per back buffer, 256-aligned)
+#define VX_SCENE_CB_BYTES 768u     // per-frame SceneConstants slot (one per back buffer, 256-aligned; struct is 544 B)
 #define VX_SCENE_CB_SLOTS VX_SWAPCHAIN_BUFFERS
 #define VX_LIGHT_CB_BYTES 2048u    // per-frame local light buffer: 64 x VxLight (32 B each)
 #define VX_LIGHT_CB_SLOTS VX_SWAPCHAIN_BUFFERS
@@ -96,9 +96,10 @@ typedef struct VxMesh {
 } VxMesh;
 
 // Per-frame scene constants uploaded to the mapped constant-buffer slot for the current back
-// buffer; read as WorldScene (b2) by world.hlsl, WaterScene (b2) by water.hlsl and SkyScene
-// (b0) by sky.hlsl. Exactly 512 bytes, every field float4-aligned (must match the HLSL cbuffer
-// layouts byte-for-byte; trailing reserved bytes pad to a 256-byte multiple for root CBVs).
+// buffer; read as WorldScene (b2) by world.hlsl / WaterScene (b2) by water.hlsl, SkyScene (b0)
+// by sky.hlsl and PostScene (b1) by post.hlsl. Exactly 544 bytes, every field float4-aligned
+// (must match the HLSL cbuffer layouts byte-for-byte; VX_SCENE_CB_BYTES = 768 pads each slot to
+// a 256-byte multiple for root CBVs).
 typedef struct VxSceneGpu {
     float light_view_proj[16]; // 0    column-major world -> light clip
     float inv_view_proj[16];   // 64   column-major inverse of camera view_proj (sky/water rays)
@@ -126,6 +127,8 @@ typedef struct VxSceneGpu {
     float light_info[4];       // 464  x active local light count (0..64), yzw reserved
     float water[4];            // 480  x micro_pbr, y water_wave, z water_reflection, w caustics
     float water2[4];           // 496  x foam, y water_level, z fxaa, w reserved
+    float clouds[4];           // 512  x cloud_altitude, y cloud_thickness, z particle_kind, w particle_amount
+    float particles[4];        // 528  x particle_size, y particle_speed, z particle_bokeh, w reserved
 } VxSceneGpu;
 
 // One uploaded Texture2DArray: DEFAULT-heap sRGB texture with a full mip chain, SRV in slot

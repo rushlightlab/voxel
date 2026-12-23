@@ -15,7 +15,7 @@ the render loop, and from M5 the **Quick mode** UI shell over the live world. `m
 | `theme.blood` | Design tokens from `docs/ui-drafts.md` ("Colors — dark and light themes"): `Theme.dark()` / `Theme.light()` / `theme_for(name)`, RGBA8 packing helpers (`rgba`, `rgb`, `with_alpha`), `clamp01`, `lerpf`. |
 | `ui.blood` | 2D primitives over `gpu.UiBatch` (rects, rounded rects via CPU triangle fans, circles, panels, outlines, text helpers) and the Voxel widgets: `chip`, `primary_button`, `plain_text_toggle`, `slider`, plus `Rect` + `hit(rect, x, y)`. |
 | `filters.blood` | Camera-filter table (10 film-style filters: `FilterSpec`, `filters()`, `filter_at`, `filter_label`, `next_filter`, `filter_index_of`, `resolve_filter_arg`) and the pure `apply_filter(rig, spec)` merge over a `LightRig` (multiplicative bloom/sat/contrast/exposure/tint/gamma, additive lift/vignette/warmth/halation/grain, mono max). |
-| `quick_mode.blood` | Quick mode state, layout, interaction and drawing: light rigs (`time_rig`, `look_rig` with 8 preset rigs, `time_in_rig`, `rig_to_params` incl. the realism-pass-4 `emissive_gain`, `leaf_translucency`, `godray_intensity`, `godray_decay` fields), preset/recipe/filter/aspect cycles, orbit camera helpers (`orbit_eye`, `orbit_drag`, `zoom_distance`), `QuickState` (looks/time/filter/aspect, camera mode + pivot + fly pose + `iso_size`/`fly_speed`, held keys, Home targets, `ui_hidden`, `render_requested` + toast, `current_rig` = rig/time + filter), `QuickState.set_camera_mode`/`cycle_camera`/`home_jump`/`step_time`, `QuickLayout.compute`, `QuickState.on_event` (mouse + Tab/C, Home, `[`/`]`, H), `QuickState.tick` (orbit/look drag, Shift pan, Fly WASD/QE movement), `draw_quick`. |
+| `quick_mode.blood` | Quick mode state, layout, interaction and drawing: light rigs (`time_rig`, `look_rig` with 8 preset rigs, `time_in_rig`, `rig_to_params` incl. `emissive_gain`, `leaf_translucency`, `godray_intensity`, `godray_decay`, `micro_pbr`, water mood fields, cloud slab `cloud_altitude`/`cloud_thickness`/`cloud_cover`/`cloud_speed` and particle `particle_kind`/`particle_amount`/`particle_size`/`particle_speed`/`particle_bokeh` fields), preset/recipe/filter/aspect cycles, orbit camera helpers (`orbit_eye`, `orbit_drag`, `zoom_distance`), `QuickState` (looks/time/filter/aspect, camera mode + pivot + fly pose + `iso_size`/`fly_speed`, held keys, Home targets, `ui_hidden`, `render_requested` + toast, `current_rig` = rig/time + filter), `QuickState.set_camera_mode`/`cycle_camera`/`home_jump`/`step_time`, `QuickLayout.compute`, `QuickState.on_event` (mouse + Tab/C, Home, `[`/`]`, H), `QuickState.tick` (orbit/look drag, Shift pan, Fly WASD/QE movement), `draw_quick`. |
 | `still.blood` | Still composition/export: `StillTemplate` (clean / gallery / cinema), target-size defaults + `--size` parsing, pure `still_layout` (frame crop, dim strips, gallery border inset, credits/logo boxes, letterbox bars, text scale from the 760 px live reference), `still_view_proj` (vertical-FOV-preserving reprojection, used by the Orbit still path; Fly/Iso stills use `camera_still_view_proj` with the active camera mode), output naming (`StillName`, `still_file_name`, `still_output_path`, `unique_output_path`, `sanitize_slug`, `path_dir`), `LogoImage` + `load_logo` (pkg/image decode + Lanczos cap), `build_still_overlay` (overlay-only UI batches: guide/border/credits/mark + logo image quads, multi-copy soft shadow so credits read on white backdrops), `render_still_png` (gpu still render → PNG encode). |
 | `app_tests.blood` | Pure-logic tests (tokens, hit testing, time→sun arc, time/preset rigs incl. HDR post/cloud/moon/star values, 8 preset rigs / backdrop / mist / DOF / tilt-shift expectations, 10-filter table + `apply_filter` merge + `--filter` parsing, `SceneParams` mapping, clock formatting, slider mapping, aspect + frame-guide geometry, orbit drag / zoom clamps, recipe/filter cycles, `QuickState` transitions incl. filter reset + custom time keeping rig defaults; still target sizes + `--size`/template parsing, gallery/clean/cinema layout geometry, output naming + paths, 1:1 vertical-FOV projection, render request + toast; M9: camera mode cycle/hints/`--camera` parsing, orbit/iso pan math + distance scaling + Y clamp, iso zoom and fly speed steps, Fly look/pitch clamp/move vector/boost/slow, orbit↔fly view-direction preservation, iso ortho projection finite/centered/aspect-aware + still view-proj per mode, Home spawn/player alternation, re-center threshold inside/outside + chunk guard, `[`/`]` time step wrap + Custom chip, held-key bitset helpers). |
 
@@ -26,7 +26,8 @@ voxel [--world <folder>] [--jar <path>] [--radius N] [--demo mesh|gradient]
       [--adapter N] [--w N] [--h N] [--frames N] [--tearing] [--help]
       [--theme dark|light] [--aspect 16:9|1:1] [--preset ID] [--filter ID] [--elev DEG]
       [--azimuth DEG] [--camera orbit|fly|iso] [--center X Z] [--center-chunk CX CZ]
-      [--fly X Y Z] [--time H] [--lights on|off]
+      [--fly X Y Z] [--time H] [--lights on|off] [--fxaa on|off]
+      [--particles on|off|snow|dust|embers] [--weather none|snow|dust|embers]
       [--render <out.png>] [--size WxH] [--template clean|gallery|cinema]
       [--credits "TITLE | BY AUTHOR"] [--logo <path.png>] [--mark "text"] [--out <dir>]
 ```
@@ -65,6 +66,12 @@ voxel [--world <folder>] [--jar <path>] [--radius N] [--demo mesh|gradient]
 - `--lights on|off` - `off` uploads no local lights (pools disappear) and zeroes
   `godray_intensity` for an A/B comparison; vertex emissive glow and leaf translucency stay on.
   Default `on`.
+- `--particles MODE` (alias `--weather MODE`) - atmosphere/weather particle override for A/B
+  captures: `on`/`rig` (default, use the preset rig), `off`/`none`/`clear` (zeroes
+  `particle_kind`/`particle_amount`), `snow`, `dust` (dust motes/sparkles; also `dust_motes`,
+  `sparkles`), `embers` (also `ash`). Forcing a kind on a rig with zero amount lifts amount to
+  0.45 so it is visible; applies live and to stills (`parse_particle_arg` /
+  `apply_particle_override` in `app/app.blood`).
 - `--render PATH` — **CLI render mode** (world mode only): after the load report and 3 warm-up
   frames (or `--frames N` when smaller), renders one offscreen still of the current
   camera/look/time, writes the PNG to PATH, prints
@@ -184,28 +191,38 @@ Layout follows `docs/ui-drafts.md` "Draft 1 — Quick mode", scaled to the live 
   `Custom ▾` while a dragged time is active; clicking the look chip returns to preset lighting
   and moves the slider/readout to that preset's `time_hours` from `scene.builtin_presets()`.
 - **Look chip** — cycles the 8 preset rigs and maps each to a `SceneParams` rig:
-  - **Golden Hour** (default): existing `gpu.golden_hour_sun_dir()` values, clouds 0.35,
+  - **Golden Hour** (default): existing `gpu.golden_hour_sun_dir()` values, clouds altitude
+    120 / thickness 55 / cover 0.40 / speed 0.55, dust particles `2 / 0.28 / 1.0 / 0.7 / 0.2`,
     bloom 0.22 @ threshold 1.0, saturation 1.05, contrast 1.04, warmth 0.03, vignette 0.08.
-  - **Clean Daylight**: noon preset, clouds 0.30, bloom 0.15 @ 1.10, subtle grade.
+  - **Clean Daylight**: noon preset, clouds 130 / 70 / 0.45 / 0.50, dust
+    `2 / 0.18 / 0.9 / 0.6 / 0.1`, bloom 0.15 @ 1.10, subtle grade.
   - **Blue Hour**: low warm rim, cool twilight sky/fog, exposure 0.78, ambient 1.25, clouds
-    0.45, bloom 0.20 @ 0.95, slight moon 0.35 + stars 0.35.
+    125 / 55 / 0.45 / 0.45, dust `2 / 0.16 / 1.0 / 0.6 / 0.15`, bloom 0.20 @ 0.95, slight moon
+    0.35 + stars 0.35.
   - **Starry Night**: sun below the horizon, moon at ~6° up-left of the default view, stars
-    1.0, clouds 0.12, bloom 0.25 @ 0.95, vignette 0.15, dim blue ambient-only night, exposure
-    1.10, ambient 1.65, no key shadow.
+    1.0, clouds 130 / 50 / 0.12 / 0.35, dust `2 / 0.14 / 1.0 / 0.5 / 0.2`, bloom 0.25 @ 0.95,
+    vignette 0.15, dim blue ambient-only night, exposure 1.10, ambient 1.65, no key shadow.
   - **Diorama White**: StudioWhite backdrop (2.05, 2.05, 2.10 linear), white mist cloud sea
     at the build base (density 1.2, base = pivot Y − 2.5, falloff 2.0, cool-white mist colour),
-    clean neutral-warm grade, exposure 0.60, soft sun, bloom 0.08, fog white/off (range 2.5×/5×
-    radius), DOF off, tilt-shift 0.35.
+    no clouds (0 / 0 / 0 / 0) and no particles (kind 0 / amount 0), clean neutral-warm grade,
+    exposure 0.60, soft sun, bloom 0.08, fog white/off (range 2.5×/5× radius), DOF off,
+    tilt-shift 0.35.
   - **Snow Spires**: overcast cool daylight — low soft sun (14°, dim cool key), cool ambient
-    1.25, bright cloud deck 0.80, low mist (0.45 @ pivot − 8, falloff 10), bloom 0.10,
-    saturation 0.94, warmth −0.04, fog cool white, DOF/tilt off.
-  - **Pastel Dream**: pastel Gradient backdrop (lavender top → pink bottom), lifted
-    low-contrast grade (lift 0.06, contrast 0.88, sat 0.95, warmth 0.06), bloom 0.30, mist
-    0.35, macro DOF on (aperture 0.55, max blur 9 px @720p, focus on the orbit target) +
-    subtle tilt-shift 0.15.
+    1.25, dense cloud slab 110 / 85 / 0.82 / 0.60, falling snow particles
+    `1 / 0.65 / 1.1 / 0.9 / 0.75` (heavy big-soft-bokeh discs), low mist (0.45 @ pivot − 8,
+    falloff 10), bloom 0.10, saturation 0.94, warmth −0.04, fog cool white, DOF/tilt off.
+  - **Pastel Dream**: pastel Gradient backdrop (lavender top → pink bottom, sky/clouds skipped),
+    clouds 120 / 50 / 0.35 / 0.40 kept on the rig, pink sparkle/dust particles
+    `2 / 0.45 / 1.2 / 0.8 / 0.55`, lifted low-contrast grade (lift 0.06, contrast 0.88,
+    sat 0.95, warmth 0.06), bloom 0.30, mist 0.35, macro DOF on (aperture 0.55, max blur
+    9 px @720p, focus on the orbit target) + subtle tilt-shift 0.15.
   - **Noir**: mono (mono 1.0) high contrast 1.22, low backlight rim sun (10° behind the build),
-    bloom 0.38 @ 0.85, halation 0.55, vignette 0.35, grain 0.12, low mist, subtle DOF
-    (aperture 0.35, max blur 5 px), mono high-contrast grade.
+    clouds 115 / 70 / 0.55 / 0.50, dust `2 / 0.38 / 1.0 / 0.6 / 0.2`, bloom 0.38 @ 0.85,
+    halation 0.55, vignette 0.35, grain 0.12, low mist, subtle DOF (aperture 0.35, max blur
+    5 px), mono high-contrast grade.
+  Particle tuple order: kind / amount / size / speed / bokeh. `time_rig` defaults to cloud
+  slab `128 / 64` cover 0.32 speed 0.35 and dust `2 / 0.20 / 1.0 / 0.6 / 0.15`; `time_in_rig`,
+  `apply_filter` and `rig_to_params` copy/preserve these fields like the other rig values.
   Emissive / foliage / god-ray values per rig (`emissive_gain`, `leaf_translucency`,
   `godray_intensity`, `godray_decay`): Golden Hour `1.0 / 0.60 / 0.45 / 0.93`; Clean Daylight
   `1.0 / 0.45 / 0.12 / 0.94`; Blue Hour `1.0 / 0.40 / 0.30 / 0.92`; Starry Night
@@ -388,6 +405,58 @@ window; all in `captures\`, gitignored):
   ...`) re-rendered and inspected: composition, border, credits, logo and backdrop unchanged
   (only sub-1% per-pixel differences vs the existing capture, same framing/grade).
 
+### Atmosphere pass: volumetric clouds + weather/atmosphere particles
+
+- **Volumetric clouds** (`gpu/shaders/sky.hlsl`, `SceneParams.cloud_altitude` /
+  `cloud_thickness` + existing `cloud_cover` / `cloud_speed`): the sky PS intersects the view
+  ray with a cloud slab at world Y `[cloud_altitude, cloud_altitude + cloud_thickness]` and
+  marches up to 20 jittered steps through 3D value-noise fbm density shaped by coverage and a
+  rounded height profile. Wind drift scales with `time * cloud_speed`. Each sample is lit with
+  3 sun-transmittance taps (Beer-Lambert) + powder + sky ambient (darker bases) + sun-side
+  forward-scatter silver lining; night clouds use moonlit ambient/direct. Front-to-back
+  transmittance; `cloud_cover <= 0.01` / `thickness <= 1` takes the fast path, backdrop
+  overrides (Diorama White, Pastel Dream) skip the sky entirely. Captures show puffy sunlit
+  Clean Daylight clouds with blue gaps, dense grey overcast in Snow Spires, and warm lit cloud
+  wisps in Golden Hour.
+- **Weather/atmosphere particles** (`gpu/shaders/post.hlsl` `particles_at` called from
+  `composite_ps` after DOF and before exposure/ACES; `particle_kind` 0 none / 1 snow / 2 dust
+  motes/sparkles / 3 embers, `particle_amount`, `particle_size`, `particle_speed`,
+  `particle_bokeh`): procedural screen-space multi-layer hashed cells anchored to view yaw/pitch
+  angles with camera-translation parallax, per-layer depth culling against scene depth `t3`,
+  and no GPU particle buffers. Snow uses 4 falling/swaying flake layers + 2 coarse bokeh-disc
+  layers (big soft bright-rimmed discs near the lens, slow fall, fade at cell wrap); dust motes
+  drift on slow sines, twinkle, and brighten toward the sun (warm glow; on gradient/studio
+  backdrops they become saturated pink sparkles + pink bokeh glows so they read on pastel
+  white); embers rise with flicker in orange. Layers composite premultiplied-over and blend over
+  the linear HDR scene before exposure/ACES. `--particles off` skips the branch; Diorama White
+  has kind 0 / amount 0 (card unchanged, no clouds or particles).
+- **Captures** (1280×720 `--render`, radius 5, CardyCraft):
+  - `captures\m10-clouds-day.png` — `--preset clean_daylight --elev 8`: low camera, blue sky
+    gaps between puffy sunlit volumetric clouds with shaded bases + depth.
+  - `captures\m10-snow-spires.png` — `--preset snow_spires --elev 14`: dense overcast cloud
+    slab, falling snow dots + big soft bokeh discs, readable compound.
+  - `captures\m10-golden-dust.png` — `--preset golden_hour --time 17.8 --azimuth 184 --elev 14`:
+    sunset god rays + warm glowing dust specks / soft halos, warm cloud wisps.
+  - `captures\m10-pastel-sparkles.png` — `--preset pastel_dream --elev 16`: high-key pastel
+    look with pink sparkles and soft pink bokeh glows.
+  - `captures\m10-ui.png` — live UI window capture in Snow Spires (1264×721 client, 135 fps):
+    volumetric overcast sky + snow bokeh behind the Quick shell.
+- **Verification:** `--frames 60` smoke exit 0; `VX_D3D12_DEBUG=1 --frames 20` clean (no debug
+  messages); `--render` stills ~52–72 ms at 1280×720; 1:1 Diorama White card unchanged (no
+  clouds/particles; visual diff vs `still-diorama-card.png` only animated mist/frame timing);
+  `--camera iso` and `--camera fly` stills work; live 240-frame runs 134–149 fps (diorama
+  baseline ~134, clouds+dust ~144–149, clouds+snow ~141; vsync/tearing, RTX 3060 Laptop);
+  memory flat over 20 s idle in Snow Spires radius 5: private bytes `404.1 MB` at 0/5/10/15/20 s
+  (working set `251.5 MB`), no leftover process.
+- **Known gaps:** no rain/wetness or splash, no vanilla cloud layer option, no cloud shadows
+  cast onto terrain (cloud self-shadowing only), no volumetric/god-ray occlusion by clouds (god
+  rays stay screen-space from the sun), particles composite after DOF so DOF does not blur them
+  per particle depth and they do not feed the bright-pass bloom/god-ray source (they use their
+  own soft halos), no ash/petals-specific art presets beyond dust/snow/embers kinds, no
+  wind-direction control or collision with blocks, fixed full-res 20-step cloud march (no
+  half-res/temporal amortisation), and cloud/particle fields are not yet exposed in the UI
+  (preset/CLI only).
+
 ### Quick mode visuals / known gaps
 
 - No popovers/menus, no Studio workspace, no recipe thumbnails, no effect/logo layers, no
@@ -404,12 +473,13 @@ window; all in `captures\`, gitignored):
   `captures\m5-ui-1x1.png`, `captures\m5-water.png`, `captures\m5-sky.png` and
   `captures\m5-night.png` were captured from a 1280×760 outer window → 1264×721 client).
 - Water has screen-space reflections + caustics + foam + calm/ocean moods (no planar mirror
-  pass, no wave geometry); clouds are a single procedural fbm deck (not volumetric). Post is
-  bloom + god rays + ACES + grade + camera filters + DOF/tilt-shift + film grain + FXAA
-  (single-pass 12-tap DOF scatter, no bokeh blades, no TAA/accumulation). Backdrop override is
-  Sky / StudioWhite / Solid / Gradient (no image or transparent-alpha backdrop), mist is a
-  height-fog band with cheap 2D noise (not volumetric, no sun-lighting/shadowing), and there
-  are no particles/snowflakes, lens flares, light leaks or clip regions yet.
+  pass, no wave geometry); clouds are a ray-marched volumetric slab (no vanilla cloud layer, no
+  terrain cloud shadows, no cloud occlusion of god rays). Post is bloom + god rays + ACES +
+  grade + camera filters + DOF/tilt-shift + particle overlay + film grain + FXAA (single-pass
+  12-tap DOF scatter, no bokeh blades, no TAA/accumulation). Backdrop override is Sky /
+  StudioWhite / Solid / Gradient (no image or transparent-alpha backdrop), mist is a height-fog
+  band with cheap 2D noise (not volumetric, no sun-lighting/shadowing); snow/dust/ember
+  particles exist (no rain/wetness), and there are no lens flares, light leaks or clip regions yet.
 - **Camera / streaming known gaps:** region streaming is synchronous (a 0.5–0.75 s hitch per
   reload at radius 5; no async background streaming or prefetch ring in the camera direction,
   no separate LOD, no fixed-box region lock yet), re-centering loads a full square of chunks

@@ -389,7 +389,27 @@ pub struct SceneParams {
     pub water_level: f32,
     /// FXAA anti-aliasing: 1 = on (post FXAA pass reads the LDR intermediate), 0 = off.
     pub fxaa: f32,
+    /// World Y of the volumetric cloud slab base in blocks (e.g. 110..140; 0 or thickness <= 1 = off).
+    pub cloud_altitude: f32,
+    /// Volumetric cloud slab thickness in blocks (e.g. 40..90; <= 1 disables clouds).
+    pub cloud_thickness: f32,
+    /// Weather/atmosphere particles: 0 none, 1 snow, 2 dust motes/sparkles, 3 embers.
+    pub particle_kind: f32,
+    /// Particle density 0..1 (0 = off; skips the particle pass).
+    pub particle_amount: f32,
+    /// Particle radius scale (0.5..2 typical; clamped 0.25..4).
+    pub particle_size: f32,
+    /// Particle animation speed scale (0.2..2 typical; clamped 0.05..4).
+    pub particle_speed: f32,
+    /// 0..1 fraction/size of big soft bokeh discs / glow halos (snow uses high bokeh).
+    pub particle_bokeh: f32,
 }
+
+/// `SceneParams.particle_kind` values.
+pub const PARTICLE_NONE: f32 = 0.0f32
+pub const PARTICLE_SNOW: f32 = 1.0f32
+pub const PARTICLE_DUST: f32 = 2.0f32
+pub const PARTICLE_EMBERS: f32 = 3.0f32
 
 /// `SceneParams.backdrop_kind` values.
 pub const BACKDROP_SKY: u32 = 0u32
@@ -438,8 +458,8 @@ pub fn SceneParams.golden_hour(
         contrast: 1.04f32,
         warmth: 0.03f32,
         vignette: 0.08f32,
-        cloud_cover: 0.35f32,
-        cloud_speed: 0.35f32,
+        cloud_cover: 0.40f32,
+        cloud_speed: 0.55f32,
         moon_dir: [-0.6811f32, -0.4707f32, 0.5609f32],
         moon_intensity: 0.0f32,
         stars: 0.0f32,
@@ -473,6 +493,13 @@ pub fn SceneParams.golden_hour(
         foam: 0.5f32,
         water_level: -1000.0f32,
         fxaa: 1.0f32,
+        cloud_altitude: 120.0f32,
+        cloud_thickness: 55.0f32,
+        particle_kind: 2.0f32,
+        particle_amount: 0.28f32,
+        particle_size: 1.0f32,
+        particle_speed: 0.7f32,
+        particle_bokeh: 0.2f32,
     }
 }
 
@@ -502,8 +529,8 @@ pub fn SceneParams.noon(
         contrast: 1.02f32,
         warmth: 0.0f32,
         vignette: 0.04f32,
-        cloud_cover: 0.30f32,
-        cloud_speed: 0.32f32,
+        cloud_cover: 0.45f32,
+        cloud_speed: 0.50f32,
         moon_dir: [-0.3500f32, -0.8400f32, 0.4150f32],
         moon_intensity: 0.0f32,
         stars: 0.0f32,
@@ -537,6 +564,13 @@ pub fn SceneParams.noon(
         foam: 0.5f32,
         water_level: -1000.0f32,
         fxaa: 1.0f32,
+        cloud_altitude: 130.0f32,
+        cloud_thickness: 70.0f32,
+        particle_kind: 2.0f32,
+        particle_amount: 0.18f32,
+        particle_size: 0.9f32,
+        particle_speed: 0.6f32,
+        particle_bokeh: 0.1f32,
     }
 }
 
@@ -568,7 +602,7 @@ pub fn SceneParams.overcast(
         warmth: -0.02f32,
         vignette: 0.05f32,
         cloud_cover: 0.82f32,
-        cloud_speed: 0.40f32,
+        cloud_speed: 0.60f32,
         moon_dir: [-0.2700f32, -0.8900f32, 0.3650f32],
         moon_intensity: 0.0f32,
         stars: 0.0f32,
@@ -602,6 +636,13 @@ pub fn SceneParams.overcast(
         foam: 0.4f32,
         water_level: -1000.0f32,
         fxaa: 1.0f32,
+        cloud_altitude: 110.0f32,
+        cloud_thickness: 85.0f32,
+        particle_kind: 1.0f32,
+        particle_amount: 0.65f32,
+        particle_size: 1.1f32,
+        particle_speed: 0.9f32,
+        particle_bokeh: 0.75f32,
     }
 }
 
@@ -667,6 +708,14 @@ priv fn scene_params_raw(p: SceneParams) -> SceneParamsRaw {
         water_level: p.water_level,
         fxaa: p.fxaa,
         pad3: [0.0f32],
+        cloud_altitude: p.cloud_altitude,
+        cloud_thickness: p.cloud_thickness,
+        particle_kind: p.particle_kind,
+        particle_amount: p.particle_amount,
+        particle_size: p.particle_size,
+        particle_speed: p.particle_speed,
+        particle_bokeh: p.particle_bokeh,
+        pad4: [0.0f32],
     }
 }
 

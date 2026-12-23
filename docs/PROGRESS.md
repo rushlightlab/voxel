@@ -71,8 +71,8 @@ is left uncommitted:
 - [x] **Foliage translucency** — `VERTEX_LEAF` backlit transmission (`leaf_translucency` 0.15–0.6 per rig) + ambient floor in `world.hlsl`.
 - [x] **God rays** — quarter-res 28-tap `godray_ps` from the blurred bright pass, `godray_intensity`/`godray_decay` per rig.
 - [x] **FXAA**: LDR intermediate → FXAA 3.11-lite → swapchain/still sRGB RTV (`--fxaa on|off`), UI drawn after. Still open: TAA / supersample.
-- [ ] **Volumetric clouds** (ray-marched) + cloud self-shadowing; vanilla cloud layer option.
-- [ ] **Atmosphere particles** (snow, dust motes, embers, petals/sparkles, ash) with DOF bokeh.
+- [x] **Volumetric clouds** — ray-marched cloud slab in `gpu/shaders/sky.hlsl` (20 jittered steps, 3D value-noise fbm shaped by cover/height, 3 sun-transmittance taps with Beer-Lambert + powder + ambient + silver lining, moonlit night, wind drift, `cloud_altitude`/`cloud_thickness`/`cloud_cover`/`cloud_speed`, fast path cover <= 0.01, backdrop skip; `m10-clouds-day.png`, `m10-snow-spires.png`). Still open: vanilla cloud layer option, cloud shadows on terrain, cloud occlusion of god rays.
+- [x] **Atmosphere particles** — procedural camera-volume particles in `post.hlsl` composite after DOF/pre-exposure (`particles_at`: snow flakes + big soft bokeh discs, dust motes/sparkles with backlit glow + pastel pink variant, embers; `particle_kind/amount/size/speed/bokeh`, depth-culled via scene depth, `--particles on|off|snow|dust|embers`; `m10-snow-spires.png`, `m10-golden-dust.png`, `m10-pastel-sparkles.png`, `m10-ui.png`). Still open: rain/wetness, ash/petal presets, per-particle DOF bloom feed.
 - [ ] **TAA / supersample**: temporal jitter + resolve (beyond FXAA); optional 2× supersample.
 - [ ] **Tone/grade extras**: AgX option, split toning, curves/HSL, `.cube` LUT; before/after `V`.
 - [ ] **Backdrops**: add Image + Transparent; clamp/mist tuning for studio-white cards.

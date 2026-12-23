@@ -52,7 +52,7 @@ cbuffer WorldModel : register(b1) {
     float4 g_tint; // per-draw linear tint multiplied with the vertex tint
 };
 
-// Must match VxSceneGpu in gpu/native/vx_internal.h (512 bytes, float4-aligned fields).
+// Must match VxSceneGpu in gpu/native/vx_internal.h (544 bytes, float4-aligned fields).
 cbuffer WorldScene : register(b2) {
     column_major float4x4 g_light_view_proj; // sun orthographic view-proj (light clip space)
     column_major float4x4 g_inv_view_proj;   // inverse camera view-proj (sky/water rays)
@@ -80,6 +80,8 @@ cbuffer WorldScene : register(b2) {
     float4 g_light_info;  // x active light count (0..64)
     float4 g_water;       // x micro_pbr, y water_wave, z water_reflection, w caustics
     float4 g_water2;      // x foam, y water_level (<= -900 = none), z fxaa, w reserved
+    float4 g_clouds;      // x cloud_altitude, y cloud_thickness, z particle_kind, w particle_amount (unused here)
+    float4 g_particles;   // x particle_size, y particle_speed, z particle_bokeh, w reserved (unused here)
 };
 
 // 64 world-space local lights: each light is two float4s (pos.xyz + radius, color.rgb + intensity).

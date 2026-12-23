@@ -23,7 +23,7 @@ _Static_assert(offsetof(VxWorldVertex, flags) == 15u, "VxWorldVertex.flags offse
 _Static_assert(offsetof(VxWorldVertex, uv) == 16u, "VxWorldVertex.uv offset");
 _Static_assert(offsetof(VxWorldVertex, layer) == 24u, "VxWorldVertex.layer offset");
 _Static_assert(offsetof(VxWorldVertex, tint) == 28u, "VxWorldVertex.tint offset");
-_Static_assert(sizeof(VxSceneParams) == 464u, "VxSceneParams ABI size");
+_Static_assert(sizeof(VxSceneParams) == 496u, "VxSceneParams ABI size");
 _Static_assert(offsetof(VxSceneParams, light_view_proj) == 168u, "VxSceneParams.light_view_proj offset");
 _Static_assert(offsetof(VxSceneParams, time_seconds) == 232u, "VxSceneParams.time_seconds offset");
 _Static_assert(offsetof(VxSceneParams, moon_dir) == 268u, "VxSceneParams.moon_dir offset");
@@ -37,7 +37,9 @@ _Static_assert(offsetof(VxSceneParams, tint_rgb) == 352u, "VxSceneParams.tint_rg
 _Static_assert(offsetof(VxSceneParams, halation) == 364u, "VxSceneParams.halation offset");
 _Static_assert(offsetof(VxSceneParams, dof_enabled) == 372u, "VxSceneParams.dof_enabled offset");
 _Static_assert(offsetof(VxSceneParams, tilt_shift) == 388u, "VxSceneParams.tilt_shift offset");
-_Static_assert(sizeof(VxSceneGpu) == VX_SCENE_CB_BYTES, "VxSceneGpu matches 512-byte cbuffer slot");
+_Static_assert(sizeof(VxSceneGpu) == 544u, "VxSceneGpu matches 544-byte cbuffer struct");
+_Static_assert(VX_SCENE_CB_BYTES >= sizeof(VxSceneGpu) && (VX_SCENE_CB_BYTES % 256u) == 0u,
+               "VxSceneGpu fits its 256-byte-aligned cbuffer slot");
 _Static_assert(offsetof(VxSceneGpu, camera_pos) == 128u, "VxSceneGpu.camera_pos offset");
 _Static_assert(offsetof(VxSceneGpu, sun_dir) == 144u, "VxSceneGpu.sun_dir offset");
 _Static_assert(offsetof(VxSceneGpu, fog) == 224u, "VxSceneGpu.fog offset");
@@ -55,6 +57,8 @@ _Static_assert(offsetof(VxSceneGpu, extra) == 448u, "VxSceneGpu.extra offset");
 _Static_assert(offsetof(VxSceneGpu, light_info) == 464u, "VxSceneGpu.light_info offset");
 _Static_assert(offsetof(VxSceneGpu, water) == 480u, "VxSceneGpu.water offset");
 _Static_assert(offsetof(VxSceneGpu, water2) == 496u, "VxSceneGpu.water2 offset");
+_Static_assert(offsetof(VxSceneGpu, clouds) == 512u, "VxSceneGpu.clouds offset");
+_Static_assert(offsetof(VxSceneGpu, particles) == 528u, "VxSceneGpu.particles offset");
 _Static_assert(offsetof(VxSceneParams, light_count) == 400u, "VxSceneParams.light_count offset");
 _Static_assert(offsetof(VxSceneParams, emissive_gain) == 404u, "VxSceneParams.emissive_gain offset");
 _Static_assert(offsetof(VxSceneParams, leaf_translucency) == 408u, "VxSceneParams.leaf_translucency offset");
@@ -67,6 +71,14 @@ _Static_assert(offsetof(VxSceneParams, caustics) == 444u, "VxSceneParams.caustic
 _Static_assert(offsetof(VxSceneParams, foam) == 448u, "VxSceneParams.foam offset");
 _Static_assert(offsetof(VxSceneParams, water_level) == 452u, "VxSceneParams.water_level offset");
 _Static_assert(offsetof(VxSceneParams, fxaa) == 456u, "VxSceneParams.fxaa offset");
+_Static_assert(offsetof(VxSceneParams, cloud_altitude) == 464u, "VxSceneParams.cloud_altitude offset");
+_Static_assert(offsetof(VxSceneParams, cloud_thickness) == 468u, "VxSceneParams.cloud_thickness offset");
+_Static_assert(offsetof(VxSceneParams, particle_kind) == 472u, "VxSceneParams.particle_kind offset");
+_Static_assert(offsetof(VxSceneParams, particle_amount) == 476u, "VxSceneParams.particle_amount offset");
+_Static_assert(offsetof(VxSceneParams, particle_size) == 480u, "VxSceneParams.particle_size offset");
+_Static_assert(offsetof(VxSceneParams, particle_speed) == 484u, "VxSceneParams.particle_speed offset");
+_Static_assert(offsetof(VxSceneParams, particle_bokeh) == 488u, "VxSceneParams.particle_bokeh offset");
+_Static_assert(offsetof(VxSceneParams, pad4) == 492u, "VxSceneParams.pad4 offset");
 _Static_assert(sizeof(VxLight) == 32u, "VxLight ABI size");
 _Static_assert(VX_MAX_LIGHTS * sizeof(VxLight) == VX_LIGHT_CB_BYTES, "light buffer holds VX_MAX_LIGHTS");
 _Static_assert(VX_SWAPCHAIN_BUFFERS == 3u, "RTV slots 3..7 assume 3 swapchain buffers");
@@ -793,10 +805,12 @@ static bool create_water_pipeline(VxApp *a) {
 }
 
 // HDR post chain: root constants b0 (12 dwords: threshold/intensity/sat/contrast, warmth/
-// vignette/aspect/exposure, blur dir + source texel), four 1-SRV tables (t0 source, t1 half
-// bloom, t2 quarter bloom, t3 scene depth for DOF), root CBV b1 (scene constants for DOF/filters)
-// and one linear clamp sampler s0. Passes that write the RGBA16F bloom targets use bright/down/
-// blur PSOs; the final composite targets the swapchain sRGB RTV.
+// vignette/aspect/exposure, blur dir + source texel), five 1-SRV tables (t0 source, t1 half
+// bloom, t2 quarter bloom, t3 scene depth for DOF/particles, t4 god rays), root CBV b1 (scene
+// constants for DOF/filters/particles) and one linear clamp sampler s0. Passes that write the
+// RGBA16F targets use bright/down/blur/godray PSOs; composite_ps also composites the procedural
+// atmosphere particles in linear HDR (after DOF, pre-exposure); the final composite targets the
+// swapchain (or still) sRGB RTV.
 static bool create_post_pipeline(VxApp *a) {
     D3D12_ROOT_PARAMETER params[7];
     memset(params, 0, sizeof(params));
@@ -3407,8 +3421,8 @@ bool vx_scene_begin(uint64_t handle, uint64_t tex_id, const VxSceneParams *param
     }
     if (!begin_scene_pass(a)) return false;
 
-    // Pack the per-frame SceneConstants into this back buffer's 512-byte CB slot. frame_begin
-    // already waited on this slot's fence, so overwriting it is safe.
+    // Pack the per-frame SceneConstants into this back buffer's 768-byte CB slot (544-byte
+    // struct, zero-padded). frame_begin already waited on this slot's fence.
     uint32_t bi = a->frame_buffer_index;
     if (bi >= VX_SCENE_CB_SLOTS) bi = 0u;
     VxSceneGpu g;
@@ -3539,6 +3553,17 @@ bool vx_scene_begin(uint64_t handle, uint64_t tex_id, const VxSceneParams *param
     g.water2[2] = clampf(params->fxaa, 0.0f, 1.0f);
     g.water2[3] = 0.0f;
     a->scene_fxaa = g.water2[2] > 0.5f;
+    // Atmosphere pass: volumetric cloud slab (altitude/thickness) + weather/atmosphere particles.
+    g.clouds[0] = clampf(params->cloud_altitude, 0.0f, 512.0f);
+    g.clouds[1] = clampf(params->cloud_thickness, 0.0f, 512.0f);
+    uint32_t pkind = (uint32_t)(clampf(params->particle_kind, 0.0f, 3.0f) + 0.5f);
+    if (pkind > 3u) pkind = 3u;
+    g.clouds[2] = (float)pkind;
+    g.clouds[3] = clampf(params->particle_amount, 0.0f, 1.0f);
+    g.particles[0] = clampf(params->particle_size, 0.25f, 4.0f);
+    g.particles[1] = clampf(params->particle_speed, 0.05f, 4.0f);
+    g.particles[2] = clampf(params->particle_bokeh, 0.0f, 1.0f);
+    g.particles[3] = 0.0f;
     // Local lights: copy the pending list into this back buffer's light slot (frame_begin
     // already waited on that slot's fence). params->light_count, when > 0, caps the active count.
     uint32_t lc = a->pending_light_count;
@@ -3550,7 +3575,9 @@ bool vx_scene_begin(uint64_t handle, uint64_t tex_id, const VxSceneParams *param
     }
     g.light_info[0] = (float)lc;
 
-    memcpy(a->scene_cb_mapped + (size_t)bi * VX_SCENE_CB_BYTES, &g, sizeof(g));
+    uint8_t *scene_slot = a->scene_cb_mapped + (size_t)bi * VX_SCENE_CB_BYTES;
+    memset(scene_slot, 0, VX_SCENE_CB_BYTES);
+    memcpy(scene_slot, &g, sizeof(g));
     D3D12_GPU_VIRTUAL_ADDRESS cb_va =
         ID3D12Resource_GetGPUVirtualAddress(a->scene_cb) + (uint64_t)bi * VX_SCENE_CB_BYTES;
 

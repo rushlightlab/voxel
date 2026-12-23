@@ -2,16 +2,17 @@
 // pass (depth test/write off, so it sits behind the world). Vertical horizon -> zenith gradient
 // with a warm sun-side tint, soft sun halo + disc, a below-horizon blend into the fog color so
 // distant terrain edges melt into the haze, a pale moon + glow opposite the sun, a stronger
-// multi-tier hash starfield at night, and a procedural FBM cloud deck projected onto a virtual
-// plane at altitude (wind drift driven by time_seconds * cloud_speed, coverage from
-// cloud_cover, lit by the sun + sky ambient).
+// multi-tier hash starfield at night, and a ray-marched VOLUMETRIC cloud slab (3D value-noise
+// fbm density shaped by coverage/height, wind drift from time_seconds * cloud_speed, 16 jittered
+// primary steps, 3 sun-transmittance taps per lit sample with Beer-Lambert falloff + powder +
+// sky ambient + sun-side silver lining, front-to-back transmittance).
 //
 // Outputs LINEAR HDR; exposure, bloom, ACES tone mapping and grading run in post.hlsl.
 //
 // Root signature (see create_sky_pipeline in vx_gpu.c):
-//   b0 root CBV: 512 B SceneConstants (same layout as world.hlsl's WorldScene; g_inv_view_proj
+//   b0 root CBV: 544 B SceneConstants (same layout as world.hlsl's WorldScene; g_inv_view_proj
 //                + g_camera_pos reconstruct rays, g_sky_extra.y = time_seconds, g_moon = moon,
-//                g_post2.zw = cloud cover/speed).
+//                g_post2.z/w = cloud cover/speed, g_clouds.xy = cloud altitude/thickness).
 // No samplers, no descriptors, no vertex/index buffers (SV_VertexID fullscreen triangle).
 //
 // Compiled offline to signed SM 6.0 DXIL by gpu/shaders/build.ps1 -> gpu/native/sky_dxil.inc.
@@ -36,12 +37,15 @@ cbuffer SkyScene : register(b0) {
     float4 g_mist_color;  // rgb = mist band colour, w = mist density
     float4 g_mist;        // x = mist base Y, y = mist falloff, z = backdrop kind, w = reserved
     float4 g_filters;     // x mono, y lift, z gamma, w halation
-    float4 g_grade_tint;        // rgb = camera filter tint multiplier, w = grain
+    float4 g_grade_tint;  // rgb = camera filter tint multiplier, w = grain
     float4 g_dof;         // x dof_enabled, y dof_focus, z dof_aperture, w dof_max_blur
     float4 g_tilt;        // x tilt_shift, yzw reserved
     float4 g_extra;       // x emissive_gain, y leaf_translucency, z godray_intensity, w godray_decay
     float4 g_light_info;  // x active light count (0..64)
-    float4 g_reserved[8];
+    float4 g_water;       // x micro_pbr, y water_wave, z water_reflection, w caustics
+    float4 g_water2;      // x foam, y water_level, z fxaa, w reserved
+    float4 g_clouds;      // x cloud_altitude, y cloud_thickness, z particle_kind, w particle_amount
+    float4 g_particles;   // x particle_size, y particle_speed, z particle_bokeh, w reserved
 };
 
 struct SkyVSOut {
@@ -63,33 +67,86 @@ float hash31(float3 p) {
     return frac((p.x + p.y) * p.z);
 }
 
-float hash21(float2 p) {
-    float3 p3 = frac(float3(p.xyx) * 0.1031);
-    p3 += dot(p3, p3.yzx + 33.33);
-    return frac((p3.x + p3.y) * p3.z);
-}
-
-float value_noise(float2 p) {
-    float2 i = floor(p);
-    float2 f = frac(p);
+// Trilinear 3D value noise (8 corner hashes, smoothstep interpolation), 0..1.
+float value_noise3(float3 p) {
+    float3 i = floor(p);
+    float3 f = frac(p);
     f = f * f * (3.0 - 2.0 * f);
-    float a = hash21(i);
-    float b = hash21(i + float2(1.0, 0.0));
-    float c = hash21(i + float2(0.0, 1.0));
-    float d = hash21(i + float2(1.0, 1.0));
-    return lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y);
+    float n000 = hash31(i);
+    float n100 = hash31(i + float3(1.0, 0.0, 0.0));
+    float n010 = hash31(i + float3(0.0, 1.0, 0.0));
+    float n110 = hash31(i + float3(1.0, 1.0, 0.0));
+    float n001 = hash31(i + float3(0.0, 0.0, 1.0));
+    float n101 = hash31(i + float3(1.0, 0.0, 1.0));
+    float n011 = hash31(i + float3(0.0, 1.0, 1.0));
+    float n111 = hash31(i + float3(1.0, 1.0, 1.0));
+    float nx00 = lerp(n000, n100, f.x);
+    float nx10 = lerp(n010, n110, f.x);
+    float nx01 = lerp(n001, n101, f.x);
+    float nx11 = lerp(n011, n111, f.x);
+    return lerp(lerp(nx00, nx10, f.y), lerp(nx01, nx11, f.y), f.z);
 }
 
-// 4-octave value-noise fbm, normalized to 0..1.
-float fbm_clouds(float2 p) {
+// 3-octave 3D fbm, normalized to roughly 0..1 (primary cloud density field).
+float cloud_fbm3(float3 p) {
     float sum = 0.0;
     float amp = 0.5;
-    [unroll] for (int i = 0; i < 4; i++) {
-        sum += amp * value_noise(p);
-        p = p * 2.03 + float2(17.3, 9.1);
+    [unroll] for (int i = 0; i < 3; i++) {
+        sum += amp * value_noise3(p);
+        p = p * 2.03 + float3(17.3, 9.1, 5.7);
         amp *= 0.5;
     }
-    return sum / 0.9375;
+    return sum / 0.875;
+}
+
+// Cheaper 2-octave variant for the sun-transmittance taps (same density shaping).
+float cloud_fbm2(float3 p) {
+    float sum = 0.0;
+    float amp = 0.6;
+    [unroll] for (int i = 0; i < 2; i++) {
+        sum += amp * value_noise3(p);
+        p = p * 2.07 + float3(11.9, 23.3, 7.1);
+        amp *= 0.4;
+    }
+    return sum / 0.84;
+}
+
+// Cloud slab height profile: soft base, rounded top (h in 0..1).
+float cloud_height_profile(float h) {
+    return smoothstep(0.0, 0.18, h) * (1.0 - smoothstep(0.50, 0.96, h));
+}
+
+// Coverage threshold: cover 0.1 -> few wisps, 0.45 -> scattered puffs, 0.8 -> overcast.
+float cloud_threshold(float cover) {
+    return lerp(0.74, 0.24, cover);
+}
+
+float cloud_spread(float cover) {
+    return lerp(0.26, 0.10, saturate(cover));
+}
+
+float cloud_density(float3 p, float base, float thick, float cover, float2 wind) {
+    float h = (p.y - base) / max(thick, 1.0);
+    if (h <= 0.0 || h >= 1.0) return 0.0;
+    float hp = cloud_height_profile(h);
+    if (hp <= 0.001) return 0.0;
+    float3 q = float3(p.x + wind.x, p.y * 0.78, p.z + wind.y) * 0.024;
+    float n = cloud_fbm3(q);
+    float thr = cloud_threshold(cover);
+    float d = smoothstep(thr, thr + cloud_spread(cover), n);
+    return d * hp;
+}
+
+float cloud_density_light(float3 p, float base, float thick, float cover, float2 wind) {
+    float h = (p.y - base) / max(thick, 1.0);
+    if (h <= 0.0 || h >= 1.0) return 0.0;
+    float hp = cloud_height_profile(h);
+    if (hp <= 0.001) return 0.0;
+    float3 q = float3(p.x + wind.x, p.y * 0.78, p.z + wind.y) * 0.024;
+    float n = cloud_fbm2(q);
+    float thr = cloud_threshold(cover);
+    float d = smoothstep(thr, thr + cloud_spread(cover), n);
+    return d * hp;
 }
 
 float4 sky_ps(SkyVSOut i) : SV_Target {
@@ -188,31 +245,85 @@ float4 sky_ps(SkyVSOut i) : SV_Target {
         col += star_col * (star1 * tw1 * 0.80 + star2 * tw2 * 1.55) * night * stars_k * above;
     }
 
-    // Procedural cloud deck: project the view ray onto a virtual plane above the camera and
-    // sample 4-octave fbm; coverage opens the threshold, wind drifts the pattern with time.
+    // --- Volumetric cloud slab (ray-marched): fast path when cover <= 0.01 or thickness <= 1 ---
     float cover = saturate(g_post2.z);
-    if (cover > 0.002 && up > 0.0) {
-        float horizon_fade = smoothstep(0.0, 0.10, up);
-        float2 base = dir.xz / max(up, 0.045);
-        float2 wind = float2(0.90, 0.40) * time_s * g_post2.w;
-        float2 p = base * 1.05 + wind;
-        float n = fbm_clouds(p);
-        float thr = 1.0 - cover;
-        float density = smoothstep(thr - 0.04, thr + 0.15, n) * horizon_fade;
-        if (density > 0.001) {
-            // Lighting: warm sun-lit side / silver lining, cool shaded base from sky ambient.
-            float3 flat_dir = normalize(float3(dir.x, 0.22, dir.z) + float3(1e-5, 0.0, 0.0));
-            float3 flat_sun = normalize(float3(sun_dir.x, 0.22, sun_dir.z) + float3(1e-5, 0.0, 0.0));
-            float sun_side = saturate(dot(flat_dir, flat_sun) * 0.5 + 0.5);
-            float day = saturate(sun_dir.y * 3.0 + 0.45);
-            float3 ambient_sky = lerp(horizon, zenith, 0.35);
-            float3 shade = ambient_sky * 0.62 + g_ground_color.rgb * 0.10;
-            float3 lit = ambient_sky * 0.95 + sun_col * (0.20 * day + 0.38 * day * sun_side);
-            float lit_t = saturate(0.35 + 0.50 * sun_side + (n - thr) * 1.0);
-            float3 ccol = lerp(shade, lit, lit_t);
-            ccol += sun_tint * (pow(sun_cos, 6.0) * 0.32 * day * (1.0 - density * 0.5));
-            float a = density * (0.74 + 0.24 * cover);
-            col = lerp(col, ccol, a);
+    float cloud_base = g_clouds.x;
+    float cloud_thick = g_clouds.y;
+    if (cover > 0.01 && cloud_thick > 1.0 && abs(dir.y) > 0.0005) {
+        float cam_y = g_camera_pos.y;
+        float cloud_top = cloud_base + cloud_thick;
+        float inv_y = 1.0 / dir.y;
+        float t0 = (cloud_base - cam_y) * inv_y;
+        float t1 = (cloud_top - cam_y) * inv_y;
+        if (t0 > t1) {
+            float tmp = t0;
+            t0 = t1;
+            t1 = tmp;
+        }
+        t0 = max(t0, 0.0);
+        float tmax = 720.0;
+        if (t1 > t0 + 0.01 && t0 < tmax) {
+            t1 = min(t1, tmax);
+            float horizon_fade = smoothstep(0.0, 0.075, abs(up));
+            float dist_fade = 1.0 - smoothstep(tmax * 0.74, tmax, t0);
+            float fade = horizon_fade * dist_fade;
+            if (fade > 0.001) {
+                float slab = t1 - t0;
+                int steps = 20;
+                float dt = slab / (float)steps;
+
+                // Lighting setup: sun by day, moon (plus dim sky ambient) at night.
+                float moon_k = saturate(g_moon.w);
+                float day_gate = smoothstep(-0.04, 0.05, sun_dir.y);
+                float3 L = sun_dir;
+                float3 Lcol = sun_col;
+                if (sun_dir.y < 0.03 && moon_k > 0.001) {
+                    L = normalize(g_moon.xyz);
+                    Lcol = sun_col * 0.8 + float3(0.42, 0.52, 0.85) * (0.35 * moon_k);
+                }
+                float3 amb_sky = lerp(horizon, zenith, 0.70);
+                float3 ambient = amb_sky * 0.62 + g_ground_color.rgb * 0.09;
+
+                float wind_s = time_s * g_post2.w * 12.0;
+                float2 wind = float2(0.90, 0.40) * wind_s;
+                float sun_step = max(cloud_thick * 0.16, 5.0);
+                float sun_cos_c = saturate(dot(dir, sun_dir));
+
+                // Per-pixel hash jitter breaks step banding.
+                float2 px = floor(i.pos.xy);
+                float jitter = frac(sin(dot(px, float2(12.9898, 78.233))) * 43758.5453);
+                float tcur = t0 + dt * jitter;
+                float trans = 1.0;
+                float3 acc = float3(0.0, 0.0, 0.0);
+
+                [loop] for (int s = 0; s < 20; s++) {
+                    float3 p = g_camera_pos.xyz + dir * tcur;
+                    float dens = cloud_density(p, cloud_base, cloud_thick, cover, wind);
+                    if (dens > 0.002) {
+                        float h = saturate((p.y - cloud_base) / cloud_thick);
+                        // Sun transmittance: 3 secondary density taps toward the light.
+                        float tau = 0.0;
+                        [unroll] for (int k = 1; k <= 3; k++) {
+                            float3 lp = p + L * (sun_step * (float)k);
+                            tau += cloud_density_light(lp, cloud_base, cloud_thick, cover, wind);
+                        }
+                        tau *= sun_step;
+                        float sun_t = exp(-tau * 0.075);
+                        float powder = 1.0 - exp(-dens * 4.0);
+                        float3 lit = ambient * (0.58 + 0.42 * h)
+                                   + Lcol * (sun_t * (0.45 + 0.55 * powder) * 1.05);
+                        // Forward-scatter silver lining on thin sun-facing edges.
+                        lit += sun_tint * (pow(sun_cos_c, 3.0) * 0.55 * (1.0 - sun_t) * (0.35 + 0.65 * powder) * day_gate);
+                        float a = 1.0 - exp(-dens * dt * 0.048);
+                        acc += (trans * a) * lit;
+                        trans *= (1.0 - a);
+                        if (trans < 0.015) break;
+                    }
+                    tcur += dt;
+                }
+                float cloud_a = (1.0 - trans) * fade;
+                col = col * (1.0 - cloud_a) + acc * fade;
+            }
         }
     }
 

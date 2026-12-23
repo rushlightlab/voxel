@@ -41,7 +41,7 @@ cbuffer WaterModel : register(b1) {
     float4 g_tint;
 };
 
-// Must match VxSceneGpu in gpu/native/vx_internal.h (512 bytes).
+// Must match VxSceneGpu in gpu/native/vx_internal.h (544 bytes).
 cbuffer WaterScene : register(b2) {
     column_major float4x4 g_light_view_proj;
     column_major float4x4 g_inv_view_proj;
@@ -69,6 +69,8 @@ cbuffer WaterScene : register(b2) {
     float4 g_light_info;  // x active light count (0..64)
     float4 g_water;       // x micro_pbr, y water_wave, z water_reflection, w caustics
     float4 g_water2;      // x foam, y water_level (<= -900 = none), z fxaa, w reserved
+    float4 g_clouds;      // x cloud_altitude, y cloud_thickness, z particle_kind, w particle_amount (unused here)
+    float4 g_particles;   // x particle_size, y particle_speed, z particle_bokeh, w reserved (unused here)
 };
 
 cbuffer WaterLights : register(b3) {
