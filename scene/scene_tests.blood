@@ -1,0 +1,1443 @@
+namespace scene
+
+// ---------------------------------------------------------------------------
+// Test helpers
+// ---------------------------------------------------------------------------
+
+priv fn near(a: f32, b: f32) -> bool {
+    let d = a - b
+    let ad: f32 = if d < 0.0f32 { -d } else { d }
+    ad < 0.0002f32
+}
+
+priv fn scene_result(text: str) -> Result<Scene, SceneError> {
+    try { .Ok(decode_scene(text)?) } catch { e => .Err(e) }
+}
+
+priv fn settings_result(text: str) -> Result<GlobalSettings, SceneError> {
+    try { .Ok(decode_settings(text)?) } catch { e => .Err(e) }
+}
+
+priv fn expect_settings(text: str) -> GlobalSettings {
+    match settings_result(text) {
+        .Ok(v) => v,
+        .Err(_) => {
+            assert false
+            GlobalSettings {}
+        },
+    }
+}
+
+priv fn expect_scene_error(text: str) -> SceneError {
+    match scene_result(text) {
+        .Ok(_) => {
+            assert false
+            .InvalidJson
+        },
+        .Err(e) => e,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Built-in presets
+// ---------------------------------------------------------------------------
+
+test "builtin presets: 22 total, 12 featured, 10 classics, unique ids, Golden Hour default" {
+    let presets = builtin_presets()
+    assert presets.len() == 22u64
+    let featured: u64 = 0u64
+    let classics: u64 = 0u64
+    let users: u64 = 0u64
+    for i in 0..presets.len() {
+        let p = presets[i]
+        assert !p.id.is_empty()
+        assert !p.name.is_empty()
+        assert !p.notes.is_empty()
+        for j in 0..i {
+            assert presets[j].id != p.id
+        }
+        match p.category {
+            .Featured => { featured += 1u64 },
+            .Classics => { classics += 1u64 },
+            .User => { users += 1u64 },
+        }
+    }
+    assert featured == 12u64
+    assert classics == 10u64
+    assert users == 0u64
+
+    // Featured slugs appear before Classics slugs.
+    for i in 0u64..12u64 {
+        assert presets[i].category is .Featured
+    }
+    for i in 12u64..22u64 {
+        assert presets[i].category is .Classics
+    }
+
+    let def = default_preset()
+    assert def.id == "golden_hour"
+    assert def.name == "Golden Hour"
+    assert def.category is .Featured
+
+    let found = find_preset(presets.view_of(), "golden_hour")
+    assert found.is_some()
+    match found {
+        .Some(p) => { assert p == def },
+        .None => { assert false },
+    }
+    let noir = find_preset(presets.view_of(), "noir")
+    match noir {
+        .Some(p) => {
+            assert p.id == "noir"
+            assert p.name == "Noir"
+        },
+        .None => { assert false },
+    }
+    assert find_preset(presets.view_of(), "does_not_exist").is_none()
+}
+
+test "default Golden Hour spec matches the modern baseline" {
+    let p = default_preset()
+    assert p.id == "golden_hour"
+    assert p.name == "Golden Hour"
+    assert p.category is .Featured
+    assert p.time_hours == 17.333f32
+    assert p.sun_elevation_deg == 20.0f32
+    assert p.sun_azimuth_deg == 250.0f32
+    assert p.sun_intensity == 3.4f32
+    assert p.sun_color_k == 4200.0f32
+    assert p.sun_softness == 0.35f32
+    assert p.moon_size == 1.0f32
+    assert p.moon_intensity == 0.2f32
+    assert p.stars == 0.0f32
+    assert p.exposure == 0.85f32
+    assert p.ambient == 0.55f32
+    assert p.shadow_strength == 0.85f32
+    assert p.fog == 0.25f32
+    assert p.cloud_cover == 0.35f32
+    assert p.mist == 0.0f32
+    assert p.water_clarity == 0.85f32
+    assert p.water_wave == 0.25f32
+    assert p.backdrop.kind is .Sky
+    assert p.tilt_shift == 0.0f32
+    assert p.bloom == 0.12f32
+    assert p.god_rays == 0.0f32
+    assert p.grain == 0.08f32
+    assert p.vignette == 0.12f32
+    assert p.saturation == 1.0f32
+    assert p.contrast == 1.02f32
+    assert p.warmth == 0.12f32
+    assert p.weather is .Clear
+    assert p.particle_kind is .None
+    assert p.particle_density == 0.0f32
+    assert p.emissive_boost == 1.0f32
+    assert p.dof_fstop == 4.0f32
+    // The struct's declared defaults are the Golden Hour baseline itself.
+    let blank = LookPreset {}
+    let base = LookPreset { id: "golden_hour", name: "Golden Hour", category: .Featured, notes: p.notes.clone() }
+    assert blank.time_hours == base.time_hours
+    assert blank.backdrop == base.backdrop
+}
+
+test "every builtin preset is clamped-valid and value-distinct" {
+    let presets = builtin_presets()
+    for i in 0..presets.len() {
+        let p = presets[i].clone()
+        p.clamp()
+        assert p == presets[i]
+        // Backdrop colors are valid sRGB.
+        assert p.backdrop.color_a.r >= 0.0f32 && p.backdrop.color_a.r <= 1.0f32
+        assert p.backdrop.color_a.g >= 0.0f32 && p.backdrop.color_a.g <= 1.0f32
+        assert p.backdrop.color_a.b >= 0.0f32 && p.backdrop.color_a.b <= 1.0f32
+        assert p.backdrop.color_b.r >= 0.0f32 && p.backdrop.color_b.r <= 1.0f32
+        assert p.backdrop.color_b.g >= 0.0f32 && p.backdrop.color_b.g <= 1.0f32
+        assert p.backdrop.color_b.b >= 0.0f32 && p.backdrop.color_b.b <= 1.0f32
+        // Particle family and weather are coherent.
+        assert p.particle_kind is .None || p.particle_density > 0.0f32
+        if p.weather is .Snow {
+            assert p.particle_kind is .Snow || p.particle_kind is .None
+        }
+    }
+    for i in 0..presets.len() {
+        let start = i + 1u64
+        for j in start..presets.len() {
+            assert presets[i] != presets[j]
+        }
+    }
+}
+
+test "featured preset recipes match the art direction" {
+    let presets = builtin_presets()
+    let golden = find_preset(presets.view_of(), "golden_hour") ?? default_preset()
+
+    let clean = find_preset(presets.view_of(), "clean_daylight") ?? default_preset()
+    assert clean.time_hours == 12.0f32
+    assert clean.saturation == 1.02f32
+    assert clean.warmth == 0.0f32
+    assert clean.particle_kind is .None
+    assert clean.dof_fstop == 5.6f32
+
+    let blue = find_preset(presets.view_of(), "blue_hour") ?? default_preset()
+    assert blue.time_hours == 18.7f32
+    assert blue.sun_elevation_deg < 0.0f32
+    assert blue.warmth < 0.0f32
+    assert blue.stars > 0.0f32
+    assert blue.emissive_boost > 1.0f32
+
+    let starry = find_preset(presets.view_of(), "starry_night") ?? default_preset()
+    assert starry.stars == 1.0f32
+    assert starry.moon_intensity > 1.0f32
+    assert starry.sun_intensity == 0.0f32
+    assert starry.water_wave == 0.0f32
+
+    let snow = find_preset(presets.view_of(), "snowfall") ?? default_preset()
+    assert snow.weather is .Snow
+    assert snow.particle_kind is .Snow
+    assert snow.mist > 0.4f32
+    assert snow.cloud_cover > 0.7f32
+
+    let spires = find_preset(presets.view_of(), "snow_spires") ?? default_preset()
+    assert spires.weather is .Snow
+    assert spires.particle_kind is .Snow
+    assert spires.backdrop.kind is .Gradient
+    assert spires.emissive_boost > 1.5f32
+    assert spires.mist > 0.5f32
+    assert spires.dof_fstop < 2.2f32
+    assert spires.sun_color_k > 5000.0f32
+    assert spires.warmth < 0.0f32
+
+    let ocean = find_preset(presets.view_of(), "ocean_aerial") ?? default_preset()
+    assert ocean.water_wave > 0.7f32
+    assert ocean.water_clarity > 0.9f32
+    assert ocean.time_hours > 12.0f32 && ocean.time_hours < 15.0f32
+
+    let mirror = find_preset(presets.view_of(), "mirror_palace") ?? default_preset()
+    assert mirror.water_wave == 0.0f32
+    assert mirror.water_clarity == 1.0f32
+    assert mirror.backdrop.kind is .Gradient
+    assert mirror.emissive_boost > 1.5f32
+    assert mirror.tilt_shift == 0.0f32
+
+    let diorama = find_preset(presets.view_of(), "diorama_white") ?? default_preset()
+    assert diorama.backdrop.kind is .StudioWhite
+    assert diorama.mist > 0.5f32
+    assert diorama.tilt_shift > 0.4f32
+    assert diorama.dof_fstop == 2.8f32
+    assert diorama.fog == 0.0f32
+    assert diorama.exposure > 1.0f32
+
+    let aerial = find_preset(presets.view_of(), "golden_aerial") ?? default_preset()
+    assert aerial.time_hours == 17.5f32
+    assert aerial.sun_color_k <= 3400.0f32
+    assert aerial.fog >= 0.5f32
+    assert aerial.tilt_shift > 0.7f32
+    assert aerial.warmth > 0.2f32
+    assert aerial.god_rays > 0.2f32
+
+    let pastel = find_preset(presets.view_of(), "pastel_dream") ?? default_preset()
+    assert pastel.particle_kind is .Petals
+    assert pastel.dof_fstop < 1.8f32
+    assert pastel.contrast < 1.0f32
+    assert pastel.bloom > 0.4f32
+    assert pastel.backdrop.kind is .Gradient
+
+    let hub = find_preset(presets.view_of(), "moonlit_hub") ?? default_preset()
+    assert hub.time_hours == 23.5f32
+    assert hub.moon_size >= 2.0f32
+    assert hub.moon_intensity > 2.0f32
+    assert hub.stars > 0.9f32
+    assert hub.emissive_boost > 2.0f32
+    assert hub.warmth < 0.0f32
+
+    // Sanity: the default really is distinct from the other featured looks.
+    assert golden != clean
+    assert golden != diorama
+}
+
+test "classics preset recipes match the art direction" {
+    let presets = builtin_presets()
+
+    let vanilla = find_preset(presets.view_of(), "vanilla_morning") ?? default_preset()
+    assert vanilla.time_hours == 8.0f32
+    assert vanilla.saturation > 1.0f32
+    assert vanilla.category is .Classics
+
+    let noon = find_preset(presets.view_of(), "clear_noon") ?? default_preset()
+    assert noon.time_hours == 12.0f32
+    assert noon.sun_elevation_deg == 78.0f32
+    assert noon.saturation > vanilla.saturation
+
+    let sunset = find_preset(presets.view_of(), "sunset_drama") ?? default_preset()
+    assert sunset.sun_color_k <= 3000.0f32
+    assert sunset.sun_elevation_deg < 10.0f32
+    assert sunset.god_rays > 0.5f32
+    assert sunset.warmth > 0.3f32
+    assert sunset.backdrop.kind is .Gradient
+
+    let artemis = find_preset(presets.view_of(), "artemis_night") ?? default_preset()
+    assert artemis.time_hours == 22.5f32
+    assert artemis.stars > 0.5f32
+    assert artemis.emissive_boost > 1.5f32
+    assert artemis.fog == 0.15f32
+    assert artemis.bloom >= 0.5f32
+
+    let aurora = find_preset(presets.view_of(), "aurora_night") ?? default_preset()
+    assert aurora.stars == 1.0f32
+    assert aurora.water_wave == 0.0f32
+    assert aurora.particle_kind is .Sparkles
+    assert aurora.backdrop.kind is .Gradient
+
+    let peaks = find_preset(presets.view_of(), "dark_peaks") ?? default_preset()
+    assert peaks.time_hours == 15.0f32
+    assert peaks.exposure < 0.9f32
+    assert peaks.contrast > 1.25f32
+    assert peaks.cloud_cover > 0.8f32
+    assert peaks.vignette > 0.3f32
+
+    let winter = find_preset(presets.view_of(), "winter_overcast") ?? default_preset()
+    assert winter.weather is .Snow
+    assert winter.cloud_cover == 1.0f32
+    assert winter.shadow_strength < 0.25f32
+    assert winter.warmth < 0.0f32
+
+    let neon_night = find_preset(presets.view_of(), "neon_night") ?? default_preset()
+    assert neon_night.backdrop.kind is .Solid
+    assert neon_night.backdrop.color_a.b < 0.2f32
+    assert neon_night.emissive_boost >= 2.4f32
+    assert neon_night.bloom > 1.0f32
+    assert neon_night.particle_kind is .Dust
+    assert neon_night.vignette >= 0.35f32
+    assert neon_night.dof_fstop == 1.4f32
+
+    let neon_city = find_preset(presets.view_of(), "neon_city") ?? default_preset()
+    assert neon_city.time_hours == 19.0f32
+    assert neon_city.particle_kind is .Ash
+    assert neon_city.emissive_boost > 2.0f32
+    assert neon_city.bloom > 1.0f32
+    assert neon_city.backdrop.kind is .Gradient
+
+    let noir = find_preset(presets.view_of(), "noir") ?? default_preset()
+    assert noir.time_hours == 21.0f32
+    assert noir.saturation == 0.15f32
+    assert noir.contrast >= 1.4f32
+    assert noir.grain == 0.2f32
+    assert noir.vignette == 0.5f32
+    assert noir.god_rays > 0.8f32
+    assert noir.particle_kind is .Dust
+    assert noir.dof_fstop == 2.0f32
+    assert noir.cloud_cover > 0.9f32
+}
+
+test "LookPreset.clamp bounds numeric fields and backdrop colors" {
+    let p = LookPreset {
+        id: "bad",
+        name: "Bad",
+        category: .User,
+        time_hours: 99.0f32,
+        sun_elevation_deg: 200.0f32,
+        sun_azimuth_deg: 500.0f32,
+        sun_intensity: 99.0f32,
+        sun_color_k: 100.0f32,
+        sun_softness: 9.0f32,
+        moon_size: 99.0f32,
+        moon_intensity: 9.0f32,
+        stars: 2.0f32,
+        exposure: 99.0f32,
+        ambient: 99.0f32,
+        shadow_strength: 2.0f32,
+        fog: 3.0f32,
+        cloud_cover: 2.0f32,
+        mist: 9.0f32,
+        water_clarity: 2.0f32,
+        water_wave: 2.0f32,
+        backdrop: Backdrop {
+            kind: .Solid,
+            color_a: Color3 { r: 2.0f32, g: -1.0f32, b: 0.5f32 },
+            color_b: Color3 { r: -3.0f32, g: 5.0f32, b: 0.25f32 },
+        },
+        tilt_shift: 5.0f32,
+        bloom: 9.0f32,
+        god_rays: 5.0f32,
+        grain: 2.0f32,
+        vignette: 3.0f32,
+        saturation: 9.0f32,
+        contrast: 9.0f32,
+        warmth: 9.0f32,
+        particle_density: 4.0f32,
+        emissive_boost: 99.0f32,
+        dof_fstop: 99.0f32,
+    }
+    p.clamp()
+    assert p.time_hours == 24.0f32
+    assert p.sun_elevation_deg == 90.0f32
+    assert p.sun_azimuth_deg == 360.0f32
+    assert p.sun_intensity == 20.0f32
+    assert p.sun_color_k == 1500.0f32
+    assert p.sun_softness == 2.0f32
+    assert p.moon_size == 4.0f32
+    assert p.moon_intensity == 5.0f32
+    assert p.stars == 1.0f32
+    assert p.exposure == 4.0f32
+    assert p.ambient == 4.0f32
+    assert p.shadow_strength == 1.0f32
+    assert p.fog == 1.0f32
+    assert p.cloud_cover == 1.0f32
+    assert p.mist == 1.0f32
+    assert p.water_clarity == 1.0f32
+    assert p.water_wave == 1.0f32
+    assert p.backdrop.color_a == Color3 { r: 1.0f32, g: 0.0f32, b: 0.5f32 }
+    assert p.backdrop.color_b == Color3 { r: 0.0f32, g: 1.0f32, b: 0.25f32 }
+    assert p.tilt_shift == 1.0f32
+    assert p.bloom == 2.0f32
+    assert p.god_rays == 1.0f32
+    assert p.grain == 1.0f32
+    assert p.vignette == 1.0f32
+    assert p.saturation == 2.0f32
+    assert p.contrast == 2.0f32
+    assert p.warmth == 1.0f32
+    assert p.particle_density == 1.0f32
+    assert p.emissive_boost == 5.0f32
+    assert p.dof_fstop == 32.0f32
+
+    // Low-side bounds.
+    let q = LookPreset {
+        id: "low",
+        name: "Low",
+        category: .User,
+        time_hours: -4.0f32,
+        sun_elevation_deg: -200.0f32,
+        sun_azimuth_deg: -30.0f32,
+        sun_intensity: -1.0f32,
+        sun_color_k: 1.0f32,
+        sun_softness: -1.0f32,
+        moon_size: 0.0f32,
+        moon_intensity: -1.0f32,
+        stars: -1.0f32,
+        exposure: 0.0f32,
+        ambient: -1.0f32,
+        shadow_strength: -2.0f32,
+        fog: -1.0f32,
+        cloud_cover: -1.0f32,
+        mist: -1.0f32,
+        water_clarity: -1.0f32,
+        water_wave: -1.0f32,
+        tilt_shift: -1.0f32,
+        bloom: -1.0f32,
+        god_rays: -1.0f32,
+        grain: -1.0f32,
+        vignette: -1.0f32,
+        saturation: -1.0f32,
+        contrast: -1.0f32,
+        warmth: -4.0f32,
+        particle_density: -1.0f32,
+        emissive_boost: -1.0f32,
+        dof_fstop: 0.1f32,
+    }
+    q.clamp()
+    assert q.time_hours == 0.0f32
+    assert q.sun_elevation_deg == -90.0f32
+    assert q.sun_azimuth_deg == 0.0f32
+    assert q.sun_intensity == 0.0f32
+    assert q.sun_color_k == 1500.0f32
+    assert q.sun_softness == 0.0f32
+    assert q.moon_size == 0.5f32
+    assert q.moon_intensity == 0.0f32
+    assert q.stars == 0.0f32
+    assert q.exposure == 0.1f32
+    assert q.ambient == 0.0f32
+    assert q.shadow_strength == 0.0f32
+    assert q.fog == 0.0f32
+    assert q.cloud_cover == 0.0f32
+    assert q.mist == 0.0f32
+    assert q.water_clarity == 0.0f32
+    assert q.water_wave == 0.0f32
+    assert q.tilt_shift == 0.0f32
+    assert q.bloom == 0.0f32
+    assert q.god_rays == 0.0f32
+    assert q.grain == 0.0f32
+    assert q.vignette == 0.0f32
+    assert q.saturation == 0.0f32
+    assert q.contrast == 0.0f32
+    assert q.warmth == -1.0f32
+    assert q.particle_density == 0.0f32
+    assert q.emissive_boost == 0.0f32
+    assert q.dof_fstop == 0.7f32
+    assert clamp_f32(5.0f32, 0.0f32, 1.0f32) == 1.0f32
+    assert clamp_f32(-5.0f32, 0.0f32, 1.0f32) == 0.0f32
+    assert clamp_f32(0.25f32, 0.0f32, 1.0f32) == 0.25f32
+}
+
+// ---------------------------------------------------------------------------
+// Basics
+// ---------------------------------------------------------------------------
+
+test "Vec3 helpers: arithmetic, length, normalize, cross and lerp" {
+    let a = Vec3.new(3.0f32, 4.0f32, 0.0f32)
+    let b = Vec3.new(1.0f32, 2.0f32, 3.0f32)
+    let c = Vec3.new(4.0f32, 5.0f32, 6.0f32)
+    assert a.length() == 5.0f32
+    let n = a.normalized()
+    assert near(n.x, 0.6f32) && near(n.y, 0.8f32) && n.z == 0.0f32
+    assert near(n.length(), 1.0f32)
+    assert a.add(b) == Vec3.new(4.0f32, 6.0f32, 3.0f32)
+    assert c.sub(b) == Vec3.new(3.0f32, 3.0f32, 3.0f32)
+    assert b.scale(2.0f32) == Vec3.new(2.0f32, 4.0f32, 6.0f32)
+    assert b.dot(c) == 32.0f32
+    assert Vec3.new(1.0f32, 0.0f32, 0.0f32).cross(Vec3.new(0.0f32, 1.0f32, 0.0f32)) == Vec3.new(0.0f32, 0.0f32, 1.0f32)
+    assert Vec3.new(1.0f32, 0.0f32, 0.0f32).distance(Vec3.new(4.0f32, 4.0f32, 0.0f32)) == 5.0f32
+    assert a.lerp(c, 0.5f32) == Vec3.new(3.5f32, 4.5f32, 3.0f32)
+    assert Vec3 {}.normalized() == Vec3 {}
+}
+
+test "Color3 hex parsing, formatting and clamping" {
+    let c = Color3.from_hex("#E6A23C") ?? Color3.black()
+    assert near(c.r, 230.0f32 / 255.0f32)
+    assert near(c.g, 162.0f32 / 255.0f32)
+    assert near(c.b, 60.0f32 / 255.0f32)
+    assert c.to_hex() == "#e6a23c"
+    assert (Color3.from_hex("  #0a141e  ") ?? Color3.white()).to_hex() == "#0a141e"
+    assert (Color3.from_hex("000000") ?? Color3.white()) == Color3.black()
+    assert (Color3.from_hex("ffffff") ?? Color3.black()) == Color3.white()
+    assert Color3.from_hex("#GGGGGG").is_none()
+    assert Color3.from_hex("#12345").is_none()
+    assert Color3.from_hex("#1234567").is_none()
+    assert Color3.from_hex("").is_none()
+    assert Color3.black().to_hex() == "#000000"
+    assert Color3.white().to_hex() == "#ffffff"
+
+    let bad = Color3 { r: 2.0f32, g: -1.0f32, b: 0.5f32 }
+    bad.clamp()
+    assert bad == Color3 { r: 1.0f32, g: 0.0f32, b: 0.5f32 }
+    assert bad.to_hex() == "#ff0080"
+    assert Color3.new(1.5f32, 0.5f32, -0.25f32).to_hex() == "#ff8000"
+}
+
+test "aspect ratios and pixel_size_for 8-pixel rounding" {
+    assert Aspect.Square1x1.ratio() == 1.0f32
+    assert Aspect.Four5.ratio() == 0.8f32
+    assert Aspect.Three2.ratio() == 1.5f32
+    assert near(Aspect.Widescreen16x9.ratio(), 16.0f32 / 9.0f32)
+    assert near(Aspect.Cinema239.ratio(), 2.39f32)
+    assert Aspect.Vertical9x16.ratio() == 0.5625f32
+
+    let (w1, h1) = Aspect.Square1x1.pixel_size_for(2048u32)
+    assert w1 == 2048u32 && h1 == 2048u32
+    let (w2, h2) = Aspect.Widescreen16x9.pixel_size_for(3840u32)
+    assert w2 == 3840u32 && h2 == 2160u32
+    let (w3, h3) = Aspect.Cinema239.pixel_size_for(3840u32)
+    assert w3 == 3840u32 && h3 == 1608u32
+    // 9:16 @1920 (the 1080p vertical frame) and the 1080 long edge case.
+    let (w4, h4) = Aspect.Vertical9x16.pixel_size_for(1920u32)
+    assert w4 == 1080u32 && h4 == 1920u32
+    let (w5, h5) = Aspect.Vertical9x16.pixel_size_for(1080u32)
+    assert w5 == 608u32 && h5 == 1080u32
+    let (w6, h6) = Aspect.Four5.pixel_size_for(2048u32)
+    assert w6 == 1640u32 && h6 == 2048u32
+    let (w7, h7) = Aspect.Three2.pixel_size_for(3000u32)
+    assert w7 == 3000u32 && h7 == 2000u32
+    let (w8, h8) = Aspect.Widescreen16x9.pixel_size_for(8192u32)
+    assert w8 == 8192u32 && h8 == 4608u32
+
+    // Clamp to 8..8192 and 8-pixel alignment of the requested long edge.
+    let (w9, h9) = Aspect.Square1x1.pixel_size_for(0u32)
+    assert w9 == 8u32 && h9 == 8u32
+    let (w10, h10) = Aspect.Square1x1.pixel_size_for(99999u32)
+    assert w10 == 8192u32 && h10 == 8192u32
+    let (w11, h11) = Aspect.Three2.pixel_size_for(1081u32)
+    assert w11 == 1080u32 && h11 == 720u32
+}
+
+// ---------------------------------------------------------------------------
+// Camera
+// ---------------------------------------------------------------------------
+
+test "camera defaults, mode factories and clamp" {
+    let c = CameraSettings {}
+    assert c.mode is .Orbit
+    assert c.fov_deg == 50.0f32
+    assert c.focal_mm == 35.0f32
+    assert c.roll_deg == 0.0f32
+    assert c.near == 0.05f32
+    assert c.far == 2000.0f32
+    assert c.dof_enabled == false
+    assert c.focus_distance == 16.0f32
+    assert c.fstop == 4.0f32
+    assert c.tilt_shift == 0.0f32
+    assert c.speed == 1.0f32
+    assert c.pos != c.target
+
+    let pos = Vec3.new(12.0f32, 80.0f32, 30.0f32)
+    let target = Vec3.new(0.0f32, 64.0f32, 0.0f32)
+    let o = CameraSettings.orbit_default(pos, target)
+    assert o.mode is .Orbit
+    assert o.pos == pos && o.target == target
+    assert o.fov_deg == 50.0f32 && o.dof_enabled == false
+    let f = CameraSettings.fly_default(pos, target)
+    assert f.mode is .Fly && f.pos == pos && f.target == target
+    let iso = CameraSettings.isometric_default(pos, target)
+    assert iso.mode is .Isometric && iso.pos == pos && iso.target == target
+
+    let bad = CameraSettings {
+        mode: .Fly,
+        fov_deg: 500.0f32,
+        focal_mm: 1.0f32,
+        roll_deg: 999.0f32,
+        near: 0.0f32,
+        far: 0.0f32,
+        dof_enabled: true,
+        focus_distance: 3.0f32,
+        fstop: 0.1f32,
+        tilt_shift: 4.0f32,
+        speed: 0.0f32,
+    }
+    bad.clamp()
+    assert bad.fov_deg == 170.0f32
+    assert bad.focal_mm == 8.0f32
+    assert bad.roll_deg == 180.0f32
+    assert bad.near == 0.05f32
+    assert bad.far == 1.0f32
+    assert bad.focus_distance == 1.0f32
+    assert bad.fstop == 0.7f32
+    assert bad.tilt_shift == 1.0f32
+    assert bad.speed == 0.05f32
+    assert bad.dof_enabled == true
+
+    let low = CameraSettings {
+        fov_deg: -10.0f32,
+        focal_mm: 9999.0f32,
+        roll_deg: -999.0f32,
+        near: 500.0f32,
+        far: 10.0f32,
+        focus_distance: 9999.0f32,
+        fstop: 999.0f32,
+        tilt_shift: -2.0f32,
+        speed: 999.0f32,
+    }
+    low.clamp()
+    assert low.fov_deg == 8.0f32
+    assert low.focal_mm == 400.0f32
+    assert low.roll_deg == -180.0f32
+    assert low.near == 500.0f32
+    assert low.far == 501.0f32
+    assert low.focus_distance == 501.0f32
+    assert low.fstop == 64.0f32
+    assert low.tilt_shift == 0.0f32
+    assert low.speed == 20.0f32
+}
+
+test "CameraSettings JSON round-trip, partial decode and unknown keys" {
+    let cam = CameraSettings {
+        mode: .Fly,
+        pos: Vec3.new(1.5f32, 70.25f32, -3.0f32),
+        target: Vec3.new(10.0f32, 64.0f32, 5.0f32),
+        fov_deg: 40.0f32,
+        focal_mm: 50.0f32,
+        roll_deg: 2.5f32,
+        near: 0.1f32,
+        far: 5000.0f32,
+        dof_enabled: true,
+        focus_distance: 12.5f32,
+        fstop: 2.8f32,
+        tilt_shift: 0.2f32,
+        speed: 2.5f32,
+    }
+    let text = std.json.encode<CameraSettings>(cam)
+    assert text.contains("\"mode\":\"fly\"")
+    assert text.contains("\"dof_enabled\":true")
+    let back: CameraSettings = std.json.decode<CameraSettings>(text) ?? CameraSettings {}
+    assert back == cam
+
+    let empty: CameraSettings = std.json.decode<CameraSettings>("{}") ?? cam
+    assert empty == CameraSettings {}
+    let partial: CameraSettings = std.json.decode<CameraSettings>("{\"mode\":\"isometric\",\"fov_deg\":35}") ?? cam
+    assert partial.mode is .Isometric
+    assert partial.fov_deg == 35.0f32
+    assert partial.focal_mm == 35.0f32
+    let unknown: CameraSettings = std.json.decode<CameraSettings>("{\"mode\":\"orbit\",\"motion_blur\":0.5}") ?? cam
+    assert unknown.mode is .Orbit
+}
+
+// ---------------------------------------------------------------------------
+// Watermarks
+// ---------------------------------------------------------------------------
+
+test "anchor UV grid and watermark enums JSON round-trip" {
+    assert Anchor.TopLeft.uv() == (0.0f32, 0.0f32)
+    assert Anchor.TopCenter.uv() == (0.5f32, 0.0f32)
+    assert Anchor.TopRight.uv() == (1.0f32, 0.0f32)
+    assert Anchor.CenterLeft.uv() == (0.0f32, 0.5f32)
+    assert Anchor.Center.uv() == (0.5f32, 0.5f32)
+    assert Anchor.CenterRight.uv() == (1.0f32, 0.5f32)
+    assert Anchor.BottomLeft.uv() == (0.0f32, 1.0f32)
+    assert Anchor.BottomCenter.uv() == (0.5f32, 1.0f32)
+    assert Anchor.BottomRight.uv() == (1.0f32, 1.0f32)
+
+    let anchors: [Anchor; 9] = [
+        .TopLeft, .TopCenter, .TopRight, .CenterLeft, .Center,
+        .CenterRight, .BottomLeft, .BottomCenter, .BottomRight,
+    ]
+    for a in anchors {
+        let t = std.json.encode<Anchor>(a)
+        let back: Anchor = std.json.decode<Anchor>(t) ?? Anchor.TopLeft
+        assert back == a
+    }
+    let blends: [BlendMode; 6] = [.Normal, .Screen, .Multiply, .Overlay, .SoftLight, .Additive]
+    for b in blends {
+        let t = std.json.encode<BlendMode>(b)
+        let back: BlendMode = std.json.decode<BlendMode>(t) ?? BlendMode.Normal
+        assert back == b
+    }
+    assert std.json.encode<BlendMode>(BlendMode.SoftLight) == "\"soft_light\""
+    assert std.json.encode<BlendMode>(BlendMode.Additive) == "\"additive\""
+
+    let kinds: [WatermarkKind; 2] = [.Image, .Text]
+    for k in kinds {
+        let t = std.json.encode<WatermarkKind>(k)
+        let back: WatermarkKind = std.json.decode<WatermarkKind>(t) ?? WatermarkKind.Image
+        assert back == k
+    }
+    assert std.json.encode<WatermarkKind>(WatermarkKind.Image) == "\"image\""
+    assert std.json.encode<WatermarkKind>(WatermarkKind.Text) == "\"text\""
+}
+
+test "WatermarkLayer image JSON round-trip and clamp" {
+    let layer = WatermarkLayer {
+        name: "Corner logo",
+        kind: .Image,
+        enabled: true,
+        anchor: .BottomRight,
+        offset_x_px: -64.0f32,
+        offset_y_px: -44.5f32,
+        width_pct: 12.5f32,
+        rotation_deg: 15.0f32,
+        opacity: 0.85f32,
+        blend: .Screen,
+        tint: .Some(Color3 { r: 0.9f32, g: 0.8f32, b: 0.7f32 }),
+        shadow: true,
+        flip_h: true,
+        image_path: "assets/logo.png",
+    }
+    let text = std.json.encode<WatermarkLayer>(layer)
+    assert text.contains("\"kind\":\"image\"")
+    assert text.contains("\"anchor\":\"bottom_right\"")
+    assert text.contains("\"blend\":\"screen\"")
+    let back: WatermarkLayer = std.json.decode<WatermarkLayer>(text) ?? WatermarkLayer {}
+    assert back == layer
+    assert back.tint is .Some
+
+    let bad = WatermarkLayer {
+        kind: .Image,
+        anchor: .TopLeft,
+        offset_x_px: 99999.0f32,
+        offset_y_px: -99999.0f32,
+        width_pct: 0.0f32,
+        rotation_deg: 999.0f32,
+        opacity: 3.0f32,
+        tint: .Some(Color3 { r: 2.0f32, g: -1.0f32, b: 0.5f32 }),
+        world_size_blocks: 0.0f32,
+        font_size_px: 1.0f32,
+        font_weight: 50u32,
+        color: Color3 { r: -2.0f32, g: 2.0f32, b: 0.25f32 },
+        letter_spacing: -999.0f32,
+    }
+    bad.clamp()
+    assert bad.offset_x_px == 8192.0f32
+    assert bad.offset_y_px == -8192.0f32
+    assert bad.width_pct == 1.0f32
+    assert bad.rotation_deg == 360.0f32
+    assert bad.opacity == 1.0f32
+    assert bad.world_size_blocks == 0.1f32
+    assert bad.font_size_px == 6.0f32
+    assert bad.font_weight == 100u32
+    assert bad.letter_spacing == -50.0f32
+    assert bad.color == Color3 { r: 0.0f32, g: 1.0f32, b: 0.25f32 }
+    match bad.tint {
+        .Some(t) => { assert t == Color3 { r: 1.0f32, g: 0.0f32, b: 0.5f32 } },
+        .None => { assert false },
+    }
+
+    let low = WatermarkLayer {
+        offset_x_px: -99999.0f32,
+        width_pct: 500.0f32,
+        rotation_deg: -999.0f32,
+        opacity: -1.0f32,
+        world_size_blocks: 9999.0f32,
+        font_size_px: 9999.0f32,
+        font_weight: 2000u32,
+        letter_spacing: 9999.0f32,
+    }
+    low.clamp()
+    assert low.offset_x_px == -8192.0f32
+    assert low.width_pct == 100.0f32
+    assert low.rotation_deg == -360.0f32
+    assert low.opacity == 0.0f32
+    assert low.world_size_blocks == 256.0f32
+    assert low.font_size_px == 512.0f32
+    assert low.font_weight == 900u32
+    assert low.letter_spacing == 200.0f32
+    assert low.tint is .None
+}
+
+test "WatermarkLayer text JSON round-trip, defaults and unknown keys" {
+    let layer = WatermarkLayer {
+        name: "Credit",
+        kind: .Text,
+        anchor: .TopLeft,
+        offset_x_px: 48.0f32,
+        offset_y_px: 40.0f32,
+        rotation_deg: 0.0f32,
+        opacity: 0.9f32,
+        blend: .Overlay,
+        shadow: false,
+        text: "WINTER WONDERLAND | BY CARDYCRAFT",
+        font_family: "Geist",
+        font_size_px: 44.0f32,
+        font_weight: 600u32,
+        color: Color3 { r: 0.95f32, g: 0.95f32, b: 0.95f32 },
+        letter_spacing: 1.25f32,
+        outline: true,
+        world_plane: true,
+        world_pos: Vec3.new(10.0f32, 70.0f32, -4.5f32),
+        world_size_blocks: 8.0f32,
+        billboard: false,
+        depth_test: false,
+        emission: true,
+    }
+    let text = std.json.encode<WatermarkLayer>(layer)
+    assert text.contains("\"kind\":\"text\"")
+    assert text.contains("\"blend\":\"overlay\"")
+    assert text.contains("\"anchor\":\"top_left\"")
+    assert text.contains("\"tint\":null")
+    let back: WatermarkLayer = std.json.decode<WatermarkLayer>(text) ?? WatermarkLayer {}
+    assert back == layer
+    assert back.tint is .None
+
+    let partial: WatermarkLayer = std.json.decode<WatermarkLayer>("{\"kind\":\"text\",\"text\":\"Hello\"}") ?? layer
+    let expected = WatermarkLayer { kind: .Text, text: "Hello" }
+    assert partial == expected
+    assert partial.enabled == true
+    assert partial.anchor is .BottomRight
+    assert partial.opacity == 1.0f32
+    assert partial.blend is .Normal
+    assert partial.tint is .None
+    assert partial.shadow == true
+    assert partial.font_family == "Segoe UI"
+    assert partial.world_plane == false
+    assert partial.billboard == true
+    assert partial.depth_test == true
+
+    let unknown: WatermarkLayer = std.json.decode<WatermarkLayer>("{\"kind\":\"image\",\"glow_radius\":12,\"future\":[1,2]}") ?? layer
+    assert unknown.kind is .Image
+    assert unknown.enabled == true
+}
+
+test "brand lockups produce editable layer groups" {
+    let corner = brand_lockup(.CornerLogo, "VOXEL", "assets/logo.png")
+    assert corner.len() == 2u64
+    assert corner[0u64].kind is .Image
+    assert corner[0u64].image_path == "assets/logo.png"
+    assert corner[0u64].anchor is .BottomRight
+    assert corner[0u64].enabled == true
+    assert corner[0u64].offset_x_px == -48.0f32
+    assert corner[1u64].kind is .Text
+    assert corner[1u64].text == "VOXEL"
+    assert corner[1u64].font_weight == 600u32
+    for i in 0..corner.len() {
+        let l = corner[i].clone()
+        l.clamp()
+        assert l == corner[i]
+    }
+
+    let wordmark = brand_lockup(.Wordmark, "VOXEL", "")
+    assert wordmark.len() == 1u64
+    assert wordmark[0u64].kind is .Text
+    assert wordmark[0u64].anchor is .BottomLeft
+    assert wordmark[0u64].text == "VOXEL"
+
+    let centered = brand_lockup(.CenteredTitle, "WINTER", "")
+    assert centered.len() == 1u64
+    assert centered[0u64].kind is .Text
+    assert centered[0u64].anchor is .Center
+    assert centered[0u64].font_size_px == 64.0f32
+    assert centered[0u64].text == "WINTER"
+}
+
+// ---------------------------------------------------------------------------
+// Frame & output
+// ---------------------------------------------------------------------------
+
+test "FrameSettings templates, JSON round-trip and clamp" {
+    let def = FrameSettings {}
+    assert def.template is .CleanFullBleed
+    assert def.aspect is .Widescreen16x9
+    assert def.border_inset_pct == 3.0f32
+    assert def.border_thickness_pct == 0.0f32
+    assert def.border_opacity == 1.0f32
+    assert def.border_color == Color3.white()
+    assert def.mat_blur == 0.0f32
+    assert def.bar_color == Color3.black()
+    assert def.show_credits == false
+    assert def.credits_left == ""
+    assert def.credits_right == ""
+    assert def.logo_path == ""
+
+    let clean = FrameSettings.clean_full_bleed()
+    assert clean == def
+    let gallery = FrameSettings.gallery_square()
+    assert gallery.template is .GallerySquare
+    assert gallery.aspect is .Square1x1
+    assert gallery.border_thickness_pct == 0.45f32
+    assert gallery.mat_blur == 0.15f32
+    assert gallery.border_color == Color3.white()
+    assert gallery.show_credits == false
+    let cinema = FrameSettings.cinema_letterbox()
+    assert cinema.template is .CinemaLetterbox
+    assert cinema.aspect is .Cinema239
+    assert cinema.bar_color == Color3.black()
+    assert cinema.show_credits == true
+    assert cinema.border_thickness_pct == 0.0f32
+
+    let frame = FrameSettings {
+        template: .CinemaLetterbox,
+        aspect: .Cinema239,
+        border_inset_pct: 2.5f32,
+        border_thickness_pct: 0.4f32,
+        border_color: Color3 { r: 0.95f32, g: 0.93f32, b: 0.9f32 },
+        border_opacity: 0.8f32,
+        mat_blur: 0.2f32,
+        bar_color: Color3 { r: 0.02f32, g: 0.02f32, b: 0.03f32 },
+        credits_left: "WINTER WONDERLAND | BY CARDYCRAFT",
+        credits_right: "VOXEL - 2026",
+        logo_path: "assets/mark.png",
+        show_credits: true,
+    }
+    let text = std.json.encode<FrameSettings>(frame)
+    assert text.contains("\"template\":\"cinema_letterbox\"")
+    let back: FrameSettings = std.json.decode<FrameSettings>(text) ?? FrameSettings {}
+    assert back == frame
+
+    let unknown: FrameSettings = std.json.decode<FrameSettings>("{\"template\":\"gallery_square\",\"safe_area\":true}") ?? FrameSettings {}
+    assert unknown.template is .GallerySquare
+    assert unknown.aspect is .Widescreen16x9
+
+    let bad = FrameSettings {
+        border_inset_pct: 99.0f32,
+        border_thickness_pct: 99.0f32,
+        border_opacity: 9.0f32,
+        mat_blur: 9.0f32,
+        border_color: Color3 { r: 2.0f32, g: -1.0f32, b: 0.5f32 },
+        bar_color: Color3 { r: -3.0f32, g: 4.0f32, b: 0.25f32 },
+    }
+    bad.clamp()
+    assert bad.border_inset_pct == 45.0f32
+    assert bad.border_thickness_pct == 20.0f32
+    assert bad.border_opacity == 1.0f32
+    assert bad.mat_blur == 1.0f32
+    assert bad.border_color == Color3 { r: 1.0f32, g: 0.0f32, b: 0.5f32 }
+    assert bad.bar_color == Color3 { r: 0.0f32, g: 1.0f32, b: 0.25f32 }
+
+    let low = FrameSettings {
+        border_inset_pct: -5.0f32,
+        border_thickness_pct: -1.0f32,
+        border_opacity: -2.0f32,
+        mat_blur: -3.0f32,
+    }
+    low.clamp()
+    assert low.border_inset_pct == 0.0f32
+    assert low.border_thickness_pct == 0.0f32
+    assert low.border_opacity == 0.0f32
+    assert low.mat_blur == 0.0f32
+}
+
+test "OutputSettings JSON, clamp, fit_to_aspect and format extensions" {
+    let def = OutputSettings {}
+    assert def.width == 3840u32
+    assert def.height == 2160u32
+    assert def.format is .Png
+    assert def.quality == 92u8
+    assert def.accumulation_samples == 64u32
+    assert def.transparent_background == false
+    assert OutputFormat.Png.extension() == "png"
+    assert OutputFormat.Jpg.extension() == "jpg"
+    assert OutputFormat.Webp.extension() == "webp"
+
+    let custom = OutputSettings {
+        width: 2560u32,
+        height: 1440u32,
+        format: .Jpg,
+        quality: 85u8,
+        accumulation_samples: 128u32,
+        transparent_background: true,
+    }
+    let text = std.json.encode<OutputSettings>(custom)
+    assert text.contains("\"format\":\"jpg\"")
+    assert text.contains("\"transparent_background\":true")
+    let back: OutputSettings = std.json.decode<OutputSettings>(text) ?? OutputSettings {}
+    assert back == custom
+    let empty: OutputSettings = std.json.decode<OutputSettings>("{}") ?? custom
+    assert empty == def
+
+    let bad = OutputSettings {
+        width: 1u32,
+        height: 99999u32,
+        format: .Webp,
+        quality: 0u8,
+        accumulation_samples: 0u32,
+        transparent_background: false,
+    }
+    bad.clamp()
+    assert bad.width == 8u32
+    assert bad.height == 8192u32
+    assert bad.quality == 1u8
+    assert bad.accumulation_samples == 1u32
+    let high = OutputSettings {
+        width: 99999u32,
+        height: 0u32,
+        format: .Png,
+        quality: 200u8,
+        accumulation_samples: 99999u32,
+        transparent_background: false,
+    }
+    high.clamp()
+    assert high.width == 8192u32
+    assert high.height == 8u32
+    assert high.quality == 100u8
+    assert high.accumulation_samples == 1024u32
+
+    // Fit 16:9 4K output to each aspect.
+    let base = OutputSettings { format: .Webp, quality: 80u8, transparent_background: true }
+    let sq = fit_to_aspect(base, .Square1x1)
+    assert sq.width == 3840u32 && sq.height == 3840u32
+    assert sq.format is .Webp && sq.quality == 80u8 && sq.transparent_background == true
+    let cinema = fit_to_aspect(base, .Cinema239)
+    assert cinema.width == 3840u32 && cinema.height == 1608u32
+    let vert = fit_to_aspect(base, .Vertical9x16)
+    assert vert.width == 2160u32 && vert.height == 3840u32
+    let four5 = fit_to_aspect(base, .Four5)
+    assert four5.width == 3072u32 && four5.height == 3840u32
+    let three2 = fit_to_aspect(base, .Three2)
+    assert three2.width == 3840u32 && three2.height == 2560u32
+    // A portrait base keeps its longer (vertical) edge.
+    let portrait = fit_to_aspect(OutputSettings { width: 1080u32, height: 1920u32 }, .Widescreen16x9)
+    assert portrait.width == 1920u32 && portrait.height == 1080u32
+    // Tiny dims are clamped and the helper still returns a valid aligned size.
+    let tiny = fit_to_aspect(OutputSettings { width: 0u32, height: 0u32 }, .Square1x1)
+    assert tiny.width == 8u32 && tiny.height == 8u32
+}
+
+// ---------------------------------------------------------------------------
+// Shots, scene, settings
+// ---------------------------------------------------------------------------
+
+test "Shot JSON round-trip, defaults and clamp" {
+    let shot = Shot {
+        name: "Hero banner",
+        camera: CameraSettings.fly_default(Vec3.new(10.0f32, 72.0f32, 20.0f32), Vec3.new(0.0f32, 68.0f32, 0.0f32)),
+        look_id: "noir",
+        frame: FrameSettings.cinema_letterbox(),
+        output: fit_to_aspect(OutputSettings {}, .Cinema239),
+        include_watermarks: false,
+    }
+    let text = std.json.encode<Shot>(shot)
+    assert text.contains("\"look_id\":\"noir\"")
+    assert text.contains("\"include_watermarks\":false")
+    let back: Shot = std.json.decode<Shot>(text) ?? Shot {}
+    assert back == shot
+
+    let partial: Shot = std.json.decode<Shot>("{\"name\":\"Default shot\"}") ?? shot
+    assert partial.name == "Default shot"
+    assert partial.camera == CameraSettings {}
+    assert partial.look_id == "golden_hour"
+    assert partial.frame == FrameSettings {}
+    assert partial.output == OutputSettings {}
+    assert partial.include_watermarks == true
+
+    let bad = Shot {
+        name: "Bad",
+        camera: CameraSettings { fov_deg: 999.0f32 },
+        frame: FrameSettings { border_inset_pct: 99.0f32 },
+        output: OutputSettings { quality: 255u8, width: 99999u32 },
+    }
+    bad.clamp()
+    assert bad.camera.fov_deg == 170.0f32
+    assert bad.frame.border_inset_pct == 45.0f32
+    assert bad.output.quality == 100u8
+    assert bad.output.width == 8192u32
+}
+
+test "Scene JSON round-trip with 2 watermarks and 1 shot" {
+    let presets = builtin_presets()
+    let look = find_preset(presets.view_of(), "snow_spires") ?? default_preset()
+    let image_layer = WatermarkLayer {
+        name: "Logo",
+        kind: .Image,
+        anchor: .BottomRight,
+        offset_x_px: -48.0f32,
+        offset_y_px: -48.0f32,
+        width_pct: 10.0f32,
+        image_path: "assets/logo.png",
+    }
+    let text_layer = WatermarkLayer {
+        name: "Credit",
+        kind: .Text,
+        anchor: .BottomLeft,
+        offset_x_px: 48.0f32,
+        offset_y_px: 48.0f32,
+        text: "WINTER WONDERLAND | BY CARDYCRAFT",
+        font_size_px: 28.0f32,
+        font_weight: 600u32,
+        color: Color3 { r: 0.97f32, g: 0.95f32, b: 0.9f32 },
+    }
+    let marks: Vec<WatermarkLayer> = [image_layer, text_layer]
+    let shot = Shot {
+        name: "Poster",
+        camera: CameraSettings.orbit_default(Vec3.new(12.5f32, 80.0f32, 30.0f32), Vec3.new(0.0f32, 64.0f32, 0.0f32)),
+        look_id: "snow_spires",
+        frame: FrameSettings.gallery_square(),
+        output: fit_to_aspect(OutputSettings {}, .Square1x1),
+        include_watermarks: true,
+    }
+    let shots: Vec<Shot> = [shot]
+    let scene = Scene {
+        world_path: "C:/Worlds/Winter Wonderland",
+        world_fingerprint: "sha256:demo",
+        look: look,
+        camera: CameraSettings.orbit_default(Vec3.new(0.0f32, 120.0f32, 80.0f32), Vec3.new(0.0f32, 64.0f32, 0.0f32)),
+        watermarks: marks,
+        frame: FrameSettings.gallery_square(),
+        output: fit_to_aspect(OutputSettings {}, .Square1x1),
+        shots: shots,
+        fog_density: 0.4f32,
+    }
+    assert scene.version == 1u32
+    let text = encode_scene(scene)
+    assert text.contains("\"version\":1")
+    assert text.contains("\"world_fingerprint\":\"sha256:demo\"")
+    assert text.contains("\"kind\":\"image\"")
+    assert text.contains("\"kind\":\"text\"")
+    assert text.contains("\"look_id\":\"snow_spires\"")
+    let res = scene_result(text)
+    match res {
+        .Ok(back) => {
+            assert back.version == 1u32
+            assert back == scene
+            assert back.watermarks.len() == 2u64
+            assert back.shots.len() == 1u64
+            assert back.look.id == "snow_spires"
+            assert back.look.weather is .Snow
+            assert back.shots[0u64].name == "Poster"
+        },
+        .Err(_) => { assert false },
+    }
+}
+
+test "scene decode: defaults, partial/unknown fields, clamp and error cases" {
+    // Empty JSON: every field has a declared default, including the Golden Hour look.
+    let empty = scene_result("{}")
+    match empty {
+        .Ok(s) => {
+            assert s == Scene {}
+            assert s.version == 1u32
+            assert s.world_path == ""
+            assert s.look.id == "golden_hour"
+            assert s.look.name == "Golden Hour"
+            assert s.camera == CameraSettings {}
+            assert s.watermarks.len() == 0u64
+            assert s.shots.len() == 0u64
+            assert s.fog_density == 0.25f32
+            assert s.frame == FrameSettings {}
+            assert s.output == OutputSettings {}
+        },
+        .Err(_) => { assert false },
+    }
+
+    // Partial document plus unknown keys from a future build are tolerated.
+    let partial_text = "{\"version\":1,\"world_path\":\"w\",\"future_stage\":{\"a\":[1,2,3]},\"look\":{\"id\":\"user_look\",\"name\":\"Mine\",\"category\":\"user\",\"time_hours\":6.5,\"extra\":true},\"camera\":{\"mode\":\"fly\"}}"
+    match scene_result(partial_text) {
+        .Ok(s) => {
+            assert s.world_path == "w"
+            assert s.look.id == "user_look"
+            assert s.look.name == "Mine"
+            assert s.look.category is .User
+            assert s.look.time_hours == 6.5f32
+            assert s.look.sun_color_k == 4200.0f32
+            assert s.camera.mode is .Fly
+            assert s.camera.fov_deg == 50.0f32
+            assert s.fog_density == 0.25f32
+        },
+        .Err(_) => { assert false },
+    }
+
+    // Decode clamps out-of-range values.
+    let wild_text = "{\"version\":1,\"look\":{\"time_hours\":99},\"camera\":{\"fov_deg\":999},\"watermarks\":[{\"opacity\":3.0,\"width_pct\":0}],\"frame\":{\"border_inset_pct\":999},\"output\":{\"quality\":0,\"width\":1},\"shots\":[{\"name\":\"S\",\"camera\":{\"fov_deg\":1}}],\"fog_density\":9.0}"
+    match scene_result(wild_text) {
+        .Ok(s) => {
+            assert s.look.time_hours == 24.0f32
+            assert s.camera.fov_deg == 170.0f32
+            assert s.watermarks.len() == 1u64
+            assert s.watermarks[0u64].opacity == 1.0f32
+            assert s.watermarks[0u64].width_pct == 1.0f32
+            assert s.frame.border_inset_pct == 45.0f32
+            assert s.output.quality == 1u8
+            assert s.output.width == 8u32
+            assert s.shots.len() == 1u64
+            assert s.shots[0u64].camera.fov_deg == 8.0f32
+            assert s.fog_density == 1.0f32
+        },
+        .Err(_) => { assert false },
+    }
+
+    // Unsupported versions are rejected with the exact version carried by the document.
+    assert expect_scene_error("{\"version\":2}") == SceneError.UnsupportedVersion(2u32)
+    assert expect_scene_error("{\"version\":0}") == SceneError.UnsupportedVersion(0u32)
+    assert expect_scene_error("{\"version\":99,\"world_path\":\"x\"}") == SceneError.UnsupportedVersion(99u32)
+    // Malformed or mistyped documents are InvalidJson.
+    assert expect_scene_error("not json at all") == SceneError.InvalidJson
+    assert expect_scene_error("") == SceneError.InvalidJson
+    assert expect_scene_error("{\"version\":\"one\"}") == SceneError.InvalidJson
+    assert expect_scene_error("{\"camera\":{\"fov_deg\":\"wide\"}}") == SceneError.InvalidJson
+    assert expect_scene_error("{\"look\":{\"category\":\"bogus\"}}") == SceneError.InvalidJson
+    assert expect_scene_error("{\"output\":{\"format\":\"gif\"}}") == SceneError.InvalidJson
+}
+
+test "Scene.clamp reaches look, camera, watermarks, frame, output, shots and fog" {
+    let marks: Vec<WatermarkLayer> = [WatermarkLayer { opacity: 5.0f32, width_pct: 500.0f32 }]
+    let shots: Vec<Shot> = [Shot {
+        name: "Bad shot",
+        camera: CameraSettings { fov_deg: 999.0f32, tilt_shift: 9.0f32 },
+        frame: FrameSettings { border_inset_pct: 99.0f32 },
+        output: OutputSettings { quality: 0u8, height: 99999u32 },
+    }]
+    let scene = Scene {
+        version: 7u32,
+        world_path: "w",
+        look: LookPreset { id: "x", name: "X", category: .User, time_hours: 99.0f32, bloom: 9.0f32 },
+        camera: CameraSettings { fov_deg: 1.0f32, fstop: 99.0f32 },
+        watermarks: marks,
+        frame: FrameSettings { mat_blur: 9.0f32 },
+        output: OutputSettings { quality: 255u8, width: 0u32 },
+        shots: shots,
+        fog_density: -3.0f32,
+    }
+    scene.clamp()
+    assert scene.look.time_hours == 24.0f32
+    assert scene.look.bloom == 2.0f32
+    assert scene.camera.fov_deg == 8.0f32
+    assert scene.camera.fstop == 64.0f32
+    assert scene.watermarks[0u64].opacity == 1.0f32
+    assert scene.watermarks[0u64].width_pct == 100.0f32
+    assert scene.frame.mat_blur == 1.0f32
+    assert scene.output.quality == 100u8
+    assert scene.output.width == 8u32
+    assert scene.shots[0u64].camera.fov_deg == 170.0f32
+    assert scene.shots[0u64].camera.tilt_shift == 1.0f32
+    assert scene.shots[0u64].frame.border_inset_pct == 45.0f32
+    assert scene.shots[0u64].output.quality == 1u8
+    assert scene.shots[0u64].output.height == 8192u32
+    assert scene.fog_density == 0.0f32
+    // Version is preserved so callers can still detect unsupported documents.
+    assert scene.version == 7u32
+}
+
+test "Appearance defaults to System and resolves dark mode" {
+    let g = GlobalSettings {}
+    assert g.appearance is .System
+    assert g.adapter_index == -1i32
+    assert g.vsync == true
+    assert g.fps_cap == 0u32
+    assert g.quality is .High
+    assert g.worker_threads == 0u32
+    assert g.quick_mode == true
+    assert g.auto_suggest_look == true
+    assert g.coach_marks == true
+    assert g.reopen_last_world == true
+    assert g.language == "en"
+
+    assert Appearance.System.dark_mode(true) == true
+    assert Appearance.System.dark_mode(false) == false
+    assert Appearance.Dark.dark_mode(false) == true
+    assert Appearance.Dark.dark_mode(true) == true
+    assert Appearance.Light.dark_mode(true) == false
+    assert Appearance.Light.dark_mode(false) == false
+}
+
+test "GlobalSettings JSON round-trip, defaults, unknown keys and clamping" {
+    let def = GlobalSettings {}
+    let def_text = encode_settings(def)
+    assert def_text.contains("\"appearance\":\"system\"")
+    assert def_text.contains("\"adapter_index\":-1")
+    assert def_text.contains("\"quality\":\"high\"")
+    let back_def = expect_settings(def_text)
+    assert back_def == def
+
+    let empty = expect_settings("{}")
+    assert empty == def
+
+    let custom = GlobalSettings {
+        appearance: .Dark,
+        adapter_index: 1i32,
+        vsync: false,
+        fps_cap: 120u32,
+        quality: .Cinematic,
+        worker_threads: 8u32,
+        quick_mode: false,
+        auto_suggest_look: false,
+        coach_marks: false,
+        reopen_last_world: false,
+        language: "de",
+    }
+    let text = encode_settings(custom)
+    assert text.contains("\"appearance\":\"dark\"")
+    assert text.contains("\"quality\":\"cinematic\"")
+    let back = expect_settings(text)
+    assert back == custom
+
+    // Unknown keys are skipped, missing keys take defaults.
+    let partial = expect_settings("{\"appearance\":\"light\",\"future_flag\":true}")
+    assert partial == GlobalSettings { appearance: .Light }
+
+    // Clamping.
+    let wild = expect_settings("{\"adapter_index\":-9,\"fps_cap\":99999,\"worker_threads\":9999,\"language\":\"\"}")
+    assert wild.adapter_index == -1i32
+    assert wild.fps_cap == 1000u32
+    assert wild.worker_threads == 256u32
+    assert wild.language == "en"
+    let wild_high = expect_settings("{\"adapter_index\":999,\"fps_cap\":60,\"worker_threads\":4}")
+    assert wild_high.adapter_index == 64i32
+    assert wild_high.fps_cap == 60u32
+    assert wild_high.worker_threads == 4u32
+
+    // Errors.
+    match settings_result("not json") {
+        .Ok(_) => { assert false },
+        .Err(e) => { assert e == SceneError.InvalidJson },
+    }
+    match settings_result("{\"appearance\":\"neon\"}") {
+        .Ok(_) => { assert false },
+        .Err(e) => { assert e == SceneError.InvalidJson },
+    }
+    match settings_result("{\"quality\":3}") {
+        .Ok(_) => { assert false },
+        .Err(e) => { assert e == SceneError.InvalidJson },
+    }
+}
+
+test "enum wire names are stable snake_case or ratio labels and round-trip" {
+    assert std.json.encode<Appearance>(Appearance.System) == "\"system\""
+    assert std.json.encode<Appearance>(Appearance.Dark) == "\"dark\""
+    assert std.json.encode<Appearance>(Appearance.Light) == "\"light\""
+    assert std.json.encode<Quality>(Quality.Draft) == "\"draft\""
+    assert std.json.encode<Quality>(Quality.Balanced) == "\"balanced\""
+    assert std.json.encode<Quality>(Quality.High) == "\"high\""
+    assert std.json.encode<Quality>(Quality.Ultra) == "\"ultra\""
+    assert std.json.encode<Quality>(Quality.Cinematic) == "\"cinematic\""
+    assert std.json.encode<CameraMode>(CameraMode.Orbit) == "\"orbit\""
+    assert std.json.encode<CameraMode>(CameraMode.Fly) == "\"fly\""
+    assert std.json.encode<CameraMode>(CameraMode.Isometric) == "\"isometric\""
+    assert std.json.encode<PresetCategory>(PresetCategory.Featured) == "\"featured\""
+    assert std.json.encode<PresetCategory>(PresetCategory.Classics) == "\"classics\""
+    assert std.json.encode<PresetCategory>(PresetCategory.User) == "\"user\""
+    assert std.json.encode<BackdropKind>(BackdropKind.Sky) == "\"sky\""
+    assert std.json.encode<BackdropKind>(BackdropKind.StudioWhite) == "\"studio_white\""
+    assert std.json.encode<BackdropKind>(BackdropKind.Solid) == "\"solid\""
+    assert std.json.encode<BackdropKind>(BackdropKind.Gradient) == "\"gradient\""
+    assert std.json.encode<BackdropKind>(BackdropKind.Transparent) == "\"transparent\""
+    assert std.json.encode<Weather>(Weather.Clear) == "\"clear\""
+    assert std.json.encode<Weather>(Weather.Snow) == "\"snow\""
+    assert std.json.encode<Weather>(Weather.Rain) == "\"rain\""
+    assert std.json.encode<ParticleKind>(ParticleKind.Dust) == "\"dust\""
+    assert std.json.encode<ParticleKind>(ParticleKind.Petals) == "\"petals\""
+    assert std.json.encode<ParticleKind>(ParticleKind.Sparkles) == "\"sparkles\""
+    assert std.json.encode<ParticleKind>(ParticleKind.Ash) == "\"ash\""
+    assert std.json.encode<ParticleKind>(ParticleKind.Embers) == "\"embers\""
+    assert std.json.encode<Aspect>(Aspect.Square1x1) == "\"1:1\""
+    assert std.json.encode<Aspect>(Aspect.Four5) == "\"4:5\""
+    assert std.json.encode<Aspect>(Aspect.Three2) == "\"3:2\""
+    assert std.json.encode<Aspect>(Aspect.Widescreen16x9) == "\"16:9\""
+    assert std.json.encode<Aspect>(Aspect.Cinema239) == "\"2.39:1\""
+    assert std.json.encode<Aspect>(Aspect.Vertical9x16) == "\"9:16\""
+    assert std.json.encode<OutputFormat>(OutputFormat.Png) == "\"png\""
+    assert std.json.encode<OutputFormat>(OutputFormat.Jpg) == "\"jpg\""
+    assert std.json.encode<OutputFormat>(OutputFormat.Webp) == "\"webp\""
+    assert std.json.encode<FrameTemplate>(FrameTemplate.CleanFullBleed) == "\"clean_full_bleed\""
+    assert std.json.encode<FrameTemplate>(FrameTemplate.GallerySquare) == "\"gallery_square\""
+    assert std.json.encode<FrameTemplate>(FrameTemplate.CinemaLetterbox) == "\"cinema_letterbox\""
+    assert std.json.encode<Lockup>(Lockup.CornerLogo) == "\"corner_logo\""
+    assert std.json.encode<Lockup>(Lockup.Wordmark) == "\"wordmark\""
+    assert std.json.encode<Lockup>(Lockup.CenteredTitle) == "\"centered_title\""
+
+    let qualities: [Quality; 5] = [.Draft, .Balanced, .High, .Ultra, .Cinematic]
+    for q in qualities {
+        let t = std.json.encode<Quality>(q)
+        let back: Quality = std.json.decode<Quality>(t) ?? Quality.Draft
+        assert back == q
+    }
+    let aspects: [Aspect; 6] = [.Square1x1, .Four5, .Three2, .Widescreen16x9, .Cinema239, .Vertical9x16]
+    for a in aspects {
+        let t = std.json.encode<Aspect>(a)
+        let back: Aspect = std.json.decode<Aspect>(t) ?? Aspect.Square1x1
+        assert back == a
+    }
+    let templates: [FrameTemplate; 3] = [.CleanFullBleed, .GallerySquare, .CinemaLetterbox]
+    for t0 in templates {
+        let t = std.json.encode<FrameTemplate>(t0)
+        let back: FrameTemplate = std.json.decode<FrameTemplate>(t) ?? FrameTemplate.CleanFullBleed
+        assert back == t0
+    }
+    let weathers: [Weather; 3] = [.Clear, .Snow, .Rain]
+    for w in weathers {
+        let t = std.json.encode<Weather>(w)
+        let back: Weather = std.json.decode<Weather>(t) ?? Weather.Clear
+        assert back == w
+    }
+    let particles: [ParticleKind; 7] = [.None, .Dust, .Snow, .Petals, .Sparkles, .Ash, .Embers]
+    for p in particles {
+        let t = std.json.encode<ParticleKind>(p)
+        let back: ParticleKind = std.json.decode<ParticleKind>(t) ?? ParticleKind.None
+        assert back == p
+    }
+    let formats: [OutputFormat; 3] = [.Png, .Jpg, .Webp]
+    for f in formats {
+        let t = std.json.encode<OutputFormat>(f)
+        let back: OutputFormat = std.json.decode<OutputFormat>(t) ?? OutputFormat.Png
+        assert back == f
+    }
+    let lockups: [Lockup; 3] = [.CornerLogo, .Wordmark, .CenteredTitle]
+    for l in lockups {
+        let t = std.json.encode<Lockup>(l)
+        let back: Lockup = std.json.decode<Lockup>(t) ?? Lockup.Wordmark
+        assert back == l
+    }
+}
+
+test "LookPreset JSON round-trips for all builtins and partial decode fills defaults" {
+    let presets = builtin_presets()
+    for i in 0..presets.len() {
+        let text = std.json.encode<LookPreset>(presets[i])
+        let back: LookPreset = std.json.decode<LookPreset>(text) ?? LookPreset { id: "decode_failed" }
+        assert back == presets[i]
+    }
+    let golden = default_preset()
+    let text = std.json.encode<LookPreset>(golden)
+    assert text.contains("\"id\":\"golden_hour\"")
+    assert text.contains("\"category\":\"featured\"")
+    assert text.contains("\"weather\":\"clear\"")
+    assert text.contains("\"particle_kind\":\"none\"")
+
+    let partial_text = "{\"id\":\"custom\",\"time_hours\":9.5,\"backdrop\":{\"kind\":\"solid\",\"color_a\":{\"r\":0.1,\"g\":0.2,\"b\":0.3}}}"
+    let partial: LookPreset = std.json.decode<LookPreset>(partial_text) ?? LookPreset { id: "decode_failed" }
+    assert partial.id == "custom"
+    assert partial.name == ""
+    assert partial.category is .Featured
+    assert partial.time_hours == 9.5f32
+    assert partial.backdrop.kind is .Solid
+    assert partial.backdrop.color_a == Color3 { r: 0.1f32, g: 0.2f32, b: 0.3f32 }
+    let base_backdrop = Backdrop {}
+    assert partial.backdrop.color_b == base_backdrop.color_b
+    assert partial.sun_color_k == 4200.0f32
+    assert partial.weather is .Clear
+
+    let unknown: LookPreset = std.json.decode<LookPreset>("{\"id\":\"x\",\"future_grade\":{\"lut\":\"film.cube\"}}") ?? LookPreset { id: "decode_failed" }
+    assert unknown.id == "x"
+    assert unknown.time_hours == 17.333f32
+}

@@ -1,0 +1,49 @@
+/// JSON codecs for `.voxel` scene documents and `settings.json`.
+///
+/// `std.json.decode` skips unknown keys and fills a missing key from the field's declared
+/// default, so documents written by older or newer builds decode whenever the fields they do
+/// carry are well-typed. Decoders here add the version check (`scene`) and clamp every
+/// numeric range after parsing.
+namespace scene
+
+/// Why a scene or settings document could not be decoded.
+@derive(std.Eq, std.Show, Copy)
+pub enum SceneError {
+    /// Not valid JSON for the target type (malformed text, wrong type, unknown enum variant).
+    InvalidJson,
+    /// The document carries a `version` other than `SCENE_VERSION` (1).
+    UnsupportedVersion(u32),
+}
+
+/// Encode a scene as compact `.voxel` JSON.
+pub fn encode_scene(scene: Scene) -> str {
+    std.json.encode<Scene>(scene)
+}
+
+/// Decode a `.voxel` document, reject unsupported versions and clamp all ranges.
+pub fn decode_scene(text: str) -> Scene fails { SceneError } {
+    let parsed: Scene = try { std.json.decode<Scene>(text)? } catch {
+        std.json.Bad { .. } => fail .InvalidJson,
+    }
+    if parsed.version != SCENE_VERSION {
+        fail .UnsupportedVersion(parsed.version)
+    }
+    let out = parsed
+    out.clamp()
+    out
+}
+
+/// Encode app-level settings as compact `settings.json` text.
+pub fn encode_settings(settings: GlobalSettings) -> str {
+    std.json.encode<GlobalSettings>(settings)
+}
+
+/// Decode `settings.json` text, filling missing keys from defaults and clamping ranges.
+pub fn decode_settings(text: str) -> GlobalSettings fails { SceneError } {
+    let parsed: GlobalSettings = try { std.json.decode<GlobalSettings>(text)? } catch {
+        std.json.Bad { .. } => fail .InvalidJson,
+    }
+    let out = parsed
+    out.clamp()
+    out
+}

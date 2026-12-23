@@ -1,0 +1,1136 @@
+/// Built-in look presets: the 22 shipped looks (12 Featured modern + 10 Classics) plus
+/// clamping. Values follow PLAN §6.4 and the preset recipes in `docs/art-direction.md`.
+namespace scene
+
+/// Picker tab a preset belongs to.
+@derive(std.Json, std.Eq, std.Show, Copy)
+@std.Json(rename_all: "snake_case")
+pub enum PresetCategory {
+    Featured,
+    Classics,
+    User,
+}
+
+/// What a preset renders behind the world.
+@derive(std.Json, std.Eq, std.Show, Copy)
+@std.Json(rename_all: "snake_case")
+pub enum BackdropKind {
+    Sky,
+    StudioWhite,
+    Solid,
+    Gradient,
+    Transparent,
+}
+
+/// Backdrop override. `color_a` is the primary/upper color (Solid fill, gradient top) and
+/// `color_b` the secondary/lower color (gradient bottom); both are sRGB 0..1.
+@derive(std.Json, std.Eq, std.Show, Copy)
+pub struct Backdrop {
+    pub kind: BackdropKind = .Sky,
+    pub color_a: Color3 = Color3 { r: 0.45f32, g: 0.62f32, b: 0.86f32 },
+    pub color_b: Color3 = Color3 { r: 0.86f32, g: 0.90f32, b: 0.95f32 },
+}
+
+/// Weather particle mode.
+@derive(std.Json, std.Eq, std.Show, Copy)
+@std.Json(rename_all: "snake_case")
+pub enum Weather {
+    Clear,
+    Snow,
+    Rain,
+}
+
+/// Ambient atmosphere particle family driven by the look preset.
+@derive(std.Json, std.Eq, std.Show, Copy)
+@std.Json(rename_all: "snake_case")
+pub enum ParticleKind {
+    None,
+    Dust,
+    Snow,
+    Petals,
+    Sparkles,
+    Ash,
+    Embers,
+}
+
+/// A resolved look preset: time, sun/moon, atmosphere, water, backdrop, post grade, weather
+/// and particle settings. Every field has a declared default equal to the `Golden Hour`
+/// baseline so partial JSON decodes cleanly and presets never depend on later app updates.
+@derive(std.Json, std.Eq, std.Show)
+pub struct LookPreset {
+    pub id: str = "",
+    pub name: str = "",
+    pub category: PresetCategory = .Featured,
+    /// Local time of day in hours, 0..24 (17.333 = 17:20).
+    pub time_hours: f32 = 17.333f32,
+    /// Sun elevation override in degrees, -90..90 (negative = below the horizon).
+    pub sun_elevation_deg: f32 = 20.0f32,
+    /// Sun azimuth in degrees, 0..360.
+    pub sun_azimuth_deg: f32 = 250.0f32,
+    pub sun_intensity: f32 = 3.4f32,
+    /// Sun color temperature in Kelvin (warm ~3200 K, neutral ~5600 K, cool ~7500 K).
+    pub sun_color_k: f32 = 4200.0f32,
+    /// Penumbra softness; 0 is a hard disc, higher is softer.
+    pub sun_softness: f32 = 0.35f32,
+    /// Moon angular size multiplier; 2.0 is the huge "harvest moon" look.
+    pub moon_size: f32 = 1.0f32,
+    pub moon_intensity: f32 = 0.2f32,
+    /// Night-sky star visibility, 0..1.
+    pub stars: f32 = 0.0f32,
+    /// Scene exposure scalar (1.0 is neutral).
+    pub exposure: f32 = 0.85f32,
+    /// Sky/ground hemisphere ambient fill.
+    pub ambient: f32 = 0.55f32,
+    pub shadow_strength: f32 = 0.85f32,
+    /// Aerial/distance fog amount, 0..1.
+    pub fog: f32 = 0.25f32,
+    pub cloud_cover: f32 = 0.35f32,
+    /// Low mist band / cloud sea around the build base, 0..1.
+    pub mist: f32 = 0.0f32,
+    pub water_clarity: f32 = 0.85f32,
+    /// Water wave amount; 0 is mirror-calm planar reflections, high is open ocean.
+    pub water_wave: f32 = 0.25f32,
+    pub backdrop: Backdrop = Backdrop {},
+    pub tilt_shift: f32 = 0.0f32,
+    pub bloom: f32 = 0.12f32,
+    pub god_rays: f32 = 0.0f32,
+    pub grain: f32 = 0.08f32,
+    pub vignette: f32 = 0.12f32,
+    /// Color saturation multiplier (1.0 neutral).
+    pub saturation: f32 = 1.0f32,
+    /// Contrast multiplier (1.0 neutral).
+    pub contrast: f32 = 1.02f32,
+    /// Warmth shift, -1 cool .. 0 neutral .. +1 warm.
+    pub warmth: f32 = 0.12f32,
+    pub weather: Weather = .Clear,
+    pub particle_kind: ParticleKind = .None,
+    /// Density of the ambient particle family, 0..1 (0 when `particle_kind` is `.None`).
+    pub particle_density: f32 = 0.0f32,
+    /// Multiplier on emissive blocks / neon bloom contribution (1.0 neutral).
+    pub emissive_boost: f32 = 1.0f32,
+    /// Aperture used when DOF is enabled (or for still auto-focus), 0.7..32.
+    pub dof_fstop: f32 = 4.0f32,
+    pub notes: str = "",
+}
+
+/// Clamp every numeric and color field into its valid range in place.
+///
+/// Ranges: time 0..24 h, sun elevation -90..90 deg, azimuth 0..360 deg, intensity 0..20,
+/// color temperature 1500..15000 K, sun softness 0..2, moon size 0.5..4, moon intensity 0..5,
+/// stars 0..1, exposure 0.1..4, ambient 0..4, shadow 0..1, fog/clouds/mist 0..1, water
+/// clarity/wave 0..1, tilt-shift 0..1, bloom 0..2, god rays 0..1, grain 0..1, vignette 0..1,
+/// saturation 0..2, contrast 0..2, warmth -1..1, particle density 0..1, emissive boost 0..5,
+/// DOF f-stop 0.7..32, backdrop colors 0..1.
+pub fn LookPreset.clamp(mut p: LookPreset) {
+    p.time_hours = clamp_f32(p.time_hours, 0.0f32, 24.0f32)
+    p.sun_elevation_deg = clamp_f32(p.sun_elevation_deg, -90.0f32, 90.0f32)
+    p.sun_azimuth_deg = clamp_f32(p.sun_azimuth_deg, 0.0f32, 360.0f32)
+    p.sun_intensity = clamp_f32(p.sun_intensity, 0.0f32, 20.0f32)
+    p.sun_color_k = clamp_f32(p.sun_color_k, 1500.0f32, 15000.0f32)
+    p.sun_softness = clamp_f32(p.sun_softness, 0.0f32, 2.0f32)
+    p.moon_size = clamp_f32(p.moon_size, 0.5f32, 4.0f32)
+    p.moon_intensity = clamp_f32(p.moon_intensity, 0.0f32, 5.0f32)
+    p.stars = clamp_f32(p.stars, 0.0f32, 1.0f32)
+    p.exposure = clamp_f32(p.exposure, 0.1f32, 4.0f32)
+    p.ambient = clamp_f32(p.ambient, 0.0f32, 4.0f32)
+    p.shadow_strength = clamp_f32(p.shadow_strength, 0.0f32, 1.0f32)
+    p.fog = clamp_f32(p.fog, 0.0f32, 1.0f32)
+    p.cloud_cover = clamp_f32(p.cloud_cover, 0.0f32, 1.0f32)
+    p.mist = clamp_f32(p.mist, 0.0f32, 1.0f32)
+    p.water_clarity = clamp_f32(p.water_clarity, 0.0f32, 1.0f32)
+    p.water_wave = clamp_f32(p.water_wave, 0.0f32, 1.0f32)
+    p.backdrop.color_a.clamp()
+    p.backdrop.color_b.clamp()
+    p.tilt_shift = clamp_f32(p.tilt_shift, 0.0f32, 1.0f32)
+    p.bloom = clamp_f32(p.bloom, 0.0f32, 2.0f32)
+    p.god_rays = clamp_f32(p.god_rays, 0.0f32, 1.0f32)
+    p.grain = clamp_f32(p.grain, 0.0f32, 1.0f32)
+    p.vignette = clamp_f32(p.vignette, 0.0f32, 1.0f32)
+    p.saturation = clamp_f32(p.saturation, 0.0f32, 2.0f32)
+    p.contrast = clamp_f32(p.contrast, 0.0f32, 2.0f32)
+    p.warmth = clamp_f32(p.warmth, -1.0f32, 1.0f32)
+    p.particle_density = clamp_f32(p.particle_density, 0.0f32, 1.0f32)
+    p.emissive_boost = clamp_f32(p.emissive_boost, 0.0f32, 5.0f32)
+    p.dof_fstop = clamp_f32(p.dof_fstop, 0.7f32, 32.0f32)
+}
+
+// ---------------------------------------------------------------------------
+// Built-in presets
+// ---------------------------------------------------------------------------
+
+/// The default look: `Golden Hour` (Modern), 2026 baseline — 17:20 late-afternoon sun, physical
+/// sky, restrained selective bloom, natural warm grade, PBR water, no gimmicks.
+priv fn golden_hour() -> LookPreset {
+    LookPreset {
+        id: "golden_hour",
+        name: "Golden Hour",
+        category: .Featured,
+        time_hours: 17.333f32,
+        sun_elevation_deg: 20.0f32,
+        sun_azimuth_deg: 250.0f32,
+        sun_intensity: 3.4f32,
+        sun_color_k: 4200.0f32,
+        sun_softness: 0.35f32,
+        moon_size: 1.0f32,
+        moon_intensity: 0.2f32,
+        stars: 0.0f32,
+        exposure: 0.85f32,
+        ambient: 0.55f32,
+        shadow_strength: 0.85f32,
+        fog: 0.25f32,
+        cloud_cover: 0.35f32,
+        mist: 0.0f32,
+        water_clarity: 0.85f32,
+        water_wave: 0.25f32,
+        backdrop: Backdrop {},
+        tilt_shift: 0.0f32,
+        bloom: 0.12f32,
+        god_rays: 0.0f32,
+        grain: 0.08f32,
+        vignette: 0.12f32,
+        saturation: 1.0f32,
+        contrast: 1.02f32,
+        warmth: 0.12f32,
+        weather: .Clear,
+        particle_kind: .None,
+        particle_density: 0.0f32,
+        emissive_boost: 1.0f32,
+        dof_fstop: 4.0f32,
+        notes: "Modern default: 17:20 late-afternoon sun, physical sky, AgX, restrained selective bloom, PBR water.",
+    }
+}
+
+priv fn clean_daylight() -> LookPreset {
+    LookPreset {
+        id: "clean_daylight",
+        name: "Clean Daylight",
+        category: .Featured,
+        time_hours: 12.0f32,
+        sun_elevation_deg: 62.0f32,
+        sun_azimuth_deg: 180.0f32,
+        sun_intensity: 3.6f32,
+        sun_color_k: 5800.0f32,
+        sun_softness: 0.45f32,
+        moon_size: 1.0f32,
+        moon_intensity: 0.0f32,
+        stars: 0.0f32,
+        exposure: 1.0f32,
+        ambient: 0.65f32,
+        shadow_strength: 0.6f32,
+        fog: 0.12f32,
+        cloud_cover: 0.25f32,
+        mist: 0.0f32,
+        water_clarity: 0.9f32,
+        water_wave: 0.2f32,
+        backdrop: Backdrop {},
+        tilt_shift: 0.0f32,
+        bloom: 0.05f32,
+        god_rays: 0.0f32,
+        grain: 0.04f32,
+        vignette: 0.06f32,
+        saturation: 1.02f32,
+        contrast: 1.0f32,
+        warmth: 0.0f32,
+        weather: .Clear,
+        particle_kind: .None,
+        particle_density: 0.0f32,
+        emissive_boost: 1.0f32,
+        dof_fstop: 5.6f32,
+        notes: "Clear soft noon sky, neutral grade, gentle DOF, no particles.",
+    }
+}
+
+priv fn blue_hour() -> LookPreset {
+    LookPreset {
+        id: "blue_hour",
+        name: "Blue Hour",
+        category: .Featured,
+        time_hours: 18.7f32,
+        sun_elevation_deg: -4.0f32,
+        sun_azimuth_deg: 270.0f32,
+        sun_intensity: 0.6f32,
+        sun_color_k: 7500.0f32,
+        sun_softness: 1.2f32,
+        moon_size: 1.0f32,
+        moon_intensity: 0.4f32,
+        stars: 0.35f32,
+        exposure: 1.05f32,
+        ambient: 0.5f32,
+        shadow_strength: 0.35f32,
+        fog: 0.3f32,
+        cloud_cover: 0.35f32,
+        mist: 0.1f32,
+        water_clarity: 0.85f32,
+        water_wave: 0.1f32,
+        backdrop: Backdrop {},
+        tilt_shift: 0.0f32,
+        bloom: 0.3f32,
+        god_rays: 0.0f32,
+        grain: 0.06f32,
+        vignette: 0.18f32,
+        saturation: 1.05f32,
+        contrast: 1.05f32,
+        warmth: -0.3f32,
+        weather: .Clear,
+        particle_kind: .None,
+        particle_density: 0.0f32,
+        emissive_boost: 1.6f32,
+        dof_fstop: 4.0f32,
+        notes: "Just after sunset: deep cool blue sky, soft light, first warm windows and lamps.",
+    }
+}
+
+priv fn starry_night() -> LookPreset {
+    LookPreset {
+        id: "starry_night",
+        name: "Starry Night",
+        category: .Featured,
+        time_hours: 23.0f32,
+        sun_elevation_deg: -45.0f32,
+        sun_azimuth_deg: 300.0f32,
+        sun_intensity: 0.0f32,
+        sun_color_k: 9000.0f32,
+        sun_softness: 0.8f32,
+        moon_size: 1.2f32,
+        moon_intensity: 1.2f32,
+        stars: 1.0f32,
+        exposure: 1.15f32,
+        ambient: 0.28f32,
+        shadow_strength: 0.55f32,
+        fog: 0.1f32,
+        cloud_cover: 0.05f32,
+        mist: 0.0f32,
+        water_clarity: 0.95f32,
+        water_wave: 0.0f32,
+        backdrop: Backdrop {},
+        tilt_shift: 0.0f32,
+        bloom: 0.25f32,
+        god_rays: 0.0f32,
+        grain: 0.08f32,
+        vignette: 0.2f32,
+        saturation: 1.0f32,
+        contrast: 1.05f32,
+        warmth: -0.35f32,
+        weather: .Clear,
+        particle_kind: .None,
+        particle_density: 0.0f32,
+        emissive_boost: 1.5f32,
+        dof_fstop: 2.8f32,
+        notes: "Clear moonlit night: dense stars, cool ambient, mirror-calm water, glowing windows.",
+    }
+}
+
+priv fn snowfall() -> LookPreset {
+    LookPreset {
+        id: "snowfall",
+        name: "Snowfall",
+        category: .Featured,
+        time_hours: 10.5f32,
+        sun_elevation_deg: 32.0f32,
+        sun_azimuth_deg: 150.0f32,
+        sun_intensity: 1.6f32,
+        sun_color_k: 5200.0f32,
+        sun_softness: 1.4f32,
+        moon_size: 1.0f32,
+        moon_intensity: 0.0f32,
+        stars: 0.0f32,
+        exposure: 1.0f32,
+        ambient: 0.75f32,
+        shadow_strength: 0.25f32,
+        fog: 0.35f32,
+        cloud_cover: 0.85f32,
+        mist: 0.55f32,
+        water_clarity: 0.6f32,
+        water_wave: 0.1f32,
+        backdrop: Backdrop {},
+        tilt_shift: 0.0f32,
+        bloom: 0.1f32,
+        god_rays: 0.05f32,
+        grain: 0.07f32,
+        vignette: 0.1f32,
+        saturation: 0.95f32,
+        contrast: 0.95f32,
+        warmth: -0.25f32,
+        weather: .Snow,
+        particle_kind: .Snow,
+        particle_density: 0.75f32,
+        emissive_boost: 1.35f32,
+        dof_fstop: 4.0f32,
+        notes: "Winter whiteout: falling snow, mist band, soft cold light and warm windows.",
+    }
+}
+
+priv fn snow_spires() -> LookPreset {
+    LookPreset {
+        id: "snow_spires",
+        name: "Snow Spires",
+        category: .Featured,
+        time_hours: 16.75f32,
+        sun_elevation_deg: 14.0f32,
+        sun_azimuth_deg: 230.0f32,
+        sun_intensity: 1.2f32,
+        sun_color_k: 6000.0f32,
+        sun_softness: 1.6f32,
+        moon_size: 1.0f32,
+        moon_intensity: 0.25f32,
+        stars: 0.1f32,
+        exposure: 1.0f32,
+        ambient: 0.7f32,
+        shadow_strength: 0.35f32,
+        fog: 0.3f32,
+        cloud_cover: 0.75f32,
+        mist: 0.7f32,
+        water_clarity: 0.7f32,
+        water_wave: 0.05f32,
+        backdrop: Backdrop {
+            kind: .Gradient,
+            color_a: Color3 { r: 0.47f32, g: 0.45f32, b: 0.60f32 },
+            color_b: Color3 { r: 0.82f32, g: 0.76f32, b: 0.82f32 },
+        },
+        tilt_shift: 0.15f32,
+        bloom: 0.35f32,
+        god_rays: 0.1f32,
+        grain: 0.08f32,
+        vignette: 0.22f32,
+        saturation: 0.95f32,
+        contrast: 1.05f32,
+        warmth: -0.15f32,
+        weather: .Snow,
+        particle_kind: .Snow,
+        particle_density: 0.65f32,
+        emissive_boost: 2.0f32,
+        dof_fstop: 1.8f32,
+        notes: "Cold pale-mauve sky, big soft snow bokeh, mist around the peaks, glowing amber doorways and windows.",
+    }
+}
+
+priv fn ocean_aerial() -> LookPreset {
+    LookPreset {
+        id: "ocean_aerial",
+        name: "Ocean Aerial",
+        category: .Featured,
+        time_hours: 13.5f32,
+        sun_elevation_deg: 52.0f32,
+        sun_azimuth_deg: 200.0f32,
+        sun_intensity: 3.5f32,
+        sun_color_k: 5600.0f32,
+        sun_softness: 0.4f32,
+        moon_size: 1.0f32,
+        moon_intensity: 0.0f32,
+        stars: 0.0f32,
+        exposure: 1.0f32,
+        ambient: 0.7f32,
+        shadow_strength: 0.55f32,
+        fog: 0.18f32,
+        cloud_cover: 0.3f32,
+        mist: 0.0f32,
+        water_clarity: 0.95f32,
+        water_wave: 0.85f32,
+        backdrop: Backdrop {},
+        tilt_shift: 0.0f32,
+        bloom: 0.08f32,
+        god_rays: 0.05f32,
+        grain: 0.04f32,
+        vignette: 0.1f32,
+        saturation: 1.08f32,
+        contrast: 1.06f32,
+        warmth: 0.03f32,
+        weather: .Clear,
+        particle_kind: .None,
+        particle_density: 0.0f32,
+        emissive_boost: 1.0f32,
+        dof_fstop: 8.0f32,
+        notes: "Clear daylight aerial over open ocean: wave normals and specular glints, natural grade.",
+    }
+}
+
+priv fn mirror_palace() -> LookPreset {
+    LookPreset {
+        id: "mirror_palace",
+        name: "Mirror Palace",
+        category: .Featured,
+        time_hours: 17.8f32,
+        sun_elevation_deg: 10.0f32,
+        sun_azimuth_deg: 255.0f32,
+        sun_intensity: 2.0f32,
+        sun_color_k: 4300.0f32,
+        sun_softness: 0.7f32,
+        moon_size: 1.0f32,
+        moon_intensity: 0.0f32,
+        stars: 0.05f32,
+        exposure: 1.15f32,
+        ambient: 0.75f32,
+        shadow_strength: 0.35f32,
+        fog: 0.2f32,
+        cloud_cover: 0.25f32,
+        mist: 0.25f32,
+        water_clarity: 1.0f32,
+        water_wave: 0.0f32,
+        backdrop: Backdrop {
+            kind: .Gradient,
+            color_a: Color3 { r: 0.72f32, g: 0.78f32, b: 0.94f32 },
+            color_b: Color3 { r: 0.97f32, g: 0.87f32, b: 0.78f32 },
+        },
+        tilt_shift: 0.0f32,
+        bloom: 0.12f32,
+        god_rays: 0.05f32,
+        grain: 0.05f32,
+        vignette: 0.08f32,
+        saturation: 1.02f32,
+        contrast: 0.98f32,
+        warmth: 0.2f32,
+        weather: .Clear,
+        particle_kind: .None,
+        particle_density: 0.0f32,
+        emissive_boost: 1.7f32,
+        dof_fstop: 8.0f32,
+        notes: "High-key pastel sky, mirror-calm water with clean reflections, warm emissive windows.",
+    }
+}
+
+priv fn diorama_white() -> LookPreset {
+    LookPreset {
+        id: "diorama_white",
+        name: "Diorama White",
+        category: .Featured,
+        time_hours: 11.5f32,
+        sun_elevation_deg: 55.0f32,
+        sun_azimuth_deg: 140.0f32,
+        sun_intensity: 3.2f32,
+        sun_color_k: 5600.0f32,
+        sun_softness: 0.75f32,
+        moon_size: 1.0f32,
+        moon_intensity: 0.0f32,
+        stars: 0.0f32,
+        exposure: 1.2f32,
+        ambient: 0.85f32,
+        shadow_strength: 0.3f32,
+        fog: 0.0f32,
+        cloud_cover: 0.15f32,
+        mist: 0.7f32,
+        water_clarity: 0.9f32,
+        water_wave: 0.05f32,
+        backdrop: Backdrop {
+            kind: .StudioWhite,
+            color_a: Color3 { r: 1.0f32, g: 1.0f32, b: 1.0f32 },
+            color_b: Color3 { r: 1.0f32, g: 1.0f32, b: 1.0f32 },
+        },
+        tilt_shift: 0.55f32,
+        bloom: 0.1f32,
+        god_rays: 0.0f32,
+        grain: 0.03f32,
+        vignette: 0.04f32,
+        saturation: 1.0f32,
+        contrast: 0.98f32,
+        warmth: 0.08f32,
+        weather: .Clear,
+        particle_kind: .None,
+        particle_density: 0.0f32,
+        emissive_boost: 1.2f32,
+        dof_fstop: 2.8f32,
+        notes: "Studio-white product shot: floating build, mist band at the base, soft sun, tilt-shift miniature blur.",
+    }
+}
+
+priv fn golden_aerial() -> LookPreset {
+    LookPreset {
+        id: "golden_aerial",
+        name: "Golden Aerial",
+        category: .Featured,
+        time_hours: 17.5f32,
+        sun_elevation_deg: 14.0f32,
+        sun_azimuth_deg: 235.0f32,
+        sun_intensity: 3.2f32,
+        sun_color_k: 3200.0f32,
+        sun_softness: 0.6f32,
+        moon_size: 1.0f32,
+        moon_intensity: 0.0f32,
+        stars: 0.0f32,
+        exposure: 0.95f32,
+        ambient: 0.5f32,
+        shadow_strength: 0.8f32,
+        fog: 0.6f32,
+        cloud_cover: 0.3f32,
+        mist: 0.15f32,
+        water_clarity: 0.8f32,
+        water_wave: 0.15f32,
+        backdrop: Backdrop {},
+        tilt_shift: 0.85f32,
+        bloom: 0.35f32,
+        god_rays: 0.35f32,
+        grain: 0.08f32,
+        vignette: 0.28f32,
+        saturation: 1.1f32,
+        contrast: 1.08f32,
+        warmth: 0.3f32,
+        weather: .Clear,
+        particle_kind: .None,
+        particle_density: 0.0f32,
+        emissive_boost: 1.2f32,
+        dof_fstop: 5.6f32,
+        notes: "Warm top-down aerial miniature: 3200 K low sun, heavy golden haze and tilt-shift, 85 mm framing.",
+    }
+}
+
+priv fn pastel_dream() -> LookPreset {
+    LookPreset {
+        id: "pastel_dream",
+        name: "Pastel Dream",
+        category: .Featured,
+        time_hours: 15.0f32,
+        sun_elevation_deg: 38.0f32,
+        sun_azimuth_deg: 210.0f32,
+        sun_intensity: 2.4f32,
+        sun_color_k: 5200.0f32,
+        sun_softness: 1.0f32,
+        moon_size: 1.0f32,
+        moon_intensity: 0.0f32,
+        stars: 0.0f32,
+        exposure: 1.1f32,
+        ambient: 0.9f32,
+        shadow_strength: 0.25f32,
+        fog: 0.15f32,
+        cloud_cover: 0.4f32,
+        mist: 0.2f32,
+        water_clarity: 0.9f32,
+        water_wave: 0.05f32,
+        backdrop: Backdrop {
+            kind: .Gradient,
+            color_a: Color3 { r: 0.78f32, g: 0.72f32, b: 0.95f32 },
+            color_b: Color3 { r: 0.99f32, g: 0.88f32, b: 0.92f32 },
+        },
+        tilt_shift: 0.2f32,
+        bloom: 0.55f32,
+        god_rays: 0.1f32,
+        grain: 0.06f32,
+        vignette: 0.15f32,
+        saturation: 0.95f32,
+        contrast: 0.86f32,
+        warmth: 0.15f32,
+        weather: .Clear,
+        particle_kind: .Petals,
+        particle_density: 0.55f32,
+        emissive_boost: 1.5f32,
+        dof_fstop: 1.4f32,
+        notes: "High-key lavender-pink close-up: blossom and sparkle particles, macro f/1.4 bokeh, soft low-contrast grade.",
+    }
+}
+
+priv fn moonlit_hub() -> LookPreset {
+    LookPreset {
+        id: "moonlit_hub",
+        name: "Moonlit Hub",
+        category: .Featured,
+        time_hours: 23.5f32,
+        sun_elevation_deg: -30.0f32,
+        sun_azimuth_deg: 210.0f32,
+        sun_intensity: 0.0f32,
+        sun_color_k: 9000.0f32,
+        sun_softness: 1.0f32,
+        moon_size: 2.0f32,
+        moon_intensity: 2.4f32,
+        stars: 0.95f32,
+        exposure: 1.05f32,
+        ambient: 0.32f32,
+        shadow_strength: 0.7f32,
+        fog: 0.25f32,
+        cloud_cover: 0.1f32,
+        mist: 0.15f32,
+        water_clarity: 0.85f32,
+        water_wave: 0.1f32,
+        backdrop: Backdrop {
+            kind: .Sky,
+            color_a: Color3 { r: 0.04f32, g: 0.08f32, b: 0.20f32 },
+            color_b: Color3 { r: 0.06f32, g: 0.16f32, b: 0.24f32 },
+        },
+        tilt_shift: 0.0f32,
+        bloom: 0.6f32,
+        god_rays: 0.1f32,
+        grain: 0.06f32,
+        vignette: 0.22f32,
+        saturation: 1.12f32,
+        contrast: 1.1f32,
+        warmth: -0.2f32,
+        weather: .Clear,
+        particle_kind: .None,
+        particle_density: 0.0f32,
+        emissive_boost: 2.2f32,
+        dof_fstop: 4.0f32,
+        notes: "Huge full harvest moon, dense stars, teal/purple night grade, neon block signs boosted, 24 mm aerial.",
+    }
+}
+
+priv fn vanilla_morning() -> LookPreset {
+    LookPreset {
+        id: "vanilla_morning",
+        name: "Vanilla Morning",
+        category: .Classics,
+        time_hours: 8.0f32,
+        sun_elevation_deg: 35.0f32,
+        sun_azimuth_deg: 100.0f32,
+        sun_intensity: 3.0f32,
+        sun_color_k: 5400.0f32,
+        sun_softness: 0.5f32,
+        moon_size: 1.0f32,
+        moon_intensity: 0.0f32,
+        stars: 0.0f32,
+        exposure: 1.0f32,
+        ambient: 0.68f32,
+        shadow_strength: 0.55f32,
+        fog: 0.18f32,
+        cloud_cover: 0.4f32,
+        mist: 0.0f32,
+        water_clarity: 0.75f32,
+        water_wave: 0.3f32,
+        backdrop: Backdrop {},
+        tilt_shift: 0.0f32,
+        bloom: 0.15f32,
+        god_rays: 0.1f32,
+        grain: 0.05f32,
+        vignette: 0.08f32,
+        saturation: 1.12f32,
+        contrast: 1.02f32,
+        warmth: 0.1f32,
+        weather: .Clear,
+        particle_kind: .None,
+        particle_density: 0.0f32,
+        emissive_boost: 1.1f32,
+        dof_fstop: 5.6f32,
+        notes: "Classic bright Minecraft morning: fresh blue sky, crisp shadows, saturated friendly palette.",
+    }
+}
+
+priv fn clear_noon() -> LookPreset {
+    LookPreset {
+        id: "clear_noon",
+        name: "Clear Noon",
+        category: .Classics,
+        time_hours: 12.0f32,
+        sun_elevation_deg: 78.0f32,
+        sun_azimuth_deg: 180.0f32,
+        sun_intensity: 4.0f32,
+        sun_color_k: 6000.0f32,
+        sun_softness: 0.25f32,
+        moon_size: 1.0f32,
+        moon_intensity: 0.0f32,
+        stars: 0.0f32,
+        exposure: 1.02f32,
+        ambient: 0.72f32,
+        shadow_strength: 0.7f32,
+        fog: 0.1f32,
+        cloud_cover: 0.5f32,
+        mist: 0.0f32,
+        water_clarity: 0.85f32,
+        water_wave: 0.35f32,
+        backdrop: Backdrop {},
+        tilt_shift: 0.0f32,
+        bloom: 0.2f32,
+        god_rays: 0.05f32,
+        grain: 0.04f32,
+        vignette: 0.08f32,
+        saturation: 1.2f32,
+        contrast: 1.12f32,
+        warmth: 0.0f32,
+        weather: .Clear,
+        particle_kind: .None,
+        particle_density: 0.0f32,
+        emissive_boost: 1.0f32,
+        dof_fstop: 8.0f32,
+        notes: "High vanilla noon: deep blue sky, puffy clouds, punchy saturated colors, crisp shadows.",
+    }
+}
+
+priv fn sunset_drama() -> LookPreset {
+    LookPreset {
+        id: "sunset_drama",
+        name: "Sunset Drama",
+        category: .Classics,
+        time_hours: 18.15f32,
+        sun_elevation_deg: 3.0f32,
+        sun_azimuth_deg: 265.0f32,
+        sun_intensity: 3.8f32,
+        sun_color_k: 2600.0f32,
+        sun_softness: 0.5f32,
+        moon_size: 1.0f32,
+        moon_intensity: 0.1f32,
+        stars: 0.05f32,
+        exposure: 0.9f32,
+        ambient: 0.42f32,
+        shadow_strength: 0.9f32,
+        fog: 0.35f32,
+        cloud_cover: 0.6f32,
+        mist: 0.05f32,
+        water_clarity: 0.85f32,
+        water_wave: 0.15f32,
+        backdrop: Backdrop {
+            kind: .Gradient,
+            color_a: Color3 { r: 0.32f32, g: 0.22f32, b: 0.48f32 },
+            color_b: Color3 { r: 0.98f32, g: 0.52f32, b: 0.22f32 },
+        },
+        tilt_shift: 0.0f32,
+        bloom: 0.5f32,
+        god_rays: 0.65f32,
+        grain: 0.1f32,
+        vignette: 0.32f32,
+        saturation: 1.18f32,
+        contrast: 1.18f32,
+        warmth: 0.38f32,
+        weather: .Clear,
+        particle_kind: .None,
+        particle_density: 0.0f32,
+        emissive_boost: 1.4f32,
+        dof_fstop: 4.0f32,
+        notes: "Bold sunset: low 2600 K sun, violet-to-orange sky, long shadows and strong god rays.",
+    }
+}
+
+priv fn artemis_night() -> LookPreset {
+    LookPreset {
+        id: "artemis_night",
+        name: "Artemis Night",
+        category: .Classics,
+        time_hours: 22.5f32,
+        sun_elevation_deg: -35.0f32,
+        sun_azimuth_deg: 320.0f32,
+        sun_intensity: 0.0f32,
+        sun_color_k: 9000.0f32,
+        sun_softness: 0.8f32,
+        moon_size: 1.1f32,
+        moon_intensity: 0.9f32,
+        stars: 0.8f32,
+        exposure: 1.0f32,
+        ambient: 0.3f32,
+        shadow_strength: 0.5f32,
+        fog: 0.15f32,
+        cloud_cover: 0.1f32,
+        mist: 0.05f32,
+        water_clarity: 0.9f32,
+        water_wave: 0.05f32,
+        backdrop: Backdrop {
+            kind: .Sky,
+            color_a: Color3 { r: 0.10f32, g: 0.10f32, b: 0.28f32 },
+            color_b: Color3 { r: 0.22f32, g: 0.18f32, b: 0.38f32 },
+        },
+        tilt_shift: 0.0f32,
+        bloom: 0.5f32,
+        god_rays: 0.05f32,
+        grain: 0.1f32,
+        vignette: 0.28f32,
+        saturation: 1.12f32,
+        contrast: 1.12f32,
+        warmth: 0.05f32,
+        weather: .Clear,
+        particle_kind: .None,
+        particle_density: 0.0f32,
+        emissive_boost: 1.9f32,
+        dof_fstop: 2.8f32,
+        notes: "Indigo starry night vista: cool ambient against warm lit windows, teal-orange 24 mm grade.",
+    }
+}
+
+priv fn aurora_night() -> LookPreset {
+    LookPreset {
+        id: "aurora_night",
+        name: "Aurora Night",
+        category: .Classics,
+        time_hours: 0.5f32,
+        sun_elevation_deg: -60.0f32,
+        sun_azimuth_deg: 0.0f32,
+        sun_intensity: 0.0f32,
+        sun_color_k: 9500.0f32,
+        sun_softness: 0.8f32,
+        moon_size: 1.0f32,
+        moon_intensity: 0.6f32,
+        stars: 1.0f32,
+        exposure: 1.1f32,
+        ambient: 0.28f32,
+        shadow_strength: 0.4f32,
+        fog: 0.2f32,
+        cloud_cover: 0.05f32,
+        mist: 0.1f32,
+        water_clarity: 0.95f32,
+        water_wave: 0.0f32,
+        backdrop: Backdrop {
+            kind: .Gradient,
+            color_a: Color3 { r: 0.05f32, g: 0.06f32, b: 0.24f32 },
+            color_b: Color3 { r: 0.10f32, g: 0.42f32, b: 0.36f32 },
+        },
+        tilt_shift: 0.0f32,
+        bloom: 0.55f32,
+        god_rays: 0.0f32,
+        grain: 0.12f32,
+        vignette: 0.2f32,
+        saturation: 1.15f32,
+        contrast: 1.05f32,
+        warmth: -0.15f32,
+        weather: .Clear,
+        particle_kind: .Sparkles,
+        particle_density: 0.25f32,
+        emissive_boost: 1.6f32,
+        dof_fstop: 2.8f32,
+        notes: "Northern-lights night: glowing teal horizon, dense stars, mirror water and drifting sparkles.",
+    }
+}
+
+priv fn dark_peaks() -> LookPreset {
+    LookPreset {
+        id: "dark_peaks",
+        name: "Dark Peaks",
+        category: .Classics,
+        time_hours: 15.0f32,
+        sun_elevation_deg: 28.0f32,
+        sun_azimuth_deg: 220.0f32,
+        sun_intensity: 1.8f32,
+        sun_color_k: 6400.0f32,
+        sun_softness: 0.8f32,
+        moon_size: 1.0f32,
+        moon_intensity: 0.0f32,
+        stars: 0.0f32,
+        exposure: 0.82f32,
+        ambient: 0.38f32,
+        shadow_strength: 0.9f32,
+        fog: 0.3f32,
+        cloud_cover: 0.85f32,
+        mist: 0.35f32,
+        water_clarity: 0.8f32,
+        water_wave: 0.25f32,
+        backdrop: Backdrop {
+            kind: .Gradient,
+            color_a: Color3 { r: 0.20f32, g: 0.23f32, b: 0.28f32 },
+            color_b: Color3 { r: 0.62f32, g: 0.66f32, b: 0.72f32 },
+        },
+        tilt_shift: 0.0f32,
+        bloom: 0.12f32,
+        god_rays: 0.3f32,
+        grain: 0.12f32,
+        vignette: 0.35f32,
+        saturation: 0.9f32,
+        contrast: 1.32f32,
+        warmth: -0.2f32,
+        weather: .Clear,
+        particle_kind: .None,
+        particle_density: 0.0f32,
+        emissive_boost: 1.1f32,
+        dof_fstop: 8.0f32,
+        notes: "Moody overcast daylight: low exposure, high contrast, bright snow against dark rock, rim-lit break.",
+    }
+}
+
+priv fn winter_overcast() -> LookPreset {
+    LookPreset {
+        id: "winter_overcast",
+        name: "Winter Overcast",
+        category: .Classics,
+        time_hours: 12.5f32,
+        sun_elevation_deg: 38.0f32,
+        sun_azimuth_deg: 170.0f32,
+        sun_intensity: 1.1f32,
+        sun_color_k: 6800.0f32,
+        sun_softness: 2.0f32,
+        moon_size: 1.0f32,
+        moon_intensity: 0.0f32,
+        stars: 0.0f32,
+        exposure: 1.02f32,
+        ambient: 0.85f32,
+        shadow_strength: 0.18f32,
+        fog: 0.4f32,
+        cloud_cover: 1.0f32,
+        mist: 0.45f32,
+        water_clarity: 0.6f32,
+        water_wave: 0.0f32,
+        backdrop: Backdrop {
+            kind: .Gradient,
+            color_a: Color3 { r: 0.78f32, g: 0.80f32, b: 0.84f32 },
+            color_b: Color3 { r: 0.93f32, g: 0.94f32, b: 0.96f32 },
+        },
+        tilt_shift: 0.0f32,
+        bloom: 0.08f32,
+        god_rays: 0.0f32,
+        grain: 0.06f32,
+        vignette: 0.08f32,
+        saturation: 0.88f32,
+        contrast: 0.92f32,
+        warmth: -0.3f32,
+        weather: .Snow,
+        particle_kind: .Snow,
+        particle_density: 0.5f32,
+        emissive_boost: 1.4f32,
+        dof_fstop: 4.0f32,
+        notes: "Soft winter overcast for snowy worlds: white sky, diffuse light, light snowfall and mist, cool grade.",
+    }
+}
+
+priv fn neon_night() -> LookPreset {
+    LookPreset {
+        id: "neon_night",
+        name: "Neon Night",
+        category: .Classics,
+        time_hours: 0.667f32,
+        sun_elevation_deg: -55.0f32,
+        sun_azimuth_deg: 0.0f32,
+        sun_intensity: 0.0f32,
+        sun_color_k: 9000.0f32,
+        sun_softness: 0.8f32,
+        moon_size: 1.0f32,
+        moon_intensity: 0.15f32,
+        stars: 0.7f32,
+        exposure: 0.95f32,
+        ambient: 0.3f32,
+        shadow_strength: 0.65f32,
+        fog: 0.2f32,
+        cloud_cover: 0.0f32,
+        mist: 0.1f32,
+        water_clarity: 1.0f32,
+        water_wave: 0.05f32,
+        backdrop: Backdrop {
+            kind: .Solid,
+            color_a: Color3 { r: 0.02f32, g: 0.06f32, b: 0.08f32 },
+            color_b: Color3 { r: 0.02f32, g: 0.06f32, b: 0.08f32 },
+        },
+        tilt_shift: 0.0f32,
+        bloom: 1.35f32,
+        god_rays: 0.15f32,
+        grain: 0.1f32,
+        vignette: 0.35f32,
+        saturation: 1.18f32,
+        contrast: 1.18f32,
+        warmth: -0.2f32,
+        weather: .Clear,
+        particle_kind: .Dust,
+        particle_density: 0.85f32,
+        emissive_boost: 2.4f32,
+        dof_fstop: 1.4f32,
+        notes: "Scientific Madness: deep teal-black starry backdrop, magenta and green emissives 2.4x, wide bloom, macro 18 mm bokeh.",
+    }
+}
+
+priv fn neon_city() -> LookPreset {
+    LookPreset {
+        id: "neon_city",
+        name: "Neon City",
+        category: .Classics,
+        time_hours: 19.0f32,
+        sun_elevation_deg: -8.0f32,
+        sun_azimuth_deg: 275.0f32,
+        sun_intensity: 0.25f32,
+        sun_color_k: 7500.0f32,
+        sun_softness: 1.0f32,
+        moon_size: 1.0f32,
+        moon_intensity: 0.45f32,
+        stars: 0.3f32,
+        exposure: 0.98f32,
+        ambient: 0.38f32,
+        shadow_strength: 0.55f32,
+        fog: 0.3f32,
+        cloud_cover: 0.45f32,
+        mist: 0.2f32,
+        water_clarity: 0.9f32,
+        water_wave: 0.1f32,
+        backdrop: Backdrop {
+            kind: .Gradient,
+            color_a: Color3 { r: 0.10f32, g: 0.12f32, b: 0.34f32 },
+            color_b: Color3 { r: 0.48f32, g: 0.20f32, b: 0.46f32 },
+        },
+        tilt_shift: 0.0f32,
+        bloom: 1.15f32,
+        god_rays: 0.1f32,
+        grain: 0.12f32,
+        vignette: 0.34f32,
+        saturation: 1.2f32,
+        contrast: 1.15f32,
+        warmth: -0.08f32,
+        weather: .Clear,
+        particle_kind: .Ash,
+        particle_density: 0.7f32,
+        emissive_boost: 2.2f32,
+        dof_fstop: 1.8f32,
+        notes: "Dusk cyberpunk billboard glow: cyan/magenta grade, floating ash bokeh, wide 16-18 mm low angle, vignette.",
+    }
+}
+
+priv fn noir() -> LookPreset {
+    LookPreset {
+        id: "noir",
+        name: "Noir",
+        category: .Classics,
+        time_hours: 21.0f32,
+        sun_elevation_deg: 8.0f32,
+        sun_azimuth_deg: 300.0f32,
+        sun_intensity: 2.2f32,
+        sun_color_k: 7000.0f32,
+        sun_softness: 0.6f32,
+        moon_size: 1.0f32,
+        moon_intensity: 0.4f32,
+        stars: 0.0f32,
+        exposure: 0.8f32,
+        ambient: 0.3f32,
+        shadow_strength: 0.95f32,
+        fog: 0.35f32,
+        cloud_cover: 0.95f32,
+        mist: 0.3f32,
+        water_clarity: 0.85f32,
+        water_wave: 0.15f32,
+        backdrop: Backdrop {
+            kind: .Gradient,
+            color_a: Color3 { r: 0.14f32, g: 0.14f32, b: 0.16f32 },
+            color_b: Color3 { r: 0.48f32, g: 0.48f32, b: 0.52f32 },
+        },
+        tilt_shift: 0.0f32,
+        bloom: 0.25f32,
+        god_rays: 0.85f32,
+        grain: 0.2f32,
+        vignette: 0.5f32,
+        saturation: 0.15f32,
+        contrast: 1.4f32,
+        warmth: 0.0f32,
+        weather: .Clear,
+        particle_kind: .Dust,
+        particle_density: 0.4f32,
+        emissive_boost: 1.2f32,
+        dof_fstop: 2.0f32,
+        notes: "Death Is Coming: moonlit overcast, strong low rim backlight, 15% saturation, high contrast, god rays, heavy grain and vignette.",
+    }
+}
+
+/// All 22 built-in looks in picker order: 12 Featured modern presets followed by 10 Classics.
+pub fn builtin_presets() -> Vec<LookPreset> {
+    let out: Vec<LookPreset> = Vec.with_capacity<LookPreset>(22u64)
+    out.push(golden_hour())
+    out.push(clean_daylight())
+    out.push(blue_hour())
+    out.push(starry_night())
+    out.push(snowfall())
+    out.push(snow_spires())
+    out.push(ocean_aerial())
+    out.push(mirror_palace())
+    out.push(diorama_white())
+    out.push(golden_aerial())
+    out.push(pastel_dream())
+    out.push(moonlit_hub())
+    out.push(vanilla_morning())
+    out.push(clear_noon())
+    out.push(sunset_drama())
+    out.push(artemis_night())
+    out.push(aurora_night())
+    out.push(dark_peaks())
+    out.push(winter_overcast())
+    out.push(neon_night())
+    out.push(neon_city())
+    out.push(noir())
+    out
+}
+
+/// The first-launch default look: `Golden Hour` (Modern).
+pub fn default_preset() -> LookPreset {
+    golden_hour()
+}
+
+/// Find a preset by its `id` slug (e.g. `"golden_hour"`), returning a copy of the preset.
+pub fn find_preset(presets: [LookPreset], id: str) -> Option<LookPreset> {
+    for i in 0..presets.len() {
+        if presets[i].id == id {
+            return .Some(presets[i].clone())
+        }
+    }
+    .None
+}

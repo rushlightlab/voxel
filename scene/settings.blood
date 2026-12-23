@@ -1,0 +1,97 @@
+/// Shots, the `.voxel` scene document and app-level global settings (data + clamping; JSON
+/// codecs live in `scene_json.blood`).
+namespace scene
+
+/// A saved shot: a camera + look id + presentation frame + output request. Watermarks are
+/// shared from the scene unless `include_watermarks` is false.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Shot {
+    pub name: str = "",
+    pub camera: CameraSettings = CameraSettings {},
+    /// Id slug of a look preset (built-in or user), e.g. `"golden_hour"`.
+    pub look_id: str = "golden_hour",
+    pub frame: FrameSettings = FrameSettings {},
+    pub output: OutputSettings = OutputSettings {},
+    pub include_watermarks: bool = true,
+}
+
+/// Clamp the camera, frame and output of a shot in place.
+pub fn Shot.clamp(mut s: Shot) {
+    s.camera.clamp()
+    s.frame.clamp()
+    s.output.clamp()
+}
+
+/// The persisted `.voxel` scene: world reference, resolved look, camera, watermark layer
+/// stack, frame, output settings and saved shots.
+///
+/// `world_fingerprint` is an opaque world hash/path identity from the scanner (optional,
+/// empty until known). `fog_density` is the scene-level fog amount (0..1) that the renderer
+/// combines with `look.fog`; it lives on the scene so a shot can be tuned without editing a
+/// shared preset.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Scene {
+    pub version: u32 = SCENE_VERSION,
+    pub world_path: str = "",
+    pub world_fingerprint: str = "",
+    pub look: LookPreset = default_preset(),
+    pub camera: CameraSettings = CameraSettings {},
+    pub watermarks: Vec<WatermarkLayer> = [],
+    pub frame: FrameSettings = FrameSettings {},
+    pub output: OutputSettings = OutputSettings {},
+    pub shots: Vec<Shot> = [],
+    pub fog_density: f32 = 0.25f32,
+}
+
+/// Clamp the look, camera, every watermark layer, frame, output, shots and fog density in
+/// place. `version` is left untouched so callers can still detect an unsupported document.
+pub fn Scene.clamp(mut s: Scene) {
+    s.look.clamp()
+    s.camera.clamp()
+    for w in mut s.watermarks {
+        w.clamp()
+    }
+    s.frame.clamp()
+    s.output.clamp()
+    for sh in mut s.shots {
+        sh.clamp()
+    }
+    s.fog_density = clamp_f32(s.fog_density, 0.0f32, 1.0f32)
+}
+
+/// App-level `settings.json` document (PLAN §8.2). `adapter_index = -1` means Auto
+/// (high-performance), `fps_cap = 0` uncapped, `worker_threads = 0` auto (cores - 1).
+@derive(std.Json, std.Eq, std.Show)
+pub struct GlobalSettings {
+    pub appearance: Appearance = .System,
+    pub adapter_index: i32 = -1i32,
+    pub vsync: bool = true,
+    pub fps_cap: u32 = 0u32,
+    pub quality: Quality = .High,
+    pub worker_threads: u32 = 0u32,
+    pub quick_mode: bool = true,
+    pub auto_suggest_look: bool = true,
+    pub coach_marks: bool = true,
+    pub reopen_last_world: bool = true,
+    pub language: str = "en",
+}
+
+/// Clamp the app-level settings in place: adapter index -1..64, fps cap 0..1000,
+/// worker threads 0..256, and an empty language falls back to `"en"`.
+pub fn GlobalSettings.clamp(mut s: GlobalSettings) {
+    if s.adapter_index < -1i32 {
+        s.adapter_index = -1i32
+    }
+    if s.adapter_index > 64i32 {
+        s.adapter_index = 64i32
+    }
+    if s.fps_cap > 1000u32 {
+        s.fps_cap = 1000u32
+    }
+    if s.worker_threads > 256u32 {
+        s.worker_threads = 256u32
+    }
+    if s.language.is_empty() {
+        s.language = "en"
+    }
+}

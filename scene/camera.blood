@@ -1,0 +1,68 @@
+/// Camera modes and settings: transform, perspective lens, DOF and tilt-shift.
+namespace scene
+
+/// How the viewport camera is driven. `Isometric` is the orthographic-style orbit for map shots.
+@derive(std.Json, std.Eq, std.Show, Copy)
+@std.Json(rename_all: "snake_case")
+pub enum CameraMode {
+    Orbit,
+    Fly,
+    Isometric,
+}
+
+/// Complete camera state for a scene or shot.
+///
+/// `fov_deg` is the perspective field of view (8..170 deg) and `focal_mm` is the 36 mm-sensor
+/// focal length used by the lens chips and DOF/thin-lens coupling. `focus_distance` is in blocks
+/// and defaults to 16; `dof_enabled` is off for the Golden Hour default, as PLAN §6.4 specifies.
+@derive(std.Json, std.Eq, std.Show, Copy)
+pub struct CameraSettings {
+    pub mode: CameraMode = .Orbit,
+    pub pos: Vec3 = Vec3 { x: 0.0f32, y: 80.0f32, z: 24.0f32 },
+    pub target: Vec3 = Vec3 { x: 0.0f32, y: 64.0f32, z: 0.0f32 },
+    pub fov_deg: f32 = 50.0f32,
+    pub focal_mm: f32 = 35.0f32,
+    pub roll_deg: f32 = 0.0f32,
+    pub near: f32 = 0.05f32,
+    pub far: f32 = 2000.0f32,
+    pub dof_enabled: bool = false,
+    pub focus_distance: f32 = 16.0f32,
+    pub fstop: f32 = 4.0f32,
+    pub tilt_shift: f32 = 0.0f32,
+    pub speed: f32 = 1.0f32,
+}
+
+/// Orbit camera positioned at `pos` looking at `target`; all other fields take defaults.
+pub fn CameraSettings.orbit_default(pos: Vec3, target: Vec3) -> CameraSettings {
+    CameraSettings { mode: .Orbit, pos: pos, target: target }
+}
+
+/// Free-fly camera positioned at `pos` looking at `target`; all other fields take defaults.
+pub fn CameraSettings.fly_default(pos: Vec3, target: Vec3) -> CameraSettings {
+    CameraSettings { mode: .Fly, pos: pos, target: target }
+}
+
+/// Isometric camera positioned at `pos` looking at `target`; all other fields take defaults.
+pub fn CameraSettings.isometric_default(pos: Vec3, target: Vec3) -> CameraSettings {
+    CameraSettings { mode: .Isometric, pos: pos, target: target }
+}
+
+/// Clamp every numeric field into its valid range in place.
+///
+/// Ranges: fov 8..170 deg, focal 8..400 mm, roll -180..180 deg, near 0.05..1000 blocks,
+/// far 1..100000 blocks (and always at least `near + 1`), focus distance 0.2..far,
+/// f-stop 0.7..64, tilt-shift 0..1, fly speed 0.05..20.
+pub fn CameraSettings.clamp(mut c: CameraSettings) {
+    c.fov_deg = clamp_f32(c.fov_deg, 8.0f32, 170.0f32)
+    c.focal_mm = clamp_f32(c.focal_mm, 8.0f32, 400.0f32)
+    c.roll_deg = clamp_f32(c.roll_deg, -180.0f32, 180.0f32)
+    c.near = clamp_f32(c.near, 0.05f32, 1000.0f32)
+    c.far = clamp_f32(c.far, 1.0f32, 100000.0f32)
+    if c.far <= c.near {
+        c.far = c.near + 1.0f32
+    }
+    c.focus_distance = clamp_f32(c.focus_distance, 0.2f32, c.far)
+    c.fstop = clamp_f32(c.fstop, 0.7f32, 64.0f32)
+    c.tilt_shift = clamp_f32(c.tilt_shift, 0.0f32, 1.0f32)
+    c.speed = clamp_f32(c.speed, 0.05f32, 20.0f32)
+}
