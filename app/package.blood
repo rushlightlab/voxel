@@ -1,0 +1,6 @@
+Package {
+    name: "app"
+    src: "."
+    entry: "app.main"
+    deps: [Dep { name: "gpu" }]
+}

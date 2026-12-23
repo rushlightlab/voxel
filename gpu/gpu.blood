@@ -1,0 +1,2 @@
+/// `gpu`: Blood wrapper over the native D3D12/Win32 shim in `gpu/native` (M0/M3).
+namespace gpu

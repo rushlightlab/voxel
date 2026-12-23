@@ -1,0 +1,2 @@
+/// `mcdata`: Minecraft resource pack reader, block-state registry and block model baker (M2).
+namespace mcdata
