@@ -581,9 +581,23 @@ Mixed DataVersions in one world are normal (chunks upgrade lazily); decode per c
   `textures/colormap`; special cases (spruce/birch leaves are fixed colors — via colormap lookup by biome).
 - **Special render types** override JSON models (see §5.7).
 - **PBR maps (optional):** if a resource pack provides `_n` (normal) and `_s` (specular/roughness/metal/emissive,
-  LabPBR-style or simple conventions), they join the texture array; otherwise **derived micro-PBR**: height from
-  luminance, Sobel normals, roughness from local contrast, constant metallic for known block families (gold, iron,
-  diamond, copper, quartz, etc. in the material table).
+  LabPBR-style or simple conventions) plus `_e` emission, they join the texture array; otherwise **derived
+  micro-PBR**: height from luminance, Sobel normals, roughness from local contrast, constant metallic for known
+  block families (gold, iron, diamond, copper, quartz, etc. in the material table).
+- **Resource packs are first-class:** any vanilla-format pack (zip or folder) stacks onto the base jar and can
+  override blockstates, models, block/item textures, colormaps, biome data and environment textures; **HD packs**
+  work unchanged (32× / 64× / 128× / 256× / 512× PNGs — texture-array layers are sized to the pack's max, mips +
+  anisotropic filtering, optional VRAM guard that downsamples 512× on small GPUs); animated `.mcmeta` strips work in
+  any resolution. OptiFine-only features (CEM custom entity models, CIT custom item textures, custom sky
+  `sky.properties`, emissive-via-`_e` handled but OF's per-item emissive rules are not) are out of scope and listed in
+  the pack report. The same pack can supply modded blocks (§5.2 legacy/version notes).
+- **Shader packs (OptiFine / Iris GLSL `.zip`) — position:** not loaded as-is. They are GLSL programs written against
+  Iris's deferred pipeline and OptiFine's uniform/buffer conventions, so running them would need a GLSL→DXIL front end
+  plus a re-implementation of that host pipeline — a project of its own, not v1. What those packs are famous for
+  (soft sun shadows, waving water, SSR, volumetric light, fog, PBR textures, bloom, DOF, grading, stylised looks) is
+  built into our renderer instead, plus **shaderpack-inspired looks**, **stylised camera filters/FX** and
+  **user-authored HLSL effect cards** (§6.7/§7.8). A partial GLSL compatibility experiment stays on the stretch list
+  (§7.11) without a promise.
 - **Bake cache:** the whole baked set (state → template id, material table, texture array bytes) hashed by pack
   content + version and cached in `%LOCALAPPDATA%\Voxel\cache`.
 
@@ -1069,6 +1083,13 @@ Priority: **P0** = v1 must have, **P1** = should have, **P2** = nice later, **P3
   dust & scratches, bokeh overlay, rain streaks — P1
 - **Overlay image layer:** user PNG/JPG with blend mode (Normal, Screen, Add, Multiply, Overlay, Soft Light, Hard
   Light, Difference), opacity, transform — same layer system as light leaks — P1
+- **Stylised filters / effect cards** (beyond film looks): cel shading + edge outline (ink/neon), pixelate/downsample,
+  posterize, halftone, dither, CRT scanline/curvature, watercolour/paper, sketch edges, glass-tile mosaic, RGB split —
+  each a stack layer with 1–3 sliders, works on any look — P2
+- **Custom effect shader (advanced):** user-authored single-pass HLSL post-effect card (`*.vxshader` with annotated
+  params, giving the same reflected controls; fixed uniform block: resolution, time, depth, previous-pass colour,
+  scene colour; compiled at runtime via dxc, errors shown in the layer), drop-in folder for sharing — P3
+- **Hydra/ReShade-style external hooks** are not required: everything above runs in-app at final resolution
 - **3D FX emitter layers** (in-scene, HDR, depth-tested, DOF-aware; gizmo placement: point / sphere / box / line /
   cone; snap to block optional):
   - `Sparks` — burst/continuous; count, rate, lifetime, speed, spread, gravity, drag, turbulence, size, streak,
@@ -1112,10 +1133,11 @@ Priority: **P0** = v1 must have, **P1** = should have, **P2** = nice later, **P3
 ### 7.11 Stretch / not v1
 Entity rendering (mobs, players, armor stands, item frames, paintings), block-entity text/banners details,
 Distant-Horizons-style LOD for far views, VR/360 video, multiplayer/collaboration, cloud preset sharing, audio
-soundscape, world diffing, freehand paint/clone/liquify style image editing, Linux/macOS ports (the Blood core
-should already be portable; only `gpu/native` is Windows-specific, and C sources for other platforms would sit
-beside it). Path-traced stills, real-time RT effects and the in-app Finishing stack are no longer on this list —
-they were promoted to planned milestones because of the portfolio reference.
+soundscape, world diffing, freehand paint/clone/liquify style image editing, **OptiFine/Iris shaderpack (GLSL)
+compatibility** (would need a GLSL→DXIL path + an Iris-compatible deferred pipeline; experiment only), Linux/macOS
+ports (the Blood core should already be portable; only `gpu/native` is Windows-specific, and C sources for other
+platforms would sit beside it). Path-traced stills, real-time RT effects and the in-app Finishing stack are no
+longer on this list — they were promoted to planned milestones because of the portfolio reference.
 
 ---
 
