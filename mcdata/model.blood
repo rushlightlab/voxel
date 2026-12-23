@@ -1,0 +1,707 @@
+/// Block model JSON baking: parent chains, texture variables, cubes, face UVs, element and UV
+/// rotation. Baked positions are in block units (model JSON units divided by 16); UVs are
+/// normalized 0..1. Vertices are counter-clockwise when viewed from outside in a right-handed
+/// coordinate system (+X east, +Y up, +Z south), with the normal equal to
+/// `(v1 - v0) x (v2 - v0)`.
+namespace mcdata
+
+pub const FACE_DOWN: u8 = 0u8
+pub const FACE_UP: u8 = 1u8
+pub const FACE_NORTH: u8 = 2u8
+pub const FACE_SOUTH: u8 = 3u8
+pub const FACE_WEST: u8 = 4u8
+pub const FACE_EAST: u8 = 5u8
+
+pub const MODEL_DEPTH_CAP: u32 = 32u32
+
+/// Face order matches Minecraft's enum: down=0, up=1, north=2, south=3, west=4, east=5.
+pub fn face_from_name(name: str) -> Option<u8> {
+    if name == "down" {
+        .Some(FACE_DOWN)
+    } else if name == "up" {
+        .Some(FACE_UP)
+    } else if name == "north" {
+        .Some(FACE_NORTH)
+    } else if name == "south" {
+        .Some(FACE_SOUTH)
+    } else if name == "west" {
+        .Some(FACE_WEST)
+    } else if name == "east" {
+        .Some(FACE_EAST)
+    } else {
+        .None
+    }
+}
+
+pub fn face_name(face: u8) -> str {
+    if face == FACE_DOWN {
+        "down"
+    } else if face == FACE_UP {
+        "up"
+    } else if face == FACE_NORTH {
+        "north"
+    } else if face == FACE_SOUTH {
+        "south"
+    } else if face == FACE_WEST {
+        "west"
+    } else {
+        "east"
+    }
+}
+
+/// A model reference; `namespace` defaults to `minecraft` and `path` is e.g. `block/stone`.
+@derive(Eq, Show)
+pub struct ModelRef {
+    pub ns: str,
+    pub path: str,
+}
+
+pub fn ModelRef.parse(text: str) -> ModelRef {
+    let (ns, path) = split_name(text)
+    ModelRef { ns: ns, path: path }
+}
+
+pub fn ModelRef.clone_ref(model: ModelRef) -> ModelRef {
+    ModelRef { ns: model.ns.clone(), path: model.path.clone() }
+}
+
+pub fn ModelRef.canonical(model: ModelRef) -> str {
+    "${model.ns}:${model.path}"
+}
+
+/// One baked face: four outward-CCW vertices, outward normal, normalized UVs, texture name
+/// (minecraft namespace stripped), cullface face id and tint index.
+pub struct BakedQuad {
+    pub positions: [f32; 12],
+    pub normal: [f32; 3],
+    pub face: u8,
+    pub cullface: Option<u8>,
+    pub uv: [f32; 8],
+    pub texture: str,
+    pub tintindex: i32,
+    pub uv_rotation: u16,
+}
+
+pub struct BakedModel {
+    pub quads: Vec<BakedQuad>,
+}
+
+pub fn clone_quad(q: BakedQuad) -> BakedQuad {
+    BakedQuad {
+        positions: q.positions,
+        normal: q.normal,
+        face: q.face,
+        cullface: q.cullface,
+        uv: q.uv,
+        texture: q.texture.clone(),
+        tintindex: q.tintindex,
+        uv_rotation: q.uv_rotation,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Parsed model JSON
+// ---------------------------------------------------------------------------
+
+@derive(Copy)
+priv struct RawRotation {
+    origin: [f32; 3],
+    axis: u8,
+    angle: f32,
+}
+
+priv struct RawElementFace {
+    face: u8,
+    texture: str,
+    uv: Option<[f32; 4]>,
+    cullface: Option<u8>,
+    tintindex: i32,
+    rotation: u16,
+}
+
+priv struct RawElement {
+    from: [f32; 3],
+    to: [f32; 3],
+    rotation: Option<RawRotation>,
+    faces: Vec<RawElementFace>,
+}
+
+priv struct RawModel {
+    parent: Option<ModelRef>,
+    textures: Map<str, str>,
+    elements: Option<Vec<RawElement>>,
+}
+
+priv fn parse_vec3(v: std.json.Value) -> Option<[f32; 3]> {
+    match v {
+        .List { items } => {
+            if items.len() < 3u64 {
+                return .None
+            }
+            let .Some(x) = items.get(0u64).as_f64() else {
+                return .None
+            }
+            let .Some(y) = items.get(1u64).as_f64() else {
+                return .None
+            }
+            let .Some(z) = items.get(2u64).as_f64() else {
+                return .None
+            }
+            .Some([x.to_f32(), y.to_f32(), z.to_f32()])
+        },
+        _ => .None,
+    }
+}
+
+/// Parses a 4-number UV rect and normalizes it from 0..16 model units to 0..1.
+priv fn parse_uv4(v: std.json.Value) -> Option<[f32; 4]> {
+    match v {
+        .List { items } => {
+            if items.len() < 4u64 {
+                return .None
+            }
+            let .Some(u1) = items.get(0u64).as_f64() else {
+                return .None
+            }
+            let .Some(v1) = items.get(1u64).as_f64() else {
+                return .None
+            }
+            let .Some(u2) = items.get(2u64).as_f64() else {
+                return .None
+            }
+            let .Some(v2) = items.get(3u64).as_f64() else {
+                return .None
+            }
+            .Some([
+                (u1 / 16.0f64).to_f32(),
+                (v1 / 16.0f64).to_f32(),
+                (u2 / 16.0f64).to_f32(),
+                (v2 / 16.0f64).to_f32(),
+            ])
+        },
+        _ => .None,
+    }
+}
+
+priv fn parse_rotation(v: std.json.Value) -> Option<RawRotation> {
+    let origin: [f32; 3] = match v.get_view("origin") {
+        .Some(ov) => parse_vec3(ov) ?? [8.0f32, 8.0f32, 8.0f32],
+        .None => [8.0f32, 8.0f32, 8.0f32],
+    }
+    let axis_str: str = match v.get_view("axis") {
+        .Some(av) => match av.as_str() {
+            .Some(s) => s,
+            .None => return .None,
+        },
+        .None => return .None,
+    }
+    let axis: u8 = if axis_str == "x" {
+        0u8
+    } else if axis_str == "y" {
+        1u8
+    } else if axis_str == "z" {
+        2u8
+    } else {
+        return .None
+    }
+    let angle: f32 = match v.get_view("angle") {
+        .Some(vv) => (vv.as_f64() ?? 0.0f64).to_f32(),
+        .None => 0.0f32,
+    }
+    .Some(RawRotation { origin: origin, axis: axis, angle: angle })
+}
+
+priv fn parse_raw_face(face: u8, v: std.json.Value) -> Option<RawElementFace> {
+    let texture: str = match v.get_view("texture") {
+        .Some(tv) => match tv.as_str() {
+            .Some(s) => s,
+            .None => return .None,
+        },
+        .None => return .None,
+    }
+    let uv: Option<[f32; 4]> = match v.get_view("uv") {
+        .Some(uvv) => parse_uv4(uvv),
+        .None => .None,
+    }
+    let cullface: Option<u8> = match v.get_view("cullface") {
+        .Some(cv) => match cv.as_str() {
+            .Some(s) => face_from_name(s),
+            .None => .None,
+        },
+        .None => .None,
+    }
+    let tintindex: i32 = match v.get_view("tintindex") {
+        .Some(tv) => (tv.as_i64() ?? -1i64).to_i32(),
+        .None => -1i32,
+    }
+    let rotation: u16 = match v.get_view("rotation") {
+        .Some(rv) => normalize_uv_rotation(rv.as_i64() ?? 0i64),
+        .None => 0u16,
+    }
+    .Some(RawElementFace {
+        face: face,
+        texture: texture,
+        uv: uv,
+        cullface: cullface,
+        tintindex: tintindex,
+        rotation: rotation,
+    })
+}
+
+priv fn normalize_uv_rotation(deg: i64) -> u16 {
+    let r: i64 = ((deg % 360i64) + 360i64) % 360i64
+    let q: i64 = ((r + 45i64) / 90i64) % 4i64
+    (q * 90i64).to_u16()
+}
+
+priv fn parse_raw_element(v: std.json.Value) -> Option<RawElement> {
+    let .Some(from) = match v.get_view("from") {
+        .Some(fv) => parse_vec3(fv),
+        .None => Option<[f32; 3]>.None,
+    } else {
+        return .None
+    }
+    let .Some(to) = match v.get_view("to") {
+        .Some(tv) => parse_vec3(tv),
+        .None => Option<[f32; 3]>.None,
+    } else {
+        return .None
+    }
+    let rotation: Option<RawRotation> = match v.get_view("rotation") {
+        .Some(rv) => parse_rotation(rv),
+        .None => .None,
+    }
+    let faces: Vec<RawElementFace> = []
+    match v.get_view("faces") {
+        .Some(fv) => {
+            match fv {
+                .Object { keys, values } => {
+                    let n: u64 = std.num.min<u64>(keys.len(), values.len())
+                    let i: u64 = 0u64
+                    while i < n {
+                        let key: str = keys.get(i).clone()
+                        if face_from_name(key) is .Some(face) {
+                            if parse_raw_face(face, values.get(i)) is .Some(parsed) {
+                                faces.push(parsed)
+                            }
+                        }
+                        i += 1u64
+                    }
+                },
+                _ => {}
+            }
+        },
+        .None => {}
+    }
+    .Some(RawElement { from: from, to: to, rotation: rotation, faces: faces })
+}
+
+priv fn parse_raw_model(bytes: [u8]) -> Option<RawModel> {
+    let doc: std.json.Value = std.json.Value.parse_bytes(bytes) catch {
+        std.json.Bad { .. } => return .None,
+    }
+    let parent: Option<ModelRef> = match doc.get_view("parent") {
+        .Some(pv) => match pv.as_str() {
+            .Some(s) => .Some(ModelRef.parse(s)),
+            .None => .None,
+        },
+        .None => .None,
+    }
+    let textures: Map<str, str> = Map.new()
+    match doc.get_view("textures") {
+        .Some(tv) => {
+            match tv {
+                .Object { keys, values } => {
+                    let n: u64 = std.num.min<u64>(keys.len(), values.len())
+                    let i: u64 = 0u64
+                    while i < n {
+                        match values.get(i).as_str() {
+                            .Some(s) => textures.insert(keys.get(i).clone(), s),
+                            .None => {}
+                        }
+                        i += 1u64
+                    }
+                },
+                _ => {}
+            }
+        },
+        .None => {}
+    }
+    let elements: Option<Vec<RawElement>> = match doc.get_view("elements") {
+        .Some(ev) => {
+            match ev {
+                .List { items } => {
+                    let list: Vec<RawElement> = Vec.with_capacity<RawElement>(items.len())
+                    let i: u64 = 0u64
+                    while i < items.len() {
+                        if parse_raw_element(items.get(i)) is .Some(el) {
+                            list.push(el)
+                        }
+                        i += 1u64
+                    }
+                    Option.Some(list)
+                },
+                _ => Option.None,
+            }
+        },
+        .None => Option.None,
+    }
+    .Some(RawModel { parent: parent, textures: textures, elements: elements })
+}
+
+// ---------------------------------------------------------------------------
+// Baking
+// ---------------------------------------------------------------------------
+
+/// Resolves a `#var` texture reference through merged textures and strips the default
+/// `minecraft:` namespace; unresolved references are returned as-is.
+pub fn resolve_texture_ref(raw: str, textures: Map<str, str>) -> str {
+    if raw.starts_with("#") {
+        let current: str = raw[1u64..raw.len()].clone()
+        let seen: Map<str, bool> = Map.new()
+        let steps: u32 = 0u32
+        while steps < 16u32 {
+            if seen.contains(current) {
+                break
+            }
+            seen.insert(current.clone(), true)
+            match textures.lookup(current.clone()) {
+                .Some(next) => {
+                    if next.starts_with("#") {
+                        current = next[1u64..next.len()].clone()
+                    } else {
+                        return normalize_texture(next)
+                    }
+                },
+                .None => break,
+            }
+            steps += 1u32
+        }
+        return raw.clone()
+    }
+    normalize_texture(raw)
+}
+
+/// Strips `minecraft:`; other namespaces stay qualified.
+pub fn normalize_texture(name: str) -> str {
+    if name.starts_with("minecraft:") {
+        name[10u64..name.len()].clone()
+    } else {
+        name.clone()
+    }
+}
+
+/// Loads a model's parent chain (cycle-safe, depth-capped) and bakes its elements into quads.
+/// Returns `.None` when the root model file is missing or unparseable; a cycle or missing
+/// terminal parent simply ends the chain (e.g. `builtin/generated`, `item/generated`).
+pub fn bake_model(pack: Pack, model_ref: ModelRef) -> Option<BakedModel> needs { std.sys.Fs } {
+    let merged: Map<str, str> = Map.new()
+    let visited: Map<str, bool> = Map.new()
+    let elements: Option<Vec<RawElement>> = Option.None
+    let current = ModelRef { ns: model_ref.ns.clone(), path: model_ref.path.clone() }
+    let depth: u32 = 0u32
+    let first: bool = true
+
+    while depth < MODEL_DEPTH_CAP {
+        let key = current.canonical()
+        if visited.contains(key) {
+            break
+        }
+        visited.insert(key.clone(), true)
+        let asset = "models/${current.path}.json"
+        let raw_bytes: Vec<u8> = match pack.read_asset(current.ns, asset) {
+            .Some(b) => b,
+            .None => {
+                if first {
+                    return .None
+                }
+                break
+            },
+        }
+        let .Some(raw_model) = parse_raw_model(raw_bytes.view_of()) else {
+            if first {
+                return .None
+            }
+            break
+        }
+        let RawModel { parent, textures, elements: raw_elements } = raw_model
+        // Child textures override parent textures: traversal goes child -> parent, first wins.
+        for k in textures.keys_view() {
+            if !merged.contains(k) {
+                match textures.get_view(k) {
+                    .Some(tv) => {
+                        merged.insert(k.clone(), tv.to_owned())
+                    },
+                    .None => {}
+                }
+            }
+        }
+        if elements.is_none() {
+            match raw_elements {
+                .Some(list) => elements = Option.Some(list),
+                .None => {}
+            }
+        }
+        first = false
+        match parent {
+            .Some(p) => {
+                current = p
+                depth += 1u32
+            },
+            .None => break,
+        }
+    }
+
+    let quads: Vec<BakedQuad> = []
+    match elements {
+        .Some(list) => {
+            for el in list {
+                bake_element(el, merged, mut quads)
+            }
+        },
+        .None => {}
+    }
+    .Some(BakedModel { quads: quads })
+}
+
+priv fn ratio(num: f32, den: f32) -> f32 {
+    if den == 0.0f32 {
+        0.0f32
+    } else {
+        num / den
+    }
+}
+
+/// Default UV rect (normalized) from element coordinates in 0..16 model units. Minecraft's
+/// mapping for each face (x1,y1,z1 = from, x2,y2,z2 = to):
+/// - down:  [x1, 16-z2, x2, 16-z1]
+/// - up:    [x1, z1,    x2, z2]
+/// - north: [16-x2, 16-y2, 16-x1, 16-y1]
+/// - south: [x1, 16-y2, x2, 16-y1]
+/// - west:  [z1, 16-y2, z2, 16-y1]
+/// - east:  [16-z2, 16-y2, 16-z1, 16-y1]
+pub fn default_uv_rect(face: u8, from: [f32; 3], to: [f32; 3]) -> [f32; 4] {
+    let x1 = from[0]
+    let y1 = from[1]
+    let z1 = from[2]
+    let x2 = to[0]
+    let y2 = to[1]
+    let z2 = to[2]
+    if face == FACE_DOWN {
+        [x1 / 16.0f32, (16.0f32 - z2) / 16.0f32, x2 / 16.0f32, (16.0f32 - z1) / 16.0f32]
+    } else if face == FACE_UP {
+        [x1 / 16.0f32, z1 / 16.0f32, x2 / 16.0f32, z2 / 16.0f32]
+    } else if face == FACE_NORTH {
+        [(16.0f32 - x2) / 16.0f32, (16.0f32 - y2) / 16.0f32, (16.0f32 - x1) / 16.0f32, (16.0f32 - y1) / 16.0f32]
+    } else if face == FACE_SOUTH {
+        [x1 / 16.0f32, (16.0f32 - y2) / 16.0f32, x2 / 16.0f32, (16.0f32 - y1) / 16.0f32]
+    } else if face == FACE_WEST {
+        [z1 / 16.0f32, (16.0f32 - y2) / 16.0f32, z2 / 16.0f32, (16.0f32 - y1) / 16.0f32]
+    } else {
+        [(16.0f32 - z2) / 16.0f32, (16.0f32 - y2) / 16.0f32, (16.0f32 - z1) / 16.0f32, (16.0f32 - y1) / 16.0f32]
+    }
+}
+
+/// Natural (s, t) in 0..1 for a model-space point on `face`; matches `default_uv_rect`.
+priv fn face_st(face: u8, x: f32, y: f32, z: f32, from: [f32; 3], to: [f32; 3]) -> (f32, f32) {
+    let x1 = from[0]
+    let y1 = from[1]
+    let z1 = from[2]
+    let x2 = to[0]
+    let y2 = to[1]
+    let z2 = to[2]
+    let dx = x2 - x1
+    let dy = y2 - y1
+    let dz = z2 - z1
+    if face == FACE_DOWN {
+        (ratio(x - x1, dx), ratio(z2 - z, dz))
+    } else if face == FACE_UP {
+        (ratio(x - x1, dx), ratio(z - z1, dz))
+    } else if face == FACE_NORTH {
+        (ratio(x2 - x, dx), ratio(y2 - y, dy))
+    } else if face == FACE_SOUTH {
+        (ratio(x - x1, dx), ratio(y2 - y, dy))
+    } else if face == FACE_WEST {
+        (ratio(z - z1, dz), ratio(y2 - y, dy))
+    } else {
+        (ratio(z2 - z, dz), ratio(y2 - y, dy))
+    }
+}
+
+/// Face vertex order (outward CCW), in model units.
+priv fn base_vertex(face: u8, from: [f32; 3], to: [f32; 3], i: u64) -> [f32; 3] {
+    let x1 = from[0]
+    let y1 = from[1]
+    let z1 = from[2]
+    let x2 = to[0]
+    let y2 = to[1]
+    let z2 = to[2]
+    if face == FACE_DOWN {
+        if i == 0u64 {
+            [x1, y1, z1]
+        } else if i == 1u64 {
+            [x2, y1, z1]
+        } else if i == 2u64 {
+            [x2, y1, z2]
+        } else {
+            [x1, y1, z2]
+        }
+    } else if face == FACE_UP {
+        if i == 0u64 {
+            [x1, y2, z1]
+        } else if i == 1u64 {
+            [x1, y2, z2]
+        } else if i == 2u64 {
+            [x2, y2, z2]
+        } else {
+            [x2, y2, z1]
+        }
+    } else if face == FACE_NORTH {
+        if i == 0u64 {
+            [x2, y1, z1]
+        } else if i == 1u64 {
+            [x1, y1, z1]
+        } else if i == 2u64 {
+            [x1, y2, z1]
+        } else {
+            [x2, y2, z1]
+        }
+    } else if face == FACE_SOUTH {
+        if i == 0u64 {
+            [x1, y1, z2]
+        } else if i == 1u64 {
+            [x2, y1, z2]
+        } else if i == 2u64 {
+            [x2, y2, z2]
+        } else {
+            [x1, y2, z2]
+        }
+    } else if face == FACE_WEST {
+        if i == 0u64 {
+            [x1, y1, z1]
+        } else if i == 1u64 {
+            [x1, y1, z2]
+        } else if i == 2u64 {
+            [x1, y2, z2]
+        } else {
+            [x1, y2, z1]
+        }
+    } else {
+        if i == 0u64 {
+            [x2, y1, z2]
+        } else if i == 1u64 {
+            [x2, y1, z1]
+        } else if i == 2u64 {
+            [x2, y2, z1]
+        } else {
+            [x2, y2, z2]
+        }
+    }
+}
+
+priv fn face_normal(face: u8) -> [f32; 3] {
+    if face == FACE_DOWN {
+        [0.0f32, -1.0f32, 0.0f32]
+    } else if face == FACE_UP {
+        [0.0f32, 1.0f32, 0.0f32]
+    } else if face == FACE_NORTH {
+        [0.0f32, 0.0f32, -1.0f32]
+    } else if face == FACE_SOUTH {
+        [0.0f32, 0.0f32, 1.0f32]
+    } else if face == FACE_WEST {
+        [-1.0f32, 0.0f32, 0.0f32]
+    } else {
+        [1.0f32, 0.0f32, 0.0f32]
+    }
+}
+
+/// Right-handed rotation of `v` around `axis` (0=x, 1=y, 2=z) by `angle_deg`.
+priv fn rotate_vector(v: [f32; 3], axis: u8, angle_deg: f32) -> [f32; 3] {
+    if angle_deg == 0.0f32 {
+        return v
+    }
+    let rad: f64 = (angle_deg.to_f64() * std.f64.PI) / 180.0f64
+    let c: f64 = rad.cos()
+    let s: f64 = rad.sin()
+    let x: f64 = v[0].to_f64()
+    let y: f64 = v[1].to_f64()
+    let z: f64 = v[2].to_f64()
+    if axis == 0u8 {
+        [(x).to_f32(), (y * c - z * s).to_f32(), (y * s + z * c).to_f32()]
+    } else if axis == 1u8 {
+        [(x * c + z * s).to_f32(), (y).to_f32(), (-x * s + z * c).to_f32()]
+    } else {
+        [(x * c - y * s).to_f32(), (x * s + y * c).to_f32(), (z).to_f32()]
+    }
+}
+
+priv fn rotate_point(p: [f32; 3], rot: RawRotation) -> [f32; 3] {
+    let rel: [f32; 3] = [p[0] - rot.origin[0], p[1] - rot.origin[1], p[2] - rot.origin[2]]
+    let rv = rotate_vector(rel, rot.axis, rot.angle)
+    [rv[0] + rot.origin[0], rv[1] + rot.origin[1], rv[2] + rot.origin[2]]
+}
+
+/// Rotates UV coordinates clockwise around the UV rect center (0/90/180/270 degrees).
+priv fn rotate_uv(u: f32, v: f32, rect: [f32; 4], deg: u16) -> (f32, f32) {
+    if deg == 0u16 {
+        return (u, v)
+    }
+    let cu: f32 = (rect[0] + rect[2]) * 0.5f32
+    let cv: f32 = (rect[1] + rect[3]) * 0.5f32
+    let du: f32 = u - cu
+    let dv: f32 = v - cv
+    if deg == 90u16 {
+        (cu - dv, cv + du)
+    } else if deg == 180u16 {
+        (cu - du, cv - dv)
+    } else if deg == 270u16 {
+        (cu + dv, cv - du)
+    } else {
+        (u, v)
+    }
+}
+
+priv fn bake_element(el: RawElement, textures: Map<str, str>, mut quads: Vec<BakedQuad>) {
+    for f in el.faces {
+        let rect: [f32; 4] = match f.uv {
+            .Some(u) => u,
+            .None => default_uv_rect(f.face, el.from, el.to),
+        }
+        let positions: [f32; 12] = [0.0f32; 12]
+        let uv: [f32; 8] = [0.0f32; 8]
+        let i: u64 = 0u64
+        while i < 4u64 {
+            let p = base_vertex(f.face, el.from, el.to, i)
+            let (s, t) = face_st(f.face, p[0], p[1], p[2], el.from, el.to)
+            let u0: f32 = rect[0] + s * (rect[2] - rect[0])
+            let v0: f32 = rect[1] + t * (rect[3] - rect[1])
+            let (u, v) = rotate_uv(u0, v0, rect, f.rotation)
+            uv[i * 2u64] = u
+            uv[i * 2u64 + 1u64] = v
+            let rp: [f32; 3] = match el.rotation {
+                .Some(rot) => rotate_point(p, rot),
+                .None => p,
+            }
+            positions[i * 3u64] = rp[0] / 16.0f32
+            positions[i * 3u64 + 1u64] = rp[1] / 16.0f32
+            positions[i * 3u64 + 2u64] = rp[2] / 16.0f32
+            i += 1u64
+        }
+        let base_normal = face_normal(f.face)
+        let normal: [f32; 3] = match el.rotation {
+            .Some(rot) => rotate_vector(base_normal, rot.axis, rot.angle),
+            .None => base_normal,
+        }
+        let texture = resolve_texture_ref(f.texture, textures)
+        quads.push(BakedQuad {
+            positions: positions,
+            normal: normal,
+            face: f.face,
+            cullface: f.cullface,
+            uv: uv,
+            texture: texture,
+            tintindex: f.tintindex,
+            uv_rotation: f.rotation,
+        })
+    }
+}

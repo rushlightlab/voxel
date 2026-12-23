@@ -1,0 +1,198 @@
+/// Stacked resource pack sources: extracted folders, client jars (via the first-party `zip`
+/// reader) and in-memory fixtures. Later sources override earlier ones. Asset paths passed to
+/// `read` are relative to `assets/minecraft/` (`"blockstates/stone.json"`); `read_asset` takes an
+/// explicit namespace (`"mymod"`, `"block/foo.json"`).
+namespace mcdata
+
+@derive(Eq, Show, Copy)
+pub enum PackError {
+    Zip(zip.Error),
+}
+
+/// One source in a pack stack. `Folder` is a pack root holding `assets/<namespace>/...`;
+/// `Zip` is a parsed client jar/resource-pack zip whose central-directory index is used for
+/// lookups (no per-lookup directory scan); `Memory` is an in-memory map keyed by full pack path.
+pub enum PackSource {
+    Folder { root: str }
+    Zip { archive: zip.Archive }
+    Memory { files: Map<str, Vec<u8>> }
+}
+
+/// Zip limits generous enough for a modern vanilla client jar (~23k entries) and large packs.
+pub fn zip_options() -> zip.Options {
+    zip.Options {
+        max_entries: 131_072u64,
+        max_archive_bytes: 1_073_741_824u64,
+        max_entry_bytes: 67_108_864u64,
+        max_inflated_bytes: 1_073_741_824u64,
+        max_inflate_bytes: 67_108_864u64,
+    }
+}
+
+priv fn join_slash(root: str, rel: str) -> str {
+    let n: u64 = root.len()
+    let base: str = if n > 0u64 && (root.byte(n - 1u64) == 47u8 || root.byte(n - 1u64) == 92u8) {
+        root[0u64..n - 1u64].clone()
+    } else {
+        root.clone()
+    }
+    "${base}/${rel}"
+}
+
+/// Prefixes an asset-relative path with `assets/minecraft/` unless it already starts with
+/// `assets/` or is a full pack path.
+pub fn normalize_asset_path(path: str) -> str {
+    if path.starts_with("assets/") {
+        path.clone()
+    } else if path.starts_with("/") {
+        path[1u64..path.len()].clone()
+    } else {
+        "assets/minecraft/${path}"
+    }
+}
+
+priv fn source_read(src: PackSource, full_path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    match src {
+        .Folder { root } => {
+            let path = join_slash(root, full_path)
+            let raw = std.sys.Fs.read(path) catch {
+                std.sys.IoError { .. } => return .None,
+            }
+            .Some(raw)
+        },
+        .Zip { archive } => {
+            let .Some(index) = zip.Archive.find(archive, full_path) else {
+                return .None
+            }
+            let bytes = zip.Archive.bytes_at(archive, index, zip_options()) catch {
+                zip.Error.Truncated => return .None,
+                zip.Error.Malformed => return .None,
+                zip.Error.InvalidName { .. } => return .None,
+                zip.Error.DuplicateEntry => return .None,
+                zip.Error.Overlap => return .None,
+                zip.Error.Unsupported { .. } => return .None,
+                zip.Error.TooManyEntries { .. } => return .None,
+                zip.Error.ArchiveTooLarge { .. } => return .None,
+                zip.Error.EntryTooLarge { .. } => return .None,
+                zip.Error.AggregateTooLarge { .. } => return .None,
+                zip.Error.InflatedTooLarge { .. } => return .None,
+                zip.Error.SizeMismatch => return .None,
+                zip.Error.CrcMismatch => return .None,
+                zip.Error.Missing => return .None,
+            }
+            .Some(bytes)
+        },
+        .Memory { files } => {
+            match files.get_view(full_path) {
+                .Some(v) => .Some(v.to_owned()),
+                .None => .None,
+            }
+        },
+    }
+}
+
+/// An ordered stack of resource-pack sources; later sources override earlier ones on lookup.
+pub struct Pack {
+    pub sources: Vec<PackSource>
+}
+
+pub fn Pack.new() -> Pack {
+    Pack { sources: Vec.new<PackSource>() }
+}
+
+pub fn Pack.from_folder(root: str) -> Pack {
+    let pack = Pack.new()
+    pack.sources.push(PackSource.Folder { root: root.clone() })
+    pack
+}
+
+pub fn Pack.from_sources(move sources: Vec<PackSource>) -> Pack {
+    Pack { sources: sources }
+}
+
+/// Parses a client jar / resource pack zip in memory and returns a pack backed by it.
+pub fn Pack.from_jar(bytes: [u8]) -> Result<Pack, PackError> {
+    let parsed: Result<zip.Archive, PackError> = try {
+        .Ok(zip.Archive.from_bytes_with(bytes, zip_options())?)
+    } catch {
+        e => .Err(PackError.Zip(e)),
+    }
+    match parsed {
+        .Ok(archive) => {
+            let sources: Vec<PackSource> = []
+            sources.push(PackSource.Zip { archive: archive })
+            .Ok(Pack { sources: sources })
+        },
+        .Err(e) => .Err(e),
+    }
+}
+
+pub fn Pack.push_folder(mut pack: Pack, root: str) {
+    pack.sources.push(PackSource.Folder { root: root.clone() })
+}
+
+pub fn Pack.push_jar(mut pack: Pack, bytes: [u8]) -> Result<(), PackError> {
+    let parsed: Result<zip.Archive, PackError> = try {
+        .Ok(zip.Archive.from_bytes_with(bytes, zip_options())?)
+    } catch {
+        e => .Err(PackError.Zip(e)),
+    }
+    match parsed {
+        .Ok(archive) => {
+            pack.sources.push(PackSource.Zip { archive: archive })
+            .Ok(())
+        },
+        .Err(e) => .Err(e),
+    }
+}
+
+/// Adds one in-memory entry. `path` is asset-relative (`"blockstates/stone.json"`) or a full
+/// pack path starting with `assets/`. Each call appends a new source, so later calls override
+/// earlier calls just like stacked sources.
+pub fn Pack.add_memory(mut pack: Pack, path: str, bytes: [u8]) {
+    let files: Map<str, Vec<u8>> = Map.new()
+    let full = normalize_asset_path(path)
+    let data: Vec<u8> = Vec.with_capacity<u8>(bytes.len())
+    data.push_bytes(bytes)
+    files.insert(full, data)
+    pack.sources.push(PackSource.Memory { files: files })
+}
+
+pub fn Pack.source_count(pack: Pack) -> u64 {
+    pack.sources.len()
+}
+
+/// Reads a full pack path (`"assets/minecraft/blockstates/stone.json"`), last source first.
+pub fn Pack.read_raw(pack: Pack, full_path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let i: u64 = pack.sources.len()
+    while i > 0u64 {
+        i -= 1u64
+        match pack.sources.get_view(i) {
+            .Some(src) => {
+                if source_read(src, full_path) is .Some(bytes) {
+                    return .Some(bytes)
+                }
+            },
+            .None => {}
+        }
+    }
+    .None
+}
+
+/// Reads `assets/<namespace>/<asset_path>` from the stack. Empty namespace means `minecraft`.
+pub fn Pack.read_asset(pack: Pack, ns_arg: str, asset_path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let ns: str = if ns_arg.len() == 0u64 { "minecraft" } else { ns_arg.clone() }
+    pack.read_raw("assets/${ns}/${asset_path}")
+}
+
+/// Reads a Minecraft-namespace asset path (`"blockstates/stone.json"`).
+pub fn Pack.read(pack: Pack, asset_path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    pack.read_asset("minecraft", asset_path)
+}
+
+/// Reads the PNG bytes for a texture name as stored on `BakedQuad.texture`
+/// (`"block/stone"` or `"mymod:block/custom"`).
+pub fn Pack.read_texture(pack: Pack, texture_name: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let (ns, path) = split_name(texture_name)
+    pack.read_asset(ns, "textures/${path}.png")
+}

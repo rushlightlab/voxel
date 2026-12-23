@@ -1,0 +1,191 @@
+/// Block states (`block name + sorted properties`) and the dense-id interning registry.
+namespace mcdata
+
+@derive(Eq, Show)
+pub struct Property {
+    pub key: str,
+    pub value: str,
+}
+
+/// A block state: canonical `namespace:path` block name and properties sorted by key.
+@derive(Eq, Show)
+pub struct BlockState {
+    pub name: str,
+    pub properties: Vec<Property>,
+}
+
+/// Splits `namespace:path` into owned parts; a missing namespace defaults to `minecraft`.
+pub fn split_name(name: str) -> (str, str) {
+    let idx: u64 = name.find(":") catch {
+        NotFound {} => return ("minecraft", name.clone()),
+    }
+    let ns = name[0u64..idx].clone()
+    let path = name[idx + 1u64..name.len()].clone()
+    if ns.len() == 0u64 {
+        ("minecraft", path)
+    } else {
+        (ns, path)
+    }
+}
+
+/// `stone` and `minecraft:stone` both canonicalize to `minecraft:stone`.
+pub fn canonical_block_name(name: str) -> str {
+    let (ns, path) = split_name(name)
+    "${ns}:${path}"
+}
+
+pub fn clone_properties(properties: [Property]) -> Vec<Property> {
+    let out: Vec<Property> = Vec.with_capacity<Property>(properties.len())
+    for p in properties {
+        out.push(Property { key: p.key.clone(), value: p.value.clone() })
+    }
+    out
+}
+
+/// Owned copy sorted by key, then value.
+pub fn sorted_properties(properties: [Property]) -> Vec<Property> {
+    let out = clone_properties(properties)
+    out.sort_by(|a: Property, b: Property| -> Ordering {
+        let c = a.key.cmp(b.key)
+        if c is .Equal {
+            a.value.cmp(b.value)
+        } else {
+            c
+        }
+    })
+    out
+}
+
+/// Parses `"facing=north,type=bottom"` (or a single `"k=v"`) into sorted properties.
+/// Whitespace around keys/values is trimmed; malformed pieces without `=` are skipped.
+pub fn parse_properties(text: str) -> Vec<Property> {
+    let out: Vec<Property> = []
+    let trimmed: str = text.trim().clone()
+    if trimmed.len() == 0u64 {
+        return out
+    }
+    for part in trimmed.split(",") {
+        let eq: u64 = part.find("=") catch {
+            NotFound {} => part.len(),
+        }
+        if eq >= part.len() {
+            continue
+        }
+        let raw_key: str = part[0u64..eq].trim().clone()
+        let raw_val: str = part[eq + 1u64..part.len()].trim().clone()
+        if raw_key.len() > 0u64 {
+            out.push(Property { key: raw_key, value: raw_val })
+        }
+    }
+    sorted_properties(out.view_of())
+}
+
+/// Canonical property string: sorted `key=value` pairs joined by commas (`""` when empty).
+pub fn properties_key(properties: [Property]) -> str {
+    let sorted = sorted_properties(properties)
+    let key: str = ""
+    let i: u64 = 0u64
+    while i < sorted.len() {
+        if i > 0u64 {
+            key.push(",")
+        }
+        let p = sorted.view_of()[i]
+        key.push(p.key)
+        key.push("=")
+        key.push(p.value)
+        i += 1u64
+    }
+    key
+}
+
+pub fn BlockState.new(name: str, properties: Vec<Property>) -> BlockState {
+    BlockState {
+        name: canonical_block_name(name),
+        properties: sorted_properties(properties.view_of()),
+    }
+}
+
+/// Canonical lookup key joining the block name and sorted property string.
+pub fn BlockState.key(state: BlockState) -> str {
+    "${state.name}|${properties_key(state.properties.view_of())}"
+}
+
+pub fn BlockState.clone_state(state: BlockState) -> BlockState {
+    BlockState {
+        name: state.name.clone(),
+        properties: clone_properties(state.properties.view_of()),
+    }
+}
+
+/// Value of property `key`, or `.None`.
+pub fn BlockState.get_property(state: BlockState, key: str) -> Option<str> {
+    let props = state.properties.view_of()
+    let i: u64 = 0u64
+    while i < props.len() {
+        let p = props[i]
+        if p.key == key {
+            return .Some(p.value.clone())
+        }
+        i += 1u64
+    }
+    .None
+}
+
+pub fn BlockState.namespace(state: BlockState) -> str {
+    let (ns, _) = split_name(state.name)
+    ns
+}
+
+pub fn BlockState.path(state: BlockState) -> str {
+    let (_, path) = split_name(state.name)
+    path
+}
+
+/// Dense-id registry: `(block name, sorted properties)` interns to a stable `u32` id.
+pub struct BlockStateRegistry {
+    priv states: Vec<BlockState>,
+    priv index: Map<str, u32>,
+}
+
+pub fn BlockStateRegistry.new() -> BlockStateRegistry {
+    BlockStateRegistry { states: Vec.new<BlockState>(), index: Map.new<str, u32>() }
+}
+
+pub fn BlockStateRegistry.len(registry: BlockStateRegistry) -> u64 {
+    registry.states.len()
+}
+
+pub fn BlockStateRegistry.get_view(registry: BlockStateRegistry, id: u32) -> Option<view BlockState> {
+    registry.states.get_view(id.to_u64())
+}
+
+pub fn BlockStateRegistry.get(registry: BlockStateRegistry, id: u32) -> Option<BlockState> {
+    match registry.states.get_view(id.to_u64()) {
+        .Some(s) => .Some(s.clone_state()),
+        .None => .None,
+    }
+}
+
+pub fn BlockStateRegistry.intern(mut registry: BlockStateRegistry, name: str, properties: Vec<Property>) -> u32 {
+    let state = BlockState.new(name, properties)
+    registry.intern_state(state)
+}
+
+/// Interns a state (name normalized, properties sorted); duplicate states return the existing id.
+pub fn BlockStateRegistry.intern_state(mut registry: BlockStateRegistry, state: BlockState) -> u32 {
+    let key = BlockState.key(state)
+    match registry.index.lookup(key) {
+        .Some(id) => return id,
+        .None => {}
+    }
+    let id: u32 = registry.states.len().to_u32()
+    registry.index.insert(key, id)
+    registry.states.push(state.clone_state())
+    id
+}
+
+/// Looks up an existing id without interning.
+pub fn BlockStateRegistry.lookup(registry: BlockStateRegistry, name: str, properties: Vec<Property>) -> Option<u32> {
+    let key = BlockState.key(BlockState.new(name, properties))
+    registry.index.lookup(key)
+}

@@ -1,0 +1,939 @@
+namespace mcdata
+
+// ---------------------------------------------------------------------------
+// Fixture helpers
+// ---------------------------------------------------------------------------
+
+priv fn add_asset(mut pack: Pack, path: str, text: str) {
+    pack.add_memory(path, std.bytes.of_str(text).view_of())
+}
+
+priv fn add_model(mut pack: Pack, path: str, json: str) {
+    add_asset(mut pack, "models/${path}.json", json)
+}
+
+priv fn add_blockstate(mut pack: Pack, name: str, json: str) {
+    add_asset(mut pack, "blockstates/${name}.json", json)
+}
+
+priv fn state_of(name: str, props: str) -> BlockState {
+    BlockState.new(name, parse_properties(props))
+}
+
+priv fn near(a: f32, b: f32) -> bool {
+    let d: f32 = a - b
+    let ad: f32 = if d < 0.0f32 { -d } else { d }
+    ad < 0.0002f32
+}
+
+priv fn quad_at(bm: BakedModel, i: u64) -> BakedQuad {
+    match bm.quads.get_view(i) {
+        .Some(q) => clone_quad(q),
+        .None => {
+            assert false
+            BakedQuad {
+                positions: [0.0f32; 12],
+                normal: [0.0f32; 3],
+                face: 0u8,
+                cullface: Option.None,
+                uv: [0.0f32; 8],
+                texture: "",
+                tintindex: -1i32,
+                uv_rotation: 0u16,
+            }
+        },
+    }
+}
+
+priv fn find_face(bm: BakedModel, face: u8) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < bm.quads.len() {
+        match bm.quads.get_view(i) {
+            .Some(q) => {
+                if q.face == face {
+                    return .Some(i)
+                }
+            },
+            .None => {}
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn face_quad(bm: BakedModel, face: u8) -> BakedQuad {
+    match find_face(bm, face) {
+        .Some(i) => quad_at(bm, i),
+        .None => {
+            assert false
+            quad_at(bm, 0u64)
+        },
+    }
+}
+
+priv fn check_winding(q: BakedQuad) {
+    // Normal must equal (v1 - v0) x (v2 - v0) for outward-CCW vertices.
+    let p = q.positions
+    let ax: f32 = p[3u64] - p[0u64]
+    let ay: f32 = p[4u64] - p[1u64]
+    let az: f32 = p[5u64] - p[2u64]
+    let bx: f32 = p[6u64] - p[0u64]
+    let by: f32 = p[7u64] - p[1u64]
+    let bz: f32 = p[8u64] - p[2u64]
+    let cx: f32 = ay * bz - az * by
+    let cy: f32 = az * bx - ax * bz
+    let cz: f32 = ax * by - ay * bx
+    assert near(cx, q.normal[0u64])
+    assert near(cy, q.normal[1u64])
+    assert near(cz, q.normal[2u64])
+}
+
+priv fn cube_element_model_json(tex: str) -> str {
+    "{\"elements\":[{\"from\":[0,0,0],\"to\":[16,16,16],\"faces\":{\"down\":{\"texture\":\"${tex}\",\"cullface\":\"down\"},\"up\":{\"texture\":\"${tex}\",\"cullface\":\"up\"},\"north\":{\"texture\":\"${tex}\",\"cullface\":\"north\"},\"south\":{\"texture\":\"${tex}\",\"cullface\":\"south\"},\"west\":{\"texture\":\"${tex}\",\"cullface\":\"west\"},\"east\":{\"texture\":\"${tex}\",\"cullface\":\"east\"}}}]}"
+}
+
+/// A small pack with `block/cube_all`-like inheritance (stone -> cube_all -> cube -> block).
+priv fn cube_pack() -> Pack {
+    let pack = Pack.new()
+    add_blockstate(mut pack, "stone", "{\"variants\":{\"\":\"minecraft:block/stone\"}}")
+    add_model(mut pack, "block/stone", "{\"parent\":\"minecraft:block/cube_all\",\"textures\":{\"all\":\"minecraft:block/stone\"}}")
+    add_model(mut pack, "block/cube_all", "{\"parent\":\"block/cube\",\"textures\":{\"particle\":\"#all\",\"down\":\"#all\",\"up\":\"#all\",\"north\":\"#all\",\"east\":\"#all\",\"south\":\"#all\",\"west\":\"#all\"}}")
+    add_model(mut pack, "block/cube", "{\"parent\":\"block/block\",\"elements\":[{\"from\":[0,0,0],\"to\":[16,16,16],\"faces\":{\"down\":{\"texture\":\"#down\",\"cullface\":\"down\"},\"up\":{\"texture\":\"#up\",\"cullface\":\"up\"},\"north\":{\"texture\":\"#north\",\"cullface\":\"north\"},\"south\":{\"texture\":\"#south\",\"cullface\":\"south\"},\"west\":{\"texture\":\"#west\",\"cullface\":\"west\"},\"east\":{\"texture\":\"#east\",\"cullface\":\"east\"}}}]}")
+    add_model(mut pack, "block/block", "{\"textures\":{\"particle\":\"#particle\"}}")
+    pack
+}
+
+// ---------------------------------------------------------------------------
+// Registry
+// ---------------------------------------------------------------------------
+
+test "registry interns dense ids and dedups property order" {
+    let reg = BlockStateRegistry.new()
+    assert reg.len() == 0u64
+
+    let p1: Vec<Property> = []
+    p1.push(Property { key: "facing", value: "north" })
+    p1.push(Property { key: "axis", value: "y" })
+    let id0 = reg.intern("minecraft:log", p1)
+
+    let p2: Vec<Property> = []
+    p2.push(Property { key: "axis", value: "y" })
+    p2.push(Property { key: "facing", value: "north" })
+    let id1 = reg.intern("log", p2)
+
+    assert id0 == 0u32
+    assert id1 == id0
+    assert reg.len() == 1u64
+
+    let p3: Vec<Property> = []
+    p3.push(Property { key: "facing", value: "south" })
+    p3.push(Property { key: "axis", value: "y" })
+    let id2 = reg.intern("log", p3)
+    assert id2 == 1u32
+    assert reg.len() == 2u64
+
+    let .Some(st) = reg.get_view(id0) else {
+        assert false
+        return
+    }
+    assert st.name == "minecraft:log"
+    assert st.properties.len() == 2u64
+    assert st.properties.view_of()[0u64].key == "axis"
+    assert st.properties.view_of()[1u64].key == "facing"
+    assert st.get_property("facing") == .Some("north")
+    assert st.get_property("missing") == .None
+
+    assert reg.lookup("minecraft:log", p3) == .Some(id2)
+    assert reg.lookup("minecraft:stone", p1) == .None
+    let empty: Vec<Property> = []
+    assert reg.intern("air", empty) == 2u32
+}
+
+test "property parsing sorts, trims, and canonicalizes keys" {
+    let p = parse_properties(" z = 1 , a = 2 ")
+    assert p.len() == 2u64
+    assert p.view_of()[0u64].key == "a"
+    assert p.view_of()[0u64].value == "2"
+    assert properties_key(p.view_of()) == "a=2,z=1"
+    assert properties_key(parse_properties("").view_of()) == ""
+    assert properties_key(parse_properties("z=1,a=2").view_of()) == properties_key(parse_properties("a=2,z=1").view_of())
+
+    let st = state_of("stone", "")
+    assert st.name == "minecraft:stone"
+    assert st.key() == "minecraft:stone|"
+    assert split_name("mymod:block/foo") == ("mymod", "block/foo")
+    assert split_name("block/foo") == ("minecraft", "block/foo")
+}
+
+// ---------------------------------------------------------------------------
+// Pack sources
+// ---------------------------------------------------------------------------
+
+test "pack stacks later sources over earlier ones and reads namespaced assets" {
+    provide { std.sys.SystemFs } {
+    let pack = Pack.new()
+    pack.add_memory("blockstates/stone.json", b"first")
+    pack.add_memory("assets/minecraft/blockstates/stone.json", b"second")
+    pack.add_memory("assets/mymod/models/block/custom.json", b"mod")
+
+    let .Some(b1) = pack.read("blockstates/stone.json") else {
+        assert false
+        return
+    }
+    assert std.bytes.eq(b1.view_of(), b"second")
+    let .Some(b2) = pack.read_asset("minecraft", "blockstates/stone.json") else {
+        assert false
+        return
+    }
+    assert std.bytes.eq(b2.view_of(), b"second")
+    let .Some(b3) = pack.read_asset("mymod", "models/block/custom.json") else {
+        assert false
+        return
+    }
+    assert std.bytes.eq(b3.view_of(), b"mod")
+    assert pack.read("models/block/missing.json").is_none()
+    assert pack.read_asset("other", "models/block/custom.json").is_none()
+    assert pack.source_count() == 3u64
+    }
+}
+
+test "pack reads a zip jar fixture with stored and deflated entries" {
+    provide { std.sys.SystemFs } {
+    let z = zip.Archive.new()
+    z.put("assets/minecraft/blockstates/stone.json", b"{\"variants\":{\"\":\"block/stone\"}}", .Deflated)?
+    z.put("assets/minecraft/models/block/stone.json", b"{\"textures\":{\"all\":\"block/stone\"}}", .Stored)?
+    let bytes = zip.Archive.to_bytes(z)
+
+    let pack = match Pack.from_jar(bytes.view_of()) {
+        .Ok(p) => p,
+        .Err(_) => {
+            assert false
+            return
+        },
+    }
+    let .Some(bs) = pack.read("blockstates/stone.json") else {
+        assert false
+        return
+    }
+    assert std.bytes.eq(bs.view_of(), b"{\"variants\":{\"\":\"block/stone\"}}")
+    let .Some(md) = pack.read("models/block/stone.json") else {
+        assert false
+        return
+    }
+    assert std.bytes.eq(md.view_of(), b"{\"textures\":{\"all\":\"block/stone\"}}")
+    assert pack.read("models/block/nope.json").is_none()
+
+    let bad = Pack.from_jar(b"not a zip archive")
+    match bad {
+        .Err(_) => assert true,
+        .Ok(_) => assert false,
+    }
+
+    // Pushing a jar into an existing pack stacks it above earlier sources.
+    let stack = Pack.new()
+    stack.add_memory("blockstates/stone.json", b"memory")
+    match stack.push_jar(bytes.view_of()) {
+        .Ok(_) => assert true,
+        .Err(_) => assert false,
+    }
+    let .Some(bs2) = stack.read("blockstates/stone.json") else {
+        assert false
+        return
+    }
+    assert std.bytes.eq(bs2.view_of(), b"{\"variants\":{\"\":\"block/stone\"}}")
+    }
+}
+
+test "pack reads a folder source and stacks over it" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+    let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("mcdata-pack")?
+    defer { std.r#test.TempDir.close_quiet(move td) }
+    let root = td.path()
+    std.sys.Fs.make_dir_all("${root}/assets/minecraft/blockstates")?
+    std.sys.Fs.write("${root}/assets/minecraft/blockstates/stone.json", std.bytes.of_str("{\"variants\":{}}"))?
+
+    let pack = Pack.from_folder(root)
+    let .Some(b1) = pack.read("blockstates/stone.json") else {
+        assert false
+        return
+    }
+    assert std.bytes.eq(b1.view_of(), b"{\"variants\":{}}")
+
+    pack.add_memory("blockstates/stone.json", b"override")
+    let .Some(b2) = pack.read("blockstates/stone.json") else {
+        assert false
+        return
+    }
+    assert std.bytes.eq(b2.view_of(), b"override")
+
+    // A later folder source overrides an earlier memory source too.
+    let pack2 = Pack.new()
+    pack2.add_memory("blockstates/stone.json", b"memory")
+    pack2.push_folder(root)
+    let .Some(b3) = pack2.read("blockstates/stone.json") else {
+        assert false
+        return
+    }
+    assert std.bytes.eq(b3.view_of(), b"{\"variants\":{}}")
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Blockstate resolution
+// ---------------------------------------------------------------------------
+
+test "variants resolve unsorted properties, arrays, defaults, and block fallback" {
+    provide { std.sys.SystemFs } {
+    let pack = Pack.new()
+    add_blockstate(mut pack, "log", "{\"variants\":{\"axis=y,type=oak\":\"minecraft:block/oak_log\",\"axis=x,type=oak\":{\"model\":\"block/oak_log_horizontal\"},\"powered=true\":[{\"model\":\"block/first\"},{\"model\":\"block/second\"}],\"\":\"block/oak_log_default\"}}")
+    add_blockstate(mut pack, "mystery", "{\"variants\":{\"facing=north\":\"block/mystery_north\"}}")
+    add_blockstate(mut pack, "modded", "{\"variants\":{\"axis=z\":\"mymod:block/custom\"}}")
+
+    let s_x = state_of("log", "type=oak,axis=x")
+    let m_x = resolve_model(pack, s_x)
+    match m_x {
+        .Some(m) => {
+            assert m.ns == "minecraft"
+            assert m.path == "block/oak_log_horizontal"
+            assert m.canonical() == "minecraft:block/oak_log_horizontal"
+        },
+        .None => assert false,
+    }
+
+    let m_y = resolve_model(pack, state_of("minecraft:log", "axis=y,type=oak"))
+    match m_y {
+        .Some(m) => assert m.canonical() == "minecraft:block/oak_log",
+        .None => assert false,
+    }
+
+    // Weighted array takes the first entry.
+    let m_arr = resolve_model(pack, state_of("log", "powered=true"))
+    match m_arr {
+        .Some(m) => assert m.canonical() == "minecraft:block/first",
+        .None => assert false,
+    }
+
+    // Unknown/extra properties miss exact match -> default "" variant.
+    let m_def = resolve_model(pack, state_of("log", "axis=x,type=oak,extra=weird"))
+    match m_def {
+        .Some(m) => assert m.canonical() == "minecraft:block/oak_log_default",
+        .None => assert false,
+    }
+
+    // No matching variant and no "" -> block-named model fallback.
+    let m_fb = resolve_model(pack, state_of("mystery", "facing=south"))
+    match m_fb {
+        .Some(m) => assert m.canonical() == "minecraft:block/mystery",
+        .None => assert false,
+    }
+
+    // Missing blockstate file -> None.
+    assert resolve_model(pack, state_of("unknown_block", "")).is_none()
+
+    // Non-minecraft namespaces survive model resolution.
+    let m_mod = resolve_model(pack, state_of("modded", "axis=z"))
+    match m_mod {
+        .Some(m) => {
+            assert m.ns == "mymod"
+            assert m.path == "block/custom"
+        },
+        .None => assert false,
+    }
+    }
+}
+
+test "multipart handles string, object, AND, OR, list, and no-when conditions" {
+    provide { std.sys.SystemFs } {
+    let pack = Pack.new()
+    let json = "{\"multipart\":[{\"when\":\"north=true\",\"apply\":\"block/north\"},{\"when\":{\"east\":\"true\",\"up\":\"false\"},\"apply\":[{\"model\":\"block/east1\"},{\"model\":\"block/east2\"}]},{\"when\":{\"AND\":[{\"level\":\"1\"},{\"powered\":\"true\"}]},\"apply\":{\"model\":\"block/and_model\"}},{\"when\":{\"OR\":[{\"level\":\"2\"},{\"south\":\"true\"}]},\"apply\":\"block/or_model\"},{\"when\":[\"a=1\",\"b=2\"],\"apply\":\"block/list_model\"},{\"apply\":\"block/always\"}]}"
+    add_blockstate(mut pack, "test_block", json)
+
+    let only_north = resolve_models(pack, state_of("test_block", "north=true"))
+    // north + always (two parts)
+    assert only_north.len() == 2u64
+    assert only_north.view_of()[0u64].path == "block/north"
+    assert only_north.view_of()[1u64].path == "block/always"
+    let primary = resolve_model(pack, state_of("test_block", "north=true"))
+    match primary {
+        .Some(m) => assert m.path == "block/north",
+        .None => assert false,
+    }
+
+    let east_state = resolve_models(pack, state_of("test_block", "east=true,up=false"))
+    assert east_state.len() == 2u64
+    assert east_state.view_of()[0u64].path == "block/east1"
+    assert east_state.view_of()[1u64].path == "block/always"
+
+    let and_state = resolve_models(pack, state_of("test_block", "level=1,powered=true"))
+    assert and_state.len() == 2u64
+    assert and_state.view_of()[0u64].path == "block/and_model"
+
+    let and_missing = resolve_models(pack, state_of("test_block", "level=1,powered=false"))
+    assert and_missing.len() == 1u64
+    assert and_missing.view_of()[0u64].path == "block/always"
+
+    let or_level = resolve_models(pack, state_of("test_block", "level=2"))
+    assert or_level.len() == 2u64
+    assert or_level.view_of()[0u64].path == "block/or_model"
+
+    let or_south = resolve_models(pack, state_of("test_block", "south=true"))
+    assert or_south.len() == 2u64
+    assert or_south.view_of()[0u64].path == "block/or_model"
+
+    let or_none = resolve_models(pack, state_of("test_block", "south=false,level=3"))
+    assert or_none.len() == 1u64
+    assert or_none.view_of()[0u64].path == "block/always"
+
+    let list_ok = resolve_models(pack, state_of("test_block", "a=1,b=2"))
+    assert list_ok.len() == 2u64
+    assert list_ok.view_of()[0u64].path == "block/list_model"
+
+    let list_no = resolve_models(pack, state_of("test_block", "a=1,b=3"))
+    assert list_no.len() == 1u64
+
+    // OR entry that is itself a list of conditions = AND of those conditions.
+    let pack2 = Pack.new()
+    add_blockstate(mut pack2, "or_list", "{\"multipart\":[{\"when\":{\"OR\":[[\"x=1\",\"y=2\"],{\"z\":\"3\"}]},\"apply\":\"block/hit\"}]}")
+    let hit1 = resolve_models(pack2, state_of("or_list", "x=1,y=2"))
+    assert hit1.len() == 1u64 && hit1.view_of()[0u64].path == "block/hit"
+    let hit2 = resolve_models(pack2, state_of("or_list", "z=3"))
+    assert hit2.len() == 1u64
+    let miss = resolve_models(pack2, state_of("or_list", "x=1"))
+    // No match in multipart falls back to the block-named model.
+    assert miss.len() == 1u64 && miss.view_of()[0u64].path == "block/or_list"
+    let fb = resolve_model(pack2, state_of("or_list", "q=9"))
+    match fb {
+        .Some(m) => assert m.path == "block/or_list",
+        .None => assert false,
+    }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Model baking
+// ---------------------------------------------------------------------------
+
+test "bakes cube_all parent chain, merges textures, and keeps winding/cullface" {
+    provide { std.sys.SystemFs } {
+    let pack = cube_pack()
+    let bm = bake_state(pack, state_of("stone", ""))
+    match bm {
+        .Some(m) => {
+            assert m.quads.len() == 6u64
+            let i: u64 = 0u64
+            while i < m.quads.len() {
+                let q = quad_at(m, i)
+                assert q.texture == "block/stone"
+                assert q.tintindex == -1i32
+                assert q.cullface == .Some(q.face)
+                assert q.uv_rotation == 0u16
+                check_winding(q)
+                i += 1u64
+            }
+            let down = face_quad(m, FACE_DOWN)
+            assert down.normal[0u64] == 0.0f32 && down.normal[1u64] == -1.0f32 && down.normal[2u64] == 0.0f32
+            // Block-unit cube corners.
+            assert down.positions[0u64] == 0.0f32 && down.positions[1u64] == 0.0f32 && down.positions[2u64] == 0.0f32
+            let up = face_quad(m, FACE_UP)
+            assert up.positions[1u64] == 1.0f32
+            assert up.normal[1u64] == 1.0f32
+            let east = face_quad(m, FACE_EAST)
+            assert east.positions[0u64] == 1.0f32 && east.normal[0u64] == 1.0f32
+        },
+        .None => assert false,
+    }
+    }
+}
+
+test "bakes cube_column-like multi-texture model and keeps unresolved vars" {
+    provide { std.sys.SystemFs } {
+    let pack = cube_pack()
+    add_model(mut pack, "block/cube_column", "{\"parent\":\"block/cube\",\"textures\":{\"particle\":\"#side\",\"down\":\"#end\",\"up\":\"#end\",\"north\":\"#side\",\"east\":\"#side\",\"south\":\"#side\",\"west\":\"#side\"}}")
+    add_model(mut pack, "block/oak_log", "{\"parent\":\"minecraft:block/cube_column\",\"textures\":{\"end\":\"minecraft:block/oak_log_top\",\"side\":\"minecraft:block/oak_log\"}}")
+    add_model(mut pack, "block/unresolved", cube_element_model_json("#nope"))
+
+    let bm = bake_model(pack, ModelRef.parse("minecraft:block/oak_log"))
+    match bm {
+        .Some(m) => {
+            assert m.quads.len() == 6u64
+            assert face_quad(m, FACE_DOWN).texture == "block/oak_log_top"
+            assert face_quad(m, FACE_UP).texture == "block/oak_log_top"
+            assert face_quad(m, FACE_NORTH).texture == "block/oak_log"
+            assert face_quad(m, FACE_SOUTH).texture == "block/oak_log"
+            assert face_quad(m, FACE_WEST).texture == "block/oak_log"
+            assert face_quad(m, FACE_EAST).texture == "block/oak_log"
+        },
+        .None => assert false,
+    }
+
+    let un = bake_model(pack, ModelRef.parse("block/unresolved"))
+    match un {
+        .Some(m) => assert m.quads.len() == 6u64 && face_quad(m, FACE_NORTH).texture == "#nope",
+        .None => assert false,
+    }
+    }
+}
+
+test "texture variables follow chains and strip only the minecraft namespace" {
+    let textures: Map<str, str> = Map.new()
+    textures.insert("a", "#b")
+    textures.insert("b", "#c")
+    textures.insert("c", "minecraft:block/stone")
+    textures.insert("loop1", "#loop2")
+    textures.insert("loop2", "#loop1")
+    textures.insert("mod", "mymod:block/custom")
+    assert resolve_texture_ref("#a", textures) == "block/stone"
+    assert resolve_texture_ref("#loop1", textures) == "#loop1"
+    assert resolve_texture_ref("#missing", textures) == "#missing"
+    assert resolve_texture_ref("#mod", textures) == "mymod:block/custom"
+    assert resolve_texture_ref("block/dirt", textures) == "block/dirt"
+    assert resolve_texture_ref("minecraft:block/dirt", textures) == "block/dirt"
+}
+
+test "default UVs follow Minecraft's per-face mapping for all six faces" {
+    provide { std.sys.SystemFs } {
+    let from: [f32; 3] = [3.0f32, 2.0f32, 5.0f32]
+    let to: [f32; 3] = [12.0f32, 10.0f32, 12.0f32]
+    let d = default_uv_rect(FACE_DOWN, from, to)
+    assert near(d[0u64], 0.1875f32) && near(d[1u64], 0.25f32) && near(d[2u64], 0.75f32) && near(d[3u64], 0.6875f32)
+    let u = default_uv_rect(FACE_UP, from, to)
+    assert near(u[0u64], 0.1875f32) && near(u[1u64], 0.3125f32) && near(u[2u64], 0.75f32) && near(u[3u64], 0.75f32)
+    let n = default_uv_rect(FACE_NORTH, from, to)
+    assert near(n[0u64], 0.25f32) && near(n[1u64], 0.375f32) && near(n[2u64], 0.8125f32) && near(n[3u64], 0.875f32)
+    let s = default_uv_rect(FACE_SOUTH, from, to)
+    assert near(s[0u64], 0.1875f32) && near(s[1u64], 0.375f32) && near(s[2u64], 0.75f32) && near(s[3u64], 0.875f32)
+    let w = default_uv_rect(FACE_WEST, from, to)
+    assert near(w[0u64], 0.3125f32) && near(w[1u64], 0.375f32) && near(w[2u64], 0.75f32) && near(w[3u64], 0.875f32)
+    let e = default_uv_rect(FACE_EAST, from, to)
+    assert near(e[0u64], 0.25f32) && near(e[1u64], 0.375f32) && near(e[2u64], 0.6875f32) && near(e[3u64], 0.875f32)
+
+    let pack = Pack.new()
+    add_model(mut pack, "block/asym", "{\"elements\":[{\"from\":[3,2,5],\"to\":[12,10,12],\"faces\":{\"down\":{\"texture\":\"block/t\"},\"up\":{\"texture\":\"block/t\"},\"north\":{\"texture\":\"block/t\"},\"south\":{\"texture\":\"block/t\"},\"west\":{\"texture\":\"block/t\"},\"east\":{\"texture\":\"block/t\"}}}]}")
+    let bm = bake_model(pack, ModelRef.parse("block/asym"))
+    let .Some(m) = bm else {
+        assert false
+        return
+    }
+    // down: v0=(x1,z1)->(minU,maxV), v1=(x2,z1)->(maxU,maxV), v2=(x2,z2)->(maxU,minV), v3=(x1,z2)->(minU,minV)
+    let qd = face_quad(m, FACE_DOWN)
+    assert near(qd.uv[0u64], 0.1875f32) && near(qd.uv[1u64], 0.6875f32)
+    assert near(qd.uv[2u64], 0.75f32) && near(qd.uv[3u64], 0.6875f32)
+    assert near(qd.uv[4u64], 0.75f32) && near(qd.uv[5u64], 0.25f32)
+    assert near(qd.uv[6u64], 0.1875f32) && near(qd.uv[7u64], 0.25f32)
+    // up: v0=(x1,z1)->(minU,minV), v1=(x1,z2)->(minU,maxV), v2=(x2,z2)->(maxU,maxV), v3=(x2,z1)->(maxU,minV)
+    let qu = face_quad(m, FACE_UP)
+    assert near(qu.uv[0u64], 0.1875f32) && near(qu.uv[1u64], 0.3125f32)
+    assert near(qu.uv[2u64], 0.1875f32) && near(qu.uv[3u64], 0.75f32)
+    assert near(qu.uv[4u64], 0.75f32) && near(qu.uv[5u64], 0.75f32)
+    assert near(qu.uv[6u64], 0.75f32) && near(qu.uv[7u64], 0.3125f32)
+    // north: v0 bottom-left (minU,maxV), v1 bottom-right, v2 top-right, v3 top-left
+    let qn = face_quad(m, FACE_NORTH)
+    assert near(qn.uv[0u64], 0.25f32) && near(qn.uv[1u64], 0.875f32)
+    assert near(qn.uv[2u64], 0.8125f32) && near(qn.uv[3u64], 0.875f32)
+    assert near(qn.uv[4u64], 0.8125f32) && near(qn.uv[5u64], 0.375f32)
+    assert near(qn.uv[6u64], 0.25f32) && near(qn.uv[7u64], 0.375f32)
+    // Positions stay in block units (3/16, 2/16, 5/16 etc.)
+    assert near(qn.positions[0u64], 0.75f32)
+    assert near(qn.positions[1u64], 0.125f32)
+    assert near(qn.positions[2u64], 0.3125f32)
+    let qe = face_quad(m, FACE_EAST)
+    assert near(qe.uv[0u64], 0.25f32) && near(qe.uv[1u64], 0.875f32)
+    assert near(qe.uv[2u64], 0.6875f32) && near(qe.uv[3u64], 0.875f32)
+    assert near(qe.uv[4u64], 0.6875f32) && near(qe.uv[5u64], 0.375f32)
+    assert near(qe.uv[6u64], 0.25f32) && near(qe.uv[7u64], 0.375f32)
+    }
+}
+
+test "explicit UV orientation, UV rotation, cullface, and tintindex are preserved" {
+    provide { std.sys.SystemFs } {
+    let pack = Pack.new()
+    add_model(mut pack, "block/uvtest", "{\"elements\":[{\"from\":[0,0,0],\"to\":[16,16,16],\"faces\":{\"north\":{\"texture\":\"block/t\",\"uv\":[0,0,16,8],\"cullface\":\"north\",\"tintindex\":2},\"south\":{\"texture\":\"block/t\",\"uv\":[16,0,0,16],\"rotation\":90}}}]}")
+    let .Some(m) = bake_model(pack, ModelRef.parse("block/uvtest")) else {
+        assert false
+        return
+    }
+    assert m.quads.len() == 2u64
+    let qn = face_quad(m, FACE_NORTH)
+    assert qn.cullface == .Some(FACE_NORTH)
+    assert qn.tintindex == 2i32
+    assert qn.uv_rotation == 0u16
+    // west? no: north explicit rect [0,0,16,8] -> u 0..1, v 0..0.5
+    // north order: v0=(x2,y1)->(minU,maxV) = (0,0.5), v1=(x1,y1)->(1,0.5), v2=(x1,y2)->(1,0), v3=(x2,y2)->(0,0)
+    assert near(qn.uv[0u64], 0.0f32) && near(qn.uv[1u64], 0.5f32)
+    assert near(qn.uv[2u64], 1.0f32) && near(qn.uv[3u64], 0.5f32)
+    assert near(qn.uv[4u64], 1.0f32) && near(qn.uv[5u64], 0.0f32)
+    assert near(qn.uv[6u64], 0.0f32) && near(qn.uv[7u64], 0.0f32)
+
+    let qs = face_quad(m, FACE_SOUTH)
+    assert qs.uv_rotation == 90u16
+    assert qs.tintindex == -1i32
+    assert qs.cullface == .None
+    // Reversed u [16,0,0,16] flips u relative to default; then clockwise 90 rotation around center.
+    // v0=(x1,y1)->before (1,1), v1->(0,1), v2->(0,0), v3->(1,0)
+    // 90cw: (du,dv)->(-dv,du) around (0.5,0.5): (1,1)->(0,1), (0,1)->(0,0), (0,0)->(1,0), (1,0)->(1,1)
+    assert near(qs.uv[0u64], 0.0f32) && near(qs.uv[1u64], 1.0f32)
+    assert near(qs.uv[2u64], 0.0f32) && near(qs.uv[3u64], 0.0f32)
+    assert near(qs.uv[4u64], 1.0f32) && near(qs.uv[5u64], 0.0f32)
+    assert near(qs.uv[6u64], 1.0f32) && near(qs.uv[7u64], 1.0f32)
+    }
+}
+
+test "element rotation rotates positions and normals around origin" {
+    provide { std.sys.SystemFs } {
+    let pack = Pack.new()
+    add_model(mut pack, "block/roty", "{\"elements\":[{\"from\":[0,0,0],\"to\":[16,16,16],\"rotation\":{\"origin\":[8,8,8],\"axis\":\"y\",\"angle\":90,\"rescale\":true},\"faces\":{\"north\":{\"texture\":\"block/t\"}}}]}")
+    let .Some(my) = bake_model(pack, ModelRef.parse("block/roty")) else {
+        assert false
+        return
+    }
+    let qn = face_quad(my, FACE_NORTH)
+    // +90 around Y maps -Z normal to -X and north plane z=0 to x=0.
+    assert near(qn.normal[0u64], -1.0f32)
+    assert near(qn.normal[1u64], 0.0f32)
+    assert near(qn.normal[2u64], 0.0f32)
+    // v0=(16,0,0)->(0,0,0), v1=(0,0,0)->(0,0,16), v2=(0,16,0)->(0,16,16), v3=(16,16,0)->(0,16,0)
+    assert near(qn.positions[0u64], 0.0f32) && near(qn.positions[1u64], 0.0f32) && near(qn.positions[2u64], 0.0f32)
+    assert near(qn.positions[3u64], 0.0f32) && near(qn.positions[4u64], 0.0f32) && near(qn.positions[5u64], 1.0f32)
+    assert near(qn.positions[6u64], 0.0f32) && near(qn.positions[7u64], 1.0f32) && near(qn.positions[8u64], 1.0f32)
+    assert near(qn.positions[9u64], 0.0f32) && near(qn.positions[10u64], 1.0f32) && near(qn.positions[11u64], 0.0f32)
+    check_winding(qn)
+
+    add_model(mut pack, "block/rotz", "{\"elements\":[{\"from\":[0,0,0],\"to\":[16,16,16],\"rotation\":{\"origin\":[0,0,0],\"axis\":\"z\",\"angle\":90},\"faces\":{\"east\":{\"texture\":\"block/t\"}}}]}")
+    let .Some(mz) = bake_model(pack, ModelRef.parse("block/rotz")) else {
+        assert false
+        return
+    }
+    let qe = face_quad(mz, FACE_EAST)
+    // +90 around Z maps +X normal to +Y; east plane x=16 moves to y=16.
+    assert near(qe.normal[0u64], 0.0f32) && near(qe.normal[1u64], 1.0f32) && near(qe.normal[2u64], 0.0f32)
+    assert near(qe.positions[1u64], 1.0f32)
+    check_winding(qe)
+
+    // -22.5 degrees on X stays finite and preserves normal length.
+    add_model(mut pack, "block/rotx", "{\"elements\":[{\"from\":[0,15,0],\"to\":[16,15,16],\"rotation\":{\"origin\":[8,15,16],\"axis\":\"x\",\"angle\":-22.5},\"faces\":{\"up\":{\"texture\":\"block/t\"}}}]}")
+    let .Some(mx) = bake_model(pack, ModelRef.parse("block/rotx")) else {
+        assert false
+        return
+    }
+    let qu = face_quad(mx, FACE_UP)
+    let len2: f32 = qu.normal[0u64] * qu.normal[0u64] + qu.normal[1u64] * qu.normal[1u64] + qu.normal[2u64] * qu.normal[2u64]
+    assert near(len2, 1.0f32)
+    check_winding(qu)
+    }
+}
+
+test "model cycles terminate and parent depth is capped" {
+    provide { std.sys.SystemFs } {
+    let pack = Pack.new()
+    add_model(mut pack, "block/a", "{\"parent\":\"block/b\",\"elements\":[{\"from\":[0,0,0],\"to\":[16,16,16],\"faces\":{\"north\":{\"texture\":\"block/t\"}}}]}")
+    add_model(mut pack, "block/b", "{\"parent\":\"block/a\"}")
+    let .Some(ma) = bake_model(pack, ModelRef.parse("block/a")) else {
+        assert false
+        return
+    }
+    assert ma.quads.len() == 1u64
+
+    // Self-cycle with no elements also terminates with an empty model.
+    add_model(mut pack, "block/self", "{\"parent\":\"block/self\"}")
+    let .Some(ms) = bake_model(pack, ModelRef.parse("block/self")) else {
+        assert false
+        return
+    }
+    assert ms.quads.len() == 0u64
+
+    // Chain of 40 models with elements only at the far end: depth cap (32) stops before it.
+    let i: u64 = 0u64
+    while i < 39u64 {
+        add_model(mut pack, "block/chain${i}", "{\"parent\":\"block/chain${i + 1u64}\"}")
+        i += 1u64
+    }
+    add_model(mut pack, "block/chain39", "{\"elements\":[{\"from\":[0,0,0],\"to\":[16,16,16],\"faces\":{\"north\":{\"texture\":\"block/t\"}}}]}")
+    let .Some(mc) = bake_model(pack, ModelRef.parse("block/chain0")) else {
+        assert false
+        return
+    }
+    assert mc.quads.len() == 0u64
+
+    // Elements within the cap are found (chain0 -> ... -> chain20 at depth 20).
+    let j: u64 = 20u64
+    add_model(mut pack, "block/shallow${j}", "{\"elements\":[{\"from\":[0,0,0],\"to\":[16,16,16],\"faces\":{\"north\":{\"texture\":\"block/t\"}}}]}")
+    let k: u64 = 0u64
+    while k < 20u64 {
+        add_model(mut pack, "block/shallow${k}", "{\"parent\":\"block/shallow${k + 1u64}\"}")
+        k += 1u64
+    }
+    let .Some(mok) = bake_model(pack, ModelRef.parse("block/shallow0")) else {
+        assert false
+        return
+    }
+    assert mok.quads.len() == 1u64
+    }
+}
+
+test "terminal parents, missing models, and block fallback are handled" {
+    provide { std.sys.SystemFs } {
+    let pack = cube_pack()
+    // Child with elements and a terminal parent that has no file still bakes its own elements.
+    add_model(mut pack, "block/gen", "{\"parent\":\"builtin/generated\",\"elements\":[{\"from\":[0,0,0],\"to\":[16,16,16],\"faces\":{\"up\":{\"texture\":\"block/t\"}}}]}")
+    let .Some(mg) = bake_model(pack, ModelRef.parse("block/gen")) else {
+        assert false
+        return
+    }
+    assert mg.quads.len() == 1u64
+    // Pure terminal parent with no elements -> empty baked model.
+    add_model(mut pack, "block/empty_gen", "{\"parent\":\"item/generated\",\"textures\":{\"layer0\":\"item/x\"}}")
+    let .Some(me) = bake_model(pack, ModelRef.parse("block/empty_gen")) else {
+        assert false
+        return
+    }
+    assert me.quads.len() == 0u64
+    // Missing root model -> None.
+    assert bake_model(pack, ModelRef.parse("block/does_not_exist")).is_none()
+
+    // Blockstate referencing a missing model falls back to the block-named model.
+    add_blockstate(mut pack, "stone2", "{\"variants\":{\"\":\"block/stone_missing\"}}")
+    add_model(mut pack, "block/stone2", cube_element_model_json("block/stone2_tex"))
+    let bm = bake_state(pack, state_of("stone2", ""))
+    match bm {
+        .Some(m) => assert m.quads.len() == 6u64 && face_quad(m, FACE_UP).texture == "block/stone2_tex",
+        .None => assert false,
+    }
+
+    // No blockstate -> None for both resolve_model and bake_state.
+    let missing_state = state_of("no_such_block", "")
+    assert resolve_model(pack, missing_state).is_none()
+    assert bake_state(pack, missing_state).is_none()
+
+    // Malformed blockstate JSON -> None.
+    add_asset(mut pack, "blockstates/broken.json", "not json")
+    assert resolve_model(pack, state_of("broken", "")).is_none()
+    assert bake_state(pack, state_of("broken", "")).is_none()
+    }
+}
+
+test "bake_state unions multipart parts and texture helpers find PNGs" {
+    provide { std.sys.SystemFs } {
+    let pack = Pack.new()
+    add_blockstate(mut pack, "multi", "{\"multipart\":[{\"when\":\"a=true\",\"apply\":\"block/part_a\"},{\"when\":\"b=true\",\"apply\":\"block/part_b\"},{\"apply\":{\"model\":\"block/part_always\"}}]}")
+    add_model(mut pack, "block/part_a", "{\"elements\":[{\"from\":[0,0,0],\"to\":[16,16,16],\"faces\":{\"up\":{\"texture\":\"block/pa\"}}}]}")
+    add_model(mut pack, "block/part_b", "{\"elements\":[{\"from\":[0,0,0],\"to\":[16,16,16],\"faces\":{\"north\":{\"texture\":\"block/pb\"}}}]}")
+    add_model(mut pack, "block/part_always", "{\"elements\":[{\"from\":[0,0,0],\"to\":[16,16,16],\"faces\":{\"east\":{\"texture\":\"block/pc\"}}}]}")
+
+    let bm = bake_state(pack, state_of("multi", "a=true,b=true"))
+    match bm {
+        .Some(m) => {
+            assert m.quads.len() == 3u64
+            assert face_quad(m, FACE_UP).texture == "block/pa"
+            assert face_quad(m, FACE_NORTH).texture == "block/pb"
+            assert face_quad(m, FACE_EAST).texture == "block/pc"
+        },
+        .None => assert false,
+    }
+    let bm1 = bake_state(pack, state_of("multi", "a=true"))
+    match bm1 {
+        .Some(m) => assert m.quads.len() == 2u64,
+        .None => assert false,
+    }
+
+    assert texture_path("block/stone") == "textures/block/stone.png"
+    assert texture_asset_path("block/stone") == "assets/minecraft/textures/block/stone.png"
+    assert texture_path("mymod:block/custom") == "textures/block/custom.png"
+    assert texture_asset_path("mymod:block/custom") == "assets/mymod/textures/block/custom.png"
+
+    let png: [u8; 8] = [137u8, 80u8, 78u8, 71u8, 13u8, 10u8, 26u8, 10u8]
+    pack.add_memory("textures/block/stone.png", png)
+    pack.add_memory("assets/mymod/textures/block/custom.png", png)
+    let .Some(stone_png) = pack.read_texture("block/stone") else {
+        assert false
+        return
+    }
+    assert std.bytes.eq(stone_png.view_of(), png)
+    let .Some(mod_png) = pack.read_texture("mymod:block/custom") else {
+        assert false
+        return
+    }
+    assert std.bytes.eq(mod_png.view_of(), png)
+    assert pack.read_texture("block/missing").is_none()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Optional real-jar validation (skips silently when the local 1.20.4 jar is absent)
+// ---------------------------------------------------------------------------
+
+priv fn local_jar_path() -> Option<str> needs { std.sys.Fs } {
+    let linux_path = "/mnt/c/Users/Abraham/AppData/Roaming/.minecraft/versions/1.20.4/1.20.4.jar"
+    let ok1 = std.sys.Fs.exists(linux_path) catch { std.sys.IoError { .. } => false }
+    if ok1 {
+        return .Some(linux_path.clone())
+    }
+    let win_path = "C:\\Users\\Abraham\\AppData\\Roaming\\.minecraft\\versions\\1.20.4\\1.20.4.jar"
+    let ok2 = std.sys.Fs.exists(win_path) catch { std.sys.IoError { .. } => false }
+    if ok2 {
+        return .Some(win_path.clone())
+    }
+    .None
+}
+
+priv fn first_model_string(v: std.json.Value) -> Option<str> {
+    match v {
+        .Str { value } => .Some(value.clone()),
+        .List { items } => if items.len() == 0u64 {
+            Option<str>.None
+        } else {
+            first_model_string(items.get(0u64))
+        },
+        .Object { .. } => match v.get_view("model") {
+            .Some(mv) => mv.as_str(),
+            .None => Option<str>.None,
+        },
+        .Null | .Bool { .. } | .Number { .. } => Option<str>.None,
+    }
+}
+
+priv fn validate_local_jar() needs { std.sys.Fs } {
+    let .Some(jar_path) = local_jar_path() else {
+        return
+    }
+    let raw: Vec<u8> = std.sys.Fs.read(jar_path) catch {
+        std.sys.IoError { .. } => return,
+    }
+    let pack = match Pack.from_jar(raw.view_of()) {
+        .Ok(p) => p,
+        .Err(_) => {
+            assert false
+            return
+        },
+    }
+    let archive = zip.Archive.from_bytes_with(raw.view_of(), zip_options()) catch {
+        _ => {
+            assert false
+            return
+        }
+    }
+    let entries = zip.Archive.entries(archive)
+    let registry = BlockStateRegistry.new()
+    let blockstates: u64 = 0u64
+    let parsed: u64 = 0u64
+    let variant_keys: u64 = 0u64
+    let variant_resolved: u64 = 0u64
+    let models_baked: u64 = 0u64
+    let models_missing: u64 = 0u64
+    let total_quads: u64 = 0u64
+    let multipart_files: u64 = 0u64
+    let multipart_models: u64 = 0u64
+
+    for e in entries {
+        if !e.path.starts_with("assets/minecraft/blockstates/") {
+            continue
+        }
+        if !e.path.ends_with(".json") {
+            continue
+        }
+        blockstates += 1u64
+        let rel = e.path[29u64..e.path.len() - 5u64].clone()
+        let block_name = "minecraft:${rel}"
+        let bytes: Vec<u8> = match pack.read_raw(e.path) {
+            .Some(b) => b,
+            .None => {
+                assert false
+                continue
+            },
+        }
+        let doc: std.json.Value = std.json.Value.parse_bytes(bytes.view_of()) catch {
+            _ => {
+                assert false
+                continue
+            },
+        }
+        parsed += 1u64
+        match doc.get_view("variants") {
+            .Some(vv) => {
+                match vv {
+                    .Object { keys, values } => {
+                        let n: u64 = std.num.min<u64>(keys.len(), values.len())
+                        let i: u64 = 0u64
+                        while i < n {
+                            variant_keys += 1u64
+                            let props = parse_properties(keys.get(i))
+                            let st = BlockState.new(block_name, props)
+                            let _id = registry.intern_state(st.clone_state())
+                            match resolve_model(pack, st) {
+                                .Some(mr) => {
+                                    variant_resolved += 1u64
+                                    match bake_model(pack, mr) {
+                                        .Some(bm) => {
+                                            models_baked += 1u64
+                                            total_quads += bm.quads.len()
+                                        },
+                                        .None => {
+                                            models_missing += 1u64
+                                        },
+                                    }
+                                },
+                                .None => {},
+                            }
+                            i += 1u64
+                        }
+                    },
+                    _ => assert false,
+                }
+            },
+            .None => {}
+        }
+        match doc.get_view("multipart") {
+            .Some(mv) => {
+                multipart_files += 1u64
+                match mv {
+                    .List { items } => {
+                        let i: u64 = 0u64
+                        while i < items.len() {
+                            let item = items.get(i)
+                            match item.get_view("apply") {
+                                .Some(av) => {
+                                    match first_model_string(av) {
+                                        .Some(ms) => {
+                                            multipart_models += 1u64
+                                            let mr = ModelRef.parse(ms)
+                                            match bake_model(pack, mr) {
+                                                .Some(bm) => {
+                                                    models_baked += 1u64
+                                                    total_quads += bm.quads.len()
+                                                },
+                                                .None => {
+                                                    models_missing += 1u64
+                                                },
+                                            }
+                                        },
+                                        .None => {},
+                                    }
+                                },
+                                .None => {}
+                            }
+                            i += 1u64
+                        }
+                    },
+                    _ => assert false,
+                }
+            },
+            .None => {}
+        }
+    }
+
+    assert blockstates > 900u64
+    assert parsed == blockstates
+    assert variant_keys > 1000u64
+    assert variant_resolved == variant_keys
+    assert models_missing == 0u64
+    assert models_baked > 1000u64
+    assert multipart_files > 0u64
+    assert multipart_models > 0u64
+    assert total_quads > 0u64
+    assert registry.len() > 0u64
+}
+
+test "local 1.20.4 jar blockstates resolve and bake" {
+    provide { std.sys.SystemFs } {
+        validate_local_jar()
+    }
+}

@@ -1,0 +1,422 @@
+/// Blockstate JSON (`variants` / `multipart`) resolution and end-to-end state baking.
+namespace mcdata
+
+priv struct VariantEntry {
+    key: str,
+    properties: Vec<Property>,
+    model: ModelRef,
+}
+
+priv enum Condition {
+    Match { key: str, value: str }
+    All { items: Vec<Condition> }
+    Any { items: Vec<Condition> }
+}
+
+priv struct MultipartPart {
+    when: Option<Condition>,
+    model: ModelRef,
+}
+
+priv struct BlockstateDef {
+    variants: Vec<VariantEntry>,
+    multipart: Vec<MultipartPart>,
+    is_multipart: bool,
+}
+
+priv fn value_as_property_string(v: std.json.Value) -> Option<str> {
+    match v {
+        .Str { value } => .Some(value.clone()),
+        .Bool { value } => .Some(if value { "true" } else { "false" }),
+        .Number { value } => .Some(value.text.clone()),
+        .Null | .List { .. } | .Object { .. } => .None,
+    }
+}
+
+/// Parses `"prop=value"` or `"a=1,b=2"` into an all-match condition.
+priv fn parse_string_condition(text: str) -> Condition {
+    let props = parse_properties(text)
+    let items: Vec<Condition> = Vec.with_capacity<Condition>(props.len())
+    for p in props {
+        items.push(Condition.Match { key: p.key.clone(), value: p.value.clone() })
+    }
+    Condition.All { items: items }
+}
+
+/// Matches Minecraft's multipart `when` forms:
+/// - string: `"prop=value"` (comma-separated pairs are all required)
+/// - list: all entries must match (`AND` list of strings/objects)
+/// - object without special keys: all property pairs must match
+/// - `{"AND": [...]}`: all entries match; `{"OR": [...]}`: any entry matches (entries may be
+///   objects or lists-of-conditions).
+priv fn parse_condition(v: std.json.Value) -> Option<Condition> {
+    match v {
+        .Str { value } => .Some(parse_string_condition(value)),
+        .List { items } => {
+            let list: Vec<Condition> = Vec.with_capacity<Condition>(items.len())
+            let i: u64 = 0u64
+            while i < items.len() {
+                if parse_condition(items.get(i)) is .Some(c) {
+                    list.push(c)
+                }
+                i += 1u64
+            }
+            .Some(Condition.All { items: list })
+        },
+        .Object { keys, values } => {
+            match v.get_view("OR") {
+                .Some(orv) => {
+                    match orv {
+                        .List { items } => {
+                            let list: Vec<Condition> = Vec.with_capacity<Condition>(items.len())
+                            let i: u64 = 0u64
+                            while i < items.len() {
+                                if parse_condition(items.get(i)) is .Some(c) {
+                                    list.push(c)
+                                }
+                                i += 1u64
+                            }
+                            return .Some(Condition.Any { items: list })
+                        },
+                        _ => return .None,
+                    }
+                },
+                .None => {}
+            }
+            match v.get_view("AND") {
+                .Some(andv) => {
+                    match andv {
+                        .List { items } => {
+                            let list: Vec<Condition> = Vec.with_capacity<Condition>(items.len())
+                            let i: u64 = 0u64
+                            while i < items.len() {
+                                if parse_condition(items.get(i)) is .Some(c) {
+                                    list.push(c)
+                                }
+                                i += 1u64
+                            }
+                            return .Some(Condition.All { items: list })
+                        },
+                        _ => return .None,
+                    }
+                },
+                .None => {}
+            }
+            let list: Vec<Condition> = []
+            let n: u64 = std.num.min<u64>(keys.len(), values.len())
+            let i: u64 = 0u64
+            while i < n {
+                let key: str = keys.get(i).clone()
+                match values.get(i).as_str() {
+                    .Some(val) => {
+                        list.push(Condition.Match { key: key, value: val })
+                    },
+                    .None => {
+                        if value_as_property_string(values.get(i)) is .Some(val) {
+                            list.push(Condition.Match { key: key, value: val })
+                        }
+                    },
+                }
+                i += 1u64
+            }
+            .Some(Condition.All { items: list })
+        },
+        .Null | .Bool { .. } | .Number { .. } => .None,
+    }
+}
+
+priv fn condition_matches(cond: Condition, state: BlockState) -> bool {
+    match cond {
+        .Match { key, value } => {
+            match state.get_property(key) {
+                .Some(v) => v == value,
+                .None => false,
+            }
+        },
+        .All { items } => {
+            let i: u64 = 0u64
+            let ok: bool = true
+            while i < items.len() {
+                match items.get_view(i) {
+                    .Some(c) => {
+                        if !condition_matches(c, state) {
+                            ok = false
+                            break
+                        }
+                    },
+                    .None => {}
+                }
+                i += 1u64
+            }
+            ok
+        },
+        .Any { items } => {
+            let i: u64 = 0u64
+            let ok: bool = false
+            while i < items.len() {
+                match items.get_view(i) {
+                    .Some(c) => {
+                        if condition_matches(c, state) {
+                            ok = true
+                            break
+                        }
+                    },
+                    .None => {}
+                }
+                i += 1u64
+            }
+            ok
+        },
+    }
+}
+
+/// Extracts the first model reference from a variant/apply value: `"model"`, a model object,
+/// or a weighted-variant array (takes the first entry).
+priv fn extract_model_ref(v: std.json.Value) -> Option<ModelRef> {
+    match v {
+        .Str { value } => .Some(ModelRef.parse(value)),
+        .List { items } => {
+            if items.len() == 0u64 {
+                .None
+            } else {
+                extract_model_ref(items.get(0u64))
+            }
+        },
+        .Object { .. } => {
+            match v.get_view("model") {
+                .Some(mv) => match mv.as_str() {
+                    .Some(s) => .Some(ModelRef.parse(s)),
+                    .None => .None,
+                },
+                .None => .None,
+            }
+        },
+        .Null | .Bool { .. } | .Number { .. } => .None,
+    }
+}
+
+priv fn parse_blockstate(bytes: [u8]) -> Option<BlockstateDef> {
+    let doc: std.json.Value = std.json.Value.parse_bytes(bytes) catch {
+        std.json.Bad { .. } => return .None,
+    }
+    let variants: Vec<VariantEntry> = []
+    let multipart: Vec<MultipartPart> = []
+    let is_multipart: bool = false
+
+    match doc.get_view("variants") {
+        .Some(vv) => {
+            match vv {
+                .Object { keys, values } => {
+                    let n: u64 = std.num.min<u64>(keys.len(), values.len())
+                    let i: u64 = 0u64
+                    while i < n {
+                        let props = parse_properties(keys.get(i))
+                        let canonical = properties_key(props.view_of())
+                        match extract_model_ref(values.get(i)) {
+                            .Some(model) => {
+                                variants.push(VariantEntry {
+                                    key: canonical,
+                                    properties: props,
+                                    model: model,
+                                })
+                            },
+                            .None => {}
+                        }
+                        i += 1u64
+                    }
+                },
+                _ => {}
+            }
+        },
+        .None => {}
+    }
+
+    match doc.get_view("multipart") {
+        .Some(mv) => {
+            match mv {
+                .List { items } => {
+                    is_multipart = true
+                    let i: u64 = 0u64
+                    while i < items.len() {
+                        let item = items.get(i)
+                        match item.get_view("apply") {
+                            .Some(av) => {
+                                match extract_model_ref(av) {
+                                    .Some(model) => {
+                                        let when: Option<Condition> = match item.get_view("when") {
+                                            .Some(wv) => parse_condition(wv),
+                                            .None => Option.None,
+                                        }
+                                        multipart.push(MultipartPart { when: when, model: model })
+                                    },
+                                    .None => {}
+                                }
+                            },
+                            .None => {}
+                        }
+                        i += 1u64
+                    }
+                },
+                _ => {}
+            }
+        },
+        .None => {}
+    }
+    .Some(BlockstateDef { variants: variants, multipart: multipart, is_multipart: is_multipart })
+}
+
+priv fn clone_model(model: ModelRef) -> ModelRef {
+    ModelRef { ns: model.ns.clone(), path: model.path.clone() }
+}
+
+/// All model parts selected by a blockstate: one variant model, or every matching multipart
+/// part's first model. Falls back to the `""` variant when present, else returns empty.
+priv fn BlockstateDef.resolve_all(def: BlockstateDef, state: BlockState) -> Vec<ModelRef> {
+    let out: Vec<ModelRef> = []
+    if def.is_multipart {
+        for part in def.multipart {
+            let applies: bool = match part.when {
+                .Some(c) => condition_matches(c, state),
+                .None => true,
+            }
+            if applies {
+                out.push(clone_model(part.model))
+            }
+        }
+        return out
+    }
+    let target = properties_key(state.properties.view_of())
+    let i: u64 = 0u64
+    while i < def.variants.view_of().len() {
+        let v = def.variants.view_of()[i]
+        if v.key == target {
+            out.push(clone_model(v.model))
+            return out
+        }
+        i += 1u64
+    }
+    let j: u64 = 0u64
+    while j < def.variants.view_of().len() {
+        let v = def.variants.view_of()[j]
+        if v.key.len() == 0u64 {
+            out.push(clone_model(v.model))
+            return out
+        }
+        j += 1u64
+    }
+    out
+}
+
+/// Resolves every model part for `state`. Missing blockstate JSON returns an empty list;
+/// unmatched variants fall back to `""`, then to the block-named model `block/<path>`.
+pub fn resolve_models(pack: Pack, state: BlockState) -> Vec<ModelRef> needs { std.sys.Fs } {
+    let (ns, path) = split_name(state.name)
+    let asset = "blockstates/${path}.json"
+    let bytes: Vec<u8> = match pack.read_asset(ns, asset) {
+        .Some(b) => b,
+        .None => return Vec.new<ModelRef>(),
+    }
+    let .Some(def) = parse_blockstate(bytes.view_of()) else {
+        return Vec.new<ModelRef>()
+    }
+    let out = def.resolve_all(state)
+    if out.len() > 0u64 {
+        return out
+    }
+    let fallback: Vec<ModelRef> = []
+    fallback.push(ModelRef { ns: ns, path: "block/${path}" })
+    fallback
+}
+
+/// Resolves the primary model reference for `state`. Returns `.None` when no blockstate JSON
+/// exists (or it cannot be parsed); falls back to `""` variant, then `block/<path>`.
+pub fn resolve_model(pack: Pack, state: BlockState) -> Option<ModelRef> needs { std.sys.Fs } {
+    let models = resolve_models(pack, state)
+    match models.get_view(0u64) {
+        .Some(m) => .Some(clone_model(m)),
+        .None => .None,
+    }
+}
+
+priv fn same_model(a: ModelRef, b: ModelRef) -> bool {
+    a.ns == b.ns && a.path == b.path
+}
+
+priv fn append_baked(mut quads: Vec<BakedQuad>, model: BakedModel) {
+    for q in model.quads {
+        quads.push(clone_quad(q))
+    }
+}
+
+/// Resolves blockstate -> model(s) -> baked quads. Multipart matches are unioned; if matched
+/// model files are missing the block-named model is tried as a last resort.
+pub fn bake_state(pack: Pack, state: BlockState) -> Option<BakedModel> needs { std.sys.Fs } {
+    let (ns, path) = split_name(state.name)
+    let asset = "blockstates/${path}.json"
+    let bytes: Vec<u8> = match pack.read_asset(ns, asset) {
+        .Some(b) => b,
+        .None => return .None,
+    }
+    let .Some(def) = parse_blockstate(bytes.view_of()) else {
+        return .None
+    }
+    let fallback_ref = ModelRef { ns: ns, path: "block/${path}" }
+    let models = def.resolve_all(state)
+    let quads: Vec<BakedQuad> = []
+    let baked_any: bool = false
+    let fallback_tried: bool = false
+
+    if models.len() == 0u64 {
+        fallback_tried = true
+        match bake_model(pack, fallback_ref) {
+            .Some(bm) => {
+                baked_any = true
+                append_baked(mut quads, bm)
+            },
+            .None => {}
+        }
+    } else {
+        let i: u64 = 0u64
+        while i < models.len() {
+            let m = clone_model(models.view_of()[i])
+            if same_model(m, fallback_ref) {
+                fallback_tried = true
+            }
+            match bake_model(pack, m) {
+                .Some(bm) => {
+                    baked_any = true
+                    append_baked(mut quads, bm)
+                },
+                .None => {}
+            }
+            i += 1u64
+        }
+    }
+    if !baked_any && !fallback_tried {
+        match bake_model(pack, fallback_ref) {
+            .Some(bm) => {
+                baked_any = true
+                append_baked(mut quads, bm)
+            },
+            .None => {}
+        }
+    }
+    if baked_any {
+        .Some(BakedModel { quads: quads })
+    } else {
+        .None
+    }
+}
+
+/// Texture PNG path relative to `assets/minecraft/` (`"textures/block/stone.png"`).
+pub fn texture_path(texture_name: str) -> str {
+    let (_, path) = split_name(texture_name)
+    "textures/${path}.png"
+}
+
+/// Full pack path for a texture (`"assets/minecraft/textures/block/stone.png"` or the mod
+/// namespace when qualified).
+pub fn texture_asset_path(texture_name: str) -> str {
+    let (ns, path) = split_name(texture_name)
+    "assets/${ns}/textures/${path}.png"
+}

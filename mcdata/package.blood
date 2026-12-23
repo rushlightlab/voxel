@@ -1,5 +1,9 @@
+/// `mcdata`: Java Edition resource pack sources, block-state registry, blockstate JSON
+/// resolution and block model baker. Pure Blood; filesystem reads are capability-gated.
 Package {
     name: "mcdata"
     src: "."
     caps: []
+    test_caps: [.Fs, .Env]
+    deps: [Dep { name: "zip", source: .Blood }]
 }
