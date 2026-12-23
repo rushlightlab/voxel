@@ -970,10 +970,35 @@ pub struct QuickState {
     pub studio: bool,
     pub dragging_slider: bool,
     pub render_flash: f32,
+    /// True while RMB/MMB drag is active (Orbit/Iso: orbit or Shift pan; Fly: mouse look).
     pub orbit_drag: bool,
     pub azimuth: f32,
     pub elevation_deg: f32,
     pub distance: f32,
+    /// Active camera mode (Orbit / Fly / Iso), cycled by Tab / C.
+    pub camera_mode: CameraMode,
+    /// Orbit/Iso pivot (world blocks), moved by pan / Home; independent of the streaming
+    /// region center (`world_pivot` in app.blood) so reloads never move the camera.
+    pub pivot: [f32; 3],
+    /// Base terrain pivot Y; Orbit/Iso pivot Y is clamped to this +-60 blocks.
+    pub pivot_base_y: f32,
+    /// Fly camera position (blocks), yaw (radians) and pitch (radians, clamped +-89 deg).
+    pub fly_pos: [f32; 3],
+    pub fly_yaw: f32,
+    pub fly_pitch: f32,
+    /// Fly move speed in blocks/second (wheel adjusts 2..120).
+    pub fly_speed: f32,
+    /// Iso orthographic view height in blocks (wheel adjusts 20..200).
+    pub iso_size: f32,
+    /// Held virtual keys (256-bit mask) tracked from KeyDown/KeyUp for Fly movement.
+    pub keys: [u64; 4],
+    /// True while the UI/overlays are hidden (`H`): the loop draws the world only.
+    pub ui_hidden: bool,
+    /// Home focus targets (spawn / player world positions) and the last-used target index.
+    pub home_spawn: [f32; 3],
+    pub home_player: [f32; 3],
+    pub has_player: bool,
+    pub home_idx: u64,
     pub mouse_x: f32,
     pub mouse_y: f32,
     pub has_mouse: bool,
@@ -1000,6 +1025,20 @@ pub fn QuickState.new() -> QuickState {
         azimuth: 0.72f32,
         elevation_deg: 38.0f32,
         distance: 40.0f32,
+        camera_mode: CameraMode.Orbit,
+        pivot: [0.0f32, 0.0f32, 0.0f32],
+        pivot_base_y: 0.0f32,
+        fly_pos: [0.0f32, 0.0f32, 0.0f32],
+        fly_yaw: 0.0f32,
+        fly_pitch: 0.0f32,
+        fly_speed: FLY_SPEED_DEFAULT,
+        iso_size: ISO_SIZE_DEFAULT,
+        keys: [0u64; 4],
+        ui_hidden: false,
+        home_spawn: [0.0f32, 0.0f32, 0.0f32],
+        home_player: [0.0f32, 0.0f32, 0.0f32],
+        has_player: false,
+        home_idx: 1u64,
         mouse_x: -1.0f32,
         mouse_y: -1.0f32,
         has_mouse: false,
@@ -1075,6 +1114,90 @@ pub fn QuickState.time_text(q: QuickState) -> str {
 }
 
 // ---------------------------------------------------------------------------
+// Camera modes (Orbit / Fly / Iso), Home focus, time steps, UI hide
+// ---------------------------------------------------------------------------
+
+/// Switches camera mode, converting the camera state so the view does not jump:
+/// Orbit -> Fly: pos = orbit eye, yaw/pitch look at the pivot.
+/// Fly -> Orbit/Iso: pivot = 30 blocks ahead (Y clamped), azimuth/elev/distance derived.
+/// Iso -> Fly: pos = orbit eye at the current distance looking at the pivot.
+/// Clears held keys so movement never sticks across a mode switch.
+pub fn QuickState.set_camera_mode(mut q: QuickState, mode: CameraMode) {
+    let from = q.camera_mode
+    match from {
+        .Orbit => {
+            match mode {
+                .Fly => {
+                    let (pos, yaw, pitch) = fly_from_orbit(
+                        q.pivot, q.azimuth, q.elevation_deg, q.distance,
+                    )
+                    q.fly_pos = pos
+                    q.fly_yaw = yaw
+                    q.fly_pitch = pitch
+                },
+                _ => {}
+            }
+        },
+        .Fly => {
+            match mode {
+                .Orbit | .Iso => {
+                    let (pivot, az, el, dist) = orbit_from_fly(
+                        q.fly_pos, q.fly_yaw, q.fly_pitch, q.pivot_base_y,
+                    )
+                    q.pivot = clamp_pivot_y(pivot, q.pivot_base_y)
+                    q.azimuth = az
+                    q.elevation_deg = el
+                    q.distance = dist
+                },
+                _ => {}
+            }
+        },
+        .Iso => {
+            match mode {
+                .Fly => {
+                    let (pos, yaw, pitch) = fly_from_orbit(
+                        q.pivot, q.azimuth, q.elevation_deg, q.distance,
+                    )
+                    q.fly_pos = pos
+                    q.fly_yaw = yaw
+                    q.fly_pitch = pitch
+                },
+                _ => {}
+            }
+        },
+    }
+    q.camera_mode = mode
+    keys_clear(mut q.keys)
+}
+
+/// Cycles the camera mode Orbit -> Fly -> Iso -> Orbit (Tab / C).
+pub fn QuickState.cycle_camera(mut q: QuickState) {
+    let next_mode: CameraMode = q.camera_mode.next()
+    q.set_camera_mode(next_mode)
+}
+
+/// Home: jumps the camera focus to the next Home target (spawn -> player -> spawn). Fly moves
+/// the camera position (eye height +1.6); Orbit/Iso moves the pivot (Y clamped). The region
+/// streaming reloads around the new focus on the next frame if it is far away.
+pub fn QuickState.home_jump(mut q: QuickState) {
+    let (idx, pos) = home_step(q.home_idx, q.home_spawn, q.home_player, q.has_player)
+    q.home_idx = idx
+    if q.camera_mode is .Fly {
+        q.fly_pos = [pos[0u64], pos[1u64] + 1.6f32, pos[2u64]]
+    } else {
+        let p: [f32; 3] = [pos[0u64], pos[1u64] + 0.5f32, pos[2u64]]
+        q.pivot = clamp_pivot_y(p, q.pivot_base_y)
+    }
+}
+
+/// `[` / `]` time step: shifts `time_hours` by `delta_hours` (wrapped 0..24) and flips the
+/// look chip to Custom (same path as dragging the Light slider).
+pub fn QuickState.step_time(mut q: QuickState, delta_hours: f32) {
+    q.time_hours = time_step_hours(q.time_hours, delta_hours)
+    q.time_mode_custom = true
+}
+
+// ---------------------------------------------------------------------------
 // Layout (1280x760 reference, scales to any client size)
 // ---------------------------------------------------------------------------
 
@@ -1143,8 +1266,9 @@ pub fn QuickLayout.compute(app: gpu.App, q: QuickState, w: f32, h: f32) -> Quick
     let quick_toggle = Rect.new(studio_toggle.x - toggle_w - 2.0f32, 0.0f32, toggle_w, TOPBAR_H)
 
     // --- Canvas chips ---
-    let orbit_label: str = "Orbit · 35 mm · f/4"
+    let orbit_label: str = camera_chip_label(q.camera_mode, q.fly_speed)
     let orbit_w: f32 = chip_width(app, orbit_label)
+    // (camera mode hint + fly speed, measured so labels never clip)
     let orbit_chip = Rect.new(16.0f32, TOPBAR_H + 12.0f32, orbit_w, CHIP_H)
     let shot_label: str = "Find a shot"
     let shot_w: f32 = chip_width(app, shot_label)
@@ -1237,11 +1361,41 @@ pub fn look_chip_label(q: QuickState) -> str {
 // ---------------------------------------------------------------------------
 
 /// Handles one input event against the current layout: hover position, look/recipe/filter/
-/// aspect/Render clicks, Light slider drag, and RMB drag-orbit (relative mouse capture).
+/// aspect/Render clicks, Light slider drag, RMB/MMB drag-orbit, Shift drag pan, Fly mouse look,
+/// and the keyboard shortcuts (Tab/C mode, Home focus, `[`/`]` time, H hide UI).
 pub fn QuickState.on_event(
     mut q: QuickState, app: gpu.App, ev: gpu.Event, lo: QuickLayout, presets: [scene.LookPreset],
 ) needs { std.mem.Arena, gpu.Vx } {
     match ev {
+        gpu.Event.KeyDown { vk, repeat } => {
+            key_set(mut q.keys, vk, true)
+            if vk == gpu.KEY_ESCAPE {
+                // Esc clears interaction state: held keys, drags, mouse capture.
+                keys_clear(mut q.keys)
+                q.dragging_slider = false
+                if q.orbit_drag {
+                    q.orbit_drag = false
+                    let _ = app.set_mouse_capture(false)
+                }
+            } else if !repeat {
+                if vk == KEY_TAB || vk == KEY_C {
+                    q.cycle_camera()
+                } else if vk == KEY_HOME {
+                    q.home_jump()
+                } else if vk == KEY_LBRACKET {
+                    let step: f32 = if key_is(q.keys, KEY_SHIFT) { 1.0f32 / 6.0f32 } else { 1.0f32 }
+                    q.step_time(-step)
+                } else if vk == KEY_RBRACKET {
+                    let step: f32 = if key_is(q.keys, KEY_SHIFT) { 1.0f32 / 6.0f32 } else { 1.0f32 }
+                    q.step_time(step)
+                } else if vk == KEY_H {
+                    q.ui_hidden = !q.ui_hidden
+                }
+            }
+        }
+        gpu.Event.KeyUp { vk } => {
+            key_set(mut q.keys, vk, false)
+        }
         gpu.Event.MouseMove { x, y } => {
             q.mouse_x = x.to_f32()
             q.mouse_y = y.to_f32()
@@ -1254,13 +1408,15 @@ pub fn QuickState.on_event(
             q.mouse_x = x.to_f32()
             q.mouse_y = y.to_f32()
             q.has_mouse = true
-            if button == gpu.MOUSE_RIGHT {
+            if button == gpu.MOUSE_RIGHT || button == gpu.MOUSE_MIDDLE {
                 if app.set_mouse_capture(true) {
                     q.orbit_drag = true
                     q.has_mouse = false
                 }
             } else if button == gpu.MOUSE_LEFT {
-                if hit(lo.slider, q.mouse_x, q.mouse_y) {
+                if q.ui_hidden {
+                    // UI is hidden: no invisible hit targets.
+                } else if hit(lo.slider, q.mouse_x, q.mouse_y) {
                     q.dragging_slider = true
                     q.set_time_from_slider(q.mouse_x, lo.slider)
                 } else if hit(lo.look_chip, q.mouse_x, q.mouse_y) {
@@ -1281,7 +1437,7 @@ pub fn QuickState.on_event(
             q.mouse_x = x.to_f32()
             q.mouse_y = y.to_f32()
             q.has_mouse = true
-            if button == gpu.MOUSE_RIGHT && q.orbit_drag {
+            if (button == gpu.MOUSE_RIGHT || button == gpu.MOUSE_MIDDLE) && q.orbit_drag {
                 q.orbit_drag = false
                 let _ = app.set_mouse_capture(false)
             }
@@ -1293,10 +1449,17 @@ pub fn QuickState.on_event(
             q.mouse_x = x.to_f32()
             q.mouse_y = y.to_f32()
             q.has_mouse = true
-            q.distance = zoom_distance(q.distance, delta)
+            if q.camera_mode is .Fly {
+                q.fly_speed = fly_speed_step(q.fly_speed, delta)
+            } else if q.camera_mode is .Iso {
+                q.iso_size = iso_zoom(q.iso_size, delta)
+            } else {
+                q.distance = zoom_distance(q.distance, delta)
+            }
         }
         gpu.Event.Focus { focused } => {
             if !focused {
+                keys_clear(mut q.keys)
                 q.dragging_slider = false
                 if q.orbit_drag {
                     q.orbit_drag = false
@@ -1308,15 +1471,51 @@ pub fn QuickState.on_event(
     }
 }
 
-/// Per-frame tick: applies accumulated relative mouse deltas while RMB drag-orbit is active
-/// and decays the Render button press flash. `dt` is seconds since the previous frame.
+/// Per-frame tick: applies accumulated relative mouse deltas while a camera drag is active
+/// (Orbit/Iso orbit or Shift pan; Fly look), moves the Fly camera from held WASD/QE keys and
+/// decays the Render button press flash. `dt` is seconds since the previous frame.
 pub fn QuickState.tick(mut q: QuickState, app: gpu.App, dt: f32) needs { std.mem.Arena, gpu.Vx } {
     if q.orbit_drag {
         let (dx, dy) = app.mouse_delta()
         if dx != 0.0f32 || dy != 0.0f32 {
-            let (az, el) = orbit_drag(q.azimuth, q.elevation_deg, dx, dy)
-            q.azimuth = az
-            q.elevation_deg = el
+            if q.camera_mode is .Fly {
+                let (yaw, pitch) = fly_look(q.fly_yaw, q.fly_pitch, dx, dy)
+                q.fly_yaw = yaw
+                q.fly_pitch = pitch
+            } else if key_is(q.keys, KEY_SHIFT) {
+                let moved: [f32; 3] = if q.camera_mode is .Iso {
+                    iso_pan(q.pivot, q.azimuth, q.elevation_deg, q.iso_size, dx, dy)
+                } else {
+                    orbit_pan(q.pivot, q.azimuth, q.elevation_deg, q.distance, dx, dy)
+                }
+                q.pivot = clamp_pivot_y(moved, q.pivot_base_y)
+            } else {
+                let (az, el) = orbit_drag(q.azimuth, q.elevation_deg, dx, dy)
+                q.azimuth = az
+                q.elevation_deg = el
+            }
+        }
+    }
+    if q.camera_mode is .Fly {
+        let fwd_in: f32 = 0.0f32
+        if key_is(q.keys, KEY_W) { fwd_in = fwd_in + 1.0f32 }
+        if key_is(q.keys, KEY_S) { fwd_in = fwd_in - 1.0f32 }
+        let strafe: f32 = 0.0f32
+        if key_is(q.keys, KEY_D) { strafe = strafe + 1.0f32 }
+        if key_is(q.keys, KEY_A) { strafe = strafe - 1.0f32 }
+        let up_in: f32 = 0.0f32
+        if key_is(q.keys, KEY_E) { up_in = up_in + 1.0f32 }
+        if key_is(q.keys, KEY_Q) { up_in = up_in - 1.0f32 }
+        if fwd_in != 0.0f32 || strafe != 0.0f32 || up_in != 0.0f32 {
+            let boost: bool = key_is(q.keys, KEY_SHIFT)
+            let slow: bool = key_is(q.keys, KEY_CTRL)
+            let mv = fly_move_vector(q.fly_yaw, fwd_in, strafe, up_in, boost, slow)
+            let step: f32 = q.fly_speed * dt
+            q.fly_pos = [
+                q.fly_pos[0u64] + mv[0u64] * step,
+                q.fly_pos[1u64] + mv[1u64] * step,
+                q.fly_pos[2u64] + mv[2u64] * step,
+            ]
         }
     }
     if q.render_flash > 0.0f32 {
@@ -1385,7 +1584,7 @@ pub fn draw_quick(
     ui_text_centered(app, mut b, lo.overflow.x, lo.overflow.y, lo.overflow.w, lo.overflow.h, "⋯", 15.0f32, gpu.TEXT_MEDIUM, ov_fg)
 
     // --- 3. Canvas chips: surface2 at 90% alpha, 28px tall, radius 6, quiet ---
-    draw_canvas_chip(app, th, mut b, lo.orbit_chip, "Orbit · 35 mm · f/4", hovered(q, lo.orbit_chip))
+    draw_canvas_chip(app, th, mut b, lo.orbit_chip, camera_chip_label(q.camera_mode, q.fly_speed), hovered(q, lo.orbit_chip))
     draw_canvas_chip(app, th, mut b, lo.shot_chip, "Find a shot", false)
 
     // --- 4. Bottom dock: flat surface1, hairline, radius 14, no shadow ---

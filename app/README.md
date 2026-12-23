@@ -10,13 +10,14 @@ the render loop, and from M5 the **Quick mode** UI shell over the live world. `m
 | File | Contents |
 |---|---|
 | `package.blood` | Deps: `gpu` (`allow_ffi`), `anvil`, `mcdata`, `mesh`, `scene`, `image` (PNG logo decode + PNG still encode). Entry `app.main`. |
-| `app.blood` | CLI flags, DXGI adapter list, window/device creation, world loading (chunks → registry → bake → mesh → upload), the render loop (shadow → sky/world → translucent → UI), still triggers (Render 4K / F9 / `--render`), title bar, load report (`lights: N emissive blocks (...), 64 uploaded (max 64)`), summary (`+ N lights`), exit codes. Also owns the emissive light collection: `collect_emissive_candidates` scans loaded sections with `mcdata.emissive_for` (block centers, 512 nearest the pivot), `select_lights` picks the nearest 64 to the camera each frame and uploads via `gpu.App.set_lights`; `--lights off` uploads none and zeroes god rays. |
+| `app.blood` | CLI flags, DXGI adapter list, window/device creation, world loading (`RegionState` + `load_region`: chunks → registry → bake → mesh → upload; reusable across streaming reloads, old GPU meshes destroyed before re-upload), the render loop (camera tick + region re-center check → shadow → sky/world → translucent → UI), still triggers (Render 4K / F9 / `--render`), title bar, load report (`lights: ...`, `water: ...`, `metal: ...`, concise `region: center chunk (cx, cz), ...` line on every load/reload), summary, exit codes. Also owns the emissive light collection: `collect_emissive_into` scans loaded sections with `mcdata.emissive_for` (block centers, 512 nearest the camera focus, reusable buffer), `select_lights_into` picks the nearest 64 to the camera each frame and uploads via `gpu.App.set_lights`; `--lights off` uploads none and zeroes god rays. |
+| `camera.blood` | Pure camera model shared by the live loop and stills: `CameraMode` (Orbit / Fly / Iso, `next`, `label`, `hint`, `resolve_camera_arg`, `camera_chip_label`), Orbit/Iso pan + clamping (`orbit_pan`, `iso_pan`, `orbit_blocks_per_px`, `iso_blocks_per_px`, `clamp_pivot_y`), Fly look/move (`fly_forward`, `fly_right`, `fly_look`, `fly_look_at`, `fly_move_vector`, speed step, `fly_from_orbit`, `orbit_from_fly`), iso zoom, view-projections (`orbit_view_proj`, `fly_view_proj`, `iso_view_proj` ortho D3D 0..1 + aspect, `camera_view_proj`, `camera_still_view_proj`), `camera_shade_eye` / `camera_focus` / `camera_focus_dist`, Home focus cycle (`home_step`), time step (`time_step_hours`), region re-center (`recenter_threshold`, `recenter_chunk`), 256-bit held-key helpers (`key_set`, `key_is`, `keys_clear`) and the virtual-key constants. |
 | `theme.blood` | Design tokens from `docs/ui-drafts.md` ("Colors — dark and light themes"): `Theme.dark()` / `Theme.light()` / `theme_for(name)`, RGBA8 packing helpers (`rgba`, `rgb`, `with_alpha`), `clamp01`, `lerpf`. |
 | `ui.blood` | 2D primitives over `gpu.UiBatch` (rects, rounded rects via CPU triangle fans, circles, panels, outlines, text helpers) and the Voxel widgets: `chip`, `primary_button`, `plain_text_toggle`, `slider`, plus `Rect` + `hit(rect, x, y)`. |
 | `filters.blood` | Camera-filter table (10 film-style filters: `FilterSpec`, `filters()`, `filter_at`, `filter_label`, `next_filter`, `filter_index_of`, `resolve_filter_arg`) and the pure `apply_filter(rig, spec)` merge over a `LightRig` (multiplicative bloom/sat/contrast/exposure/tint/gamma, additive lift/vignette/warmth/halation/grain, mono max). |
-| `quick_mode.blood` | Quick mode state, layout, interaction and drawing: light rigs (`time_rig`, `look_rig` with 8 preset rigs, `time_in_rig`, `rig_to_params` incl. the realism-pass-4 `emissive_gain`, `leaf_translucency`, `godray_intensity`, `godray_decay` fields), preset/recipe/filter/aspect cycles, orbit camera helpers, `QuickState` (incl. `render_requested` + still-save toast, `current_rig` = rig/time + filter), `QuickLayout.compute`, `QuickState.on_event`, `QuickState.tick`, `draw_quick`. |
-| `still.blood` | Still composition/export: `StillTemplate` (clean / gallery / cinema), target-size defaults + `--size` parsing, pure `still_layout` (frame crop, dim strips, gallery border inset, credits/logo boxes, letterbox bars, text scale from the 760 px live reference), `still_view_proj` (vertical-FOV-preserving reprojection), output naming (`StillName`, `still_file_name`, `still_output_path`, `unique_output_path`, `sanitize_slug`, `path_dir`), `LogoImage` + `load_logo` (pkg/image decode + Lanczos cap), `build_still_overlay` (overlay-only UI batches: guide/border/credits/mark + logo image quads, multi-copy soft shadow so credits read on white backdrops), `render_still_png` (gpu still render → PNG encode). |
-| `app_tests.blood` | 33 pure-logic tests (tokens, hit testing, time→sun arc, time/preset rigs incl. HDR post/cloud/moon/star values, 8 preset rigs / backdrop / mist / DOF / tilt-shift expectations, 10-filter table + `apply_filter` merge + `--filter` parsing, `SceneParams` mapping, clock formatting, slider mapping, aspect + frame-guide geometry, orbit drag / zoom clamps, recipe/filter cycles, `QuickState` transitions incl. filter reset + custom time keeping rig defaults; still target sizes + `--size`/template parsing, gallery/clean/cinema layout geometry, output naming + paths, 1:1 vertical-FOV projection, render request + toast). |
+| `quick_mode.blood` | Quick mode state, layout, interaction and drawing: light rigs (`time_rig`, `look_rig` with 8 preset rigs, `time_in_rig`, `rig_to_params` incl. the realism-pass-4 `emissive_gain`, `leaf_translucency`, `godray_intensity`, `godray_decay` fields), preset/recipe/filter/aspect cycles, orbit camera helpers (`orbit_eye`, `orbit_drag`, `zoom_distance`), `QuickState` (looks/time/filter/aspect, camera mode + pivot + fly pose + `iso_size`/`fly_speed`, held keys, Home targets, `ui_hidden`, `render_requested` + toast, `current_rig` = rig/time + filter), `QuickState.set_camera_mode`/`cycle_camera`/`home_jump`/`step_time`, `QuickLayout.compute`, `QuickState.on_event` (mouse + Tab/C, Home, `[`/`]`, H), `QuickState.tick` (orbit/look drag, Shift pan, Fly WASD/QE movement), `draw_quick`. |
+| `still.blood` | Still composition/export: `StillTemplate` (clean / gallery / cinema), target-size defaults + `--size` parsing, pure `still_layout` (frame crop, dim strips, gallery border inset, credits/logo boxes, letterbox bars, text scale from the 760 px live reference), `still_view_proj` (vertical-FOV-preserving reprojection, used by the Orbit still path; Fly/Iso stills use `camera_still_view_proj` with the active camera mode), output naming (`StillName`, `still_file_name`, `still_output_path`, `unique_output_path`, `sanitize_slug`, `path_dir`), `LogoImage` + `load_logo` (pkg/image decode + Lanczos cap), `build_still_overlay` (overlay-only UI batches: guide/border/credits/mark + logo image quads, multi-copy soft shadow so credits read on white backdrops), `render_still_png` (gpu still render → PNG encode). |
+| `app_tests.blood` | Pure-logic tests (tokens, hit testing, time→sun arc, time/preset rigs incl. HDR post/cloud/moon/star values, 8 preset rigs / backdrop / mist / DOF / tilt-shift expectations, 10-filter table + `apply_filter` merge + `--filter` parsing, `SceneParams` mapping, clock formatting, slider mapping, aspect + frame-guide geometry, orbit drag / zoom clamps, recipe/filter cycles, `QuickState` transitions incl. filter reset + custom time keeping rig defaults; still target sizes + `--size`/template parsing, gallery/clean/cinema layout geometry, output naming + paths, 1:1 vertical-FOV projection, render request + toast; M9: camera mode cycle/hints/`--camera` parsing, orbit/iso pan math + distance scaling + Y clamp, iso zoom and fly speed steps, Fly look/pitch clamp/move vector/boost/slow, orbit↔fly view-direction preservation, iso ortho projection finite/centered/aspect-aware + still view-proj per mode, Home spawn/player alternation, re-center threshold inside/outside + chunk guard, `[`/`]` time step wrap + Custom chip, held-key bitset helpers). |
 
 ## Flags
 
@@ -24,7 +25,8 @@ the render loop, and from M5 the **Quick mode** UI shell over the live world. `m
 voxel [--world <folder>] [--jar <path>] [--radius N] [--demo mesh|gradient]
       [--adapter N] [--w N] [--h N] [--frames N] [--tearing] [--help]
       [--theme dark|light] [--aspect 16:9|1:1] [--preset ID] [--filter ID] [--elev DEG]
-      [--azimuth DEG] [--time H] [--lights on|off]
+      [--azimuth DEG] [--camera orbit|fly|iso] [--center X Z] [--center-chunk CX CZ]
+      [--fly X Y Z] [--time H] [--lights on|off]
       [--render <out.png>] [--size WxH] [--template clean|gallery|cinema]
       [--credits "TITLE | BY AUTHOR"] [--logo <path.png>] [--mark "text"] [--out <dir>]
 ```
@@ -47,6 +49,16 @@ voxel [--world <folder>] [--jar <path>] [--radius N] [--demo mesh|gradient]
 - `--azimuth DEG` - initial orbit camera azimuth in degrees, -360..360 (default 41.25 ≈ 0.72 rad).
   The sun is ~100° off-screen at the default azimuth in Golden Hour; pass `--azimuth 184` with a
   low `--time` (sunset sun sits at ~94° azimuth) to face the sun for god-ray/backlit captures.
+- `--camera orbit|fly|iso` - initial camera mode (default `orbit`: perspective orbit around the
+  pivot; `fly`: free 6-DOF camera; `iso`: orthographic orbit around the same pivot, `iso_size`
+  default 60 blocks). Also accepts `isometric`.
+- `--center X Z` - start the loaded region and the camera pivot centered on world block
+  coordinates X Z (integers; pivot Y stays at the player/spawn Y).
+- `--center-chunk CX CZ` - start the loaded region around chunk (CX, CZ); pivot at the chunk
+  center `(CX*16+8, pivotY, CZ*16+8)`.
+- `--fly X Y Z` - Fly camera start position in integer world block coords; implies
+  `--camera fly` unless overridden and looks toward the region/world pivot. Without
+  `--center`/`--center-chunk` the initial region is centered on the fly position's chunk.
 - `--time H` - custom time of day in hours (decimal `17.8` or `HH:MM` `17:48`), equivalent to
   dragging the Light slider: keeps the preset's backdrop/clouds/grade/emissive/leaf/god-ray
   values but drives sun/sky/fog/exposure/moon/stars from `time_rig(H)`.
@@ -87,7 +99,9 @@ Layout follows `docs/ui-drafts.md` "Draft 1 — Quick mode", scaled to the live 
   `Render 4K` primary button (hover `accent_hover`, press flash `accent_pressed`), `⋯`
   overflow glyph.
 - **Canvas chips (over the viewport, 28 px tall, radius 6, surface2 @ 90% alpha):** top-left
-  `Orbit · 35 mm · f/4`, top-right `Find a shot`.
+  camera mode + control hint: Orbit `Orbit · RMB orbit · Shift+RMB pan`, Fly
+  `Fly · WASD move · RMB look · Q/E up/down · <N> b/s` (move speed from the wheel), Iso
+  `Iso · RMB orbit · wheel zoom`; top-right `Find a shot`.
 - **Frame guide:** only for `1:1` — the canvas outside the centered square crop (the square sits
   between the top bar and the dock band) is dimmed with black 55%, a 1 px white 59% hairline is
   inset 3% inside the square (gallery border), and "credits" / "logo" placeholders sit
@@ -105,12 +119,65 @@ Layout follows `docs/ui-drafts.md` "Draft 1 — Quick mode", scaled to the live 
 
 ### Interactions
 
-- **RMB drag** — orbit camera with relative mouse capture (`App.set_mouse_capture(true)` on
-  right-button down, `App.mouse_delta()` each frame: dx → azimuth `- dx*0.0045` rad, dy →
-  elevation `- dy*0.25°` clamped −5°..85°, distance unchanged; release / focus loss restores
-  cursor and ends capture). Initial camera: azimuth 0.72 rad, elevation 38°, distance 40 blocks
-  around the world pivot (the M4 Golden Hour framing, static — no auto-orbit).
-- **Wheel** — zoom: distance `- (delta/120)*3.5`, clamped 12..120 blocks.
+- **Camera modes** (`Tab` or `C`, toggles only on the non-repeat keydown; Orbit → Fly → Iso →
+  Orbit; `--camera` sets the start mode; held keys clear on every switch):
+  - **Orbit** (default) — perspective orbit around `pivot` (initial = player/spawn, or
+    `--center`): azimuth 0.72 rad, elevation 38°, distance 40 blocks (the M4 Golden Hour
+    framing, static — no auto-orbit). RMB (or MMB) drag orbits with relative mouse capture
+    (`App.set_mouse_capture(true)` + `App.mouse_delta()`: dx → azimuth `- dx*0.0045` rad, dy →
+    elevation `- dy*0.25°` clamped −5°..85°); Shift + RMB/MMB drag pans the pivot in the
+    camera's screen plane (grab-the-world: drag right moves the pivot left, drag down moves it
+    up; blocks/px = `2*distance*tan(22.5°)/720`, so it feels 1:1 at the pivot; pivot Y clamped
+    to base ±60 blocks); wheel zooms distance `- (delta/120)*3.5`, clamped 12..120 blocks.
+  - **Fly** — free 6-DOF camera `(fly_pos, fly_yaw, fly_pitch)` (pitch clamped ±89°). RMB hold
+    captures the mouse for relative look (dx → yaw `+ dx*0.0025` rad, dy → pitch
+    `- dy*0.0025`); `W`/`S` move along the horizontal look direction, `A`/`D` strafe, `Q`/`E`
+    down/up (diagonals normalized); Shift = ×4 boost, Ctrl = ×0.25 slow; movement works whether
+    or not RMB is held. Wheel changes move speed (2..120 blocks/s, default 20; shown in the
+    chip). Switching Orbit → Fly places the camera at the old orbit eye with yaw/pitch looking
+    at the old pivot; switching Fly → Orbit (or Iso) puts the pivot 30 blocks ahead of the fly
+    camera (Y clamped ±60) and derives azimuth/elevation/distance from the eye–pivot vector so
+    the view direction is preserved. Fly → Iso paths through the same pivot derivation.
+  - **Iso** — orthographic orbit around the same `pivot`/azimuth/elevation: ortho height
+    `iso_size` blocks (default 60, wheel changes it 20..200, ±6 per notch; horizontal extent =
+    `iso_size * aspect`), eye pulled back 320 blocks along the view direction (near 1, far 900,
+    D3D 0..1 depth), while shading/fog/LOD use the orbit eye at `distance` so fog and speculars
+    read like Orbit. RMB orbits, Shift+RMB pans (blocks/px = `iso_size/720`), wheel zooms.
+  - **Home** — cycles the focus spawn → player → spawn (reads spawn/player from level.dat;
+    without an embedded player tag it stays on spawn). Fly moves the camera there (+1.6 eye
+    height), Orbit/Iso moves the pivot (+0.5 Y, clamped); if the target is far away the region
+    streams in around it on the next frame.
+  - **`[` / `]`** — time −/+ 1 hour (Shift: 10 min), wrapped 0..24; calls the same custom-time
+    path as the Light slider so the look chip flips to `Custom ▾`.
+  - **`H`** — toggle hiding the UI/overlays (world only, no frame guide or chips; window
+    title and fps keep updating). **Esc** clears held keys, drags and mouse capture (never
+    quits); focus loss also clears held keys and releases capture.
+- **Wheel** — mode dependent: Orbit zoom distance 12..120, Iso ortho height 20..200, Fly move
+  speed 2..120 blocks/s.
+
+### Region streaming (D4 first stage)
+
+- The loaded region is `radius` chunks around a center chunk (`--radius 0..8`, default 4;
+  `region_cx`, `region_cz`). `load_region` decodes, scans (emissive candidates near the camera
+  focus, water/metal), bakes, meshes in parallel and uploads into one reusable `RegionState`;
+  before each reload it destroys the old GPU meshes/texture array and clears the mesh/origin/
+  light-candidate buffers (no per-reload growth). It prints a concise line on every load/reload:
+  `region: center chunk (cx, cz), N chunks, M quads, T trans quads, W water, K metal, E emissive,
+  decode .. ms, bake .. ms, mesh .. ms, upload .. ms (R ms)`.
+- **Trigger:** each frame the camera focus (Fly position; Orbit/Iso pivot) is compared with the
+  center chunk's world center; if the horizontal distance exceeds `(radius*16) - 24` blocks
+  (floored at 8; radius 4 → 40, radius 5 → 56) and the focus is in a different chunk, the
+  region synchronously reloads around the focus point's chunk. The camera never moves during a
+  reload; view/look/preset/filter/time/selection state is kept. The shadow frustum anchor
+  follows the new region center chunk after a reload (on the initial load it stays at the
+  camera pivot, so existing stills are unchanged).
+- **Timing (CardyCraft, RTX 3060 Laptop, radius 5, 121 chunks):** initial load 555 ms (decode
+  91, bake 15, mesh 61, upload 279); reloads 524–746 ms (decode 66–116, bake 11–16, mesh 50–68,
+  upload 193–364). It is a synchronous hitch (no async/prefetch yet).
+- **Memory:** private bytes measured over a 38 s radius-5 run with 11 reloads while flying:
+  407.2 MB baseline → 408.5 (5 s) → transient 742.8 sampled mid-reload (old + new region CPU
+  copies coexist) → 408.5 (15 s) → 406.5 (20 s) → 374.2 (25 s) → 373.9 (30 s) → 338.6 MB after
+  8 s idle; flat/bounded, no growth per reload or per frame.
 - **Light slider** — press/drag maps mouse x to 0..24 h, switches lighting to `time_rig(t)`
   (day arc 58° at noon, night dip −32° at midnight; warm low sun → white noon → dim blue
   moonlit night) and updates the world live every frame. The look chip label becomes
@@ -167,7 +234,8 @@ Layout follows `docs/ui-drafts.md` "Draft 1 — Quick mode", scaled to the live 
   the output directory and shows a transient `Saved 3840×2160 PNG` toast in the status bar
   (~3 s, green; red error pill on failure). **F9** (world mode) does the same. **Quick / Studio**
   — display state only (Studio shows as inactive text3; hover lightens it). **World chip / Find
-  a shot / + Effect / Logo / ⋯ / Orbit chip** — hover affordance only, no popovers yet.
+  a shot / + Effect / Logo / ⋯ / camera chip** — hover affordance only, no popovers yet
+  (camera mode/hints are driven by keys `Tab`/`C`, not by clicking the chip).
 - All chips lighten on hover (`hover` fill, text1); primary button hover is `accent_hover`;
   slider knob grows slightly on hover/drag.
 
@@ -296,6 +364,30 @@ window; all in `captures\`, gitignored):
   length-taking `vx_text_*_n` APIs, stack scratch arrays, hoisted `UiBatch`/sort/light buffers);
   memory is flat over long sessions and `Esc` clears drags/mouse capture instead of quitting.
 
+### M9: camera modes + region streaming captures
+
+- `captures\m9-fly.png` — live window (1296×759 outer / 1280×720 client) in **Fly** after
+  pressing `C` and holding `W` for 1.2 s: HUD chip reads `Fly · WASD move · RMB look · Q/E
+  up/down · 20 b/s`, camera has moved forward over the snow/trees, look chip `Golden Hour ▾`.
+  (In the same run `]`/`[` flipped the look chip to `Custom ▾`, wheel/RMB-drag/Home/`H`/Esc
+  were exercised without issue.)
+- `captures\m9-iso.png` — same run, `C` again into **Iso**: chip `Iso · RMB orbit · wheel
+  zoom`, orthographic isometric view of the compound and trees at 60-block ortho height.
+- `captures\m9-recenter.png` — same run after flying 80+ blocks across several region reloads
+  (radius 5, region center moved from chunk (31,56) to (22,52), then further in the memory
+  run): chip `Fly · ...`, look chip `Custom ▾` (time stepped by `[`/`]`), different scenery at
+  the new region — the whole world streamed in around the moving camera.
+- `captures\m9-iso-still.png` — 1280×720 `--camera iso --render` still (ortho isometric, same
+  post chain); `--render` also verified with `--camera fly --fly ...` and `--camera orbit`.
+- Scripted interactive test (PowerShell + `PostMessage`, pattern in the slice report): radius 5
+  CardyCraft run with `C` → Fly, `W` held 5.2 s (region reload logged), `F9` still saved
+  (3840×2160, 277 ms), RMB look + Esc release + `WM_KILLFOCUS` clear, `WM_CLOSE` → exit 0;
+  6384 frames in 35.5 s, avg 179.8 fps; 4 region loads at 524–746 ms.
+- 1:1 `Diorama White` gallery card still (`captures\still-diorama-card.png` framing: `--preset
+  diorama_white --elev 24 --filter natural --aspect 1:1 --size 2048x2048 --credits ... --logo
+  ...`) re-rendered and inspected: composition, border, credits, logo and backdrop unchanged
+  (only sub-1% per-pixel differences vs the existing capture, same framing/grade).
+
 ### Quick mode visuals / known gaps
 
 - No popovers/menus, no Studio workspace, no recipe thumbnails, no effect/logo layers, no
@@ -317,7 +409,14 @@ window; all in `captures\`, gitignored):
   (single-pass 12-tap DOF scatter, no bokeh blades, no TAA/accumulation). Backdrop override is
   Sky / StudioWhite / Solid / Gradient (no image or transparent-alpha backdrop), mist is a
   height-fog band with cheap 2D noise (not volumetric, no sun-lighting/shadowing), and there
-  are no particles/snowflakes, lens flares, light leaks, clip regions, camera fly/WASD controls
-  or region streaming yet. Presets are baked rigs in `app/quick_mode.blood` (the 22 scene
-  presets exist in `scene` but only these 8 are wired to the chip/`--preset`); recipe chip is
-  still label-only.
+  are no particles/snowflakes, lens flares, light leaks or clip regions yet.
+- **Camera / streaming known gaps:** region streaming is synchronous (a 0.5–0.75 s hitch per
+  reload at radius 5; no async background streaming or prefetch ring in the camera direction,
+  no separate LOD, no fixed-box region lock yet), re-centering loads a full square of chunks
+  rather than only the new ring, and the transient CPU peak during a reload is ~2× one region
+  while old and new bake tables coexist. No Walk mode (gravity/collision), no click-pick focus
+  (`F`), no `F11` fullscreen, no `P` time-lapse, no `V` compare, no camera bookmarks/paths, no
+  smooth interpolation on mode switch (state is converted so the view does not jump), and Fly
+  has no world-Y clamp. Presets are baked rigs in `app/quick_mode.blood` (the 22 scene presets
+  exist in `scene` but only these 8 are wired to the chip/`--preset`); recipe chip is still
+  label-only.

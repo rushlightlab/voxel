@@ -90,8 +90,12 @@ is left uncommitted:
       the still layout.
 - [ ] **Settings persistence** (`%LOCALAPPDATA%\Voxel\settings.json`), Appearance System/Dark/Light default,
       recent worlds, adapter selector, output folder picker, open-folder dialogs.
-- [ ] **Keyboard + camera**: Fly mode (WASD + RMB look), `Tab` cycle mode, `H` hide UI, `F11` fullscreen,
-      `[`/`]` time, `P` time-lapse, `V` compare, Home (spawn/player), F focus; pan with Shift+MMB.
+- [x] **Camera modes + region streaming** (2026-12-23): Orbit / Fly / Iso (`Tab`/`C` cycle, `--camera`,
+      `--center`/`--center-chunk`/`--fly`), Shift+RMB/MMB pan, Fly WASD/QE + RMB look + Shift×4/Ctrl×0.25 +
+      wheel speed, Iso ortho orbit + wheel `iso_size`, Home spawn/player, `[`/`]` time, `H` hide UI, stills in
+      every mode; synchronous region re-center reload (`region:` line, reuse + old GPU mesh destroy, memory
+      flat over 11 reloads; 0.52–0.75 s hitch at radius 5). Still open from this item: `F11` fullscreen,
+      `P` time-lapse, `V` compare, `F` focus; no async streaming/prefetch ring, no Walk mode, no click-pick focus.
 - [ ] **Diorama clip region** (box/cylinder cut) + clip-region frame helper (needed for studio diorama cards).
 - [ ] **Dimensions switcher**, mini-map, bookmarks.
 

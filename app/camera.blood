@@ -1,0 +1,442 @@
+/// `app.camera`: camera modes (Orbit / Fly / Iso), pure camera math, key-state helpers and the
+/// region re-center decision. Everything here is pure (no GPU/window) so it is unit-tested in
+/// `app_tests.blood`; `QuickState` (quick_mode.blood) owns the live camera fields and event/tick
+/// glue, and `app.blood` uses these helpers to build the live / still view-projection.
+namespace app
+
+// ---------------------------------------------------------------------------
+// Camera modes
+// ---------------------------------------------------------------------------
+
+/// Camera mode cycled by `Tab` / `C` (Orbit -> Fly -> Iso -> Orbit).
+@derive(Eq, Show, Copy)
+pub enum CameraMode {
+    Orbit,
+    Fly,
+    Iso,
+}
+
+/// Next mode in the Tab/C cycle: Orbit -> Fly -> Iso -> Orbit.
+pub fn CameraMode.next(m: CameraMode) -> CameraMode {
+    if m is .Orbit { return .Fly }
+    if m is .Fly { return .Iso }
+    .Orbit
+}
+
+/// Short mode name shown in the HUD chip ("Orbit" / "Fly" / "Iso").
+pub fn CameraMode.label(m: CameraMode) -> str {
+    if m is .Fly { return "Fly" }
+    if m is .Iso { return "Iso" }
+    "Orbit"
+}
+
+/// HUD control hint for a mode (constant text: no per-frame allocation).
+pub fn CameraMode.hint(m: CameraMode) -> str {
+    if m is .Fly { return "Fly · WASD move · RMB look · Q/E up/down" }
+    if m is .Iso { return "Iso · RMB orbit · wheel zoom" }
+    "Orbit · RMB orbit · Shift+RMB pan"
+}
+
+/// Chip label: the mode hint, plus the current move speed in Fly mode (wheel adjusts speed).
+pub fn camera_chip_label(mode: CameraMode, fly_speed: f32) -> str {
+    if mode is .Fly {
+        let n: u64 = (fly_speed + 0.5f32).to_i32().to_u64()
+        return "${mode.label()} · WASD move · RMB look · Q/E up/down · ${n} b/s"
+    }
+    mode.hint()
+}
+
+/// Parses `--camera`: orbit | fly | iso (also accepts "isometric", case-insensitive).
+pub fn resolve_camera_arg(arg: str) -> Option<CameraMode> {
+    let low = std.text.lower(arg)
+    if low == "orbit" { return .Some(CameraMode.Orbit) }
+    if low == "fly" { return .Some(CameraMode.Fly) }
+    if low == "iso" || low == "isometric" { return .Some(CameraMode.Iso) }
+    .None
+}
+
+/// Win32 virtual-key codes used by the camera / editor shortcuts.
+pub const KEY_TAB: i32 = 9i32
+pub const KEY_SHIFT: i32 = 16i32
+pub const KEY_CTRL: i32 = 17i32
+pub const KEY_HOME: i32 = 36i32
+pub const KEY_A: i32 = 65i32
+pub const KEY_C: i32 = 67i32
+pub const KEY_D: i32 = 68i32
+pub const KEY_E: i32 = 69i32
+pub const KEY_H: i32 = 72i32
+pub const KEY_Q: i32 = 81i32
+pub const KEY_S: i32 = 83i32
+pub const KEY_W: i32 = 87i32
+pub const KEY_LBRACKET: i32 = 219i32
+pub const KEY_RBRACKET: i32 = 221i32
+
+// ---------------------------------------------------------------------------
+// Held-key bitset (256 virtual keys = 4 x u64)
+// ---------------------------------------------------------------------------
+
+/// Sets or clears the bit for virtual key `vk` in a 256-bit held-key mask. Out-of-range keys
+/// are ignored. Fixed [u64; 4] value: cheap to copy and store in `QuickState`.
+pub fn key_set(mut bits: [u64; 4], vk: i32, down: bool) {
+    if vk < 0i32 || vk >= 256i32 { return }
+    let v: u64 = vk.to_u64()
+    let w: u64 = v >> 6u64
+    let bit: u64 = 1u64 << (v & 63u64)
+    if down {
+        bits[w] = bits[w] | bit
+    } else {
+        if (bits[w] & bit) != 0u64 {
+            bits[w] = bits[w] - bit
+        }
+    }
+}
+
+/// True when virtual key `vk` is currently held in `bits`.
+pub fn key_is(bits: [u64; 4], vk: i32) -> bool {
+    if vk < 0i32 || vk >= 256i32 { return false }
+    let v: u64 = vk.to_u64()
+    let w: u64 = v >> 6u64
+    let bit: u64 = 1u64 << (v & 63u64)
+    (bits[w] & bit) != 0u64
+}
+
+/// Clears every held key (focus loss, mode switch, Esc).
+pub fn keys_clear(mut bits: [u64; 4]) {
+    bits[0u64] = 0u64
+    bits[1u64] = 0u64
+    bits[2u64] = 0u64
+    bits[3u64] = 0u64
+}
+
+// ---------------------------------------------------------------------------
+// Fly camera math
+// ---------------------------------------------------------------------------
+
+/// Camera constants shared by live + still projections.
+pub const CAM_FOV_Y_DEG: f32 = 45.0f32
+pub const CAM_NEAR: f32 = 0.1f32
+pub const CAM_FAR: f32 = 500.0f32
+/// Isometric ortho camera sits this far back along the view direction (so nothing clips behind
+/// the near plane regardless of the region extent); near/far bracket the loaded region.
+pub const ISO_EYE_DIST: f32 = 320.0f32
+pub const ISO_NEAR: f32 = 1.0f32
+pub const ISO_FAR: f32 = 900.0f32
+/// Isometric ortho view height in blocks: wheel changes it 20..200, default 60.
+pub const ISO_SIZE_MIN: f32 = 20.0f32
+pub const ISO_SIZE_MAX: f32 = 200.0f32
+pub const ISO_SIZE_DEFAULT: f32 = 60.0f32
+/// Fly move speed in blocks/second: wheel changes it 2..120, default 20.
+pub const FLY_SPEED_MIN: f32 = 2.0f32
+pub const FLY_SPEED_MAX: f32 = 120.0f32
+pub const FLY_SPEED_DEFAULT: f32 = 20.0f32
+/// Fly pitch clamp (+-89 degrees) and mouse-look sensitivity (radians per pixel).
+pub const FLY_PITCH_MAX_DEG: f32 = 89.0f32
+pub const FLY_LOOK_SENS: f32 = 0.0025f32
+/// Fly movement multipliers: Shift x4 boost, Ctrl x0.25 slow.
+pub const FLY_BOOST: f32 = 4.0f32
+pub const FLY_SLOW: f32 = 0.25f32
+/// Orbit/Iso pivot Y is clamped to base pivot Y +- this many blocks.
+pub const ORBIT_PIVOT_RANGE: f32 = 60.0f32
+/// When switching Fly -> Orbit the new pivot is this many blocks ahead of the fly camera.
+pub const ORBIT_SWITCH_DIST: f32 = 30.0f32
+/// Pixels-per-block pan reference height (the 720p live reference layout).
+pub const PAN_REF_H: f32 = 720.0f32
+
+pub fn fov_y_rad() -> f32 {
+    CAM_FOV_Y_DEG * (std.f32.PI / 180.0f32)
+}
+
+pub fn deg_rad(deg: f32) -> f32 {
+    deg * (std.f32.PI / 180.0f32)
+}
+
+pub fn rad_deg(rad: f32) -> f32 {
+    rad * (180.0f32 / std.f32.PI)
+}
+
+/// Fly forward unit vector from yaw (radians, 0 = +X, +90 deg = +Z) and pitch (radians, + up).
+pub fn fly_forward(yaw: f32, pitch: f32) -> [f32; 3] {
+    let cp: f32 = std.f32.cos(pitch)
+    [std.f32.cos(yaw) * cp, std.f32.sin(pitch), std.f32.sin(yaw) * cp]
+}
+
+/// Fly horizontal right unit vector for `yaw`.
+pub fn fly_right(yaw: f32) -> [f32; 3] {
+    [-std.f32.sin(yaw), 0.0f32, std.f32.cos(yaw)]
+}
+
+/// Mouse look: dx turns yaw right, dy looks down; pitch clamped to +-89 degrees.
+pub fn fly_look(yaw: f32, pitch: f32, dx: f32, dy: f32) -> (f32, f32) {
+    let ny: f32 = yaw + dx * FLY_LOOK_SENS
+    let lim: f32 = deg_rad(FLY_PITCH_MAX_DEG)
+    let p: f32 = pitch - dy * FLY_LOOK_SENS
+    if p < -lim { p = -lim }
+    if p > lim { p = lim }
+    (ny, p)
+}
+
+/// Yaw/pitch that look from `pos` toward `target` (pitch clamped +-89 degrees).
+pub fn fly_look_at(pos: [f32; 3], target: [f32; 3]) -> (f32, f32) {
+    let d = vec3_norm(vec3_sub(target, pos))
+    let yaw: f32 = std.f32.atan2(d[2u64], d[0u64])
+    let lim: f32 = deg_rad(FLY_PITCH_MAX_DEG)
+    let p: f32 = std.f32.asin(d[1u64])
+    if p < -lim { p = -lim }
+    if p > lim { p = lim }
+    (yaw, p)
+}
+
+/// Per-unit-speed movement direction for Fly: `fwd` (+W/-S), `strafe` (+D/-A), `up` (+E/-Q),
+/// scaled by Shift (x4) and Ctrl (x0.25). Diagonals are normalized so combined input never
+/// exceeds the unit speed.
+priv fn fly_move_vector(yaw: f32, fwd: f32, strafe: f32, up: f32, boost: bool, slow: bool) -> [f32; 3] {
+    let r = fly_right(yaw)
+    let x: f32 = std.f32.cos(yaw) * fwd + r[0u64] * strafe
+    let z: f32 = std.f32.sin(yaw) * fwd + r[2u64] * strafe
+    let y: f32 = up
+    let len: f32 = std.f32.sqrt(x * x + y * y + z * z)
+    if len > 1.0f32 {
+        x = x / len
+        y = y / len
+        z = z / len
+    }
+    let mult: f32 = 1.0f32
+    if boost { mult = mult * FLY_BOOST }
+    if slow { mult = mult * FLY_SLOW }
+    [x * mult, y * mult, z * mult]
+}
+
+/// Fly start pose when switching from Orbit: pos = orbit eye, yaw/pitch looking at the pivot.
+pub fn fly_from_orbit(pivot: [f32; 3], azimuth: f32, elevation_deg: f32, distance: f32) -> ([f32; 3], f32, f32) {
+    let pos: [f32; 3] = orbit_eye(pivot, azimuth, elevation_deg, distance)
+    let yaw: f32 = azimuth + std.f32.PI
+    let pitch: f32 = -deg_rad(elevation_deg)
+    (pos, yaw, pitch)
+}
+
+/// Orbit state when switching from Fly: pivot = 30 blocks ahead of the fly camera (Y clamped to
+/// base +-60), azimuth/elevation/distance derived from the eye-pivot vector so the view stays
+/// pointing the same way (Orbit clamps elevation to -5..85 deg and distance to 12..120).
+pub fn orbit_from_fly(pos: [f32; 3], yaw: f32, pitch: f32, base_y: f32) -> ([f32; 3], f32, f32, f32) {
+    let f = fly_forward(yaw, pitch)
+    let ahead: [f32; 3] = [
+        pos[0u64] + f[0u64] * ORBIT_SWITCH_DIST,
+        pos[1u64] + f[1u64] * ORBIT_SWITCH_DIST,
+        pos[2u64] + f[2u64] * ORBIT_SWITCH_DIST,
+    ]
+    let pivot = clamp_pivot_y(ahead, base_y)
+    let dv = vec3_sub(pos, pivot)
+    let dist: f32 = std.f32.sqrt(vec3_dot(dv, dv))
+    if dist < 1.0f32 { dist = 1.0f32 }
+    let az: f32 = std.f32.atan2(dv[2u64], dv[0u64])
+    let el: f32 = rad_deg(std.f32.asin(dv[1u64] / dist))
+    if el < -5.0f32 { el = -5.0f32 }
+    if el > 85.0f32 { el = 85.0f32 }
+    if dist < 12.0f32 { dist = 12.0f32 }
+    if dist > 120.0f32 { dist = 120.0f32 }
+    (pivot, az, el, dist)
+}
+
+// ---------------------------------------------------------------------------
+// Orbit / Iso pan, zoom, clamping
+// ---------------------------------------------------------------------------
+
+/// Clamps pivot Y to base pivot Y +- 60 blocks.
+pub fn clamp_pivot_y(pivot: [f32; 3], base_y: f32) -> [f32; 3] {
+    let lo: f32 = base_y - ORBIT_PIVOT_RANGE
+    let hi: f32 = base_y + ORBIT_PIVOT_RANGE
+    let y: f32 = pivot[1u64]
+    if y < lo { y = lo }
+    if y > hi { y = hi }
+    [pivot[0u64], y, pivot[2u64]]
+}
+
+/// Blocks per pixel for an Orbit pan at `distance`: the visible height at the pivot
+/// (`2 * distance * tan(fov/2)`) spread over the 720 px reference viewport, so dragging moves
+/// the world 1:1 with the cursor.
+pub fn orbit_blocks_per_px(distance: f32) -> f32 {
+    let t: f32 = std.f32.tan(fov_y_rad() * 0.5f32)
+    2.0f32 * distance * t / PAN_REF_H
+}
+
+/// Blocks per pixel for an Iso pan: the ortho view height (`iso_size` blocks) over 720 px.
+pub fn iso_blocks_per_px(iso_size: f32) -> f32 {
+    iso_size / PAN_REF_H
+}
+
+/// Grab-the-world pan around `pivot`: drag right moves the pivot left (-right), drag down
+/// moves the pivot up (+camera up) so the scene follows the cursor.
+pub fn pan_pivot(pivot: [f32; 3], azimuth: f32, elevation_deg: f32, blocks_per_px: f32, dx: f32, dy: f32) -> [f32; 3] {
+    let az: f32 = azimuth
+    let el: f32 = deg_rad(elevation_deg)
+    let ce: f32 = std.f32.cos(el)
+    let se: f32 = std.f32.sin(el)
+    let ca: f32 = std.f32.cos(az)
+    let sa: f32 = std.f32.sin(az)
+    // right = (sin az, 0, -cos az); up_cam = (-cos az sin el, cos el, -sin az sin el)
+    let a: f32 = -dx * blocks_per_px
+    let b: f32 = dy * blocks_per_px
+    let rx: f32 = sa
+    let rz: f32 = -ca
+    let ux: f32 = -ca * se
+    let uy: f32 = ce
+    let uz: f32 = -sa * se
+    [
+        pivot[0u64] + rx * a + ux * b,
+        pivot[1u64] + uy * b,
+        pivot[2u64] + rz * a + uz * b,
+    ]
+}
+
+/// Orbit pan (scale by distance): screen-plane pan of the pivot.
+pub fn orbit_pan(pivot: [f32; 3], azimuth: f32, elevation_deg: f32, distance: f32, dx: f32, dy: f32) -> [f32; 3] {
+    pan_pivot(pivot, azimuth, elevation_deg, orbit_blocks_per_px(distance), dx, dy)
+}
+
+/// Iso pan (scale by ortho height): screen-plane pan of the pivot.
+pub fn iso_pan(pivot: [f32; 3], azimuth: f32, elevation_deg: f32, iso_size: f32, dx: f32, dy: f32) -> [f32; 3] {
+    pan_pivot(pivot, azimuth, elevation_deg, iso_blocks_per_px(iso_size), dx, dy)
+}
+
+/// Iso wheel zoom: one notch (120) changes the ortho height by 6 blocks; clamped 20..200.
+/// Wheel up (positive delta) zooms in (smaller height).
+pub fn iso_zoom(iso_size: f32, wheel_delta: i32) -> f32 {
+    let step: f32 = (wheel_delta.to_f32() / 120.0f32) * 6.0f32
+    let s: f32 = iso_size - step
+    if s < ISO_SIZE_MIN { s = ISO_SIZE_MIN }
+    if s > ISO_SIZE_MAX { s = ISO_SIZE_MAX }
+    s
+}
+
+/// Fly wheel speed adjust: one notch (120) changes the move speed by 4 blocks/s; clamped 2..120.
+/// Wheel up (positive delta) speeds up.
+pub fn fly_speed_step(speed: f32, wheel_delta: i32) -> f32 {
+    let step: f32 = (wheel_delta.to_f32() / 120.0f32) * 4.0f32
+    let s: f32 = speed + step
+    if s < FLY_SPEED_MIN { s = FLY_SPEED_MIN }
+    if s > FLY_SPEED_MAX { s = FLY_SPEED_MAX }
+    s
+}
+
+// ---------------------------------------------------------------------------
+// View-projection for each mode (live + still share these; aspect from W/H)
+// ---------------------------------------------------------------------------
+
+/// Orbit perspective view-projection around `pivot`.
+pub fn orbit_view_proj(pivot: [f32; 3], azimuth: f32, elevation_deg: f32, distance: f32, aspect: f32) -> [f32; 16] {
+    let eye: [f32; 3] = orbit_eye(pivot, azimuth, elevation_deg, distance)
+    let view = mat4_look_at(eye, pivot, [0.0f32, 1.0f32, 0.0f32])
+    let proj = mat4_perspective(fov_y_rad(), aspect, CAM_NEAR, CAM_FAR)
+    mat4_mul(proj, view)
+}
+
+/// Fly perspective view-projection: look from `pos` along yaw/pitch.
+pub fn fly_view_proj(pos: [f32; 3], yaw: f32, pitch: f32, aspect: f32) -> [f32; 16] {
+    let f = fly_forward(yaw, pitch)
+    let target: [f32; 3] = [pos[0u64] + f[0u64], pos[1u64] + f[1u64], pos[2u64] + f[2u64]]
+    let view = mat4_look_at(pos, target, [0.0f32, 1.0f32, 0.0f32])
+    let proj = mat4_perspective(fov_y_rad(), aspect, CAM_NEAR, CAM_FAR)
+    mat4_mul(proj, view)
+}
+
+/// Iso orthographic view-projection: same orbit angles around `pivot`, ortho height `iso_size`
+/// blocks vertically (horizontal = iso_size * aspect), eye pulled back `ISO_EYE_DIST` along the
+/// view direction. D3D 0..1 depth, column-major `mat4_mul(proj, view)` like the perspective path.
+pub fn iso_view_proj(pivot: [f32; 3], azimuth: f32, elevation_deg: f32, iso_size: f32, aspect: f32) -> [f32; 16] {
+    let eye: [f32; 3] = orbit_eye(pivot, azimuth, elevation_deg, ISO_EYE_DIST)
+    let view = mat4_look_at(eye, pivot, [0.0f32, 1.0f32, 0.0f32])
+    let proj = mat4_ortho_rh(iso_size * 0.5f32, ISO_NEAR, ISO_FAR)
+    proj[0u64] = proj[0u64] / aspect
+    mat4_mul(proj, view)
+}
+
+/// View-projection for the active mode + aspect.
+pub fn camera_view_proj(
+    mode: CameraMode, pivot: [f32; 3], azimuth: f32, elevation_deg: f32, distance: f32, fly_pos: [f32; 3],
+    fly_yaw: f32, fly_pitch: f32, iso_size: f32, aspect: f32,
+) -> [f32; 16] {
+    if mode is .Fly { return fly_view_proj(fly_pos, fly_yaw, fly_pitch, aspect) }
+    if mode is .Iso { return iso_view_proj(pivot, azimuth, elevation_deg, iso_size, aspect) }
+    orbit_view_proj(pivot, azimuth, elevation_deg, distance, aspect)
+}
+
+/// View-projection for a still target of `w` x `h`: aspect = W/H, same camera pose as the live
+/// frame (Orbit/Iso keep the orbit angles; Fly keeps pos/yaw/pitch), vertical extent preserved.
+pub fn camera_still_view_proj(
+    mode: CameraMode, pivot: [f32; 3], azimuth: f32, elevation_deg: f32, distance: f32, fly_pos: [f32; 3],
+    fly_yaw: f32, fly_pitch: f32, iso_size: f32, w: u32, h: u32,
+) -> [f32; 16] {
+    let aspect: f32 = if h > 0u32 { w.to_f32() / h.to_f32() } else { 1.0f32 }
+    if mode is .Orbit {
+        let eye: [f32; 3] = orbit_eye(pivot, azimuth, elevation_deg, distance)
+        return still_view_proj(eye, pivot, fov_y_rad(), CAM_NEAR, CAM_FAR, w, h)
+    }
+    camera_view_proj(mode, pivot, azimuth, elevation_deg, distance, fly_pos, fly_yaw, fly_pitch, iso_size, aspect)
+}
+
+/// Camera position used for shading (specular, fog, light selection): Orbit/Iso use the orbit
+/// eye at the current distance (Iso's actual ortho eye sits 320 blocks back and would put the
+/// whole region past the fog range), Fly uses the fly position.
+pub fn camera_shade_eye(
+    mode: CameraMode, pivot: [f32; 3], azimuth: f32, elevation_deg: f32, distance: f32, fly_pos: [f32; 3],
+) -> [f32; 3] {
+    if mode is .Fly { return fly_pos }
+    orbit_eye(pivot, azimuth, elevation_deg, distance)
+}
+
+/// DOF focus distance passed to the scene params for the active mode.
+pub fn camera_focus_dist(mode: CameraMode, distance: f32) -> f32 {
+    if mode is .Fly { return 24.0f32 }
+    distance
+}
+
+/// Point the region streaming follows: Fly position, or the Orbit/Iso pivot.
+pub fn camera_focus(mode: CameraMode, pivot: [f32; 3], fly_pos: [f32; 3]) -> [f32; 3] {
+    if mode is .Fly { return fly_pos }
+    pivot
+}
+
+// ---------------------------------------------------------------------------
+// Editor key actions: Home focus cycle, time step, region re-center
+// ---------------------------------------------------------------------------
+
+/// Home cycles the camera focus spawn -> player -> spawn. `idx` is the index of the last
+/// target (0 = spawn, 1 = player); returns (new_idx, target position). Without embedded player
+/// data it always returns spawn.
+pub fn home_step(idx: u64, spawn: [f32; 3], player: [f32; 3], has_player: bool) -> (u64, [f32; 3]) {
+    if !has_player { return (0u64, spawn) }
+    if idx == 0u64 { return (1u64, player) }
+    (0u64, spawn)
+}
+
+/// `[` / `]` time step: hours + delta (delta = -1h for `[`, +1h for `]`), wrapped into 0..24.
+pub fn time_step_hours(hours: f32, delta: f32) -> f32 {
+    let t: f32 = hours + delta
+    while t < 0.0f32 { t = t + 24.0f32 }
+    while t > 24.0f32 { t = t - 24.0f32 }
+    t
+}
+
+/// Re-center threshold in blocks: `(radius * 16) - 24`, floored at 8 blocks (radius 4 -> 40,
+/// radius 5 -> 56, radius 0..2 -> 8). The focus must stay this close to the region center chunk
+/// center before the region reloads around it.
+pub fn recenter_threshold(radius: i64) -> f32 {
+    let t: f32 = (radius * 16i64 - 24i64).to_f32()
+    if t < 8.0f32 { 8.0f32 } else { t }
+}
+
+/// Region re-center decision: when the focus point is farther horizontally from the current
+/// region center than `recenter_threshold(radius)` AND its chunk differs from the current
+/// region center chunk, returns the new center chunk `(cx, cz)`. Otherwise `.None`.
+pub fn recenter_chunk(focus: [f32; 3], cur_cx: i32, cur_cz: i32, radius: i64) -> Option<(i32, i32)> {
+    let cxw: f32 = (cur_cx * 16i32 + 8i32).to_f32()
+    let czw: f32 = (cur_cz * 16i32 + 8i32).to_f32()
+    let dx: f32 = focus[0u64] - cxw
+    let dz: f32 = focus[2u64] - czw
+    let th: f32 = recenter_threshold(radius)
+    if dx * dx + dz * dz <= th * th { return .None }
+    let ncx: i32 = floor_div16(floor_to_i32(focus[0u64].to_f64()))
+    let ncz: i32 = floor_div16(floor_to_i32(focus[2u64].to_f64()))
+    if ncx == cur_cx && ncz == cur_cz { return .None }
+    .Some((ncx, ncz))
+}

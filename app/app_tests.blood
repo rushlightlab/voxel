@@ -1438,3 +1438,357 @@ test "parse_time_arg: decimal hours and HH:MM with range checks" {
     assert parse_time_arg("1:2:3").is_none()
     assert parse_time_arg("-1").is_none()
 }
+
+// ---------------------------------------------------------------------------
+// M9 camera modes (Orbit / Fly / Iso), region streaming decision, shortcuts
+// ---------------------------------------------------------------------------
+
+test "camera mode cycle, labels, hints and --camera parsing" {
+    let m0 = CameraMode.Orbit
+    assert m0.next() is .Fly
+    assert m0.next().next() is .Iso
+    assert m0.next().next().next() is .Orbit
+    assert CameraMode.Orbit.label() == "Orbit"
+    assert CameraMode.Fly.label() == "Fly"
+    assert CameraMode.Iso.label() == "Iso"
+    assert CameraMode.Orbit.hint() == "Orbit · RMB orbit · Shift+RMB pan"
+    assert CameraMode.Fly.hint() == "Fly · WASD move · RMB look · Q/E up/down"
+    assert CameraMode.Iso.hint() == "Iso · RMB orbit · wheel zoom"
+    assert camera_chip_label(CameraMode.Orbit, 20.0f32) == "Orbit · RMB orbit · Shift+RMB pan"
+    assert camera_chip_label(CameraMode.Iso, 20.0f32) == "Iso · RMB orbit · wheel zoom"
+    assert camera_chip_label(CameraMode.Fly, 20.0f32) == "Fly · WASD move · RMB look · Q/E up/down · 20 b/s"
+    assert camera_chip_label(CameraMode.Fly, 24.4f32) == "Fly · WASD move · RMB look · Q/E up/down · 24 b/s"
+    assert resolve_camera_arg("orbit") == .Some(CameraMode.Orbit)
+    assert resolve_camera_arg("FLY") == .Some(CameraMode.Fly)
+    assert resolve_camera_arg("iso") == .Some(CameraMode.Iso)
+    assert resolve_camera_arg("isometric") == .Some(CameraMode.Iso)
+    assert resolve_camera_arg("walk").is_none()
+    assert resolve_camera_arg("").is_none()
+}
+
+test "orbit pan math: screen-plane, scales with distance, Y clamp, iso pan" {
+    let pivot: [f32; 3] = [0.0f32, 64.0f32, 0.0f32]
+    let p0 = orbit_pan(pivot, 0.0f32, 0.0f32, 40.0f32, 0.0f32, 0.0f32)
+    assert near(p0[0u64], 0.0f32) && near(p0[1u64], 64.0f32) && near(p0[2u64], 0.0f32)
+    // At az=0, el=0 the camera sits at +X looking toward -X: right = -Z, up_cam = +Y.
+    // Drag right (+dx) grabs the world right: pivot moves -right = +Z.
+    let k40 = orbit_blocks_per_px(40.0f32)
+    assert k40 > 0.0f32
+    let p1 = orbit_pan(pivot, 0.0f32, 0.0f32, 40.0f32, 100.0f32, 0.0f32)
+    assert near(p1[0u64], 0.0f32)
+    assert near(p1[1u64], 64.0f32)
+    assert near(p1[2u64], 100.0f32 * k40)
+    assert p1[2u64] > 0.0f32
+    // Drag down (+dy) moves the pivot up (+camera up).
+    let p2 = orbit_pan(pivot, 0.0f32, 0.0f32, 40.0f32, 0.0f32, 100.0f32)
+    assert near(p2[1u64], 64.0f32 + 100.0f32 * k40)
+    assert near(p2[2u64], 0.0f32)
+    // Feather: distance scaling is linear (2x distance -> 2x blocks per pixel).
+    let p3 = orbit_pan(pivot, 0.0f32, 0.0f32, 80.0f32, 100.0f32, 0.0f32)
+    assert near(p3[2u64], 2.0f32 * p1[2u64])
+    assert near(orbit_blocks_per_px(80.0f32), 2.0f32 * k40)
+    // Pivot Y clamps to base +-60 blocks.
+    let hi = clamp_pivot_y([5.0f32, 500.0f32, 7.0f32], 64.0f32)
+    assert near(hi[0u64], 5.0f32) && near(hi[1u64], 124.0f32) && near(hi[2u64], 7.0f32)
+    let lo = clamp_pivot_y([5.0f32, -500.0f32, 7.0f32], 64.0f32)
+    assert near(lo[1u64], 4.0f32)
+    // Iso pan scales with iso_size / 720 px.
+    assert near(iso_blocks_per_px(60.0f32), 60.0f32 / 720.0f32)
+    let ip = iso_pan(pivot, 0.0f32, 0.0f32, 60.0f32, 100.0f32, 0.0f32)
+    assert near(ip[2u64], 100.0f32 * 60.0f32 / 720.0f32)
+    // Pan respects elevation: at el=45 up_cam has both Y and horizontal components.
+    let pe = orbit_pan(pivot, 0.0f32, 45.0f32, 40.0f32, 0.0f32, -100.0f32)
+    assert pe[1u64] < 64.0f32 && absf(pe[0u64]) > 0.0f32 && near(pe[2u64], 0.0f32)
+}
+
+test "iso zoom and fly speed wheel steps clamp" {
+    assert iso_zoom(60.0f32, 0) == 60.0f32
+    assert near(iso_zoom(60.0f32, 120), 54.0f32)
+    assert near(iso_zoom(60.0f32, -120), 66.0f32)
+    assert iso_zoom(20.0f32, 1200) == 20.0f32
+    assert iso_zoom(200.0f32, -1200) == 200.0f32
+    assert near(iso_zoom(24.0f32, 120), 20.0f32)
+    assert fly_speed_step(20.0f32, 0) == 20.0f32
+    assert near(fly_speed_step(20.0f32, 120), 24.0f32)
+    assert near(fly_speed_step(20.0f32, -120), 16.0f32)
+    assert fly_speed_step(2.0f32, -1200) == 2.0f32
+    assert fly_speed_step(120.0f32, 1200) == 120.0f32
+    assert near(fly_speed_step(4.0f32, -120), 2.0f32)
+}
+
+test "fly look (yaw/pitch clamp), look_at direction, move vector and boost/slow" {
+    let (yaw, pitch) = fly_look(0.0f32, 0.0f32, 100.0f32, 0.0f32)
+    assert near(yaw, 0.25f32)
+    assert near(pitch, 0.0f32)
+    let (_, pdown) = fly_look(0.0f32, 0.0f32, 0.0f32, 100.0f32)
+    assert pdown < 0.0f32
+    let (_, pup) = fly_look(0.0f32, 0.0f32, 0.0f32, -100.0f32)
+    assert pup > 0.0f32
+    let (_, plo) = fly_look(0.0f32, 0.0f32, 0.0f32, 1_000_000.0f32)
+    assert near(plo, -deg_rad(89.0f32))
+    let (_, phi) = fly_look(0.0f32, 0.0f32, 0.0f32, -1_000_000.0f32)
+    assert near(phi, deg_rad(89.0f32))
+
+    let f0 = fly_forward(0.0f32, 0.0f32)
+    assert near(f0[0u64], 1.0f32) && near(f0[1u64], 0.0f32) && near(f0[2u64], 0.0f32)
+    let f90 = fly_forward(std.f32.PI * 0.5f32, 0.0f32)
+    assert near(f90[2u64], 1.0f32)
+    let r0 = fly_right(0.0f32)
+    assert near(r0[0u64], 0.0f32) && near(r0[2u64], 1.0f32)
+    let (ya, pa) = fly_look_at([0.0f32, 0.0f32, 0.0f32], [10.0f32, 10.0f32, 0.0f32])
+    assert near(ya, 0.0f32) && near(pa, deg_rad(45.0f32))
+
+    // W at yaw 0 -> +X; D -> +Z; E -> +Y; Q -> -Y.
+    let w = fly_move_vector(0.0f32, 1.0f32, 0.0f32, 0.0f32, false, false)
+    assert near(w[0u64], 1.0f32) && near(w[1u64], 0.0f32) && near(w[2u64], 0.0f32)
+    let s = fly_move_vector(0.0f32, -1.0f32, 0.0f32, 0.0f32, false, false)
+    assert near(s[0u64], -1.0f32)
+    let d = fly_move_vector(0.0f32, 0.0f32, 1.0f32, 0.0f32, false, false)
+    assert near(d[2u64], 1.0f32)
+    let a = fly_move_vector(0.0f32, 0.0f32, -1.0f32, 0.0f32, false, false)
+    assert near(a[2u64], -1.0f32)
+    let e = fly_move_vector(0.0f32, 0.0f32, 0.0f32, 1.0f32, false, false)
+    assert near(e[1u64], 1.0f32)
+    let q = fly_move_vector(0.0f32, 0.0f32, 0.0f32, -1.0f32, false, false)
+    assert near(q[1u64], -1.0f32)
+    // Movement is relative to yaw (yaw 90 deg -> W moves +Z).
+    let w90 = fly_move_vector(std.f32.PI * 0.5f32, 1.0f32, 0.0f32, 0.0f32, false, false)
+    assert near(w90[2u64], 1.0f32) && near(w90[0u64], 0.0f32)
+    // Shift x4 boost, Ctrl x0.25 slow, both cancel; diagonals stay unit length.
+    let boost = fly_move_vector(0.0f32, 1.0f32, 0.0f32, 0.0f32, true, false)
+    assert near(boost[0u64], 4.0f32)
+    let slow = fly_move_vector(0.0f32, 1.0f32, 0.0f32, 0.0f32, false, true)
+    assert near(slow[0u64], 0.25f32)
+    let both = fly_move_vector(0.0f32, 1.0f32, 0.0f32, 0.0f32, true, true)
+    assert near(both[0u64], 1.0f32)
+    let diag = fly_move_vector(0.0f32, 1.0f32, 1.0f32, 0.0f32, false, false)
+    let dl = std.f32.sqrt(diag[0u64] * diag[0u64] + diag[2u64] * diag[2u64])
+    assert near(dl, 1.0f32)
+}
+
+test "switching orbit<->fly keeps the view direction; QuickState mode cycle" {
+    let pivot: [f32; 3] = [10.0f32, 64.0f32, -5.0f32]
+    let (pos, yaw, pitch) = fly_from_orbit(pivot, 0.72f32, 38.0f32, 40.0f32)
+    let f = fly_forward(yaw, pitch)
+    let want = vec3_norm(vec3_sub(pivot, pos))
+    assert near(f[0u64], want[0u64]) && near(f[1u64], want[1u64]) && near(f[2u64], want[2u64])
+
+    // Tilt the fly camera with a mouse look, then switch back to orbit.
+    let (yaw2, pitch2) = fly_look(yaw, pitch, 20.0f32, -15.0f32)
+    let (p2, az2, el2, dist2) = orbit_from_fly(pos, yaw2, pitch2, 64.0f32)
+    assert near(dist2, 30.0f32)
+    let eye2 = orbit_eye(p2, az2, el2, dist2)
+    assert near(eye2[0u64], pos[0u64]) && near(eye2[1u64], pos[1u64]) && near(eye2[2u64], pos[2u64])
+    let want2 = vec3_norm(vec3_sub(p2, eye2))
+    let f2 = fly_forward(yaw2, pitch2)
+    assert near(f2[0u64], want2[0u64]) && near(f2[1u64], want2[1u64]) && near(f2[2u64], want2[2u64])
+
+    let q = QuickState.new()
+    q.pivot = pivot
+    q.pivot_base_y = 64.0f32
+    q.azimuth = 0.72f32
+    q.elevation_deg = 38.0f32
+    q.distance = 40.0f32
+    q.set_camera_mode(CameraMode.Fly)
+    assert q.camera_mode is .Fly
+    let eye_o = orbit_eye(pivot, 0.72f32, 38.0f32, 40.0f32)
+    assert near(q.fly_pos[0u64], eye_o[0u64]) && near(q.fly_pos[1u64], eye_o[1u64])
+    let ff = fly_forward(q.fly_yaw, q.fly_pitch)
+    let wo = vec3_norm(vec3_sub(pivot, eye_o))
+    assert near(ff[0u64], wo[0u64]) && near(ff[1u64], wo[1u64]) && near(ff[2u64], wo[2u64])
+    q.set_camera_mode(CameraMode.Orbit)
+    assert q.camera_mode is .Orbit
+    assert near(q.distance, 30.0f32)
+    let eye_back = orbit_eye(q.pivot, q.azimuth, q.elevation_deg, q.distance)
+    assert near(eye_back[0u64], eye_o[0u64]) && near(eye_back[1u64], eye_o[1u64]) && near(eye_back[2u64], eye_o[2u64])
+    let wb = vec3_norm(vec3_sub(q.pivot, eye_back))
+    assert near(wb[0u64], wo[0u64]) && near(wb[1u64], wo[1u64]) && near(wb[2u64], wo[2u64])
+
+    // Tab/C cycle: Orbit -> Fly -> Iso -> Orbit.
+    q.cycle_camera()
+    assert q.camera_mode is .Fly
+    q.cycle_camera()
+    assert q.camera_mode is .Iso
+    q.cycle_camera()
+    assert q.camera_mode is .Orbit
+    // Mode switch clears held keys.
+    key_set(mut q.keys, KEY_W, true)
+    q.cycle_camera()
+    assert !key_is(q.keys, KEY_W)
+}
+
+test "iso ortho projection is finite, centered on the pivot, aspect-aware" {
+    let pivot: [f32; 3] = [12.0f32, 64.0f32, -8.0f32]
+    let m = iso_view_proj(pivot, 0.72f32, 38.0f32, 60.0f32, 16.0f32 / 9.0f32)
+    let i: u64 = 0u64
+    while i < 16u64 {
+        assert m[i] == m[i] // not NaN
+        i += 1u64
+    }
+    let cx: f32 = m[0u64] * pivot[0u64] + m[4u64] * pivot[1u64] + m[8u64] * pivot[2u64] + m[12u64]
+    let cy: f32 = m[1u64] * pivot[0u64] + m[5u64] * pivot[1u64] + m[9u64] * pivot[2u64] + m[13u64]
+    let cz: f32 = m[2u64] * pivot[0u64] + m[6u64] * pivot[1u64] + m[10u64] * pivot[2u64] + m[14u64]
+    let cw: f32 = m[3u64] * pivot[0u64] + m[7u64] * pivot[1u64] + m[11u64] * pivot[2u64] + m[15u64]
+    assert near(cw, 1.0f32)
+    assert near(cx / cw, 0.0f32) && near(cy / cw, 0.0f32)
+    assert cz / cw > 0.0f32 && cz / cw < 1.0f32
+    // +15 blocks in Y is a quarter of the 60-block ortho height along the camera's tilted up
+    // axis: NDC y = 0.5 * cos(elevation).
+    let up: [f32; 3] = [pivot[0u64], pivot[1u64] + 15.0f32, pivot[2u64]]
+    let uy: f32 = m[1u64] * up[0u64] + m[5u64] * up[1u64] + m[9u64] * up[2u64] + m[13u64]
+    assert near(uy, 0.5f32 * std.f32.cos(deg_rad(38.0f32)))
+    // 1:1 keeps the vertical extent and narrows the horizontal extent (x scale x aspect).
+    let sq = iso_view_proj(pivot, 0.72f32, 38.0f32, 60.0f32, 1.0f32)
+    assert near(sq[0u64], m[0u64] * (16.0f32 / 9.0f32))
+    assert near(sq[5u64], m[5u64])
+    // Still view-proj uses the active mode: iso still with 1280x720 matches iso_view_proj 16:9.
+    let ms = camera_still_view_proj(
+        CameraMode.Iso, pivot, 0.72f32, 38.0f32, 40.0f32, [0.0f32, 0.0f32, 0.0f32], 0.0f32, 0.0f32,
+        60.0f32, 1280u32, 720u32,
+    )
+    let j: u64 = 0u64
+    while j < 16u64 {
+        assert near(ms[j], m[j])
+        j += 1u64
+    }
+    // Orbit and Fly view-proj match their dedicated helpers.
+    let mo = camera_view_proj(
+        CameraMode.Orbit, pivot, 0.72f32, 38.0f32, 40.0f32, [0.0f32, 0.0f32, 0.0f32], 0.0f32, 0.0f32,
+        60.0f32, 1.5f32,
+    )
+    let mo2 = orbit_view_proj(pivot, 0.72f32, 38.0f32, 40.0f32, 1.5f32)
+    let mf = camera_view_proj(
+        CameraMode.Fly, pivot, 0.72f32, 38.0f32, 40.0f32, [20.0f32, 70.0f32, 30.0f32], 0.9f32, -0.3f32,
+        60.0f32, 1.5f32,
+    )
+    let mf2 = fly_view_proj([20.0f32, 70.0f32, 30.0f32], 0.9f32, -0.3f32, 1.5f32)
+    let k: u64 = 0u64
+    while k < 16u64 {
+        assert near(mo[k], mo2[k])
+        assert near(mf[k], mf2[k])
+        k += 1u64
+    }
+    // Fly look direction: the point 10 blocks ahead of the fly camera projects to screen center.
+    let fp: [f32; 3] = [20.0f32, 70.0f32, 30.0f32]
+    let fdir = fly_forward(0.9f32, -0.3f32)
+    let ahead: [f32; 3] = [fp[0u64] + fdir[0u64] * 10.0f32, fp[1u64] + fdir[1u64] * 10.0f32, fp[2u64] + fdir[2u64] * 10.0f32]
+    let (nx, ny) = project_ndc(mf, ahead)
+    assert near(nx, 0.0f32) && near(ny, 0.0f32)
+}
+
+test "home focus target alternation spawn -> player" {
+    let spawn: [f32; 3] = [1.5f32, 60.0f32, 3.5f32]
+    let player: [f32; 3] = [10.0f32, 70.0f32, 30.0f32]
+    let (i1, p1) = home_step(1u64, spawn, player, true)
+    assert i1 == 0u64 && near(p1[0u64], 1.5f32) && near(p1[2u64], 3.5f32)
+    let (i2, p2) = home_step(i1, spawn, player, true)
+    assert i2 == 1u64 && near(p2[0u64], 10.0f32) && near(p2[1u64], 70.0f32)
+    let (i3, p3) = home_step(i2, spawn, player, true)
+    assert i3 == 0u64 && near(p3[0u64], 1.5f32)
+    // Without an embedded player tag Home always returns spawn.
+    let (i4, p4) = home_step(0u64, spawn, player, false)
+    assert i4 == 0u64 && near(p4[0u64], 1.5f32)
+
+    let q = QuickState.new()
+    q.pivot_base_y = 64.0f32
+    q.home_spawn = spawn
+    q.home_player = player
+    q.has_player = true
+    q.home_idx = 1u64
+    q.home_jump()
+    assert q.home_idx == 0u64 && near(q.pivot[0u64], 1.5f32) && near(q.pivot[1u64], 60.5f32) && near(q.pivot[2u64], 3.5f32)
+    q.home_jump()
+    assert q.home_idx == 1u64 && near(q.pivot[0u64], 10.0f32) && near(q.pivot[1u64], 70.5f32) && near(q.pivot[2u64], 30.0f32)
+    q.set_camera_mode(CameraMode.Fly)
+    q.home_jump()
+    assert q.home_idx == 0u64 && near(q.fly_pos[0u64], 1.5f32) && near(q.fly_pos[1u64], 61.6f32)
+}
+
+test "region recenter threshold: inside vs outside and chunk guard" {
+    assert near(recenter_threshold(4i64), 40.0f32)
+    assert near(recenter_threshold(5i64), 56.0f32)
+    assert near(recenter_threshold(3i64), 24.0f32)
+    assert near(recenter_threshold(2i64), 8.0f32)
+    assert near(recenter_threshold(0i64), 8.0f32)
+    // Region center chunk (31, 56) -> world center (504, *, 904).
+    let c: [f32; 3] = [504.0f32, 64.0f32, 904.0f32]
+    assert recenter_chunk(c, 31i32, 56i32, 4i64).is_none()
+    assert recenter_chunk([504.0f32 + 39.0f32, 64.0f32, 904.0f32], 31i32, 56i32, 4i64).is_none()
+    assert recenter_chunk([504.0f32 - 39.0f32, 64.0f32, 904.0f32], 31i32, 56i32, 4i64).is_none()
+    // Y is ignored for the horizontal threshold.
+    assert recenter_chunk([504.0f32, 9000.0f32, 904.0f32 - 39.5f32], 31i32, 56i32, 4i64).is_none()
+    match recenter_chunk([504.0f32 + 45.0f32, 64.0f32, 904.0f32], 31i32, 56i32, 4i64) {
+        .Some(nc) => assert nc.0 == 34i32 && nc.1 == 56i32,
+        .None => assert false,
+    }
+    match recenter_chunk([504.0f32, 64.0f32, 904.0f32 - 45.0f32], 31i32, 56i32, 4i64) {
+        .Some(nc) => assert nc.0 == 31i32 && nc.1 == 53i32,
+        .None => assert false,
+    }
+    // Radius 5 has a wider threshold (56 blocks).
+    assert recenter_chunk([504.0f32 + 50.0f32, 64.0f32, 904.0f32], 31i32, 56i32, 5i64).is_none()
+    match recenter_chunk([504.0f32 + 60.0f32, 64.0f32, 904.0f32], 31i32, 56i32, 5i64) {
+        .Some(nc) => assert nc.0 == 35i32 && nc.1 == 56i32,
+        .None => assert false,
+    }
+    // Radius 0: threshold 8 blocks, but a focus still inside the same chunk never reloads
+    // (dx=5, dz=7 -> 8.6 blocks away, still chunk 31,56).
+    assert recenter_chunk([504.0f32 + 5.0f32, 64.0f32, 904.0f32 + 7.0f32], 31i32, 56i32, 0i64).is_none()
+    match recenter_chunk([504.0f32 + 25.0f32, 64.0f32, 904.0f32], 31i32, 56i32, 0i64) {
+        .Some(nc) => assert nc.0 == 33i32 && nc.1 == 56i32,
+        .None => assert false,
+    }
+    // Camera focus is Fly pos in Fly mode, Orbit/Iso pivot otherwise.
+    let piv: [f32; 3] = [1.0f32, 2.0f32, 3.0f32]
+    let fp: [f32; 3] = [4.0f32, 5.0f32, 6.0f32]
+    let fo = camera_focus(CameraMode.Orbit, piv, fp)
+    let fi = camera_focus(CameraMode.Iso, piv, fp)
+    let ff = camera_focus(CameraMode.Fly, piv, fp)
+    assert near(fo[0u64], 1.0f32) && near(fi[2u64], 3.0f32) && near(ff[2u64], 6.0f32)
+    let se_o = camera_shade_eye(CameraMode.Orbit, piv, 0.0f32, 0.0f32, 40.0f32, fp)
+    let se_f = camera_shade_eye(CameraMode.Fly, piv, 0.0f32, 0.0f32, 40.0f32, fp)
+    assert near(se_o[0u64], 41.0f32) && near(se_f[0u64], 4.0f32)
+    assert camera_focus_dist(CameraMode.Orbit, 40.0f32) == 40.0f32
+    assert camera_focus_dist(CameraMode.Fly, 40.0f32) == 24.0f32
+}
+
+test "bracket keys time step -/+ 1 hour wraps and flips look chip to Custom" {
+    assert near(time_step_hours(17.0f32, -1.0f32), 16.0f32)
+    assert near(time_step_hours(17.0f32, 1.0f32), 18.0f32)
+    assert near(time_step_hours(0.5f32, -1.0f32), 23.5f32)
+    assert near(time_step_hours(23.5f32, 1.0f32), 0.5f32)
+    assert near(time_step_hours(12.0f32, 1.0f32 / 6.0f32), 12.166667f32)
+    let q = QuickState.new()
+    assert !q.time_mode_custom
+    q.step_time(-1.0f32)
+    assert q.time_mode_custom
+    assert near(q.time_hours, 16.333f32)
+    assert look_chip_label(q) == "Custom ▾"
+    q.step_time(1.0f32)
+    assert near(q.time_hours, 17.333f32)
+}
+
+test "held-key bitset helpers: set, clear, word boundary, range guards" {
+    let bits: [u64; 4] = [0u64; 4]
+    assert !key_is(bits, KEY_W)
+    key_set(mut bits, KEY_W, true)
+    assert key_is(bits, KEY_W)
+    key_set(mut bits, KEY_SHIFT, true)
+    assert key_is(bits, KEY_SHIFT) && key_is(bits, KEY_W)
+    key_set(mut bits, KEY_W, false)
+    assert !key_is(bits, KEY_W) && key_is(bits, KEY_SHIFT)
+    key_set(mut bits, KEY_W, false)
+    assert !key_is(bits, KEY_W)
+    // Out-of-range virtual keys are ignored.
+    key_set(mut bits, -5i32, true)
+    key_set(mut bits, 300i32, true)
+    assert !key_is(bits, -5i32) && !key_is(bits, 300i32)
+    // Word boundary: bit 63 in word 0, bit 64 in word 1.
+    key_set(mut bits, 63i32, true)
+    key_set(mut bits, 64i32, true)
+    assert key_is(bits, 63i32) && key_is(bits, 64i32)
+    assert bits[0u64] != 0u64 && bits[1u64] != 0u64
+    keys_clear(mut bits)
+    assert !key_is(bits, KEY_SHIFT) && !key_is(bits, 63i32) && !key_is(bits, 64i32)
+    assert bits[0u64] == 0u64 && bits[1u64] == 0u64 && bits[2u64] == 0u64 && bits[3u64] == 0u64
+}

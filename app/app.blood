@@ -208,6 +208,11 @@ priv fn usage() -> str {
     s.push("                tungsten_800, vivid, mono_classic, noir, pastel_dream, pro_mist, vintage_90s\n")
     s.push("  --elev DEG    initial orbit camera elevation in degrees, -5..85 (default: 38)\n")
     s.push("  --azimuth DEG initial orbit camera azimuth in degrees, -360..360 (default: 41.25)\n")
+    s.push("  --camera MODE camera mode: orbit (default), fly or iso\n")
+    s.push("  --center X Z  start region + camera pivot on world block coords X Z (ints)\n")
+    s.push("  --center-chunk CX CZ  start region around chunk (CX, CZ) (ints)\n")
+    s.push("  --fly X Y Z   Fly camera start position in world block coords (implies --camera fly);\n")
+    s.push("                the camera looks at the orbit pivot\n")
     s.push("  --time H      custom time of day in hours (decimal or HH:MM) driving the Light slider\n")
     s.push("  --render PATH CLI render mode (world mode): render one still PNG after warm-up, save it\n")
     s.push("                to PATH, print 'still saved: <path> (WxH, N ms)' and exit 0\n")
@@ -220,6 +225,11 @@ priv fn usage() -> str {
     s.push("  --out DIR     in-app still output directory (default: %USERPROFILE%\\Pictures\\Voxel)\n")
     s.push("  --lights MODE emissive local lights + god rays: on (default) or off (A/B captures)\n")
     s.push("  --fxaa MODE   FXAA anti-aliasing pass: on (default) or off (A/B captures)\n")
+    s.push("  controls: Tab/C camera mode, RMB orbit/look, Shift+RMB/MMB pan, wheel zoom,\n")
+    s.push("            Fly WASD + Q/E (+Shift x4, Ctrl x0.25), Home spawn/player focus,\n")
+    s.push("            [ / ] time -/+ 1 h, H hide UI, F9 render still, Esc release mouse\n")
+    s.push("  world streaming: the region (radius chunks) reloads around the camera focus when it\n")
+    s.push("            moves past (radius*16 - 24) blocks from the region center chunk\n")
     return s
 }
 
@@ -435,12 +445,14 @@ priv fn push_candidate_capped(mut cands: Vec<EmissiveCandidate>, cand: EmissiveC
 }
 
 /// Scans every loaded section for block states that are emissive per `mcdata.emissive_for`,
-/// building world-space light candidates at block centers (+0.5) and per-type counts. Returns
-/// `(candidates capped at 512 nearest the pivot, total emissive blocks found, type names, type
-/// counts)`. Cheap because the per-state emissive flag/spec is resolved once per registry id.
-priv fn collect_emissive_candidates(
+/// building world-space light candidates at block centers (+0.5) into `cands` (cleared and
+/// refilled: reusable across region reloads) and per-type counts. Returns `(total emissive
+/// blocks found, type names, type counts)`. Cheap because the per-state emissive flag/spec is
+/// resolved once per registry id.
+priv fn collect_emissive_into(
     set: mesh.ChunkSet, coords: Vec<(i32, i32)>, registry: mcdata.BlockStateRegistry, pivot: [f32; 3],
-) -> (Vec<EmissiveCandidate>, u64, Vec<str>, Vec<u64>) {
+    mut cands: Vec<EmissiveCandidate>,
+) -> (u64, Vec<str>, Vec<u64>) {
     let state_len: u64 = mcdata.BlockStateRegistry.len(registry)
     let flags: Vec<u8> = Vec.filled(state_len, 0u8)
     let specs: Vec<mcdata.EmissiveSpec> = Vec.filled(state_len, mcdata.EmissiveSpec {
@@ -467,7 +479,7 @@ priv fn collect_emissive_candidates(
     }
     let fview = flags.view_of()
     let sview = specs.view_of()
-    let cands: Vec<EmissiveCandidate> = Vec.with_capacity<EmissiveCandidate>(LIGHT_CANDIDATE_CAP)
+    cands.clear()
     let total: u64 = 0u64
     let ci: u64 = 0u64
     while ci < coords.len() {
@@ -557,7 +569,17 @@ priv fn collect_emissive_candidates(
         }
         si += 1u64
     }
-    (cands, total, type_names, type_counts)
+    (total, type_names, type_counts)
+}
+
+/// Allocating wrapper (tests / one-off callers): returns `(candidates capped at 512 nearest
+/// the pivot, total emissive blocks found, type names, type counts)`.
+priv fn collect_emissive_candidates(
+    set: mesh.ChunkSet, coords: Vec<(i32, i32)>, registry: mcdata.BlockStateRegistry, pivot: [f32; 3],
+) -> (Vec<EmissiveCandidate>, u64, Vec<str>, Vec<u64>) {
+    let cands: Vec<EmissiveCandidate> = Vec.with_capacity<EmissiveCandidate>(LIGHT_CANDIDATE_CAP)
+    let r = collect_emissive_into(set, coords, registry, pivot, mut cands)
+    (cands, r.0, r.1, r.2)
 }
 
 // ---------------------------------------------------------------------------
@@ -1080,9 +1102,335 @@ priv fn save_still_png(path: str, png: Vec<u8>) -> Result<str, str> needs { std.
     .Ok(path.clone())
 }
 
+// ---------------------------------------------------------------------------
+// Streaming region state + loader (D4 first stage: synchronous re-center reload)
+// ---------------------------------------------------------------------------
+
+/// Everything owned by the currently loaded region: chunk set / registry / bake table, GPU
+/// texture array + mesh handles, stats, emissive light candidates and the water scan. Kept in
+/// one reusable `RegionState` across reloads: `load_region` destroys the old GPU resources and
+/// clears/refills the buffers so memory stays flat over any number of reloads.
+priv struct RegionState {
+    registry: mcdata.BlockStateRegistry,
+    set: mesh.ChunkSet,
+    table: mesh.MeshTable,
+    chunk_coords: Vec<(i32, i32)>,
+    tex_id: gpu.TexArrayId,
+    mesh_ids: Vec<gpu.MeshId>,
+    mesh_origins: Vec<[f32; 3]>,
+    trans_mesh_ids: Vec<gpu.MeshId>,
+    trans_origins: Vec<[f32; 3]>,
+    chunks_loaded: u64,
+    chunks_meshed: u64,
+    sections: u64,
+    nonempty: u64,
+    quads: u64,
+    verts: u64,
+    indices: u64,
+    trans_quads: u64,
+    trans_verts: u64,
+    layers: u32,
+    missing_textures: u64,
+    missing_models: u64,
+    state_total: u64,
+    state_opaque: u64,
+    state_cutout: u64,
+    state_trans: u64,
+    state_water: u64,
+    state_metal: u64,
+    trans_kinds: str,
+    decode_ms: u64,
+    bake_ms: u64,
+    mesh_ms: u64,
+    upload_ms: u64,
+    light_cands: Vec<EmissiveCandidate>,
+    lights_total: u64,
+    lights_uploaded: u64,
+    light_types: str,
+    has_water: bool,
+    water_level_y: f32,
+    water_blocks: u64,
+    metal_blocks: u64,
+}
+
+/// Empty region state (bakes the empty registry once; the first `load_region` fills it).
+priv fn RegionState.new(pack: mcdata.Pack) -> RegionState needs { std.sys.Fs } {
+    let reg = mcdata.BlockStateRegistry.new()
+    let tbl = mesh.bake_registry(pack, reg)
+    RegionState {
+        registry: reg,
+        set: mesh.ChunkSet.new(),
+        table: tbl,
+        chunk_coords: Vec.new<(i32, i32)>(),
+        tex_id: gpu.TexArrayId { raw: 0u64 },
+        mesh_ids: Vec.new<gpu.MeshId>(),
+        mesh_origins: Vec.new<[f32; 3]>(),
+        trans_mesh_ids: Vec.new<gpu.MeshId>(),
+        trans_origins: Vec.new<[f32; 3]>(),
+        chunks_loaded: 0u64,
+        chunks_meshed: 0u64,
+        sections: 0u64,
+        nonempty: 0u64,
+        quads: 0u64,
+        verts: 0u64,
+        indices: 0u64,
+        trans_quads: 0u64,
+        trans_verts: 0u64,
+        layers: 0u32,
+        missing_textures: 0u64,
+        missing_models: 0u64,
+        state_total: 0u64,
+        state_opaque: 0u64,
+        state_cutout: 0u64,
+        state_trans: 0u64,
+        state_water: 0u64,
+        state_metal: 0u64,
+        trans_kinds: "",
+        decode_ms: 0u64,
+        bake_ms: 0u64,
+        mesh_ms: 0u64,
+        upload_ms: 0u64,
+        light_cands: Vec.with_capacity<EmissiveCandidate>(LIGHT_CANDIDATE_CAP),
+        lights_total: 0u64,
+        lights_uploaded: 0u64,
+        light_types: "",
+        has_water: false,
+        water_level_y: -1000.0f32,
+        water_blocks: 0u64,
+        metal_blocks: 0u64,
+    }
+}
+
+/// Loads the region of `rad` chunks around chunk `(center_cx, center_cz)` into `rs`: chunk
+/// decode via `anvil`, registry interning, emissive/water/metal scans, model+texture bake,
+/// parallel chunk meshing and GPU upload. Destroys the previous region's GPU meshes/texture
+/// and clears the reusable buffers first, so reloads never accumulate meshes or arrays.
+/// `pivot` caps the emissive light candidates near the camera focus. Returns Err(message) on
+/// upload failure (partial GPU resources are cleaned up).
+priv fn load_region(
+    mut rs: RegionState, app: gpu.App, region_dir: str, pack: mcdata.Pack, tint_lookup: mesh.TintLookup,
+    regions: Vec<anvil.RegionFile>, center_cx: i32, center_cz: i32, rad: i32, pivot: [f32; 3],
+) -> Result<(), str> needs { std.sys.Fs, std.sys.Clock, std.mem.Arena, std.tasks.Tasks, gpu.Vx } {
+    // Destroy the previous region's GPU resources, then clear + refill the reusable buffers.
+    cleanup_meshes(app, rs.mesh_ids, rs.trans_mesh_ids, rs.tex_id)
+    rs.mesh_ids.clear()
+    rs.mesh_origins.clear()
+    rs.trans_mesh_ids.clear()
+    rs.trans_origins.clear()
+    rs.tex_id = gpu.TexArrayId { raw: 0u64 }
+    rs.chunk_coords.clear()
+    rs.light_cands.clear()
+    rs.chunks_loaded = 0u64
+    rs.chunks_meshed = 0u64
+    rs.sections = 0u64
+    rs.nonempty = 0u64
+    rs.quads = 0u64
+    rs.verts = 0u64
+    rs.indices = 0u64
+    rs.trans_quads = 0u64
+    rs.trans_verts = 0u64
+    rs.layers = 0u32
+    rs.missing_textures = 0u64
+    rs.missing_models = 0u64
+    rs.state_total = 0u64
+    rs.state_opaque = 0u64
+    rs.state_cutout = 0u64
+    rs.state_trans = 0u64
+    rs.state_water = 0u64
+    rs.state_metal = 0u64
+    rs.trans_kinds = ""
+    rs.decode_ms = 0u64
+    rs.bake_ms = 0u64
+    rs.mesh_ms = 0u64
+    rs.upload_ms = 0u64
+    rs.lights_total = 0u64
+    rs.lights_uploaded = 0u64
+    rs.light_types = ""
+    rs.has_water = false
+    rs.water_level_y = -1000.0f32
+    rs.water_blocks = 0u64
+    rs.metal_blocks = 0u64
+
+    let t_dec = std.sys.Clock.now()
+    rs.registry = mcdata.BlockStateRegistry.new()
+    rs.set = mesh.ChunkSet.new()
+    let min_cx = center_cx - rad
+    let max_cx = center_cx + rad
+    let min_cz = center_cz - rad
+    let max_cz = center_cz + rad
+    let ri: u64 = 0u64
+    while ri < regions.len() {
+        let r = regions.view_of()[ri]
+        ri += 1u64
+        if r.x * 32i32 > max_cx || r.x * 32i32 + 31i32 < min_cx { continue }
+        if r.z * 32i32 > max_cz || r.z * 32i32 + 31i32 < min_cz { continue }
+        let raw = std.sys.Fs.read(std.path.join(region_dir, r.file_name)) catch {
+            std.sys.IoError { .. } => continue,
+        }
+        if raw.len() < 4096u64 { continue }
+        let locs = anvil.index_region_header(raw.view_of(), r.x, r.z) catch {
+            anvil.Error.Io | anvil.Error.Nbt | anvil.Error.NotAWorld | anvil.Error.AmbiguousWorld | anvil.Error.RegionTooSmall | anvil.Error.BadChunkHeader | anvil.Error.BadCompression(_) | anvil.Error.ChunkTooLarge => continue,
+        }
+        for loc in locs {
+            if loc.cx < min_cx || loc.cx > max_cx || loc.cz < min_cz || loc.cz > max_cz { continue }
+            let root = anvil.decode_chunk(raw.view_of(), loc, anvil.MAX_CHUNK_NBT_BYTES) catch {
+                anvil.Error.Io | anvil.Error.Nbt | anvil.Error.NotAWorld | anvil.Error.AmbiguousWorld | anvil.Error.RegionTooSmall | anvil.Error.BadChunkHeader | anvil.Error.BadCompression(_) | anvil.Error.ChunkTooLarge => continue,
+            }
+            let keep: bool = true
+            match root.get("Status") {
+                .Some(sv) => {
+                    match sv.as_str() {
+                        .Some(s) => {
+                            if !std.text.contains(s, "full") { keep = false }
+                        },
+                        .None => {}
+                    }
+                },
+                .None => {}
+            }
+            if !keep { continue }
+            let raw_sections = anvil.decode_sections(root)
+            rs.sections += raw_sections.len()
+            let chunk = mesh.intern_chunk(mut rs.registry, loc.cx, loc.cz, raw_sections.view_of())
+            rs.set.insert(move chunk)
+            rs.chunk_coords.push((loc.cx, loc.cz))
+            rs.chunks_loaded += 1u64
+        }
+    }
+    rs.decode_ms = (std.sys.Clock.now() - t_dec) / 1_000_000u64
+
+    // Emissive block scan: candidates into the reusable buffer, capped at the 512 nearest the
+    // camera focus pivot; the render loop uploads the nearest 64 to the camera every frame.
+    let collected = collect_emissive_into(
+        rs.set, rs.chunk_coords, rs.registry, pivot, mut rs.light_cands,
+    )
+    rs.lights_total = collected.0
+    rs.light_types = light_types_text(collected.1, collected.2)
+    rs.lights_uploaded = if rs.light_cands.len() < LIGHT_UPLOAD_MAX {
+        rs.light_cands.len()
+    } else {
+        LIGHT_UPLOAD_MAX
+    }
+
+    // Water / metal scan: highest water surface Y for caustics + the underwater tint, plus
+    // water and metal-family placed-block counts for the report.
+    let water_scan = scan_water_metal(rs.set, rs.chunk_coords, rs.registry)
+    rs.has_water = water_scan.has_water
+    rs.water_level_y = water_scan.water_level
+    rs.water_blocks = water_scan.water_blocks
+    rs.metal_blocks = water_scan.metal_blocks
+
+    let t_bake = std.sys.Clock.now()
+    rs.table = mesh.bake_registry(pack, rs.registry)
+    rs.bake_ms = (std.sys.Clock.now() - t_bake) / 1_000_000u64
+    rs.layers = rs.table.textures.layer_count()
+    rs.missing_textures = rs.table.textures.missing.len()
+    rs.missing_models = rs.table.missing_models
+    rs.nonempty = mesh.count_nonempty_sections(rs.set, rs.table)
+    rs.state_total = mesh.MeshTable.state_count(rs.table)
+    let entries = rs.table.entries.view_of()
+    let ei: u64 = 0u64
+    while ei < entries.len() {
+        let se = entries[ei]
+        if se.opaque { rs.state_opaque += 1u64 }
+        if se.cutout { rs.state_cutout += 1u64 }
+        if mesh.name_is_metal(se.name) { rs.state_metal += 1u64 }
+        if se.translucent {
+            rs.state_trans += 1u64
+            if mesh.name_is_water(se.name) { rs.state_water += 1u64 }
+            if rs.trans_kinds.len() < 80u64 {
+                if rs.trans_kinds.len() > 0u64 { rs.trans_kinds.push(" ") }
+                rs.trans_kinds.push(se.name)
+            }
+        }
+        ei += 1u64
+    }
+
+    let t_tex = std.sys.Clock.now()
+    match app.texarray_create(mesh.TEX_SIZE, mesh.TEX_SIZE, rs.layers, rs.table.textures.rgba.view_of()) {
+        .Ok(t) => { rs.tex_id = t },
+        .Err(e) => {
+            let detail: str = match e { .CreateFailed(m) => m, .UploadFailed(m) => m, .StillFailed(m) => m, .LightFailed(m) => m }
+            return .Err("texture array upload failed: ${detail}")
+        },
+    }
+    rs.upload_ms += (std.sys.Clock.now() - t_tex) / 1_000_000u64
+
+    // Parallel chunk meshing: ChunkSet/MeshTable/TintLookup are read-only during meshing.
+    let t_mesh = std.sys.Clock.now()
+    let set_view: view mesh.ChunkSet = rs.set
+    let table_view: view mesh.MeshTable = rs.table
+    let tint_view: view mesh.TintLookup = tint_lookup
+    let chunk_meshes = std.tasks.par_map(
+        rs.chunk_coords.view_of(),
+        |pair: (i32, i32)| -> mesh.MeshBuffers {
+            let (cx, cz) = pair
+            mesh.mesh_chunk_at(set_view, cx, cz, table_view, tint_view)
+        },
+    )
+    rs.mesh_ms = (std.sys.Clock.now() - t_mesh) / 1_000_000u64
+    let mi: u64 = 0u64
+    while mi < chunk_meshes.len() {
+        let (cx, cz) = rs.chunk_coords.view_of()[mi]
+        let mb = chunk_meshes.view_of()[mi]
+        let origin: [f32; 3] = [(cx * 16i32).to_f32(), 0.0f32, (cz * 16i32).to_f32()]
+        let has_opaque: bool = mb.vertices.len() > 0u64 && mb.indices.len() > 0u64
+        let has_trans: bool = mb.translucent_vertices.len() > 0u64
+            && mb.translucent_indices.len() > 0u64
+        if has_opaque || has_trans {
+            rs.chunks_meshed += 1u64
+        }
+        if has_opaque {
+            let t_up0 = std.sys.Clock.now()
+            match app.mesh_upload(mb.vertices.view_of(), mb.indices.view_of()) {
+                .Ok(id) => {
+                    rs.upload_ms += (std.sys.Clock.now() - t_up0) / 1_000_000u64
+                    rs.mesh_ids.push(id)
+                    rs.mesh_origins.push(origin)
+                    rs.quads += mb.quads
+                    rs.verts += mb.vertices.len()
+                    rs.indices += mb.indices.len()
+                },
+                .Err(e) => {
+                    let detail: str = match e { .CreateFailed(m) => m, .UploadFailed(m) => m, .StillFailed(m) => m, .LightFailed(m) => m }
+                    cleanup_meshes(app, rs.mesh_ids, rs.trans_mesh_ids, rs.tex_id)
+                    rs.tex_id = gpu.TexArrayId { raw: 0u64 }
+                    return .Err("chunk mesh upload failed: ${detail}")
+                },
+            }
+        }
+        if has_trans {
+            let t_up1 = std.sys.Clock.now()
+            match app.mesh_upload(mb.translucent_vertices.view_of(), mb.translucent_indices.view_of()) {
+                .Ok(id) => {
+                    rs.upload_ms += (std.sys.Clock.now() - t_up1) / 1_000_000u64
+                    rs.trans_mesh_ids.push(id)
+                    rs.trans_origins.push(origin)
+                    rs.trans_quads += mb.translucent_quads
+                    rs.trans_verts += mb.translucent_vertices.len()
+                },
+                .Err(e) => {
+                    let detail: str = match e { .CreateFailed(m) => m, .UploadFailed(m) => m, .StillFailed(m) => m, .LightFailed(m) => m }
+                    cleanup_meshes(app, rs.mesh_ids, rs.trans_mesh_ids, rs.tex_id)
+                    rs.tex_id = gpu.TexArrayId { raw: 0u64 }
+                    return .Err("chunk translucent mesh upload failed: ${detail}")
+                },
+            }
+        }
+        mi += 1u64
+    }
+    .Ok(())
+}
+
+/// Concise one-line region load report printed on the initial load and every reload.
+priv fn region_line(rs: RegionState, cx: i32, cz: i32, total_ms: u64) -> str {
+    "region: center chunk (${cx}, ${cz}), ${rs.chunks_loaded} chunks, ${rs.quads} quads, ${rs.trans_quads} trans quads, ${rs.water_blocks} water, ${rs.metal_blocks} metal, ${rs.lights_total} emissive, decode ${rs.decode_ms} ms, bake ${rs.bake_ms} ms, mesh ${rs.mesh_ms} ms, upload ${rs.upload_ms} ms (${total_ms} ms)\n"
+}
+
 /// Renders one complete offscreen still of the current world view (no editor chrome): same
-/// camera orbit / look / time as the live frame, view_proj recomputed for the still target
-/// aspect with the vertical FOV kept (so 1:1 is the centered crop of the 16:9 view). Returns
+/// camera mode / orbit / fly pose / look / time as the live frame, view_proj recomputed for the
+/// still target aspect with the vertical extent kept (so 1:1 is the centered crop of the 16:9
+/// view; Orbit perspective, Fly look-at along yaw/pitch, Iso ortho with iso_size). Returns
 /// PNG file bytes.
 priv fn render_current_still(
     app: gpu.App, tex_id: gpu.TexArrayId, width: u32, height: u32, q: QuickState, world_pivot: [f32; 3],
@@ -1091,10 +1439,13 @@ priv fn render_current_still(
     mark: str, has_logo: bool, logo_w: u32, logo_h: u32, logo_rgba: [u8],
     has_water: bool, water_level_y: f32, fxaa_on: bool,
 ) -> Result<Vec<u8>, str> needs { std.mem.Arena, gpu.Vx } {
-    let eye: [f32; 3] = orbit_eye(world_pivot, q.azimuth, q.elevation_deg, q.distance)
-    let target: [f32; 3] = world_pivot
-    let fov_y: f32 = 45.0f32 * (std.f32.PI / 180.0f32)
-    let view_proj = still_view_proj(eye, target, fov_y, 0.1f32, 500.0f32, width, height)
+    let eye: [f32; 3] = camera_shade_eye(
+        q.camera_mode, q.pivot, q.azimuth, q.elevation_deg, q.distance, q.fly_pos,
+    )
+    let view_proj = camera_still_view_proj(
+        q.camera_mode, q.pivot, q.azimuth, q.elevation_deg, q.distance, q.fly_pos, q.fly_yaw,
+        q.fly_pitch, q.iso_size, width, height,
+    )
     let rig = q.current_rig()
     let rad_f: f32 = radius.to_f32()
     let rad_blocks: f32 = if rad_f > 0.0f32 { rad_f * 16.0f32 } else { 32.0f32 }
@@ -1102,7 +1453,10 @@ priv fn render_current_still(
     let light_center: [f32; 3] = [world_pivot[0u64], world_pivot[1u64] + 4.0f32, world_pivot[2u64]]
     let light_vp = light_view_proj(rig.sun_dir, light_center, half_ext)
     let params = apply_world_params(
-        rig_to_params(rig, view_proj, eye, light_vp, rad_blocks, elapsed_s, world_pivot[1u64], q.distance),
+        rig_to_params(
+            rig, view_proj, eye, light_vp, rad_blocks, elapsed_s, world_pivot[1u64],
+            camera_focus_dist(q.camera_mode, q.distance),
+        ),
         has_water, water_level_y, fxaa_on,
     )
     if !lights_on {
@@ -1150,6 +1504,18 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     let elev_deg: f32 = 38.0f32
     let azimuth_deg: f32 = 41.25f32
     let has_azimuth_arg: bool = false
+    let camera_arg: CameraMode = CameraMode.Orbit
+    let camera_arg_set: bool = false
+    let has_center_arg: bool = false
+    let center_x: i64 = 0i64
+    let center_z: i64 = 0i64
+    let has_center_chunk_arg: bool = false
+    let center_chunk_x: i64 = 0i64
+    let center_chunk_z: i64 = 0i64
+    let has_fly_arg: bool = false
+    let fly_x: f32 = 0.0f32
+    let fly_y: f32 = 0.0f32
+    let fly_z: f32 = 0.0f32
     let time_arg: f32 = 0.0f32
     let has_time_arg: bool = false
     let render_arg: str = ""
@@ -1299,6 +1665,62 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 return 2u8
             }
             ai += 1u64
+        } else if a == "--camera" && ai + 1u64 < args.len() {
+            match resolve_camera_arg(args[ai + 1u64]) {
+                .Some(m) => {
+                    camera_arg = m
+                    camera_arg_set = true
+                },
+                .None => {
+                    let _ = write_out("error: --camera expects 'orbit', 'fly' or 'iso'\n")
+                    return 2u8
+                },
+            }
+            ai += 1u64
+        } else if a == "--center" && ai + 2u64 < args.len() {
+            let .Some(cx) = parse_i64(args[ai + 1u64]) else {
+                let _ = write_out("error: --center expects two integers X Z\n")
+                return 2u8
+            }
+            let .Some(cz) = parse_i64(args[ai + 2u64]) else {
+                let _ = write_out("error: --center expects two integers X Z\n")
+                return 2u8
+            }
+            center_x = cx
+            center_z = cz
+            has_center_arg = true
+            ai += 2u64
+        } else if a == "--center-chunk" && ai + 2u64 < args.len() {
+            let .Some(cx) = parse_i64(args[ai + 1u64]) else {
+                let _ = write_out("error: --center-chunk expects two integers CX CZ\n")
+                return 2u8
+            }
+            let .Some(cz) = parse_i64(args[ai + 2u64]) else {
+                let _ = write_out("error: --center-chunk expects two integers CX CZ\n")
+                return 2u8
+            }
+            center_chunk_x = cx
+            center_chunk_z = cz
+            has_center_chunk_arg = true
+            ai += 2u64
+        } else if a == "--fly" && ai + 3u64 < args.len() {
+            let .Some(fx) = parse_i64(args[ai + 1u64]) else {
+                let _ = write_out("error: --fly expects three integers X Y Z\n")
+                return 2u8
+            }
+            let .Some(fy) = parse_i64(args[ai + 2u64]) else {
+                let _ = write_out("error: --fly expects three integers X Y Z\n")
+                return 2u8
+            }
+            let .Some(fz) = parse_i64(args[ai + 3u64]) else {
+                let _ = write_out("error: --fly expects three integers X Y Z\n")
+                return 2u8
+            }
+            fly_x = fx.to_f32()
+            fly_y = fy.to_f32()
+            fly_z = fz.to_f32()
+            has_fly_arg = true
+            ai += 3u64
         } else if a == "--time" && ai + 1u64 < args.len() {
             match parse_time_arg(args[ai + 1u64]) {
                 .Some(t) => {
@@ -1495,42 +1917,25 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     let props_id: gpu.MeshId = gpu.MeshId { raw: 0u64 }
     let total_verts: u64 = 0u64
     let total_indices: u64 = 0u64
-    let mesh_ids: Vec<gpu.MeshId> = []
-    let mesh_origins: Vec<[f32; 3]> = []
-    let trans_mesh_ids: Vec<gpu.MeshId> = []
-    let trans_origins: Vec<[f32; 3]> = []
+    // World / streaming state: persistent pack + regions, reusable region buffers (`rs`), and
+    // the currently loaded region anchor (center chunk + world center position used for the
+    // shadow frustum, mist/caustics base Y). Empty defaults keep demo modes allocation-light.
+    let world_dir: str = ""
+    let region_dir: str = ""
     let world_name: str = ""
     let world_jar: str = ""
+    let pack: mcdata.Pack = mcdata.Pack.new()
+    let tint_lookup: mesh.TintLookup = mesh.TintLookup.from_tints(mcdata.Tints.from_pack(pack))
+    let regions: Vec<anvil.RegionFile> = Vec.new<anvil.RegionFile>()
+    let rs: RegionState = RegionState.new(pack)
     let world_pivot: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
-    let world_chunks_loaded: u64 = 0u64
-    let world_chunks_meshed: u64 = 0u64
-    let world_sections: u64 = 0u64
-    let world_nonempty: u64 = 0u64
-    let world_quads: u64 = 0u64
-    let world_verts: u64 = 0u64
-    let world_indices: u64 = 0u64
-    let world_trans_quads: u64 = 0u64
-    let world_trans_verts: u64 = 0u64
-    let world_layers: u32 = 0u32
-    let world_missing_textures: u64 = 0u64
-    let world_missing_models: u64 = 0u64
-    let decode_ms: u64 = 0u64
-    let bake_ms: u64 = 0u64
-    let mesh_ms: u64 = 0u64
-    let upload_ms: u64 = 0u64
-    let light_cands: Vec<EmissiveCandidate> = Vec.new<EmissiveCandidate>()
-    let world_lights_total: u64 = 0u64
-    let world_lights_uploaded: u64 = 0u64
-    let world_light_types: str = ""
-    let has_water: bool = false
-    let water_level_y: f32 = -1000.0f32
-    let world_water_blocks: u64 = 0u64
-    let world_metal_blocks: u64 = 0u64
-    let state_metal: u64 = 0u64
+    let region_cx: i32 = 0i32
+    let region_cz: i32 = 0i32
+    let region_anchor_y: f32 = 0.0f32
 
     // 3a. World mode: load chunks -> intern states -> bake models + textures -> mesh + upload.
     if world_mode {
-        let world_dir = anvil.resolve_world_root(world_arg) catch {
+        world_dir = anvil.resolve_world_root(world_arg) catch {
             e => {
                 let _ = err_line("world: ${anvil_err_label(e)} (${world_arg})")
                 app.destroy()
@@ -1548,22 +1953,56 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         let pivot_x: f64 = if info.has_player { info.player_x } else { info.spawn_x.to_f64() }
         let pivot_y: f64 = if info.has_player { info.player_y } else { info.spawn_y.to_f64() }
         let pivot_z: f64 = if info.has_player { info.player_z } else { info.spawn_z.to_f64() }
-        world_pivot = [pivot_x.to_f32(), pivot_y.to_f32(), pivot_z.to_f32()]
-        let pivot_cx = floor_div16(floor_to_i32(pivot_x))
-        let pivot_cz = floor_div16(floor_to_i32(pivot_z))
         let pivot_src: str = if info.has_player { "player" } else { "spawn" }
+        if has_center_arg {
+            pivot_x = center_x.to_f32().to_f64() + 0.5f64
+            pivot_z = center_z.to_f32().to_f64() + 0.5f64
+            pivot_src = "--center"
+        } else if has_center_chunk_arg {
+            pivot_x = (center_chunk_x * 16i64 + 8i64).to_f32().to_f64()
+            pivot_z = (center_chunk_z * 16i64 + 8i64).to_f32().to_f64()
+            pivot_src = "--center-chunk"
+        }
+        region_anchor_y = pivot_y.to_f32()
+        // Camera orbit/iso pivot starts at the player/spawn (or --center) position; the region
+        // is centered on its chunk (or the --fly position's chunk when only --fly is given).
+        q.pivot = [pivot_x.to_f32(), region_anchor_y, pivot_z.to_f32()]
+        q.pivot_base_y = region_anchor_y
+        region_cx = floor_div16(floor_to_i32(pivot_x))
+        region_cz = floor_div16(floor_to_i32(pivot_z))
+        if has_fly_arg && !has_center_arg && !has_center_chunk_arg {
+            region_cx = floor_div16(floor_to_i32(fly_x.to_f64()))
+            region_cz = floor_div16(floor_to_i32(fly_z.to_f64()))
+        }
+        world_pivot = [
+            (region_cx * 16i32 + 8i32).to_f32(),
+            region_anchor_y,
+            (region_cz * 16i32 + 8i32).to_f32(),
+        ]
+        // On the initial load keep the shadow/light anchor at the camera pivot (the player/spawn
+        // framing used by all existing stills); after a streaming reload it follows the new
+        // region center chunk so the shadow frustum always covers the loaded region.
+        if !has_fly_arg || has_center_arg || has_center_chunk_arg {
+            world_pivot = [pivot_x.to_f32(), region_anchor_y, pivot_z.to_f32()]
+        }
+        // Home focus targets: spawn block center and the embedded player position.
+        q.home_spawn = [
+            info.spawn_x.to_f32() + 0.5f32, info.spawn_y.to_f32(), info.spawn_z.to_f32() + 0.5f32,
+        ]
+        q.home_player = [info.player_x.to_f32(), info.player_y.to_f32(), info.player_z.to_f32()]
+        q.has_player = info.has_player
+        q.home_idx = 1u64
 
-        let jar_path: str = ""
         if jar_arg.len() > 0u64 {
             if !jar_exists(jar_arg) {
                 let _ = err_line("jar not found: ${jar_arg}")
                 app.destroy()
                 return 1u8
             }
-            jar_path = jar_arg.clone()
+            world_jar = jar_arg.clone()
         } else {
             match resolve_world_jar(info.version_name) {
-                .Some(p) => { jar_path = p },
+                .Some(p) => { world_jar = p },
                 .None => {
                     let _ = err_line("could not find a client jar under %APPDATA%\\.minecraft\\versions (pass --jar <path>)")
                     app.destroy()
@@ -1571,228 +2010,78 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 },
             }
         }
-        world_jar = jar_path.clone()
-        let jar_bytes = std.sys.Fs.read(jar_path) catch {
+        let jar_bytes = std.sys.Fs.read(world_jar) catch {
             std.sys.IoError { .. } => {
-                let _ = err_line("could not read jar: ${jar_path}")
+                let _ = err_line("could not read jar: ${world_jar}")
                 app.destroy()
                 return 1u8
             }
         }
-        let pack = match mcdata.Pack.from_jar(jar_bytes.view_of()) {
+        pack = match mcdata.Pack.from_jar(jar_bytes.view_of()) {
             .Ok(p) => p,
             .Err(_) => {
-                let _ = err_line("not a readable client jar: ${jar_path}")
+                let _ = err_line("not a readable client jar: ${world_jar}")
                 app.destroy()
                 return 1u8
             },
         }
         // Biome grass/foliage/water tints built once from the pack colormaps + biome table.
-        let tint_lookup = mesh.TintLookup.from_tints(mcdata.Tints.from_pack(pack))
-
-        let t_dec = std.sys.Clock.now()
-        let registry = mcdata.BlockStateRegistry.new()
-        let set = mesh.ChunkSet.new()
-        let chunk_coords: Vec<(i32, i32)> = []
-        let regions = anvil.find_regions(world_dir) catch {
+        tint_lookup = mesh.TintLookup.from_tints(mcdata.Tints.from_pack(pack))
+        regions = anvil.find_regions(world_dir) catch {
             e => {
                 let _ = err_line("regions: ${anvil_err_label(e)}")
                 app.destroy()
                 return 1u8
             }
         }
-        let region_dir = std.path.join(world_dir, "region")
+        region_dir = std.path.join(world_dir, "region")
         let rad = radius.to_i32()
-        let min_cx = pivot_cx - rad
-        let max_cx = pivot_cx + rad
-        let min_cz = pivot_cz - rad
-        let max_cz = pivot_cz + rad
-        for r in regions {
-            if r.x * 32i32 > max_cx || r.x * 32i32 + 31i32 < min_cx { continue }
-            if r.z * 32i32 > max_cz || r.z * 32i32 + 31i32 < min_cz { continue }
-            let raw = std.sys.Fs.read(std.path.join(region_dir, r.file_name)) catch {
-                std.sys.IoError { .. } => continue,
-            }
-            if raw.len() < 4096u64 { continue }
-            let locs = anvil.index_region_header(raw.view_of(), r.x, r.z) catch {
-                anvil.Error.Io | anvil.Error.Nbt | anvil.Error.NotAWorld | anvil.Error.AmbiguousWorld | anvil.Error.RegionTooSmall | anvil.Error.BadChunkHeader | anvil.Error.BadCompression(_) | anvil.Error.ChunkTooLarge => continue,
-            }
-            for loc in locs {
-                if loc.cx < min_cx || loc.cx > max_cx || loc.cz < min_cz || loc.cz > max_cz { continue }
-                let root = anvil.decode_chunk(raw.view_of(), loc, anvil.MAX_CHUNK_NBT_BYTES) catch {
-                    anvil.Error.Io | anvil.Error.Nbt | anvil.Error.NotAWorld | anvil.Error.AmbiguousWorld | anvil.Error.RegionTooSmall | anvil.Error.BadChunkHeader | anvil.Error.BadCompression(_) | anvil.Error.ChunkTooLarge => continue,
-                }
-                let keep: bool = true
-                match root.get("Status") {
-                    .Some(sv) => {
-                        match sv.as_str() {
-                            .Some(s) => {
-                                if !std.text.contains(s, "full") { keep = false }
-                            },
-                            .None => {}
-                        }
-                    },
-                    .None => {}
-                }
-                if !keep { continue }
-                let raw_sections = anvil.decode_sections(root)
-                world_sections += raw_sections.len()
-                let chunk = mesh.intern_chunk(mut registry, loc.cx, loc.cz, raw_sections.view_of())
-                set.insert(move chunk)
-                chunk_coords.push((loc.cx, loc.cz))
-                world_chunks_loaded += 1u64
-            }
+        let light_pivot: [f32; 3] = if has_fly_arg {
+            [fly_x, fly_y, fly_z]
+        } else {
+            q.pivot
         }
-        decode_ms = (std.sys.Clock.now() - t_dec) / 1_000_000u64
-
-        // Emissive block scan (mcdata.emissive_for): world-space light candidates at block
-        // centers, capped at the 512 nearest the pivot; the render loop uploads the nearest 64
-        // to the camera each frame via App.set_lights.
-        let collected = collect_emissive_candidates(set, chunk_coords, registry, world_pivot)
-        light_cands = collected.0
-        world_lights_total = collected.1
-        world_light_types = light_types_text(collected.2, collected.3)
-        world_lights_uploaded = if light_cands.len() < LIGHT_UPLOAD_MAX { light_cands.len() } else { LIGHT_UPLOAD_MAX }
-
-        // Water / metal scan (realism pass 5): highest water surface Y for caustics + the
-        // underwater tint, plus water and metal-family placed-block counts for the report.
-        let water_scan = scan_water_metal(set, chunk_coords, registry)
-        has_water = water_scan.has_water
-        water_level_y = water_scan.water_level
-        world_water_blocks = water_scan.water_blocks
-        world_metal_blocks = water_scan.metal_blocks
-
-        let t_bake = std.sys.Clock.now()
-        let table = mesh.bake_registry(pack, registry)
-        bake_ms = (std.sys.Clock.now() - t_bake) / 1_000_000u64
-        world_layers = table.textures.layer_count()
-        world_missing_textures = table.textures.missing.len()
-        world_missing_models = table.missing_models
-        world_nonempty = mesh.count_nonempty_sections(set, table)
-        let state_total: u64 = mesh.MeshTable.state_count(table)
-        let state_opaque: u64 = 0u64
-        let state_cutout: u64 = 0u64
-        let state_trans: u64 = 0u64
-        let state_water: u64 = 0u64
-        let trans_kinds: str = ""
-        for se in table.entries {
-            if se.opaque { state_opaque += 1u64 }
-            if se.cutout { state_cutout += 1u64 }
-            if mesh.name_is_metal(se.name) { state_metal += 1u64 }
-            if se.translucent {
-                state_trans += 1u64
-                if mesh.name_is_water(se.name) { state_water += 1u64 }
-                if trans_kinds.len() < 80u64 {
-                    if trans_kinds.len() > 0u64 { trans_kinds.push(" ") }
-                    trans_kinds.push(se.name)
-                }
-            }
-        }
-
-        let t_tex = std.sys.Clock.now()
-        tex_id = app.texarray_create(mesh.TEX_SIZE, mesh.TEX_SIZE, world_layers, table.textures.rgba.view_of()) catch {
-            e => {
-                let detail: str = match e { .CreateFailed(m) => m, .UploadFailed(m) => m, .StillFailed(m) => m, .LightFailed(m) => m }
-                let _ = err_line("texture array upload failed: ${detail}")
-                cleanup_meshes(app, mesh_ids, trans_mesh_ids, tex_id)
+        let t_load = std.sys.Clock.now()
+        match load_region(
+            mut rs, app, region_dir, pack, tint_lookup, regions, region_cx, region_cz, rad, light_pivot,
+        ) {
+            .Ok(_) => {},
+            .Err(m) => {
+                let _ = err_line(m)
+                cleanup_meshes(app, rs.mesh_ids, rs.trans_mesh_ids, rs.tex_id)
                 app.destroy()
                 return 1u8
-            }
-        }
-        upload_ms += (std.sys.Clock.now() - t_tex) / 1_000_000u64
-
-        // Parallel chunk meshing: ChunkSet/MeshTable/TintLookup are read-only during meshing.
-        let t_mesh = std.sys.Clock.now()
-        // Cheap `view` captures so parallel workers only copy pointers, not the chunk set/table.
-        let set_view: view mesh.ChunkSet = set
-        let table_view: view mesh.MeshTable = table
-        let tint_view: view mesh.TintLookup = tint_lookup
-        let chunk_meshes = std.tasks.par_map(
-            chunk_coords.view_of(),
-            |pair: (i32, i32)| -> mesh.MeshBuffers {
-                let (cx, cz) = pair
-                mesh.mesh_chunk_at(set_view, cx, cz, table_view, tint_view)
             },
-        )
-        mesh_ms = (std.sys.Clock.now() - t_mesh) / 1_000_000u64
-        let mi: u64 = 0u64
-        while mi < chunk_meshes.len() {
-            let (cx, cz) = chunk_coords.view_of()[mi]
-            let mb = chunk_meshes.view_of()[mi]
-            let origin: [f32; 3] = [(cx * 16i32).to_f32(), 0.0f32, (cz * 16i32).to_f32()]
-            let has_opaque: bool = mb.vertices.len() > 0u64 && mb.indices.len() > 0u64
-            let has_trans: bool = mb.translucent_vertices.len() > 0u64
-                && mb.translucent_indices.len() > 0u64
-            if has_opaque || has_trans {
-                world_chunks_meshed += 1u64
-            }
-            if has_opaque {
-                let t_up0 = std.sys.Clock.now()
-                let id = app.mesh_upload(mb.vertices.view_of(), mb.indices.view_of()) catch {
-                    e => {
-                        let detail: str = match e { .CreateFailed(m) => m, .UploadFailed(m) => m, .StillFailed(m) => m, .LightFailed(m) => m }
-                        let _ = err_line("chunk mesh upload failed: ${detail}")
-                        cleanup_meshes(app, mesh_ids, trans_mesh_ids, tex_id)
-                        app.destroy()
-                        return 1u8
-                    }
-                }
-                upload_ms += (std.sys.Clock.now() - t_up0) / 1_000_000u64
-                mesh_ids.push(id)
-                mesh_origins.push(origin)
-                world_quads += mb.quads
-                world_verts += mb.vertices.len()
-                world_indices += mb.indices.len()
-            }
-            if has_trans {
-                let t_up1 = std.sys.Clock.now()
-                let id = app.mesh_upload(
-                    mb.translucent_vertices.view_of(), mb.translucent_indices.view_of(),
-                ) catch {
-                    e => {
-                        let detail: str = match e { .CreateFailed(m) => m, .UploadFailed(m) => m, .StillFailed(m) => m, .LightFailed(m) => m }
-                        let _ = err_line("chunk translucent mesh upload failed: ${detail}")
-                        cleanup_meshes(app, mesh_ids, trans_mesh_ids, tex_id)
-                        app.destroy()
-                        return 1u8
-                    }
-                }
-                upload_ms += (std.sys.Clock.now() - t_up1) / 1_000_000u64
-                trans_mesh_ids.push(id)
-                trans_origins.push(origin)
-                world_trans_quads += mb.translucent_quads
-                world_trans_verts += mb.translucent_vertices.len()
-            }
-            mi += 1u64
         }
+        let load_total_ms: u64 = (std.sys.Clock.now() - t_load) / 1_000_000u64
 
-        let pxs = "${world_pivot[0u64]}"
-        let pys = "${world_pivot[1u64]}"
-        let pzs = "${world_pivot[2u64]}"
+        let pxs = "${q.pivot[0u64]}"
+        let pys = "${q.pivot[1u64]}"
+        let pzs = "${q.pivot[2u64]}"
         let load_msg: str = "world: ${world_name} (${info.version_name})  root: ${world_dir}\n"
         load_msg.push("jar: ${world_jar}\n")
-        load_msg.push("pivot: (${pxs}, ${pys}, ${pzs}) ${pivot_src}, chunk (${pivot_cx}, ${pivot_cz})\n")
-        load_msg.push("chunks: ${world_chunks_loaded} loaded, ${world_chunks_meshed} meshed (radius ${rad})\n")
-        load_msg.push("sections: ${world_sections} total, ${world_nonempty} non-empty\n")
-        load_msg.push("states: ${state_total} (${state_opaque} opaque cubes, ${state_cutout} cutout, ${state_trans} translucent)\n")
-        load_msg.push("geometry: ${world_quads} quads, ${world_verts} vertices, ${world_indices} indices\n")
-        load_msg.push("translucent: ${world_trans_quads} quads, ${world_trans_verts} vertices, ${trans_mesh_ids.len()} meshes (${state_water} water states: ${trans_kinds})\n")
-        load_msg.push("textures: ${world_layers} layers (${world_missing_textures} missing), ${world_missing_models} missing models\n")
-        let lights_line: str = "lights: ${world_lights_total} emissive blocks (${world_light_types}), "
+        load_msg.push("pivot: (${pxs}, ${pys}, ${pzs}) ${pivot_src}, region chunk (${region_cx}, ${region_cz})\n")
+        load_msg.push("chunks: ${rs.chunks_loaded} loaded, ${rs.chunks_meshed} meshed (radius ${rad})\n")
+        load_msg.push("sections: ${rs.sections} total, ${rs.nonempty} non-empty\n")
+        load_msg.push("states: ${rs.state_total} (${rs.state_opaque} opaque cubes, ${rs.state_cutout} cutout, ${rs.state_trans} translucent)\n")
+        load_msg.push("geometry: ${rs.quads} quads, ${rs.verts} vertices, ${rs.indices} indices\n")
+        load_msg.push("translucent: ${rs.trans_quads} quads, ${rs.trans_verts} vertices, ${rs.trans_mesh_ids.len()} meshes (${rs.state_water} water states: ${rs.trans_kinds})\n")
+        load_msg.push("textures: ${rs.layers} layers (${rs.missing_textures} missing), ${rs.missing_models} missing models\n")
+        let lights_line: str = "lights: ${rs.lights_total} emissive blocks (${rs.light_types}), "
         if lights_on {
-            lights_line.push("${world_lights_uploaded} uploaded (max 64)\n")
+            lights_line.push("${rs.lights_uploaded} uploaded (max 64)\n")
         } else {
             lights_line.push("0 uploaded (disabled by --lights off)\n")
         }
         load_msg.push(lights_line)
         let water_line: str = "water: "
-        if has_water {
-            water_line.push("${world_water_blocks} blocks, level Y ${water_level_y} (caustics/foam/SSR)\n")
+        if rs.has_water {
+            water_line.push("${rs.water_blocks} blocks, level Y ${rs.water_level_y} (caustics/foam/SSR)\n")
         } else {
             water_line.push("none (caustics off)\n")
         }
         load_msg.push(water_line)
-        load_msg.push("metal: ${world_metal_blocks} blocks (${state_metal} states)\n")
+        load_msg.push("metal: ${rs.metal_blocks} blocks (${rs.state_metal} states)\n")
         let post_line: str = "post: golden hour, exposure 0.56, ACES"
         if st0.post { post_line.push(", HDR scene") } else { post_line.push(", HDR scene off") }
         if st0.bloom { post_line.push(", bloom 1/2+1/4") } else { post_line.push(", bloom off") }
@@ -1801,21 +2090,39 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         if st0.world_blend { post_line.push(", translucent water/glass on") } else { post_line.push(", translucent blend off") }
         post_line.push("\n")
         load_msg.push(post_line)
-        if table.missing_model_names.len() > 0u64 {
+        if rs.table.missing_model_names.len() > 0u64 {
             load_msg.push("missing models: ")
             let mni: u64 = 0u64
-            while mni < table.missing_model_names.len() && mni < 12u64 {
+            while mni < rs.table.missing_model_names.len() && mni < 12u64 {
                 if mni > 0u64 { load_msg.push(", ") }
-                load_msg.push(table.missing_model_names.view_of()[mni])
+                load_msg.push(rs.table.missing_model_names.view_of()[mni])
                 mni += 1u64
             }
-            if table.missing_model_names.len() > 12u64 {
+            if rs.table.missing_model_names.len() > 12u64 {
                 load_msg.push(", ...")
             }
             load_msg.push("\n")
         }
-        load_msg.push("load: decode ${decode_ms} ms, bake ${bake_ms} ms, mesh ${mesh_ms} ms, upload ${upload_ms} ms\n")
+        load_msg.push("load: decode ${rs.decode_ms} ms, bake ${rs.bake_ms} ms, mesh ${rs.mesh_ms} ms, upload ${rs.upload_ms} ms\n")
+        load_msg.push(region_line(rs, region_cx, region_cz, load_total_ms))
         let _ = write_out(load_msg)
+
+        // Initial camera mode from --camera / --fly (after q.pivot / world_pivot are known).
+        if camera_arg_set {
+            q.camera_mode = camera_arg
+        }
+        if has_fly_arg {
+            q.camera_mode = CameraMode.Fly
+            q.fly_pos = [fly_x, fly_y, fly_z]
+            let (yaw, pitch) = fly_look_at(q.fly_pos, world_pivot)
+            q.fly_yaw = yaw
+            q.fly_pitch = pitch
+        } else if q.camera_mode is .Fly {
+            let (pos, yaw, pitch) = fly_from_orbit(q.pivot, q.azimuth, q.elevation_deg, q.distance)
+            q.fly_pos = pos
+            q.fly_yaw = yaw
+            q.fly_pitch = pitch
+        }
     } else if is_mesh {
         // 3b. Mesh demo uploads: procedural texture array + two static meshes (between frames).
         let rgba = build_texture_rgba()
@@ -1897,8 +2204,8 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     // and light selection never allocate every frame (a per-frame allocation here leaked ~8 MB/s
     // in the interactive loop and eventually tripped the arena trap on a 4K still).
     let ui_batch = gpu.UiBatch.new()
-    let draws: Vec<DrawItem> = Vec.with_capacity<DrawItem>(trans_mesh_ids.len())
-    let light_picks: Vec<LightPick> = Vec.with_capacity<LightPick>(light_cands.len())
+    let draws: Vec<DrawItem> = Vec.with_capacity<DrawItem>(rs.trans_mesh_ids.len())
+    let light_picks: Vec<LightPick> = Vec.with_capacity<LightPick>(rs.light_cands.len())
     let frame_lights: Vec<gpu.Light> = Vec.with_capacity<gpu.Light>(LIGHT_UPLOAD_MAX)
     let status_left: str = ""
 
@@ -1947,11 +2254,6 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         if !running { break }
         if max_frames > 0u64 && frames_done >= max_frames { break }
 
-        if !app.frame_begin() {
-            fail_msg = gpu.last_error()
-            exit_code = 3u8
-            break
-        }
         let now_ns = std.sys.Clock.now()
         let elapsed_s: f32 = ((now_ns - t_start).to_f64() / 1_000_000_000.0f64).to_f32()
         let dt_ns: u64 = if now_ns > last_frame_ns { now_ns - last_frame_ns } else { 0u64 }
@@ -1959,18 +2261,61 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         last_frame_ns = now_ns
         if world_mode {
             q.tick(app, dt_s)
-            // Orbit camera driven by QuickState: static Golden Hour angle at start (azimuth 0.72
-            // rad, elevation 38 deg, distance 40 blocks); RMB drag orbits, wheel zooms.
-            let eye: [f32; 3] = orbit_eye(world_pivot, q.azimuth, q.elevation_deg, q.distance)
-            let target: [f32; 3] = [world_pivot[0u64], world_pivot[1u64], world_pivot[2u64]]
-            let up: [f32; 3] = [0.0f32, 1.0f32, 0.0f32]
+            // Region streaming (D4 first stage): when the camera focus (Fly position, else the
+            // Orbit/Iso pivot) leaves the loaded area, synchronously reload the region around
+            // its chunk. The camera is not moved; old GPU meshes are destroyed before re-upload.
+            let focus = camera_focus(q.camera_mode, q.pivot, q.fly_pos)
+            match recenter_chunk(focus, region_cx, region_cz, radius) {
+                .Some(nc) => {
+                    let t_rl = std.sys.Clock.now()
+                    let lr = load_region(
+                        mut rs, app, region_dir, pack, tint_lookup, regions, nc.0, nc.1,
+                        radius.to_i32(), focus,
+                    )
+                    let rl_ms: u64 = (std.sys.Clock.now() - t_rl) / 1_000_000u64
+                    match lr {
+                        .Ok(_) => {
+                            region_cx = nc.0
+                            region_cz = nc.1
+                            world_pivot = [
+                                (region_cx * 16i32 + 8i32).to_f32(),
+                                region_anchor_y,
+                                (region_cz * 16i32 + 8i32).to_f32(),
+                            ]
+                            let _ = write_out(region_line(rs, region_cx, region_cz, rl_ms))
+                        },
+                        .Err(m) => {
+                            let _ = err_line("region reload: ${m}")
+                            fail_msg = "region reload failed"
+                            exit_code = 3u8
+                            running = false
+                        },
+                    }
+                },
+                .None => {}
+            }
+            if !running { break }
+        }
+
+        if !app.frame_begin() {
+            fail_msg = gpu.last_error()
+            exit_code = 3u8
+            break
+        }
+        if world_mode {
+            // Camera driven by QuickState: Orbit/Iso orbit the pivot (RMB/Shift pan/wheel),
+            // Fly moves the 6-DOF camera (RMB look, WASD/QE, wheel speed).
+            let eye: [f32; 3] = camera_shade_eye(
+                q.camera_mode, q.pivot, q.azimuth, q.elevation_deg, q.distance, q.fly_pos,
+            )
             let aspect: f32 = if cur_h > 0u32 { cur_w.to_f32() / cur_h.to_f32() } else { 1.0f32 }
-            let view = mat4_look_at(eye, target, up)
-            let proj = mat4_perspective(fov_y, aspect, near_plane, 500.0f32)
-            let view_proj = mat4_mul(proj, view)
+            let view_proj = camera_view_proj(
+                q.camera_mode, q.pivot, q.azimuth, q.elevation_deg, q.distance, q.fly_pos,
+                q.fly_yaw, q.fly_pitch, q.iso_size, aspect,
+            )
 
             // Look rig (preset or Light-slider time) + orthographic shadow frustum around the
-            // orbit pivot: sideways half-extent 1.25x the loaded chunk radius, centered above it.
+            // loaded region center: sideways half-extent 1.25x the loaded chunk radius.
             let rig = q.current_rig()
             let sun_dir = rig.sun_dir
             let rad_f: f32 = radius.to_f32()
@@ -1988,10 +2333,10 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                     break
                 }
                 let si: u64 = 0u64
-                while si < mesh_ids.len() {
-                    let o = mesh_origins.view_of()[si]
+                while si < rs.mesh_ids.len() {
+                    let o = rs.mesh_origins.view_of()[si]
                     let model = mat4_translate(o[0u64], o[1u64], o[2u64])
-                    if !app.shadow_draw_mesh(mesh_ids.view_of()[si], model) {
+                    if !app.shadow_draw_mesh(rs.mesh_ids.view_of()[si], model) {
                         fail_msg = gpu.last_error()
                         exit_code = 3u8
                         draw_ok = false
@@ -2011,29 +2356,32 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             // Emissive local lights: pick the nearest 64 candidates to the current camera and
             // upload them (persists as the pending list the still renderer also uses).
             if lights_on {
-                select_lights_into(light_cands, eye, mut light_picks, mut frame_lights)
+                select_lights_into(rs.light_cands, eye, mut light_picks, mut frame_lights)
             } else {
                 frame_lights.clear()
             }
             let _ = app.set_lights(frame_lights)
             // Pass 2: main pass = sky (fullscreen, depth off) -> world meshes.
             let params = apply_world_params(
-                rig_to_params(rig, view_proj, eye, light_vp, rad_blocks, elapsed_s, world_pivot[1u64], q.distance),
-                has_water, water_level_y, fxaa_on,
+                rig_to_params(
+                    rig, view_proj, eye, light_vp, rad_blocks, elapsed_s, world_pivot[1u64],
+                    camera_focus_dist(q.camera_mode, q.distance),
+                ),
+                rs.has_water, rs.water_level_y, fxaa_on,
             )
             if !lights_on {
                 params.godray_intensity = 0.0f32
             }
-            if !app.begin_scene(tex_id, params) {
+            if !app.begin_scene(rs.tex_id, params) {
                 fail_msg = gpu.last_error()
                 exit_code = 3u8
                 break
             }
             let mi: u64 = 0u64
-            while mi < mesh_ids.len() {
-                let o = mesh_origins.view_of()[mi]
+            while mi < rs.mesh_ids.len() {
+                let o = rs.mesh_origins.view_of()[mi]
                 let model = mat4_translate(o[0u64], o[1u64], o[2u64])
-                if !app.draw_mesh(mesh_ids.view_of()[mi], model) {
+                if !app.draw_mesh(rs.mesh_ids.view_of()[mi], model) {
                     fail_msg = gpu.last_error()
                     exit_code = 3u8
                     draw_ok = false
@@ -2045,8 +2393,8 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             // Translucent pass: sort chunk meshes back-to-front by chunk-center distance to eye.
             draws.clear()
             let ti: u64 = 0u64
-            while ti < trans_mesh_ids.len() {
-                let o = trans_origins.view_of()[ti]
+            while ti < rs.trans_mesh_ids.len() {
+                let o = rs.trans_origins.view_of()[ti]
                 let dx: f32 = eye[0u64] - (o[0u64] + 8.0f32)
                 let dy: f32 = eye[1u64] - (world_pivot[1u64] + 8.0f32)
                 let dz: f32 = eye[2u64] - (o[2u64] + 8.0f32)
@@ -2065,9 +2413,9 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             let di: u64 = 0u64
             while di < draws.len() {
                 let item = draws.view_of()[di]
-                let o = trans_origins.view_of()[item.idx]
+                let o = rs.trans_origins.view_of()[item.idx]
                 let model = mat4_translate(o[0u64], o[1u64], o[2u64])
-                if !app.draw_mesh_blend(trans_mesh_ids.view_of()[item.idx], model) {
+                if !app.draw_mesh_blend(rs.trans_mesh_ids.view_of()[item.idx], model) {
                     fail_msg = gpu.last_error()
                     exit_code = 3u8
                     draw_ok = false
@@ -2078,11 +2426,14 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             let _ = app.end_scene()
             if !draw_ok { break }
 
-            // Pass 3: Quick mode UI shell drawn on top of the world in the same render pass.
-            let lo = QuickLayout.compute(app, q, cur_w.to_f32(), cur_h.to_f32())
-            ui_batch.clear()
-            draw_quick(app, theme, mut ui_batch, q, lo, status_left, "Auto quality: High")
-            let _ = app.ui_draw(ui_batch)
+            // Pass 3: Quick mode UI shell drawn on top of the world in the same render pass
+            // (skipped while `H` hides the UI/overlays: world only, title/fps keep updating).
+            if !q.ui_hidden {
+                let lo = QuickLayout.compute(app, q, cur_w.to_f32(), cur_h.to_f32())
+                ui_batch.clear()
+                draw_quick(app, theme, mut ui_batch, q, lo, status_left, "Auto quality: High")
+                let _ = app.ui_draw(ui_batch)
+            }
         } else if !is_mesh {
             let _ = app.draw(elapsed_s)
         } else {
@@ -2169,10 +2520,10 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             let tpl: StillTemplate = if has_template_arg { template_arg } else { still_template_for(q.aspect) }
             let t_still0 = std.sys.Clock.now()
             let png_result = render_current_still(
-                app, tex_id, sw, sh, q, world_pivot, radius, elapsed_s, lights_on, mesh_ids.view_of(),
-                mesh_origins.view_of(), trans_mesh_ids.view_of(), trans_origins.view_of(), tpl,
-                credits_arg, mark_arg, has_logo, logo.w, logo.h, logo.rgba.view_of(),
-                has_water, water_level_y, fxaa_on,
+                app, rs.tex_id, sw, sh, q, world_pivot, radius, elapsed_s, lights_on,
+                rs.mesh_ids.view_of(), rs.mesh_origins.view_of(), rs.trans_mesh_ids.view_of(),
+                rs.trans_origins.view_of(), tpl, credits_arg, mark_arg, has_logo, logo.w, logo.h,
+                logo.rgba.view_of(), rs.has_water, rs.water_level_y, fxaa_on,
             )
             let png_bytes: Vec<u8> = match png_result {
                 .Ok(b) => b,
@@ -2213,7 +2564,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                             let toast: str = "Saved ${sw}×${sh} PNG"
                             q.show_toast(toast, true, 3.0f32)
                         }
-                    }
+                    },
                     .Err(m) => {
                         let msg: str = "error: still: ${m}\n"
                         let _ = write_out(msg)
@@ -2255,7 +2606,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     let total_ns: u64 = if end_ns > t_start { end_ns - t_start } else { 1u64 }
     let st = app.stats()
     if world_mode {
-        cleanup_meshes(app, mesh_ids, trans_mesh_ids, tex_id)
+        cleanup_meshes(app, rs.mesh_ids, rs.trans_mesh_ids, rs.tex_id)
     } else if is_mesh {
         if platform_id.raw != 0u64 { let _ = app.mesh_destroy(platform_id) }
         if props_id.raw != 0u64 { let _ = app.mesh_destroy(props_id) }
@@ -2283,69 +2634,60 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         summary.push(", world \"")
         summary.push(world_name)
         summary.push("\", ")
-        summary.push_u64(world_chunks_meshed)
+        summary.push_u64(rs.chunks_loaded)
         summary.push(" chunks, ")
-        summary.push_u64(world_quads)
+        summary.push_u64(rs.quads)
         summary.push(" quads, ")
-        summary.push_u64(world_verts)
+        summary.push_u64(rs.verts)
         summary.push(" verts, ")
-        summary.push_u64(world_layers.to_u64())
+        summary.push_u64(rs.layers.to_u64())
         summary.push(" layers, ")
-        summary.push_u64(mesh_ids.len())
-        summary.push(" meshes")
-        if st.world { summary.push(", world PSO") } else { summary.push(", world PSO unavailable") }
+        summary.push_u64(rs.mesh_ids.len())
+        summary.push(" meshes, world PSO")
         if st.world_blend { summary.push(", translucent PSO") }
-        if st.sky { summary.push(", sky") }
-        if st.shadows { summary.push(", shadows 2048") }
+        if has_sky { summary.push(", sky") }
+        if has_shadows { summary.push(", shadows 2048") }
         if st.post { summary.push(", HDR post") }
         if st.bloom { summary.push(", bloom") }
         if st.ui { summary.push(", UI") }
         summary.push(", ")
-        summary.push_u64(trans_mesh_ids.len())
-        summary.push(" translucent meshes")
-        if lights_on && world_lights_uploaded > 0u64 {
-            summary.push(", ")
-            summary.push_u64(world_lights_uploaded)
-            summary.push(" lights")
-        } else if !lights_on {
-            summary.push(", lights off")
-        }
+        summary.push_u64(rs.trans_mesh_ids.len())
+        summary.push(" translucent meshes, ")
+        summary.push_u64(rs.lights_uploaded)
+        summary.push(" lights")
     } else if is_mesh {
         summary.push(", demo mesh, ")
-        summary.push_u64(TEX_LAYERS.to_u64())
-        summary.push(" layers, mesh #")
-        summary.push_u64(platform_id.raw)
-        summary.push(" + #")
-        summary.push_u64(props_id.raw)
-        summary.push(" (")
         summary.push_u64(total_verts)
         summary.push(" verts, ")
         summary.push_u64(total_indices)
-        summary.push(" indices)")
-        if st.world { summary.push(", world PSO") } else { summary.push(", world PSO unavailable") }
+        summary.push(" indices, shadowed world PSO, HDR post")
     } else {
-        summary.push(", demo gradient")
-        if st.gradient { summary.push(", gradient shader") } else { summary.push(", clear only") }
+        summary.push(", demo gradient, gradient shader")
     }
-    if st.present_tearing { summary.push(", tearing") } else { summary.push(", vsync") }
-    if st.last_frame_cpu_ms > 0.0f32 {
-        summary.push(", last CPU frame ")
-        summary.push("${st.last_frame_cpu_ms}")
-        summary.push(" ms")
-    }
-    summary.push("\n")
-    let _ = write_out(summary)
+    if st.present_tearing && tearing { summary.push(", tearing") } else { summary.push(", vsync") }
+    summary.push(", last CPU frame ")
+    summary.push("${st.last_frame_cpu_ms}")
+    summary.push(" ms\n")
     if fail_msg.len() > 0u64 {
-        let err: str = "error: "
-        err.push(fail_msg)
-        err.push("\n")
-        let _ = write_out(err)
+        let em: str = "error: "
+        em.push(fail_msg)
+        em.push("\n")
+        let _ = write_out(em)
     }
+    let _ = write_out(summary)
     return exit_code
 }
 
-pub fn main() -> u8 {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, std.mem.Arena, std.tasks.PoolTasks, gpu.Vx } {
+fn main() -> u8 {
+    provide {
+        std.sys.SystemEnv,
+        std.sys.SystemFs,
+        std.sys.SystemStdio,
+        std.sys.Clock.Live,
+        std.mem.Arena,
+        std.tasks.PoolTasks,
+        gpu.Vx,
+    } {
         run()
     }
 }
