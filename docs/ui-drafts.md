@@ -29,11 +29,11 @@ user's own world, and the finishing stack that behaves like layers in Figma.
 
 | Token | Value |
 |---|---|
-| Surfaces | app `#0c0c0c` · panel `#141414` · raised/hover `#1c1c1c` · selected `#262626` (dark-mode hover/selected go **lighter**, never darker) |
-| Hairlines | `rgba(255,255,255,0.07)`, only at panel edges and major group breaks; never around buttons, chips or rows |
+| Surfaces | Dark: app `#0C0C0C` · panel `#141414` · raised `#1C1C1C` · hover `#202020` · selected `#282828`. Light: app `#F0F0F0` · panel `#FAFAFA` · raised `#FFFFFF` · hover `#E8E8E8` · selected `#DEDEDE` (dark-mode hover/selected go **lighter**, light-mode go **darker**) — full table in *Colors* below |
+| Hairlines | `rgba(255,255,255,0.08)` dark / `rgba(0,0,0,0.08)` light, only at panel edges and major group breaks; never around buttons, chips or rows |
 | Text | primary `#ededed` · secondary `#9c9c9c` · tertiary `#6f6f6f`; neutral greys, no blue cast |
 | Accent | amber `#e6a23c` — Render action, active dot, focus ring, active card hairline. Nothing else |
-| Type | **Switzer** (open-source variable, Fontshare — confirm licence before bundling) with tabular numerals for values; fallback Segoe UI Variable. One family, three weights (400 / 500 / 600). UI 13 px, secondary/labels 12 px, section headers 15 px semibold. No all-caps, no decorative mono |
+| Type | **Geist** (open-source OFL, variable; already installed on this machine) with tabular numerals for values; fallback Segoe UI Variable. One family, three weights (400 / 500 / 600). UI 13 px, secondary/labels 12 px, section headers 15 px semibold. No all-caps, no decorative mono |
 | Spacing | 4 · 8 · 12 · 16 · 24 px. Panel padding 12 px; row heights: top bar 48, panel row 30, inspector row 28, status bar 28, buttons 32 |
 | Radii | controls 6 px · popovers 10 px · dock 14 px (outer = inner + inset, concentric) |
 | Icons | custom set on a 20 px grid, 1.6 px stroke, rounded joins; no generic Lucide/Phosphor/Heroicons defaults, no paperclips or sparkle clichés; `+` means add |
@@ -276,16 +276,58 @@ which Minecraft assets were found.
 | Tinted purple/blue-grey surfaces, saturated backgrounds washing the UI | Neutral charcoal greys only; amber is the single accent and only on action/selection/focus |
 | Strokes and shadows on everything; heavy floating drop shadows on bars | Flat, borderless controls; hairlines only at panel boundaries; dock/popovers ride on surface lightness, not shadows |
 | Generic segmented pills, numbered tabs, paperclip and sparkle icons | Text-only mode switch, plain text tabs, `+` to add, custom icons where an icon genuinely helps |
-| All-caps muted eyebrow labels, decorative mono, emoji | Sentence case everywhere; one type family (Switzer) with tabular numerals; no emoji in chrome |
+| All-caps muted eyebrow labels, decorative mono, emoji | Sentence case everywhere; one type family (Geist) with tabular numerals; no emoji in chrome |
 | Long helper essays floating in the UI | Short labels; explanations live in tooltips and the 3–4 word descriptions in the Add palette |
 | Giant logo / huge buttons / rainbow brand colors | ~20 px mark, 32 px buttons, one accent, quiet text buttons for secondary actions |
 | Floating, unanchored layouts | Top bar, panels, dock and status bar all anchor to the window; the viewport fills what is left |
 | Light-mode hover darker / dark-mode hover darker (confused states) | Dark-mode hover and selected states are lighter than their surface; light mode (if ever added) inverts that |
 | AI-slop gradient art / cluttered dashboards | The rendered world and live recipe thumbnails are the only imagery |
 
-## Open questions for the visual design pass
+## Colors — dark and light themes
 
-1. Accent: amber `#e6a23c` (warm, film-gold, ties to golden hour) vs. a cool teal. Amber is the current draft.
-2. Dock placement: centered over the bottom of the viewport (Figma-like, as drawn) vs. attached to the status bar.
-3. Should Quick mode show the frame guide dimming by default, or only once an aspect/frame template is chosen?
-4. Light theme: skip for v1 (dark only) or plan the token set now?
+Visual sheet: [design/palette.html](../design/palette.html) (render: [design/palette.png](../design/palette.png)).
+Open the HTML in a browser or view the PNG for the swatches and the "in use" strip.
+
+**Appearance:** follows the OS by default. `Settings → Appearance`: `System` (default) · `Dark` · `Light`; switching is
+instant and does not restart the renderer. Read the Windows setting (`AppsUseLightTheme`) at startup and on change.
+
+| Token | Dark | Light | Use |
+|---|---|---|---|
+| `surface-0` | `#0C0C0C` | `#F0F0F0` | app / chrome background, viewport-backed controls |
+| `surface-1` | `#141414` | `#FAFAFA` | panels, top bar, status bar, inspector |
+| `surface-2` | `#1C1C1C` | `#FFFFFF` | raised cards, popovers, chips, quiet buttons |
+| `state-hover` | `#202020` | `#E8E8E8` | hover — **lighter** than the surface in dark, **darker** in light |
+| `state-selected` | `#282828` | `#DEDEDE` | selected rows, pressed |
+| `control-track` | `#2C2C2C` | `#D6D6D6` | slider tracks, progress rails |
+| `hairline` | white 8% (≈ `#262626` on panel) | black 8% (≈ `#DBDBDB` on panel) | panel edges and major groups only |
+| `hairline-strong` | `#333333` | `#C9C9C9` | the rare emphasised divider |
+| `text-primary` | `#EDEDED` | `#1A1A1A` | titles, values, active labels |
+| `text-secondary` | `#A0A0A0` | `#5C5C5C` | labels, inactive nav |
+| `text-tertiary` | `#787878` | `#7A7A7A` | placeholders, units, hints |
+| `accent` | `#E6A23C` | `#E6A23C` | primary fill (Render), active dot, focus ring |
+| `accent-hover` | `#F0B255` | `#EFAE4C` | primary hover |
+| `accent-pressed` | `#CC8C2A` | `#D08D28` | primary pressed |
+| `accent-ink` | `#E6A23C` | `#9A5B00` | amber text/icons and focus ring on light surfaces |
+| `accent-subtle` | `#372A1A` | `#FAF0DF` | tinted backgrounds, active card wash |
+| `on-accent` | `#1A1206` | `#1A1206` | label on the primary button |
+| `success` | `#6FBF7E` | `#2F7A43` | "saved", "ready" |
+| `danger` | `#E5675A` | `#C2413A` | errors, Remove hover |
+| `scrim` | black 60% | black 32% | modal backdrop only |
+
+Balance: roughly **60% neutral surfaces, 30% text/hairlines, 10% amber**. Amber only ever marks the primary action,
+the active state and focus. Contrast check: text-primary ≥ 14:1, text-secondary ≥ 6:1, text-tertiary ≈ 4.2:1 on
+their surfaces; `on-accent` on `accent` ≈ 8:1; `accent-ink` on light panels ≈ 5.4:1.
+
+## Resolved in review
+
+1. **Accent — amber `#E6A23C`** confirmed; same fill in both themes, darker ink (`#9A5B00`) for amber text/icons in
+   light mode.
+2. **Dock** — centered above the status bar over the viewport, as drawn (Figma-like).
+3. **Frame guide** — Quick mode dims the area outside the crop **by default**; the Frame popover has a
+   `Dim outside frame` toggle to turn it off.
+4. **Light / dark** — both supported, `System` (follow the OS) is the default; `Dark` and `Light` are manual overrides
+   in `Settings → Appearance`.
+5. **Type** — Geist (installed, open-source OFL) instead of Switzer.
+
+Nothing open from the visual review; remaining risk is fonts/icons coverage, which the M5 design-in-code pass will
+verify at 1600×900 in both themes.

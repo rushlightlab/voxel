@@ -1,0 +1,329 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Voxel — color tokens</title>
+<style>
+  :root{
+    --font: "Geist", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+    --page: #0c0c0c;
+  }
+  *{ box-sizing: border-box; }
+  html,body{ margin:0; padding:0; }
+  body{
+    width:1600px;
+    background: var(--page);
+    color:#ededed;
+    font-family: var(--font);
+    font-feature-settings: "tnum" 1, "ss01" 1;
+    -webkit-font-smoothing: antialiased;
+    padding: 34px 36px 26px;
+  }
+  header{ display:flex; align-items:flex-end; justify-content:space-between; margin-bottom: 22px; }
+  .brand{ display:flex; align-items:center; gap:12px; }
+  .mark{ width:22px; height:22px; border-radius:6px; background:#e6a23c; position:relative; }
+  .mark:after{ content:""; position:absolute; inset:6px; border-radius:2px; background:#141414; }
+  h1{ font-size:22px; font-weight:600; letter-spacing:-0.01em; margin:0; }
+  .sub{ color:#a0a0a0; font-size:13px; margin-top:3px; }
+  .meta{ color:#787878; font-size:12px; text-align:right; line-height:1.5; }
+
+  .grid{ display:grid; grid-template-columns: 1fr 1fr; gap:20px; }
+
+  .theme{
+    border-radius: 16px; padding: 24px 26px 22px;
+    background: var(--s1); color: var(--tp);
+    box-shadow: inset 0 0 0 1px var(--line);
+  }
+  .dark{
+    --s0:#0c0c0c; --s1:#141414; --s2:#1c1c1c; --hover:#202020; --sel:#282828; --track:#2c2c2c;
+    --line: rgba(255,255,255,0.08); --line-strong:#333333;
+    --tp:#ededed; --ts:#a0a0a0; --tt:#787878;
+    --acc:#e6a23c; --acc-h:#f0b255; --acc-p:#cc8c2a; --acc-ink:#e6a23c; --acc-sub:#372a1a;
+    --on-acc:#1a1206;
+    --ok:#6fbf7e; --bad:#e5675a; --scrim: rgba(0,0,0,0.60);
+  }
+  .light{
+    --s0:#f0f0f0; --s1:#fafafa; --s2:#ffffff; --hover:#e8e8e8; --sel:#dedede; --track:#d6d6d6;
+    --line: rgba(0,0,0,0.08); --line-strong:#c9c9c9;
+    --tp:#1a1a1a; --ts:#5c5c5c; --tt:#7a7a7a;
+    --acc:#e6a23c; --acc-h:#efae4c; --acc-p:#d08d28; --acc-ink:#9a5b00; --acc-sub:#faf0df;
+    --on-acc:#1a1206;
+    --ok:#2f7a43; --bad:#c2413a; --scrim: rgba(0,0,0,0.32);
+  }
+
+  .theme-head{ display:flex; align-items:baseline; justify-content:space-between; margin-bottom: 4px; }
+  .theme-name{ font-size:15px; font-weight:600; }
+  .theme-note{ font-size:12px; color:var(--ts); }
+  .theme-desc{ font-size:12px; color:var(--tt); margin-bottom: 16px; }
+
+  .sec{ margin-top: 16px; }
+  .sec-label{ font-size:12px; color:var(--ts); margin-bottom: 8px; display:flex; align-items:baseline; gap:8px; }
+  .sec-label b{ color:var(--tp); font-weight:500; }
+
+  .swatches{ display:grid; grid-template-columns: repeat(6, 1fr); gap:10px; }
+  .sw{ min-width:0; }
+  .chip{
+    height:46px; border-radius:8px; background: var(--c);
+    box-shadow: inset 0 0 0 1px var(--line);
+  }
+  .sw .nm{ font-size:11.5px; margin-top:6px; color:var(--tp); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .sw .hx{ font-size:11px; color:var(--ts); letter-spacing:0.01em; }
+
+  .swatches.five{ grid-template-columns: repeat(5, 1fr); }
+  .chips-wide .chip{ height:40px; }
+
+  .txt-row{ display:grid; grid-template-columns: repeat(5, 1fr); gap:10px; }
+  .tile{
+    height:64px; border-radius:8px; background: var(--s0);
+    box-shadow: inset 0 0 0 1px var(--line);
+    display:flex; align-items:center; gap:10px; padding: 0 12px; min-width:0;
+  }
+  .tile .aa{ font-size:20px; font-weight:600; color: var(--c); line-height:1; }
+  .tile .tt{ font-size:11.5px; color:var(--tp); white-space:nowrap; }
+  .tile .th{ font-size:11px; color:var(--ts); }
+  .tile .tt, .tile .th{ white-space:nowrap; }
+  .linechip{ justify-content:flex-start; gap:12px; }
+  .linechip i{ display:block; flex:0 0 24px; width:24px; height:0; border-top:1px solid var(--c); }
+  .linechip b{ display:block; flex:0 0 24px; width:24px; height:0; border-top:2px solid var(--c); }
+
+  .inuse{
+    margin-top: 4px; border-radius: 10px; background: var(--s0);
+    box-shadow: inset 0 0 0 1px var(--line);
+    padding: 16px 16px 14px;
+  }
+  .iu-row{ display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+  .iu-row + .iu-row{ margin-top: 14px; }
+  .btn-primary{
+    height:34px; padding: 0 14px; border-radius:8px; background: var(--acc); color: var(--on-acc);
+    font-size:13px; font-weight:600; display:inline-flex; align-items:center; gap:8px;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.28), inset 0 0 0 1px rgba(0,0,0,0.12);
+  }
+  .btn-quiet{ height:34px; padding:0 6px; font-size:13px; font-weight:500; color:var(--ts); display:inline-flex; align-items:center; }
+  .btn-ghost{
+    height:34px; padding:0 13px; border-radius:8px; font-size:13px; font-weight:500; color:var(--tp);
+    background: var(--s2); box-shadow: inset 0 0 0 1px var(--line);
+    display:inline-flex; align-items:center;
+  }
+  .chip-ui{
+    height:28px; padding:0 10px; border-radius:6px; background: var(--s2); color: var(--ts);
+    font-size:12px; display:inline-flex; align-items:center; gap:6px; box-shadow: inset 0 0 0 1px var(--line);
+  }
+  .chip-ui.focus{ box-shadow: inset 0 0 0 1px var(--line), 0 0 0 2px var(--s0), 0 0 0 4px var(--acc); color: var(--tp); }
+  .field{
+    height:32px; border-radius:8px; background: var(--s1); box-shadow: inset 0 0 0 1px var(--line);
+    color: var(--tt); font-size:12.5px; display:inline-flex; align-items:center; padding:0 11px; min-width: 190px;
+  }
+  .modes{ display:inline-flex; gap:12px; font-size:13px; align-items:center; }
+  .modes .on{ color: var(--tp); font-weight:500; }
+  .modes .off{ color: var(--tt); }
+
+  .slider{ display:flex; align-items:center; gap:10px; font-size:12px; color: var(--ts); }
+  .slider .tr{ width:120px; height:4px; border-radius:2px; background: var(--track); position:relative; }
+  .slider .tr i{ position:absolute; left:0; top:0; bottom:0; width:64%; border-radius:2px; background: var(--acc); display:block; }
+  .slider .tr b{ position:absolute; left:64%; top:50%; width:12px; height:12px; margin:-6px 0 0 -6px; border-radius:50%; background: var(--acc); box-shadow: 0 0 0 2px var(--s0); display:block; }
+  .slider .val{ color: var(--tp); font-size:12px; width: 34px; text-align:right; }
+
+  .rows{ display:grid; grid-template-columns: 1fr 1fr; gap:10px; width:100%; }
+  .lrow{
+    height:30px; border-radius:6px; display:flex; align-items:center; gap:8px; padding:0 9px;
+    font-size:12.5px; color: var(--tp);
+  }
+  .lrow .k{ width:16px; height:16px; border-radius:5px; background: var(--s2); color: var(--ts); font-size:10px; display:inline-flex; align-items:center; justify-content:center; box-shadow: inset 0 0 0 1px var(--line); }
+  .lrow.sel{ background: var(--sel); }
+  .lrow .dot{ width:7px; height:7px; border-radius:50%; background: var(--acc); margin-left:auto; }
+  .lrow .eye{ margin-left:auto; color: var(--ts); font-size:11px; }
+
+  footer{ display:flex; justify-content:space-between; align-items:center; margin-top: 20px; color:#a0a0a0; font-size:12.5px; }
+  footer .rule{ display:flex; gap:18px; align-items:center; }
+  footer .k{ color:#ededed; }
+  footer .r{ color:#787878; }
+</style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <div class="mark"></div>
+      <div>
+        <h1>Voxel — color tokens</h1>
+        <div class="sub">Neutral surfaces, one amber accent. Hover and selection get lighter in dark, darker in light.</div>
+      </div>
+    </div>
+    <div class="meta">v0.1 · 2026-12-22<br>Appearance: System · Dark · Light</div>
+  </header>
+
+  <div class="grid">
+    <!-- ================= DARK ================= -->
+    <section class="theme dark">
+      <div class="theme-head">
+        <div class="theme-name">Dark</div>
+        <div class="theme-note">default when Windows is in dark mode</div>
+      </div>
+      <div class="theme-desc">Charcoal, no blue or purple cast. The viewport image is the only source of color.</div>
+
+      <div class="sec">
+        <div class="sec-label"><b>Surfaces</b> app → panels → raised → states</div>
+        <div class="swatches">
+          <div class="sw"><div class="chip" style="--c:#0c0c0c"></div><div class="nm">app</div><div class="hx">#0C0C0C</div></div>
+          <div class="sw"><div class="chip" style="--c:#141414"></div><div class="nm">panel</div><div class="hx">#141414</div></div>
+          <div class="sw"><div class="chip" style="--c:#1c1c1c"></div><div class="nm">raised</div><div class="hx">#1C1C1C</div></div>
+          <div class="sw"><div class="chip" style="--c:#202020"></div><div class="nm">hover</div><div class="hx">#202020</div></div>
+          <div class="sw"><div class="chip" style="--c:#282828"></div><div class="nm">selected</div><div class="hx">#282828</div></div>
+          <div class="sw"><div class="chip" style="--c:#2c2c2c"></div><div class="nm">track</div><div class="hx">#2C2C2C</div></div>
+        </div>
+      </div>
+
+      <div class="sec">
+        <div class="sec-label"><b>Text &amp; lines</b> on panel</div>
+        <div class="txt-row">
+          <div class="tile"><span class="aa" style="--c:#ededed">Aa</span><div><div class="tt">Primary</div><div class="th">#EDEDED</div></div></div>
+          <div class="tile"><span class="aa" style="--c:#a0a0a0">Aa</span><div><div class="tt">Secondary</div><div class="th">#A0A0A0</div></div></div>
+          <div class="tile"><span class="aa" style="--c:#787878">Aa</span><div><div class="tt">Tertiary</div><div class="th">#787878</div></div></div>
+          <div class="tile linechip"><i style="--c:rgba(255,255,255,0.08)"></i><div><div class="tt">Hairline</div><div class="th">white 8%</div></div></div>
+          <div class="tile linechip"><b style="--c:#333333"></b><div><div class="tt">Strong</div><div class="th">#333333</div></div></div>
+        </div>
+      </div>
+
+      <div class="sec">
+        <div class="sec-label"><b>Accent — amber</b> primary action, active dot, focus ring only</div>
+        <div class="swatches five">
+          <div class="sw"><div class="chip" style="--c:#e6a23c"></div><div class="nm">accent</div><div class="hx">#E6A23C</div></div>
+          <div class="sw"><div class="chip" style="--c:#f0b255"></div><div class="nm">hover</div><div class="hx">#F0B255</div></div>
+          <div class="sw"><div class="chip" style="--c:#cc8c2a"></div><div class="nm">pressed</div><div class="hx">#CC8C2A</div></div>
+          <div class="sw"><div class="chip" style="--c:#e6a23c"></div><div class="nm">ink (icons)</div><div class="hx">#E6A23C</div></div>
+          <div class="sw"><div class="chip" style="--c:#372a1a"></div><div class="nm">subtle</div><div class="hx">#372A1A</div></div>
+        </div>
+      </div>
+
+      <div class="sec">
+        <div class="sec-label"><b>Semantic</b> used sparingly</div>
+        <div class="swatches five">
+          <div class="sw"><div class="chip" style="--c:#6fbf7e"></div><div class="nm">success</div><div class="hx">#6FBF7E</div></div>
+          <div class="sw"><div class="chip" style="--c:#e5675a"></div><div class="nm">danger</div><div class="hx">#E5675A</div></div>
+          <div class="sw"><div class="chip" style="--c:rgba(0,0,0,0.60); background:#6f6f6f"></div><div class="nm">scrim 60%</div><div class="hx">#000000 60%</div></div>
+          <div class="sw"><div class="chip" style="--c:#1a1206"></div><div class="nm">on-accent</div><div class="hx">#1A1206</div></div>
+          <div class="sw"><div class="chip" style="--c:#e6a23c; box-shadow: 0 0 0 2px #0c0c0c, 0 0 0 4px #e6a23c"></div><div class="nm">focus ring</div><div class="hx">accent, 2 px</div></div>
+        </div>
+      </div>
+
+      <div class="sec">
+        <div class="sec-label"><b>In use</b> the same components in this theme</div>
+        <div class="inuse">
+          <div class="iu-row">
+            <span class="btn-primary">Render 4K</span>
+            <span class="btn-ghost">Choose a folder…</span>
+            <span class="btn-quiet">Reset</span>
+            <span style="flex:1"></span>
+            <span class="modes"><span class="on">Quick</span><span class="off">Studio</span></span>
+          </div>
+          <div class="iu-row">
+            <span class="chip-ui">Orbit · 35 mm · f/4</span>
+            <span class="chip-ui focus">1:1 · Gallery</span>
+            <span class="chip-ui">+ Effect</span>
+            <span class="field">Add filter or effect…</span>
+            <span class="slider"><span>Strength</span><span class="tr"><i></i><b></b></span><span class="val">75%</span></span>
+          </div>
+          <div class="iu-row" style="align-items:stretch">
+            <div class="rows">
+              <div class="lrow sel"><span class="k">F</span>Portrait 400<span class="dot"></span></div>
+              <div class="lrow"><span class="k">A</span>Curves<span class="eye">visible</span></div>
+              <div class="lrow"><span class="k">S</span>Sparks · Ember burst</div>
+              <div class="lrow"><span class="k">O</span>Light leak · Warm</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= LIGHT ================= -->
+    <section class="theme light">
+      <div class="theme-head">
+        <div class="theme-name">Light</div>
+        <div class="theme-note">default when Windows is in light mode</div>
+      </div>
+      <div class="theme-desc">Paper-grey chrome, white raised cards. Hover and selection go darker than the surface.</div>
+
+      <div class="sec">
+        <div class="sec-label"><b>Surfaces</b> app → panels → raised → states</div>
+        <div class="swatches">
+          <div class="sw"><div class="chip" style="--c:#f0f0f0"></div><div class="nm">app</div><div class="hx">#F0F0F0</div></div>
+          <div class="sw"><div class="chip" style="--c:#fafafa"></div><div class="nm">panel</div><div class="hx">#FAFAFA</div></div>
+          <div class="sw"><div class="chip" style="--c:#ffffff"></div><div class="nm">raised</div><div class="hx">#FFFFFF</div></div>
+          <div class="sw"><div class="chip" style="--c:#e8e8e8"></div><div class="nm">hover</div><div class="hx">#E8E8E8</div></div>
+          <div class="sw"><div class="chip" style="--c:#dedede"></div><div class="nm">selected</div><div class="hx">#DEDEDE</div></div>
+          <div class="sw"><div class="chip" style="--c:#d6d6d6"></div><div class="nm">track</div><div class="hx">#D6D6D6</div></div>
+        </div>
+      </div>
+
+      <div class="sec">
+        <div class="sec-label"><b>Text &amp; lines</b> on panel</div>
+        <div class="txt-row">
+          <div class="tile"><span class="aa" style="--c:#1a1a1a">Aa</span><div><div class="tt" style="color:#1a1a1a">Primary</div><div class="th" style="color:#5c5c5c">#1A1A1A</div></div></div>
+          <div class="tile"><span class="aa" style="--c:#5c5c5c">Aa</span><div><div class="tt" style="color:#1a1a1a">Secondary</div><div class="th" style="color:#5c5c5c">#5C5C5C</div></div></div>
+          <div class="tile"><span class="aa" style="--c:#7a7a7a">Aa</span><div><div class="tt" style="color:#1a1a1a">Tertiary</div><div class="th" style="color:#5c5c5c">#7A7A7A</div></div></div>
+          <div class="tile linechip"><i style="--c:rgba(0,0,0,0.08)"></i><div><div class="tt" style="color:#1a1a1a">Hairline</div><div class="th" style="color:#5c5c5c">black 8%</div></div></div>
+          <div class="tile linechip"><b style="--c:#c9c9c9"></b><div><div class="tt" style="color:#1a1a1a">Strong</div><div class="th" style="color:#5c5c5c">#C9C9C9</div></div></div>
+        </div>
+      </div>
+
+      <div class="sec">
+        <div class="sec-label"><b>Accent — amber</b> same brand fill; darker ink for text and icons</div>
+        <div class="swatches five">
+          <div class="sw"><div class="chip" style="--c:#e6a23c"></div><div class="nm">accent</div><div class="hx">#E6A23C</div></div>
+          <div class="sw"><div class="chip" style="--c:#efae4c"></div><div class="nm">hover</div><div class="hx">#EFAE4C</div></div>
+          <div class="sw"><div class="chip" style="--c:#d08d28"></div><div class="nm">pressed</div><div class="hx">#D08D28</div></div>
+          <div class="sw"><div class="chip" style="--c:#9a5b00"></div><div class="nm">ink (text)</div><div class="hx">#9A5B00</div></div>
+          <div class="sw"><div class="chip" style="--c:#faf0df"></div><div class="nm">subtle</div><div class="hx">#FAF0DF</div></div>
+        </div>
+      </div>
+
+      <div class="sec">
+        <div class="sec-label"><b>Semantic</b> used sparingly</div>
+        <div class="swatches five">
+          <div class="sw"><div class="chip" style="--c:#2f7a43"></div><div class="nm">success</div><div class="hx">#2F7A43</div></div>
+          <div class="sw"><div class="chip" style="--c:#c2413a"></div><div class="nm">danger</div><div class="hx">#C2413A</div></div>
+          <div class="sw"><div class="chip" style="--c:#000000; opacity:0.32"></div><div class="nm">scrim 32%</div><div class="hx">#000000 32%</div></div>
+          <div class="sw"><div class="chip" style="--c:#1a1206"></div><div class="nm">on-accent</div><div class="hx">#1A1206</div></div>
+          <div class="sw"><div class="chip" style="--c:#ffffff; box-shadow: 0 0 0 2px #fafafa, 0 0 0 4px #9a5b00"></div><div class="nm">focus ring</div><div class="hx">ink, 2 px</div></div>
+        </div>
+      </div>
+
+      <div class="sec">
+        <div class="sec-label"><b>In use</b> the same components in this theme</div>
+        <div class="inuse">
+          <div class="iu-row">
+            <span class="btn-primary">Render 4K</span>
+            <span class="btn-ghost">Choose a folder…</span>
+            <span class="btn-quiet">Reset</span>
+            <span style="flex:1"></span>
+            <span class="modes"><span class="on">Quick</span><span class="off">Studio</span></span>
+          </div>
+          <div class="iu-row">
+            <span class="chip-ui">Orbit · 35 mm · f/4</span>
+            <span class="chip-ui focus">1:1 · Gallery</span>
+            <span class="chip-ui">+ Effect</span>
+            <span class="field">Add filter or effect…</span>
+            <span class="slider"><span>Strength</span><span class="tr"><i></i><b></b></span><span class="val">75%</span></span>
+          </div>
+          <div class="iu-row" style="align-items:stretch">
+            <div class="rows">
+              <div class="lrow sel"><span class="k">F</span>Portrait 400<span class="dot" style="background:#9a5b00"></span></div>
+              <div class="lrow"><span class="k">A</span>Curves<span class="eye">visible</span></div>
+              <div class="lrow"><span class="k">S</span>Sparks · Ember burst</div>
+              <div class="lrow"><span class="k">O</span>Light leak · Warm</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <footer>
+    <div class="rule">
+      <span><span class="k">60%</span> neutral surfaces</span>
+      <span><span class="k">30%</span> text &amp; hairlines</span>
+      <span><span class="k">10%</span> amber — action, active, focus</span>
+    </div>
+    <div class="r">No pure black · no pure white panels in light · hairlines at panel edges only</div>
+  </footer>
+</body>
+</html>

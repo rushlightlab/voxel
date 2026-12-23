@@ -1096,7 +1096,7 @@ they were promoted to planned milestones because of the portfolio reference.
 | **Graphics** | Adapter: `Auto (High performance)` ▾ / per-adapter entries (`NVIDIA GeForce RTX 3060 Laptop GPU — Discrete`; `AMD Radeon(TM) Graphics — Integrated`; `Microsoft Basic Render Driver — Software`); Present mode: `VSync on` / `Off (tearing)` / `Adaptive` (default on); FPS cap: `Off/30/60/75/120/144/240`; Max frame latency: `1`; Quality preset: `High`; Background/occluded FPS limit: `15`; HDR output: `Off` (later) |
 | **Performance** | Worker threads: `Auto (cores−1)` (15 on this machine); Chunk cache: `512 MB`; Section cache: `256 MB`; Upload ring: `64 MB`; VRAM budget hint: `Auto`; Mesh uploads per frame: `16 MB`; Prefetch ring: `2` chunks; Occlusion culling: `On` (when available); Texture streaming: `On` |
 | **World & assets** | Auto-detect `.minecraft`: `On`; Preferred asset version: `Match world (nearest available)`; Resource packs: list + order; Bake cache: `On`; World scan on open: `Index now, inventory in background` |
-| **App** | Start in Quick mode: `On`; Auto-suggest look from world mood: `On`; Coach marks on first world: `On`; Reopen last world on start: `On`; Recent worlds: list (max 10); Autosave scene recovery: `On`; Language: `English`; Check for updates: `Off`; Telemetry: none |
+| **App** | **Appearance: `System` (follows Windows dark/light, default) / `Dark` / `Light`** — applies instantly; Start in Quick mode: `On`; Auto-suggest look from world mood: `On`; Coach marks on first world: `On`; Reopen last world on start: `On`; Recent worlds: list (max 10); Autosave scene recovery: `On`; Language: `English`; Check for updates: `Off`; Telemetry: none |
 | **Keybindings** | Rebindable table (defaults in §9.2) |
 | **Advanced** | **Restore recommended defaults**; Auto-tune quality on first launch: `On`; D3D12 debug layer: `Off`; Shader hot reload (dev): `Off`; Headless WARP: `Off`; Log level: `Info`; Reset all settings; Open data folder |
 
@@ -1203,7 +1203,9 @@ floating **Quick bar** sits along the bottom of the viewport (one or two compact
   cards for camera filters; FX emitter placement gizmo in the viewport. `Overlay` tab: watermark layers + brand
   lockups · Frame (aspect, gallery border/mat, letterbox, credits). `Render` tab: aspect + output size presets,
   format, accumulation samples, shots, batch queue. The viewport draws the frame guide (crop dimming, border line,
-  credits placeholders) as a non-destructive overlay.
+  credits placeholders) as a non-destructive overlay. **In Quick mode the area outside the crop is dimmed by
+  default**; the Frame popover has a `Dim outside frame` toggle. The bottom dock is centered above the status bar
+  (confirmed direction, see [ui-drafts.md](ui-drafts.md)).
 - **Viewport overlays:** top-left small HUD chip (camera mode + hint line: "RMB look · WASD move · Tab cycle mode"),
   bottom-left watermark gizmo hint when a layer is selected, transient toasts ("Saved preset", "Copied to clipboard").
 - **Empty state:** centered card "Open a Minecraft world" with [Choose folder…] [Use .minecraft save (P1)] and
@@ -1244,14 +1246,19 @@ floating **Quick bar** sits along the bottom of the viewport (one or two compact
 
 ### 9.3 Look and feel
 
-Dark, dense, professional (Blender/C4D/Houdini territory), not a generic web dashboard: neutral charcoal panels
-(#15171a–#1e2126), one restrained accent color (amber `#f59e0b`-ish or teal — chosen in the design pass), tabular
-numerals for all values, thin separators instead of boxes, 12–13 px UI text (Segoe UI Variable), crisp custom
-icons, subtle hover fills, no decorative gradients, no emoji in chrome, no all-caps helper micro-labels. Viewport is
-the hero: panels collapse, nothing competes with the image. The immediate-mode toolkit gives us: panels, sections,
-sliders with numeric entry, dropdowns, checkboxes, radio, segmented controls, color swatches with picker popover,
-vector fields, text fields, tooltips, modal dialogs, context menus, scroll views, layer stacks (drag-reorder),
-toasts. We write the layout/hit-test/state in Blood; the shim only batches quads/text.
+Dark, dense, professional (Blender/C4D/Houdini territory), not a generic web dashboard: neutral surfaces (dark
+`#0C0C0C`/`#141414`/`#1C1C1C`, light `#F0F0F0`/`#FAFAFA`/`#FFFFFF`), one restrained amber accent (`#E6A23C`,
+`#9A5B00` ink on light), tabular numerals for all values, hairlines only at panel edges instead of boxes, 12–13 px
+UI text (**Geist**, open-source variable, installed; fallback Segoe UI Variable), crisp custom 20 px icons, subtle
+state fills (lighter in dark, darker in light), no decorative gradients, no emoji in chrome, no all-caps helper
+micro-labels. **Both themes are supported; `System` (follow the OS) is the default**, with Dark/Light overrides in
+Settings → Appearance. Full tokens: [ui-drafts.md § Colors](ui-drafts.md) and [design/palette.html](../design/palette.html)
+(render: [design/palette.png](../design/palette.png); ASCII drafts: [ui-drafts.md](ui-drafts.md)). Viewport is the hero:
+panels collapse, nothing competes with the image. The
+immediate-mode toolkit gives us: panels, sections, sliders with numeric entry, dropdowns, checkboxes, radio,
+segmented controls, color swatches with picker popover, vector fields, text fields, tooltips, modal dialogs,
+context menus, scroll views, layer stacks (drag-reorder), toasts. We write the layout/hit-test/state in Blood; the
+shim only batches quads/text.
 
 **Design pass (M5 prep).** Before the full editor UI is built, we run a dedicated product-design pass with the
 `product-design-rules` workflow: study the reference library, design the two screens that matter (the Quick-mode
@@ -1440,7 +1447,9 @@ ends with a working, demoable artifact.
 **Settled by your feedback:** the tool is easy-first (Quick mode + Recipes + smart defaults, Studio/Advanced on
 demand), the default look is our own modern `Golden Hour` rather than a 2018 recreation, and the 2016–2018 looks
 live on as **Classics**. Realtime-first remains the assumption (GPU viewer at 60+ fps, offline-quality stills on
-top) with the DXR path-traced still mode at M7.
+top) with the DXR path-traced still mode at M7. Visual direction: dark + light themes with **System** default, amber
+accent, Geist type, dock centered above the status bar, frame guide dims outside the crop by default
+([ui-drafts.md](ui-drafts.md), [design/palette.html](../design/palette.html)).
 
 Still open:
 
@@ -1450,7 +1459,6 @@ Still open:
 3. **Assets for testing:** OK to use the local `1.20.4` jar (closest available to the 1.20.1 world) while building the
    asset pipeline, with the app also accepting any resource pack/jar you provide?
 4. **Entities:** mobs/players/item frames are explicitly deferred to stretch. Is that acceptable for v1?
-5. **Style defaults:** dark pro-tool UI (Blender/C4D-like) as described in §9.3 — any preference on accent color?
 
 ---
 
