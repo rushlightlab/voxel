@@ -90,7 +90,10 @@ priv fn make_section(y: i32, air_id: u32, cells_xy: [(u64, u32)]) -> SectionData
         let (idx, sid) = pair
         view[idx] = sid
     }
-    SectionData { y: y, uniform: false, uniform_state: air_id, cells: cells }
+    SectionData {
+        y: y, uniform: false, uniform_state: air_id, cells: cells,
+        biome_palette: Vec.new<str>(), biome_uniform: true, biome_cells: Vec.new<u16>(),
+    }
 }
 
 priv fn is_near(a: f32, b: f32) -> bool {
@@ -212,7 +215,7 @@ test "single stone cube emits six textured quads at chunk-local positions" {
     let sec = make_section(0i32, air_id, [(0u64, stone_id)])
     let set = ChunkSet.new()
     set.insert(ChunkData { cx: 0i32, cz: 0i32, sections: [sec] })
-    let mesh = mesh_chunk_at(set, 0i32, 0i32, table)
+    let mesh = mesh_chunk_at(set, 0i32, 0i32, table, TintLookup.none())
     assert mesh.quads == 6u64
     assert mesh.vertices.len() == 24u64
     assert mesh.indices.len() == 36u64
@@ -260,7 +263,7 @@ test "adjacent cubes cull shared faces; non-opaque neighbors keep them" {
     let sec_opaque = make_section(0i32, air_id, [(0u64, stone_id), (1u64, stone_id)])
     let set1 = ChunkSet.new()
     set1.insert(ChunkData { cx: 0i32, cz: 0i32, sections: [sec_opaque] })
-    let m1 = mesh_chunk_at(set1, 0i32, 0i32, table)
+    let m1 = mesh_chunk_at(set1, 0i32, 0i32, table, TintLookup.none())
     assert m1.quads == 10u64
     assert m1.vertices.len() == 40u64
     assert m1.indices.len() == 60u64
@@ -270,7 +273,7 @@ test "adjacent cubes cull shared faces; non-opaque neighbors keep them" {
     let sec_mixed = make_section(0i32, air_id, [(0u64, stone_id), (1u64, leaves_id)])
     let set2 = ChunkSet.new()
     set2.insert(ChunkData { cx: 0i32, cz: 0i32, sections: [sec_mixed] })
-    let m2 = mesh_chunk_at(set2, 0i32, 0i32, table)
+    let m2 = mesh_chunk_at(set2, 0i32, 0i32, table, TintLookup.none())
     assert m2.quads == 11u64
     assert m2.vertices.len() == 44u64
     }
@@ -296,8 +299,8 @@ test "border faces cull across adjacent chunks and stay when the neighbor is mis
     assert with_neighbor.state_at(-1i32, 0i32, 0i32).is_none()
     assert with_neighbor.state_at(16i32, 200i32, 0i32).is_none()
 
-    let ma = mesh_chunk_at(with_neighbor, 0i32, 0i32, table)
-    let mb = mesh_chunk_at(with_neighbor, 1i32, 0i32, table)
+    let ma = mesh_chunk_at(with_neighbor, 0i32, 0i32, table, TintLookup.none())
+    let mb = mesh_chunk_at(with_neighbor, 1i32, 0i32, table, TintLookup.none())
     // Each cube loses the face pointing at its neighbor across the chunk border.
     assert ma.quads == 5u64
     assert mb.quads == 5u64
@@ -315,9 +318,9 @@ test "border faces cull across adjacent chunks and stay when the neighbor is mis
     let sec_alone = make_section(0i32, air_id, [(15u64, stone_id)])
     let alone = ChunkSet.new()
     alone.insert(ChunkData { cx: 0i32, cz: 0i32, sections: [sec_alone] })
-    let ma_alone = mesh_chunk_at(alone, 0i32, 0i32, table)
+    let ma_alone = mesh_chunk_at(alone, 0i32, 0i32, table, TintLookup.none())
     assert ma_alone.quads == 6u64
-    assert mesh_chunk_at(alone, 5i32, 5i32, table).quads == 0u64
+    assert mesh_chunk_at(alone, 5i32, 5i32, table, TintLookup.none()).quads == 0u64
     }
 }
 
@@ -359,6 +362,290 @@ test "bake falls back to subset properties and the short_grass rename" {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Biome tints, alpha cutout, translucent split, AO, opaque-model culling
+// ---------------------------------------------------------------------------
+
+/// 16x16 PNG with alpha 0 at pixel (0,0) and opaque elsewhere (alpha-cutout texture).
+priv fn cutout_png() -> Vec<u8> {
+    let px: Vec<u8> = Vec.with_capacity<u8>(16u64 * 16u64 * 4u64)
+    let i: u64 = 0u64
+    while i < 256u64 {
+        px.push(90u8)
+        px.push(140u8)
+        px.push(60u8)
+        if i == 0u64 {
+            px.push(0u8)
+        } else {
+            px.push(255u8)
+        }
+        i += 1u64
+    }
+    build_png(16u32, 16u32, px.view_of())
+}
+
+/// Adds a blockstate + one-element cube model with per-face control:
+/// top_tex/bottom_tex/side_tex texture names, and tint flags for top / all faces.
+priv fn add_cube_model(
+    mut pack: mcdata.Pack, name: str,
+    top_tex: str, side_tex: str, bottom_tex: str,
+    tint_top: bool, tint_all: bool,
+) {
+    let bs: str = "{\"variants\":{\"\":\"block/${name}\"}}"
+    pack.add_memory("blockstates/${name}.json", std.bytes.of_str(bs).view_of())
+    let tt: str = if tint_top || tint_all { ",\"tintindex\":0" } else { "" }
+    let ts: str = if tint_all { ",\"tintindex\":0" } else { "" }
+    let closes: str = "}}}]}"
+    let model: str = "{\"textures\":{\"top\":\"${top_tex}\",\"side\":\"${side_tex}\",\"bottom\":\"${bottom_tex}\"},\"elements\":[{\"from\":[0,0,0],\"to\":[16,16,16],\"faces\":{\"down\":{\"texture\":\"#bottom\",\"cullface\":\"down\"${ts}},\"up\":{\"texture\":\"#top\",\"cullface\":\"up\"${tt}},\"north\":{\"texture\":\"#side\",\"cullface\":\"north\"${ts}},\"south\":{\"texture\":\"#side\",\"cullface\":\"south\"${ts}},\"west\":{\"texture\":\"#side\",\"cullface\":\"west\"${ts}},\"east\":{\"texture\":\"#side\",\"cullface\":\"east\"${ts}${closes}"
+    pack.add_memory("models/block/${name}.json", std.bytes.of_str(model).view_of())
+}
+
+priv fn tint_pack() -> mcdata.Pack {
+    let pack = mcdata.Pack.new()
+    pack.add_memory("textures/block/stone.png", solid_png(16u32, 16u32, 128u8, 128u8, 132u8, 255u8).view_of())
+    pack.add_memory("textures/block/grass_top.png", solid_png(16u32, 16u32, 200u8, 200u8, 200u8, 255u8).view_of())
+    pack.add_memory("textures/block/dirt.png", solid_png(16u32, 16u32, 120u8, 90u8, 60u8, 255u8).view_of())
+    pack.add_memory("textures/block/water.png", solid_png(16u32, 16u32, 180u8, 200u8, 240u8, 255u8).view_of())
+    pack.add_memory("textures/block/glass.png", solid_png(16u32, 16u32, 200u8, 230u8, 240u8, 140u8).view_of())
+    pack.add_memory("textures/block/leaves.png", cutout_png().view_of())
+    pack.add_memory("textures/block/snow.png", solid_png(16u32, 16u32, 240u8, 244u8, 250u8, 255u8).view_of())
+    add_cube_model(mut pack, "stone", "block/stone", "block/stone", "block/stone", false, false)
+    add_cube_model(mut pack, "snow_block", "block/snow", "block/snow", "block/snow", false, false)
+    add_cube_model(mut pack, "grass_block", "block/grass_top", "block/dirt", "block/dirt", true, false)
+    add_cube_model(mut pack, "oak_leaves", "block/leaves", "block/leaves", "block/leaves", false, true)
+    add_cube_model(mut pack, "water", "block/water", "block/water", "block/water", false, true)
+    add_cube_model(mut pack, "glass", "block/glass", "block/glass", "block/glass", false, false)
+    pack
+}
+
+priv fn custom_tints() -> mcdata.Tints {
+    let bt = mcdata.BiomeTable.new()
+    bt.biomes.insert("minecraft:plains", mcdata.BiomeClimate {
+        temperature: 0.8f32, downfall: 0.4f32,
+        grass_color: Option.Some(0x112233u32), foliage_color: Option.Some(0x445566u32),
+        water_color: Option.Some(0x778899u32),
+    })
+    bt.biomes.insert("minecraft:snowy_plains", mcdata.BiomeClimate {
+        temperature: 0.0f32, downfall: 0.5f32,
+        grass_color: Option.Some(0xAABBCCu32), foliage_color: Option.Some(0xDDEEFFu32),
+        water_color: Option.Some(0x123456u32),
+    })
+    mcdata.Tints {
+        grass_colormap: Option.None, foliage_colormap: Option.None, biomes: bt,
+        grass_fallback: mcdata.TINT_GRASS_FALLBACK, foliage_fallback: mcdata.TINT_FOLIAGE_FALLBACK,
+    }
+}
+
+priv fn flags_of_face(mb: MeshBuffers, axis_y: i8) -> (u32, u32) {
+    // Returns (count, OR of flags) over opaque vertices whose normal.y == axis_y.
+    let count: u32 = 0u32
+    let bits: u32 = 0u32
+    let i: u64 = 0u64
+    while i < mb.vertices.len() {
+        let v: view gpu.WorldVertex = mb.vertices.view_of()[i]
+        if v.normal[1u64] == axis_y {
+            count += 1u32
+            bits = bits | v.flags.to_u32()
+        }
+        i += 1u64
+    }
+    (count, bits)
+}
+
+test "full-cube opaque culling: snow/stone opaque, glass/leaves/water not" {
+    provide { std.sys.SystemFs } {
+    let pack = tint_pack()
+    let registry = mcdata.BlockStateRegistry.new()
+    let air_id = registry.intern("minecraft:air", Vec.new<mcdata.Property>())
+    let stone_id = registry.intern("minecraft:stone", Vec.new<mcdata.Property>())
+    let snow_id = registry.intern("minecraft:snow_block", Vec.new<mcdata.Property>())
+    let glass_id = registry.intern("minecraft:glass", Vec.new<mcdata.Property>())
+    let leaves_id = registry.intern("minecraft:oak_leaves", Vec.new<mcdata.Property>())
+    let water_id = registry.intern("minecraft:water", Vec.new<mcdata.Property>())
+    let table = bake_registry(pack, registry)
+    assert table.state_is_opaque(stone_id)
+    assert table.state_is_opaque(snow_id)
+    assert !table.state_is_opaque(glass_id)
+    assert !table.state_is_opaque(leaves_id)
+    assert !table.state_is_opaque(water_id)
+    assert table.state_is_translucent(glass_id)
+    assert table.state_is_translucent(water_id)
+    assert !table.state_is_translucent(stone_id)
+    assert !table.state_is_translucent(leaves_id)
+    match table.entry_view(leaves_id) {
+        .Some(e) => {
+            assert e.cutout
+            assert !e.opaque
+        },
+        .None => assert false,
+    }
+
+    // Stone + snow_block side by side: both opaque -> shared faces culled (10 quads total).
+    let sec_ss = make_section(0i32, air_id, [(0u64, stone_id), (1u64, snow_id)])
+    let set_ss = ChunkSet.new()
+    set_ss.insert(ChunkData { cx: 0i32, cz: 0i32, sections: [sec_ss] })
+    let m_ss = mesh_chunk_at(set_ss, 0i32, 0i32, table, TintLookup.none())
+    assert m_ss.quads == 10u64
+    assert m_ss.translucent_quads == 0u64
+    assert m_ss.translucent_vertices.len() == 0u64
+
+    // Stone + glass: stone keeps facing quad (glass not opaque), glass's facing quad is culled by
+    // opaque stone. Opaque 6, translucent 5.
+    let sec_sg = make_section(0i32, air_id, [(0u64, stone_id), (1u64, glass_id)])
+    let set_sg = ChunkSet.new()
+    set_sg.insert(ChunkData { cx: 0i32, cz: 0i32, sections: [sec_sg] })
+    let m_sg = mesh_chunk_at(set_sg, 0i32, 0i32, table, TintLookup.none())
+    assert m_sg.quads == 6u64
+    assert m_sg.translucent_quads == 5u64
+    assert m_sg.translucent_vertices.len() == 20u64
+    assert m_sg.translucent_indices.len() == 30u64
+    // Every translucent vertex carries the translucent flag and full-bright AO.
+    let i: u64 = 0u64
+    while i < m_sg.translucent_vertices.len() {
+        let v: view gpu.WorldVertex = m_sg.translucent_vertices.view_of()[i]
+        assert (v.flags & gpu.VERTEX_TRANSLUCENT) != 0u8
+        assert (v.flags & gpu.VERTEX_AO_MASK) == gpu.VERTEX_AO_MAX
+        i += 1u64
+    }
+
+    // Two adjacent water blocks cull their shared face (same translucent group): 10 quads,
+    // all in the translucent buffer.
+    let sec_ww = make_section(0i32, air_id, [(0u64, water_id), (1u64, water_id)])
+    let set_ww = ChunkSet.new()
+    set_ww.insert(ChunkData { cx: 0i32, cz: 0i32, sections: [sec_ww] })
+    let m_ww = mesh_chunk_at(set_ww, 0i32, 0i32, table, TintLookup.none())
+    assert m_ww.quads == 0u64
+    assert m_ww.translucent_quads == 10u64
+    }
+}
+
+test "alpha cutout flag, biome tints, translucent water tint and AO" {
+    provide { std.sys.SystemFs } {
+    let pack = tint_pack()
+    let registry = mcdata.BlockStateRegistry.new()
+    let air_id = registry.intern("minecraft:air", Vec.new<mcdata.Property>())
+    let grass_id = registry.intern("minecraft:grass_block", Vec.new<mcdata.Property>())
+    let leaves_id = registry.intern("minecraft:oak_leaves", Vec.new<mcdata.Property>())
+    let water_id = registry.intern("minecraft:water", Vec.new<mcdata.Property>())
+    let stone_id = registry.intern("minecraft:stone", Vec.new<mcdata.Property>())
+    let table = bake_registry(pack, registry)
+    assert table.missing_models == 0u64
+    let tints = custom_tints()
+    let lookup = TintLookup.from_tints(tints)
+    assert lookup.has_tints
+    assert lookup.grass_color("minecraft:plains") == 0x112233u32
+    assert lookup.foliage_color("minecraft:plains") == 0x445566u32
+    assert lookup.water_color("minecraft:plains") == 0x778899u32
+    assert lookup.grass_color("") == lookup.default_grass
+    assert lookup.grass_color("unknown:biome") == lookup.default_grass
+
+    // Section with two biome cells: quart (qx=0) = plains, quart (qx=1) = snowy_plains.
+    let biome_palette: Vec<str> = []
+    biome_palette.push("minecraft:plains")
+    biome_palette.push("minecraft:snowy_plains")
+    let biome_cells: Vec<u16> = Vec.filled(64u64, 1u16)
+    let bc = biome_cells.slice_mut(0u64, 64u64)
+    let qz: u64 = 0u64
+    while qz < 4u64 {
+        let qy: u64 = 0u64
+        while qy < 4u64 {
+            bc[qy * 16u64 + qz * 4u64 + 0u64] = 0u16
+            qy += 1u64
+        }
+        qz += 1u64
+    }
+    let cells: Vec<u32> = Vec.filled(4096u64, air_id)
+    let cv = cells.slice_mut(0u64, 4096u64)
+    // Grass blocks at (x=0,y=2,z=0) in plains quart and (x=4,y=2,z=0) in snowy quart.
+    cv[2u64 * 256u64 + 0u64] = grass_id
+    cv[2u64 * 256u64 + 4u64] = grass_id
+    let sec = SectionData {
+        y: 0i32, uniform: false, uniform_state: air_id, cells: cells,
+        biome_palette: biome_palette, biome_uniform: false, biome_cells: biome_cells,
+    }
+    let set = ChunkSet.new()
+    set.insert(ChunkData { cx: 0i32, cz: 0i32, sections: [sec] })
+    let mg = mesh_chunk_at(set, 0i32, 0i32, table, TintLookup.none())
+    // No tints -> top faces stay white.
+    let (gc, gbits) = flags_of_face(mg, 127i8)
+    assert gc == 8u32
+    assert gbits == gpu.VERTEX_AO_MAX.to_u32()
+    let mt = mesh_chunk_at(set, 0i32, 0i32, table, lookup)
+    let i: u64 = 0u64
+    let plains_top: u32 = 0u32
+    let snowy_top: u32 = 0u32
+    let side_white: u32 = 0u32
+    while i < mt.vertices.len() {
+        let v: view gpu.WorldVertex = mt.vertices.view_of()[i]
+        if v.normal[1u64] == 127i8 {
+            if v.pos[0u64] < 1.0f32 {
+                plains_top = v.tint
+            } else {
+                snowy_top = v.tint
+            }
+        } else if v.normal[1u64] != -1i8 {
+            // Sides are untinted (tintindex -1) -> white.
+            side_white = v.tint
+        }
+        i += 1u64
+    }
+    assert plains_top == gpu.tint_rgba(0x11u8, 0x22u8, 0x33u8, 255u8)
+    assert snowy_top == gpu.tint_rgba(0xAAu8, 0xBBu8, 0xCCu8, 255u8)
+    assert side_white == gpu.TINT_WHITE
+
+    // Leaves: cutout flag from the alpha-holed texture + foliage tint (plains) + AO.
+    let lsec = make_section(0i32, air_id, [(0u64, leaves_id), (257u64, stone_id)])
+    let lbp: Vec<str> = []
+    lbp.push("minecraft:plains")
+    let lsec2 = SectionData {
+        y: 0i32, uniform: false, uniform_state: air_id, cells: lsec.cells,
+        biome_palette: lbp, biome_uniform: true, biome_cells: Vec.new<u16>(),
+    }
+    let lset = ChunkSet.new()
+    lset.insert(ChunkData { cx: 0i32, cz: 0i32, sections: [lsec2] })
+    let ml = mesh_chunk_at(lset, 0i32, 0i32, table, lookup)
+    let lq: u64 = 0u64
+    let found_cutout: bool = false
+    let found_foliage: bool = false
+    let found_ao2: bool = false
+    while lq < ml.vertices.len() {
+        let v: view gpu.WorldVertex = ml.vertices.view_of()[lq]
+        let layer = v.layer
+        let _ = layer
+        if (v.flags & gpu.VERTEX_CUTOUT) != 0u8 {
+            found_cutout = true
+            if v.tint == gpu.tint_rgba(0x44u8, 0x55u8, 0x66u8, 255u8) {
+                found_foliage = true
+            }
+        }
+        if (v.flags & gpu.VERTEX_AO_MASK).to_u32() == 2u32 {
+            found_ao2 = true
+        }
+        lq += 1u64
+    }
+    assert found_cutout
+    assert found_foliage
+    // Leaves at (0,0,0) next to stone at (1,1,0): top-face vertices on the +X side get AO 2.
+    assert found_ao2
+
+    // Water: translucent buffer + water biome tint (tintindex 0 on all faces).
+    let wbp: Vec<str> = []
+    wbp.push("minecraft:plains")
+    let wsec = SectionData {
+        y: 0i32, uniform: false, uniform_state: air_id,
+        cells: make_section(0i32, air_id, [(0u64, water_id)]).cells,
+        biome_palette: wbp, biome_uniform: true, biome_cells: Vec.new<u16>(),
+    }
+    let wset = ChunkSet.new()
+    wset.insert(ChunkData { cx: 0i32, cz: 0i32, sections: [wsec] })
+    let mw = mesh_chunk_at(wset, 0i32, 0i32, table, lookup)
+    assert mw.quads == 0u64
+    assert mw.translucent_quads == 6u64
+    let wv: view gpu.WorldVertex = mw.translucent_vertices.view_of()[0u64]
+    assert wv.tint == gpu.tint_rgba(0x77u8, 0x88u8, 0x99u8, 255u8)
+    }
+}
+
 test "uniform sections, air sections and missing models are handled" {
     provide { std.sys.SystemFs } {
     let pack = cube_pack()
@@ -382,18 +669,24 @@ test "uniform sections, air sections and missing models are handled" {
 
     // A uniform air section is skipped quickly (no geometry); a uniform stone section emits
     // only its exposed outer shell: 6 * 16 * 16 = 1536 quads.
-    let air_sec = SectionData { y: 0i32, uniform: true, uniform_state: air_id, cells: Vec.new<u32>() }
-    let stone_sec = SectionData { y: 0i32, uniform: true, uniform_state: stone_id, cells: Vec.new<u32>() }
+    let air_sec = SectionData {
+        y: 0i32, uniform: true, uniform_state: air_id, cells: Vec.new<u32>(),
+        biome_palette: Vec.new<str>(), biome_uniform: true, biome_cells: Vec.new<u16>(),
+    }
+    let stone_sec = SectionData {
+        y: 0i32, uniform: true, uniform_state: stone_id, cells: Vec.new<u32>(),
+        biome_palette: Vec.new<str>(), biome_uniform: true, biome_cells: Vec.new<u16>(),
+    }
     let set_air = ChunkSet.new()
     set_air.insert(ChunkData { cx: 0i32, cz: 0i32, sections: [air_sec] })
-    let m_air = mesh_chunk_at(set_air, 0i32, 0i32, table)
+    let m_air = mesh_chunk_at(set_air, 0i32, 0i32, table, TintLookup.none())
     assert m_air.quads == 0u64
     assert m_air.vertices.len() == 0u64
     assert count_nonempty_sections(set_air, table) == 0u64
 
     let set_stone = ChunkSet.new()
     set_stone.insert(ChunkData { cx: 0i32, cz: 0i32, sections: [stone_sec] })
-    let m_stone = mesh_chunk_at(set_stone, 0i32, 0i32, table)
+    let m_stone = mesh_chunk_at(set_stone, 0i32, 0i32, table, TintLookup.none())
     assert m_stone.quads == 1536u64
     assert count_nonempty_sections(set_stone, table) == 1u64
     }

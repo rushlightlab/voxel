@@ -13,17 +13,104 @@ pub struct RawState {
 /// One decoded 16x16x16 section. A uniform section (palette length 1) leaves `cells` empty and
 /// stores its sole palette index in `uniform_index`; otherwise `cells` holds 4096 indices in
 /// vanilla order (`y * 256 + z * 16 + x`), with out-of-range palette indices clamped to 0.
+///
+/// Biomes use the 1.18+ `biomes: { palette: [str], data: [i64] }` layout with 4x4x4 = 64 cells
+/// (quart coordinates, order `qy * 16 + qz * 4 + qx`). `biome_palette` holds the raw biome ids
+/// (empty when the section has no biome data); when `biome_uniform` is true every cell uses
+/// `biome_palette[0]` (if present), otherwise `biome_cells` holds 64 palette indices with
+/// out-of-range entries clamped to 0. Packs use `bits = max(1, ceil_log2(palette_len))`.
 pub struct RawSection {
     pub y: i32,
     pub uniform: bool,
     pub uniform_index: u16,
     pub palette: Vec<RawState>,
     pub cells: Vec<u16>,
+    pub biome_uniform: bool,
+    pub biome_palette: Vec<str>,
+    pub biome_cells: Vec<u16>,
 }
 
 pub const SECTION_CELLS: u64 = 4096u64;
+/// A 16^3 section has 4x4x4 = 64 biome cells.
+pub const SECTION_BIOME_CELLS: u64 = 64u64;
 /// A 16^3 section can reference at most 4096 distinct palette entries (12 bits).
 pub const MAX_PALETTE_ENTRIES: u64 = 4096u64;
+
+/// Biome palette indices need at least 1 bit, then grow to fit the palette.
+pub fn biome_bits(palette_len: u64) -> u64 {
+    let bits: u64 = 1u64
+    while (1u64 << bits) < palette_len {
+        bits += 1u64
+    }
+    bits
+}
+
+/// Reads `biomes` (palette + packed 64-cell long array) from a section compound. Returns
+/// `(uniform, palette, cells)`; missing/empty/1-entry palettes are uniform with no cells.
+priv fn read_biomes(map: Map<str, nbt.Value>) -> (bool, Vec<str>, Vec<u16>) {
+    let palette: Vec<str> = []
+    let cells: Vec<u16> = []
+    let .Some(bv) = map.get_view("biomes") else {
+        return (true, palette, cells)
+    }
+    let .Some(palette_v) = bv.compound_get("palette") else {
+        return (true, palette, cells)
+    }
+    let palette_items = match palette_v {
+        .List(list) => list,
+        _ => return (true, palette, cells),
+    }
+    let total = palette_items.items.len()
+    let n: u64 = std.num.min<u64>(total, MAX_PALETTE_ENTRIES)
+    let pi_idx: u64 = 0u64
+    while pi_idx < n {
+        match palette_items.items.get_view(pi_idx) {
+            .Some(item) => {
+                palette.push(item.as_str() ?? "")
+            },
+            .None => {
+                palette.push("")
+            },
+        }
+        pi_idx += 1u64
+    }
+    if n <= 1u64 {
+        return (true, palette, cells)
+    }
+
+    let out: Vec<u16> = Vec.with_capacity<u16>(SECTION_BIOME_CELLS)
+    let bits = biome_bits(n)
+    let per = 64u64 / bits
+    let mask = (1u64 << bits) - 1u64
+    let data_v = bv.compound_get("data")
+    if data_v is .Some(dv) {
+        if dv is .LongArray(longs) {
+            let li: u64 = 0u64
+            while li < longs.len() && out.len() < SECTION_BIOME_CELLS {
+                let word = longs[li].to_u64()
+                let j: u64 = 0u64
+                while j < per && out.len() < SECTION_BIOME_CELLS {
+                    let pi = (word >> (j * bits)) & mask
+                    if pi < n {
+                        out.push(pi.to_u16())
+                    } else {
+                        out.push(0u16)
+                    }
+                    j += 1u64
+                }
+                li += 1u64
+            }
+        }
+    }
+    // Short or missing data arrays leave the remaining biome cells at palette index 0.
+    if out.len() < SECTION_BIOME_CELLS {
+        out.reserve(SECTION_BIOME_CELLS - out.len())
+        while out.len() < SECTION_BIOME_CELLS {
+            out.push(0u16)
+        }
+    }
+    (false, palette, out)
+}
 
 priv fn read_raw_state(item: nbt.Value) -> RawState {
     let name: str = ""
@@ -78,6 +165,7 @@ priv fn decode_one_section(map: Map<str, nbt.Value>, y: i32) -> Option<RawSectio
     if total == 0u64 {
         return .None
     }
+    let (biome_uniform, biome_palette, biome_cells) = read_biomes(map)
     let n: u64 = std.num.min<u64>(total, MAX_PALETTE_ENTRIES)
     let palette: Vec<RawState> = Vec.with_capacity<RawState>(n)
     let pi_idx: u64 = 0u64
@@ -93,6 +181,7 @@ priv fn decode_one_section(map: Map<str, nbt.Value>, y: i32) -> Option<RawSectio
     if n == 1u64 {
         return .Some(RawSection {
             y: y, uniform: true, uniform_index: 0u16, palette: palette, cells: Vec.new<u16>(),
+            biome_uniform: biome_uniform, biome_palette: biome_palette, biome_cells: biome_cells,
         })
     }
 
@@ -130,6 +219,7 @@ priv fn decode_one_section(map: Map<str, nbt.Value>, y: i32) -> Option<RawSectio
     }
     .Some(RawSection {
         y: y, uniform: false, uniform_index: 0u16, palette: palette, cells: cells,
+        biome_uniform: biome_uniform, biome_palette: biome_palette, biome_cells: biome_cells,
     })
 }
 

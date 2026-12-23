@@ -140,8 +140,10 @@ typedef struct VxApp {
 
     // --- World pipeline (camera/model root constants, scene CBV, SRV tables, 2 static samplers) ---
     ID3D12RootSignature *world_root_sig;
-    ID3D12PipelineState *world_pso;
+    ID3D12PipelineState *world_pso;       // opaque + cutout: blend off, depth write on
+    ID3D12PipelineState *world_blend_pso; // translucent: alpha blend, depth write off
     bool has_world;
+    bool has_world_blend;
 
     // --- Sky pipeline (fullscreen triangle, root CBV b0, depth off/write off) ---
     ID3D12RootSignature *sky_root_sig;

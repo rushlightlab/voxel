@@ -16,6 +16,8 @@ pub struct TextureBank {
     pub rgba: Vec<u8>,
     /// Texture names that were missing or failed to decode (mapped to layer 0).
     pub missing: Vec<str>,
+    /// Per layer: true when any texel has alpha < 128 (leaves/plants/flowers cutout).
+    pub cutout: Vec<bool>,
 }
 
 priv fn push_checker(mut out: Vec<u8>) {
@@ -44,11 +46,35 @@ priv fn push_checker(mut out: Vec<u8>) {
 pub fn TextureBank.new() -> TextureBank {
     let rgba: Vec<u8> = Vec.with_capacity<u8>(TEX_LAYER_BYTES)
     push_checker(mut rgba)
+    let cutout: Vec<bool> = []
+    cutout.push(false)
     TextureBank {
         layers: Map.new<str, u32>(),
         rgba: rgba,
         missing: Vec.new<str>(),
+        cutout: cutout,
     }
+}
+
+/// True when `layer` contains any texel with alpha < 128 (alpha-cutout texture).
+pub fn TextureBank.layer_has_cutout(bank: TextureBank, layer: u32) -> bool {
+    let i = layer.to_u64()
+    if i >= bank.cutout.len() {
+        return false
+    }
+    bank.cutout.view_of()[i]
+}
+
+priv fn frame_has_cutout(frame: Vec<u8>) -> bool {
+    let n = frame.len() / 4u64
+    let i: u64 = 0u64
+    while i < n {
+        if frame.view_of()[i * 4u64 + 3u64] < 128u8 {
+            return true
+        }
+        i += 1u64
+    }
+    false
 }
 
 /// Number of 16x16 RGBA layers currently packed in `rgba` (always >= 1).
@@ -146,7 +172,9 @@ pub fn TextureBank.from_names(pack: mcdata.Pack, names: [str]) -> TextureBank ne
         }
         match decoded {
             .Some(frame) => {
+                let has_cutout = frame_has_cutout(frame)
                 bank.rgba.push_bytes(frame.view_of())
+                bank.cutout.push(has_cutout)
                 bank.layers.insert(name.clone(), layer)
             },
             .None => {

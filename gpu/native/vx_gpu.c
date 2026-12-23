@@ -16,6 +16,7 @@ _Static_assert(sizeof(VxEvent) == 32u, "VxEvent ABI size");
 _Static_assert(sizeof(VxStats) == 160u, "VxStats ABI size");
 _Static_assert(sizeof(VxWorldVertex) == 32u, "VxWorldVertex ABI size");
 _Static_assert(offsetof(VxWorldVertex, normal) == 12u, "VxWorldVertex.normal offset");
+_Static_assert(offsetof(VxWorldVertex, flags) == 15u, "VxWorldVertex.flags offset");
 _Static_assert(offsetof(VxWorldVertex, uv) == 16u, "VxWorldVertex.uv offset");
 _Static_assert(offsetof(VxWorldVertex, layer) == 24u, "VxWorldVertex.layer offset");
 _Static_assert(offsetof(VxWorldVertex, tint) == 28u, "VxWorldVertex.tint offset");
@@ -482,10 +483,14 @@ static bool create_world_pipeline(VxApp *a) {
         return false;
     }
 
-    const D3D12_INPUT_ELEMENT_DESC il[5] = {
+    const D3D12_INPUT_ELEMENT_DESC il[6] = {
         { "POSITION", 0u, DXGI_FORMAT_R32G32B32_FLOAT, 0u, (UINT)offsetof(VxWorldVertex, pos),
           D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0u },
         { "NORMAL", 0u, DXGI_FORMAT_R8G8B8A8_SNORM, 0u, (UINT)offsetof(VxWorldVertex, normal),
+          D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0u },
+        // Byte 3 of the normal is the flags byte: AO bits + cutout/translucent flags. Input
+        // elements may overlap the same bytes; NORMAL.w is ignored by the shader.
+        { "TEXFLAGS", 0u, DXGI_FORMAT_R8_UINT, 0u, (UINT)offsetof(VxWorldVertex, flags),
           D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0u },
         { "TEXCOORD", 0u, DXGI_FORMAT_R32G32_FLOAT, 0u, (UINT)offsetof(VxWorldVertex, uv),
           D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0u },
@@ -503,7 +508,7 @@ static bool create_world_pipeline(VxApp *a) {
     d.PS.pShaderBytecode = vx_dxil_world_ps;
     d.PS.BytecodeLength = sizeof(vx_dxil_world_ps);
     d.InputLayout.pInputElementDescs = il;
-    d.InputLayout.NumElements = 5u;
+    d.InputLayout.NumElements = 6u;
     d.BlendState.AlphaToCoverageEnable = FALSE;
     d.BlendState.IndependentBlendEnable = FALSE;
     d.BlendState.RenderTarget[0].BlendEnable = FALSE;
@@ -540,6 +545,25 @@ static bool create_world_pipeline(VxApp *a) {
         COM_RELEASE(a->world_pso);
         COM_RELEASE(a->world_root_sig);
         return false;
+    }
+
+    // Translucent variant: same root signature/shaders/input layout, alpha blend SRC_ALPHA /
+    // INV_SRC_ALPHA, depth test on but depth write off (drawn back-to-front after opaque).
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC bd = d;
+    bd.BlendState.RenderTarget[0].BlendEnable = TRUE;
+    bd.BlendState.RenderTarget[0].SrcBlend = D3D12_BLEND_SRC_ALPHA;
+    bd.BlendState.RenderTarget[0].DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
+    bd.BlendState.RenderTarget[0].BlendOp = D3D12_BLEND_OP_ADD;
+    bd.BlendState.RenderTarget[0].SrcBlendAlpha = D3D12_BLEND_ONE;
+    bd.BlendState.RenderTarget[0].DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
+    bd.BlendState.RenderTarget[0].BlendOpAlpha = D3D12_BLEND_OP_ADD;
+    bd.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+    hr = ID3D12Device_CreateGraphicsPipelineState(a->device, &bd, &IID_ID3D12PipelineState,
+                                                 (void **)&a->world_blend_pso);
+    if (FAILED(hr) || !a->world_blend_pso) {
+        vx_log("world blend CreateGraphicsPipelineState failed (0x%08lX); translucent draws fall back to opaque",
+               (unsigned long)hr);
+        COM_RELEASE(a->world_blend_pso);
     }
     return true;
 }
@@ -1115,10 +1139,13 @@ static bool init_gpu(VxApp *a, int32_t adapter_index, uint32_t flags) {
 
     if (create_world_pipeline(a)) {
         a->has_world = true;
+        a->has_world_blend = (a->world_blend_pso != NULL);
     } else {
         COM_RELEASE(a->world_pso);
+        COM_RELEASE(a->world_blend_pso);
         COM_RELEASE(a->world_root_sig);
         a->has_world = false;
+        a->has_world_blend = false;
         vx_log("world pipeline unavailable; meshes cannot be drawn");
     }
 
@@ -1794,6 +1821,7 @@ static void release_app(VxApp *a) {
     COM_RELEASE(a->pso);
     COM_RELEASE(a->root_sig);
     COM_RELEASE(a->world_pso);
+    COM_RELEASE(a->world_blend_pso);
     COM_RELEASE(a->world_root_sig);
     COM_RELEASE(a->sky_pso);
     COM_RELEASE(a->sky_root_sig);
@@ -2290,28 +2318,11 @@ bool vx_scene_begin(uint64_t handle, uint64_t tex_id, const VxSceneParams *param
     return true;
 }
 
-bool vx_draw_mesh(uint64_t handle, uint64_t mesh_id, const float *model16) {
-    g_last_error[0] = '\0';
-    VxApp *a = app_from_handle(handle);
-    if (!a || !a->in_frame || !a->cmd) {
-        vx_set_error("vx_draw_mesh: no frame is open");
-        return false;
-    }
-    if (!a->scene_active) {
-        vx_set_error("vx_draw_mesh: call vx_scene_begin first");
-        return false;
-    }
-    VxMesh *m = mesh_from_id(a, mesh_id);
-    if (!m) {
-        vx_set_error("vx_draw_mesh: invalid or stale mesh id");
-        return false;
-    }
-    if (!model16) {
-        vx_set_error("vx_draw_mesh: null model pointer");
-        return false;
-    }
-
+static bool draw_world_mesh(VxApp *a, VxMesh *m, const float *model16, bool blend) {
     ID3D12GraphicsCommandList *cmd = a->cmd;
+    ID3D12PipelineState *pso = a->world_pso;
+    if (blend && a->world_blend_pso) pso = a->world_blend_pso;
+    if (pso) ID3D12GraphicsCommandList_SetPipelineState(cmd, pso);
     float draw[VX_WORLD_MODEL_DWORDS];
     memcpy(draw, model16, 16u * sizeof(float));
     draw[16] = 1.0f; // tint RGBA (multiplied with the vertex tint)
@@ -2333,6 +2344,52 @@ bool vx_draw_mesh(uint64_t handle, uint64_t mesh_id, const float *model16) {
     ID3D12GraphicsCommandList_DrawIndexedInstanced(cmd, m->index_count, 1u, 0u, 0, 0);
     a->frame_drew = true;
     return true;
+}
+
+bool vx_draw_mesh(uint64_t handle, uint64_t mesh_id, const float *model16) {
+    g_last_error[0] = '\0';
+    VxApp *a = app_from_handle(handle);
+    if (!a || !a->in_frame || !a->cmd) {
+        vx_set_error("vx_draw_mesh: no frame is open");
+        return false;
+    }
+    if (!a->scene_active) {
+        vx_set_error("vx_draw_mesh: call vx_scene_begin first");
+        return false;
+    }
+    VxMesh *m = mesh_from_id(a, mesh_id);
+    if (!m) {
+        vx_set_error("vx_draw_mesh: invalid or stale mesh id");
+        return false;
+    }
+    if (!model16) {
+        vx_set_error("vx_draw_mesh: null model pointer");
+        return false;
+    }
+    return draw_world_mesh(a, m, model16, false);
+}
+
+bool vx_draw_mesh_blend(uint64_t handle, uint64_t mesh_id, const float *model16) {
+    g_last_error[0] = '\0';
+    VxApp *a = app_from_handle(handle);
+    if (!a || !a->in_frame || !a->cmd) {
+        vx_set_error("vx_draw_mesh_blend: no frame is open");
+        return false;
+    }
+    if (!a->scene_active) {
+        vx_set_error("vx_draw_mesh_blend: call vx_scene_begin first");
+        return false;
+    }
+    VxMesh *m = mesh_from_id(a, mesh_id);
+    if (!m) {
+        vx_set_error("vx_draw_mesh_blend: invalid or stale mesh id");
+        return false;
+    }
+    if (!model16) {
+        vx_set_error("vx_draw_mesh_blend: null model pointer");
+        return false;
+    }
+    return draw_world_mesh(a, m, model16, true);
 }
 
 bool vx_scene_end(uint64_t handle) {
@@ -2422,7 +2479,8 @@ bool vx_stats(uint64_t handle, VxStats *out) {
     out->device_removed_count = a->device_removed_count;
     out->present_mode = a->tearing_present ? VX_PRESENT_TEARING : VX_PRESENT_VSYNC;
     out->flags = (a->has_gradient ? VX_STATS_FLAG_GRADIENT : 0u) | (a->has_world ? VX_STATS_FLAG_WORLD : 0u) |
-                 (a->has_sky ? VX_STATS_FLAG_SKY : 0u) | (a->has_shadow ? VX_STATS_FLAG_SHADOWS : 0u);
+                 (a->has_sky ? VX_STATS_FLAG_SKY : 0u) | (a->has_shadow ? VX_STATS_FLAG_SHADOWS : 0u) |
+                 (a->has_world_blend ? VX_STATS_FLAG_WORLD_BLEND : 0u);
     out->last_frame_cpu_ms = (float)a->last_frame_cpu_ms;
     out->last_frame_gpu_ms = 0.0f;
     return true;

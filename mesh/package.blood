@@ -1,5 +1,6 @@
 /// `mesh`: texture array bank (PNG decode via `image`) and chunk/section meshing into
-/// `gpu.WorldVertex` buffers with neighbor-aware culling.
+/// `gpu.WorldVertex` buffers with model-derived opaque culling, biome tints, vertex AO,
+/// alpha-cutout flags and an opaque+cutout / translucent mesh split.
 Package {
     name: "mesh"
     src: "."

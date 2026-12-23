@@ -1,7 +1,15 @@
 // Voxel world shader (gpu/shaders/world.hlsl): textured block meshes sampled from a
 // Texture2DArray with linear-space lighting: directional sun (3x3 PCF shadow map), hemisphere
-// ambient (sky -> ground bounce), distance fog toward the horizon haze color, exposure and
-// ACES filmic tone mapping. The B8G8R8A8_UNORM_SRGB RTV encodes the final linear color to sRGB.
+// ambient (sky -> ground bounce), per-vertex ambient occlusion, biome tints, distance fog toward
+// the horizon haze color, exposure and ACES filmic tone mapping. The B8G8R8A8_UNORM_SRGB RTV
+// encodes the final linear color to sRGB.
+//
+// One pixel shader serves both world PSOs (opaque+cutout and translucent blend):
+//   * Vertex `flags` (R8_UINT, byte 3 of the normal): bits 0..1 = AO level (0 darkest .. 3
+//     unoccluded), bit 2 = alpha cutout (clip alpha below 0.5), bit 3 = translucent (PS scales
+//     the sampled alpha for blending; the blend PSO disables depth write).
+//   * Vertex `tint` RGB is an sRGB-encoded color multiplier (biome grass/foliage/water tints,
+//     or white); the PS decodes sRGB -> linear (pow 2.2) before multiplying the linear albedo.
 //
 // Conventions (kept in sync with gpu/native/vx_gpu.c and gpu/README.md):
 //   * Matrices are column-major 4x4: element (row r, col c) lives at float index c*4 + r, so
@@ -55,12 +63,18 @@ SamplerComparisonState g_shadow_sampler : register(s1);
 
 static const float SHADOW_MAP_SIZE = 2048.0;
 
+static const uint FLAG_AO_MASK = 3u;
+static const uint FLAG_CUTOUT = 4u;
+static const uint FLAG_TRANSLUCENT = 8u;
+static const float TRANSLUCENT_ALPHA = 0.72;
+
 struct WorldVSIn {
     float3 pos   : POSITION;   // f32x3, offset 0
-    float4 normal : NORMAL;    // R8G8B8A8_SNORM, offset 12 (xyz, pad)
+    float4 normal : NORMAL;    // R8G8B8A8_SNORM, offset 12 (xyz, w = flags as snorm, unused)
     float2 uv    : TEXCOORD0;  // f32x2, offset 16
     uint layer   : TEXLAYER0;  // u32, offset 24
-    float4 tint  : COLOR0;     // R8G8B8A8_UNORM, offset 28
+    float4 tint  : COLOR0;     // R8G8B8A8_UNORM, offset 28 (RGB sRGB multiplier, A opacity)
+    uint flags   : TEXFLAGS0;  // R8_UINT, offset 15 (AO bits + cutout/translucent flags)
 };
 
 struct WorldVSOut {
@@ -70,6 +84,7 @@ struct WorldVSOut {
     nointerpolation uint layer : TEXLAYER0;
     float4 tint             : COLOR0;
     float3 world_pos        : TEXCOORD1;
+    nointerpolation uint flags : TEXFLAGS0;
 };
 
 WorldVSOut world_vs(WorldVSIn i) {
@@ -82,6 +97,7 @@ WorldVSOut world_vs(WorldVSIn i) {
     o.layer = i.layer;
     o.tint = i.tint * g_tint;
     o.world_pos = world.xyz;
+    o.flags = i.flags;
     return o;
 }
 
@@ -120,8 +136,17 @@ float shadow_visibility(float3 world_pos, float3 n, float ndl) {
 }
 
 float4 world_ps(WorldVSOut i) : SV_Target {
-    // _SRGB texture array sample -> linear albedo; tints are linear multipliers.
-    float3 albedo = g_albedo.Sample(g_sampler, float3(i.uv, (float)i.layer)).rgb * i.tint.rgb;
+    // _SRGB texture array sample -> linear albedo. Cutout geometry discards texels below 0.5
+    // alpha (leaves, plants, flowers); opaque/cutout/translucent compare alpha exactly here.
+    float4 tex = g_albedo.Sample(g_sampler, float3(i.uv, (float)i.layer));
+    uint flags = i.flags;
+    if ((flags & FLAG_CUTOUT) != 0u) {
+        clip(tex.a - 0.5);
+    }
+    // Vertex tint RGB is sRGB-encoded (biome colormap bytes / white); decode to a linear
+    // multiplier so the product with the linear albedo matches sRGB-space color multiplication.
+    float3 vtint = pow(saturate(i.tint.rgb), 2.2);
+    float3 albedo = tex.rgb * vtint;
     float3 n = normalize(i.normal);
 
     float3 sun_dir = normalize(g_sun_dir.xyz);
@@ -137,7 +162,10 @@ float4 world_ps(WorldVSOut i) : SV_Target {
     float3 sky_amb = lerp(g_sky_horizon.rgb, g_sky_zenith.rgb, 0.85);
     float3 ambient = lerp(g_ground_color.rgb, sky_amb, hemi) * g_params.y;
 
-    float3 color = albedo * (sun + ambient);
+    // Per-vertex ambient occlusion from the mesher (0 darkest .. 3 unoccluded), applied to
+    // both the sun and ambient terms so crevices stay readable.
+    float ao = lerp(0.55, 1.0, saturate((float)(flags & FLAG_AO_MASK) / 3.0));
+    float3 color = albedo * (sun + ambient) * ao;
 
     // Distance fog toward the linear (pre-tonemap) haze color so distant terrain melts into the
     // sky shader's below-horizon color (both are exposure + ACES tone mapped identically).
@@ -146,7 +174,14 @@ float4 world_ps(WorldVSOut i) : SV_Target {
     fog_t = fog_t * fog_t * (3.0 - 2.0 * fog_t);
     color = lerp(color, g_fog.rgb, fog_t);
 
+    // Translucent geometry (water/ice/glass): blend factor from sampled alpha scaled so water
+    // reads as clear water instead of opaque; opaque/cutout output alpha is ignored (blend off).
+    float alpha = tex.a;
+    if ((flags & FLAG_TRANSLUCENT) != 0u) {
+        alpha = saturate(tex.a) * TRANSLUCENT_ALPHA;
+    }
+
     // Exposure -> filmic tone map. Output is linear 0..1; the _SRGB RTV encodes sRGB.
     color = tonemap_aces(color * g_params.x);
-    return float4(color, 1.0);
+    return float4(color, alpha);
 }

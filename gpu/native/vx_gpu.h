@@ -50,6 +50,7 @@ extern "C" {
 #define VX_STATS_FLAG_WORLD 0x2u    // world mesh PSO (depth + Texture2DArray) is active
 #define VX_STATS_FLAG_SKY 0x4u      // sky PSO (gradient + sun disc) is active
 #define VX_STATS_FLAG_SHADOWS 0x8u  // 2048x2048 sun shadow map + depth-only shadow PSO are active
+#define VX_STATS_FLAG_WORLD_BLEND 0x10u // translucent world PSO (alpha blend, depth write off) is active
 
 // Fixed shadow-map edge length (D32_FLOAT, one directional sun cascade around the orbit pivot).
 #define VX_SHADOW_MAP_SIZE 2048u
@@ -90,16 +91,19 @@ typedef struct VxStats {
 
 // World vertex format (32 bytes, align 4), consumed by the world PSO input layout:
 //   offset  0: pos[3]     f32x3            POSITION  R32G32B32_FLOAT
-//   offset 12: normal[3]  i8 snorm [-127..127] NORMAL R8G8B8A8_SNORM (byte 3 is padding)
-//   offset 15: pad        u8 (0)
+//   offset 12: normal[3]  i8 snorm [-127..127] NORMAL R8G8B8A8_SNORM (byte 3 shares flags)
+//   offset 15: flags      u8               TEXFLAGS0 R8_UINT
+//       bits 0..1 = AO level (0 darkest .. 3 unoccluded), bit 2 (0x04) = alpha cutout
+//       (clip alpha < 0.5), bit 3 (0x08) = translucent (scaled alpha for blending), bits 4..7 = 0
 //   offset 16: uv[2]      f32x2            TEXCOORD0 R32G32_FLOAT
 //   offset 24: layer      u32              TEXLAYER0 R32_UINT (Texture2DArray slice)
 //   offset 28: tint       u32 (RGBA8, UNORM: R = bits 0..7, A = bits 24..31) COLOR0 R8G8B8A8_UNORM
+//       RGB is an sRGB-encoded multiplier (white = no tint); PS decodes sRGB -> linear (pow 2.2)
 // Front faces are wound counter-clockwise viewed from outside (right-handed, +Y up).
 typedef struct VxWorldVertex {
     float pos[3];
     int8_t normal[3];
-    uint8_t pad;
+    uint8_t flags;
     float uv[2];
     uint32_t layer;
     uint32_t tint;
@@ -211,6 +215,12 @@ bool vx_scene_begin(uint64_t handle, uint64_t tex_id, const VxSceneParams *param
 /// matrix (rigid or uniform scale; normals use its 3x3). Must be between vx_scene_begin and
 /// vx_scene_end.
 bool vx_draw_mesh(uint64_t handle, uint64_t mesh_id, const float *model16);
+
+/// Draws a translucent mesh with the world blend PSO (same shaders/root signature/vertex
+/// layout as vx_draw_mesh; SRC_ALPHA / INV_SRC_ALPHA blending, depth test on, depth write off).
+/// Call after the opaque draws, sorted back-to-front by the caller. Must be between
+/// vx_scene_begin and vx_scene_end.
+bool vx_draw_mesh_blend(uint64_t handle, uint64_t mesh_id, const float *model16);
 
 /// Ends the scene opened by vx_scene_begin. No more meshes may be drawn until the next
 /// vx_scene_begin. Returns false if no scene was active.

@@ -285,3 +285,111 @@ test "decode_sections skips roots without sections" {
     let secs = decode_sections(root)
     assert secs.len() == 0u64
 }
+
+/// Section root with four biome layouts: uniform, 2-entry 1-bit, 3-entry 2-bit (with an
+/// out-of-range index and a short second long), and a section without a `biomes` compound.
+priv fn biome_chunk_nbt() -> Vec<u8> {
+    let b: Vec<u8> = []
+    sec_compound(mut b, "")
+    sec_named_int(mut b, "DataVersion", 3465i32)
+    sec_list(mut b, "sections", nbt.TAG_COMPOUND, 4u32)
+
+    // Y=0: uniform biomes palette [snowy_plains].
+    sec_named_byte(mut b, "Y", 0i8)
+    sec_compound(mut b, "block_states")
+    sec_list(mut b, "palette", nbt.TAG_COMPOUND, 1u32)
+    sec_palette_simple(mut b, "minecraft:snow_block")
+    sec_end(mut b)
+    sec_compound(mut b, "biomes")
+    sec_list(mut b, "palette", nbt.TAG_STRING, 1u32)
+    sec_str(mut b, "minecraft:snowy_plains")
+    sec_end(mut b)
+    sec_end(mut b)
+
+    // Y=1: 2-entry palette -> 1 bit per cell; cell 0 = index 1.
+    sec_named_byte(mut b, "Y", 1i8)
+    sec_compound(mut b, "block_states")
+    sec_list(mut b, "palette", nbt.TAG_COMPOUND, 1u32)
+    sec_palette_simple(mut b, "minecraft:stone")
+    sec_end(mut b)
+    sec_compound(mut b, "biomes")
+    sec_list(mut b, "palette", nbt.TAG_STRING, 2u32)
+    sec_str(mut b, "minecraft:plains")
+    sec_str(mut b, "minecraft:snowy_taiga")
+    let one: [u64; 1] = [1u64]
+    sec_long_array(mut b, "data", 1u32, one)
+    sec_end(mut b)
+    sec_end(mut b)
+
+    // Y=2: 3-entry palette -> 2 bits per cell; cell0=1, cell1=2, cell2=3 (clamped to 0),
+    // cell32 (second long, bits 0..1) = 1, rest 0.
+    sec_named_byte(mut b, "Y", 2i8)
+    sec_compound(mut b, "block_states")
+    sec_list(mut b, "palette", nbt.TAG_COMPOUND, 1u32)
+    sec_palette_simple(mut b, "minecraft:stone")
+    sec_end(mut b)
+    sec_compound(mut b, "biomes")
+    sec_list(mut b, "palette", nbt.TAG_STRING, 3u32)
+    sec_str(mut b, "minecraft:plains")
+    sec_str(mut b, "minecraft:desert")
+    sec_str(mut b, "minecraft:swamp")
+    let two: [u64; 2] = [1u64 | (2u64 << 2u64) | (3u64 << 4u64), 1u64]
+    sec_long_array(mut b, "data", 2u32, two)
+    sec_end(mut b)
+    sec_end(mut b)
+
+    // Y=3: no biomes compound at all.
+    sec_named_byte(mut b, "Y", 3i8)
+    sec_compound(mut b, "block_states")
+    sec_list(mut b, "palette", nbt.TAG_COMPOUND, 1u32)
+    sec_palette_simple(mut b, "minecraft:stone")
+    sec_end(mut b)
+    sec_end(mut b)
+
+    sec_end(mut b)
+    b
+}
+
+test "decode_sections decodes biome palettes (uniform, 1-bit, 2-bit, missing)" {
+    assert biome_bits(1u64) == 1u64
+    assert biome_bits(2u64) == 1u64
+    assert biome_bits(3u64) == 2u64
+    assert biome_bits(4u64) == 2u64
+    assert biome_bits(5u64) == 3u64
+
+    let root = parse_root_of(biome_chunk_nbt())
+    let secs = decode_sections(root)
+    assert secs.len() == 4u64
+
+    let s0 = secs.view_of()[0u64]
+    assert s0.biome_uniform
+    assert s0.biome_palette.len() == 1u64
+    assert s0.biome_palette.view_of()[0u64] == "minecraft:snowy_plains"
+    assert s0.biome_cells.len() == 0u64
+
+    let s1 = secs.view_of()[1u64]
+    assert !s1.biome_uniform
+    assert s1.biome_palette.len() == 2u64
+    assert s1.biome_palette.view_of()[1u64] == "minecraft:snowy_taiga"
+    assert s1.biome_cells.len() == 64u64
+    assert s1.biome_cells.view_of()[0u64] == 1u16
+    assert s1.biome_cells.view_of()[1u64] == 0u16
+    assert s1.biome_cells.view_of()[63u64] == 0u16
+
+    let s2 = secs.view_of()[2u64]
+    assert !s2.biome_uniform
+    assert s2.biome_palette.len() == 3u64
+    assert s2.biome_palette.view_of()[2u64] == "minecraft:swamp"
+    assert s2.biome_cells.len() == 64u64
+    assert s2.biome_cells.view_of()[0u64] == 1u16
+    assert s2.biome_cells.view_of()[1u64] == 2u16
+    assert s2.biome_cells.view_of()[2u64] == 0u16
+    assert s2.biome_cells.view_of()[31u64] == 0u16
+    assert s2.biome_cells.view_of()[32u64] == 1u16
+    assert s2.biome_cells.view_of()[63u64] == 0u16
+
+    let s3 = secs.view_of()[3u64]
+    assert s3.biome_uniform
+    assert s3.biome_palette.len() == 0u64
+    assert s3.biome_cells.len() == 0u64
+}

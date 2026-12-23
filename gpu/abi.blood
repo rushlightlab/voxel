@@ -40,13 +40,15 @@ pub struct StatsRaw {
 }
 
 /// `VxWorldVertex`: 32 bytes, align 4, matching the world PSO input layout byte-for-byte.
-/// `pos` f32x3 at 0; `normal` snorm8 xyz at 12 (byte 3 = `pad`); `uv` f32x2 at 16; `layer`
-/// (Texture2DArray slice) u32 at 24; `tint` RGBA8 UNORM (R = bits 0..7, A = bits 24..31) at 28.
+/// `pos` f32x3 at 0; `normal` snorm8 xyz at 12 (byte 3 is `flags`, read as TEXFLAGS0 R8_UINT
+/// and overlapping NORMAL.w); `uv` f32x2 at 16; `layer` (Texture2DArray slice) u32 at 24;
+/// `tint` RGBA8 UNORM (R = bits 0..7, A = bits 24..31) at 28 (RGB sRGB-encoded multiplier).
+/// `flags`: bits 0..1 = AO level (0..3), bit 2 (0x04) = alpha cutout, bit 3 (0x08) = translucent.
 @repr(C) @derive(Eq, Show, abi.C, Copy)
 pub struct WorldVertex {
     pub pos: [f32; 3]
     pub normal: [i8; 3]
-    pub pad: u8
+    pub flags: u8
     pub uv: [f32; 2]
     pub layer: u32
     pub tint: u32
@@ -99,5 +101,6 @@ pub extern service Vx {
     fn shadow_draw_mesh(handle: u64, mesh_id: u64, @ptr model: [f32]) -> bool = "vx_shadow_draw_mesh"
     fn shadow_end(handle: u64) -> bool = "vx_shadow_end"
     fn draw_mesh(handle: u64, mesh_id: u64, @ptr model: [f32]) -> bool = "vx_draw_mesh"
+    fn draw_mesh_blend(handle: u64, mesh_id: u64, @ptr model: [f32]) -> bool = "vx_draw_mesh_blend"
     fn scene_end(handle: u64) -> bool = "vx_scene_end"
 }

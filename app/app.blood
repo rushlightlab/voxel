@@ -17,10 +17,12 @@
 ///
 /// Look for this slice: Golden Hour preset (warm ~28 deg sun, blue sky + warm horizon haze,
 /// hemisphere sky/ground ambient, 2048x2048 sun shadow map with 3x3 PCF, distance fog, exposure
-/// + ACES tone mapping, procedural sky with sun glow). World-mode simplifications still open:
-/// white tint (no biome tints), no ambient occlusion or smooth lighting, water/glass/leaves
-/// drawn as opaque textured geometry via the single world PSO, single LOD, synchronous
-/// per-chunk uploads, one shadow cascade around the orbit pivot.
+/// + ACES tone mapping, procedural sky with sun glow). World mode adds biome grass/foliage/water
+/// tints (mcdata.Tints), alpha-cutout leaves/plants/flowers, per-vertex voxel AO, opaque-cube
+/// neighbor culling derived from baked models, parallel chunk meshing (std.tasks.par_map), and
+/// a back-to-front translucent pass (water/ice/glass) with a blended world PSO. Still open:
+/// single LOD, synchronous per-chunk uploads, one shadow cascade around the orbit pivot, no
+/// smooth lighting / PBR / water shader.
 namespace app
 
 priv const DEFAULT_W: u32 = 1280u32
@@ -264,13 +266,25 @@ priv fn resolve_world_jar(version_name: str) -> Option<str> needs { std.sys.Fs, 
     newest_candidate_jar(versions_dir, "")
 }
 
-priv fn cleanup_meshes(app: gpu.App, meshes: Vec<gpu.MeshId>, tex: gpu.TexArrayId) needs { gpu.Vx } {
+priv fn cleanup_meshes(
+    app: gpu.App, meshes: Vec<gpu.MeshId>, trans: Vec<gpu.MeshId>, tex: gpu.TexArrayId,
+) needs { gpu.Vx } {
     for id in meshes {
+        let _ = app.mesh_destroy(id)
+    }
+    for id in trans {
         let _ = app.mesh_destroy(id)
     }
     if tex.raw != 0u64 {
         let _ = app.texarray_destroy(tex)
     }
+}
+
+/// One translucent chunk draw candidate, sorted back-to-front (descending distance squared).
+@derive(Copy)
+priv struct DrawItem {
+    dist: f32,
+    idx: u64,
 }
 
 // ---------------------------------------------------------------------------
@@ -601,7 +615,7 @@ priv fn build_props_mesh() -> (Vec<gpu.WorldVertex>, Vec<u32>) {
     return (verts, idx)
 }
 
-priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.mem.Arena, gpu.Vx } {
+priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.mem.Arena, std.tasks.Tasks, gpu.Vx } {
     let args = std.os.args()
     let demo: str = "mesh"
     let world_arg: str = ""
@@ -761,6 +775,8 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     let total_indices: u64 = 0u64
     let mesh_ids: Vec<gpu.MeshId> = []
     let mesh_origins: Vec<[f32; 3]> = []
+    let trans_mesh_ids: Vec<gpu.MeshId> = []
+    let trans_origins: Vec<[f32; 3]> = []
     let world_name: str = ""
     let world_jar: str = ""
     let world_pivot: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
@@ -771,6 +787,8 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     let world_quads: u64 = 0u64
     let world_verts: u64 = 0u64
     let world_indices: u64 = 0u64
+    let world_trans_quads: u64 = 0u64
+    let world_trans_verts: u64 = 0u64
     let world_layers: u32 = 0u32
     let world_missing_textures: u64 = 0u64
     let world_missing_models: u64 = 0u64
@@ -838,6 +856,8 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 return 1u8
             },
         }
+        // Biome grass/foliage/water tints built once from the pack colormaps + biome table.
+        let tint_lookup = mesh.TintLookup.from_tints(mcdata.Tints.from_pack(pack))
 
         let t_dec = std.sys.Clock.now()
         let registry = mcdata.BlockStateRegistry.new()
@@ -901,42 +921,91 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         world_missing_textures = table.textures.missing.len()
         world_missing_models = table.missing_models
         world_nonempty = mesh.count_nonempty_sections(set, table)
+        let state_total: u64 = mesh.MeshTable.state_count(table)
+        let state_opaque: u64 = 0u64
+        let state_cutout: u64 = 0u64
+        let state_trans: u64 = 0u64
+        for se in table.entries {
+            if se.opaque { state_opaque += 1u64 }
+            if se.cutout { state_cutout += 1u64 }
+            if se.translucent { state_trans += 1u64 }
+        }
 
         let t_tex = std.sys.Clock.now()
         tex_id = app.texarray_create(mesh.TEX_SIZE, mesh.TEX_SIZE, world_layers, table.textures.rgba.view_of()) catch {
             e => {
                 let detail: str = match e { .CreateFailed(m) => m, .UploadFailed(m) => m }
                 let _ = err_line("texture array upload failed: ${detail}")
-                cleanup_meshes(app, mesh_ids, tex_id)
+                cleanup_meshes(app, mesh_ids, trans_mesh_ids, tex_id)
                 app.destroy()
                 return 1u8
             }
         }
         upload_ms += (std.sys.Clock.now() - t_tex) / 1_000_000u64
 
-        for pair in chunk_coords {
-            let (cx, cz) = pair
-            let t_mesh0 = std.sys.Clock.now()
-            let mb = mesh.mesh_chunk_at(set, cx, cz, table)
-            mesh_ms += (std.sys.Clock.now() - t_mesh0) / 1_000_000u64
-            if mb.vertices.len() == 0u64 || mb.indices.len() == 0u64 { continue }
-            let t_up0 = std.sys.Clock.now()
-            let id = app.mesh_upload(mb.vertices.view_of(), mb.indices.view_of()) catch {
-                e => {
-                    let detail: str = match e { .CreateFailed(m) => m, .UploadFailed(m) => m }
-                    let _ = err_line("chunk mesh upload failed: ${detail}")
-                    cleanup_meshes(app, mesh_ids, tex_id)
-                    app.destroy()
-                    return 1u8
-                }
+        // Parallel chunk meshing: ChunkSet/MeshTable/TintLookup are read-only during meshing.
+        let t_mesh = std.sys.Clock.now()
+        // Cheap `view` captures so parallel workers only copy pointers, not the chunk set/table.
+        let set_view: view mesh.ChunkSet = set
+        let table_view: view mesh.MeshTable = table
+        let tint_view: view mesh.TintLookup = tint_lookup
+        let chunk_meshes = std.tasks.par_map(
+            chunk_coords.view_of(),
+            |pair: (i32, i32)| -> mesh.MeshBuffers {
+                let (cx, cz) = pair
+                mesh.mesh_chunk_at(set_view, cx, cz, table_view, tint_view)
+            },
+        )
+        mesh_ms = (std.sys.Clock.now() - t_mesh) / 1_000_000u64
+        let mi: u64 = 0u64
+        while mi < chunk_meshes.len() {
+            let (cx, cz) = chunk_coords.view_of()[mi]
+            let mb = chunk_meshes.view_of()[mi]
+            let origin: [f32; 3] = [(cx * 16i32).to_f32(), 0.0f32, (cz * 16i32).to_f32()]
+            let has_opaque: bool = mb.vertices.len() > 0u64 && mb.indices.len() > 0u64
+            let has_trans: bool = mb.translucent_vertices.len() > 0u64
+                && mb.translucent_indices.len() > 0u64
+            if has_opaque || has_trans {
+                world_chunks_meshed += 1u64
             }
-            upload_ms += (std.sys.Clock.now() - t_up0) / 1_000_000u64
-            mesh_ids.push(id)
-            mesh_origins.push([(cx * 16i32).to_f32(), 0.0f32, (cz * 16i32).to_f32()])
-            world_chunks_meshed += 1u64
-            world_quads += mb.quads
-            world_verts += mb.vertices.len()
-            world_indices += mb.indices.len()
+            if has_opaque {
+                let t_up0 = std.sys.Clock.now()
+                let id = app.mesh_upload(mb.vertices.view_of(), mb.indices.view_of()) catch {
+                    e => {
+                        let detail: str = match e { .CreateFailed(m) => m, .UploadFailed(m) => m }
+                        let _ = err_line("chunk mesh upload failed: ${detail}")
+                        cleanup_meshes(app, mesh_ids, trans_mesh_ids, tex_id)
+                        app.destroy()
+                        return 1u8
+                    }
+                }
+                upload_ms += (std.sys.Clock.now() - t_up0) / 1_000_000u64
+                mesh_ids.push(id)
+                mesh_origins.push(origin)
+                world_quads += mb.quads
+                world_verts += mb.vertices.len()
+                world_indices += mb.indices.len()
+            }
+            if has_trans {
+                let t_up1 = std.sys.Clock.now()
+                let id = app.mesh_upload(
+                    mb.translucent_vertices.view_of(), mb.translucent_indices.view_of(),
+                ) catch {
+                    e => {
+                        let detail: str = match e { .CreateFailed(m) => m, .UploadFailed(m) => m }
+                        let _ = err_line("chunk translucent mesh upload failed: ${detail}")
+                        cleanup_meshes(app, mesh_ids, trans_mesh_ids, tex_id)
+                        app.destroy()
+                        return 1u8
+                    }
+                }
+                upload_ms += (std.sys.Clock.now() - t_up1) / 1_000_000u64
+                trans_mesh_ids.push(id)
+                trans_origins.push(origin)
+                world_trans_quads += mb.translucent_quads
+                world_trans_verts += mb.translucent_vertices.len()
+            }
+            mi += 1u64
         }
 
         let pxs = "${world_pivot[0u64]}"
@@ -947,11 +1016,14 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         load_msg.push("pivot: (${pxs}, ${pys}, ${pzs}) ${pivot_src}, chunk (${pivot_cx}, ${pivot_cz})\n")
         load_msg.push("chunks: ${world_chunks_loaded} loaded, ${world_chunks_meshed} meshed (radius ${rad})\n")
         load_msg.push("sections: ${world_sections} total, ${world_nonempty} non-empty\n")
+        load_msg.push("states: ${state_total} (${state_opaque} opaque cubes, ${state_cutout} cutout, ${state_trans} translucent)\n")
         load_msg.push("geometry: ${world_quads} quads, ${world_verts} vertices, ${world_indices} indices\n")
+        load_msg.push("translucent: ${world_trans_quads} quads, ${world_trans_verts} vertices, ${trans_mesh_ids.len()} meshes\n")
         load_msg.push("textures: ${world_layers} layers (${world_missing_textures} missing), ${world_missing_models} missing models\n")
         let post_line: str = "post: golden hour, exposure 0.56, ACES"
         if has_sky { post_line.push(", sky on") } else { post_line.push(", sky off") }
         if has_shadows { post_line.push(", shadows: on 2048") } else { post_line.push(", shadows: off") }
+        if st0.world_blend { post_line.push(", translucent blend on") } else { post_line.push(", translucent blend off") }
         post_line.push("\n")
         load_msg.push(post_line)
         if table.missing_model_names.len() > 0u64 {
@@ -1116,6 +1188,20 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                     si += 1u64
                 }
                 if !draw_ok { break }
+                // Translucent meshes also cast shadows.
+                let sti: u64 = 0u64
+                while sti < trans_mesh_ids.len() {
+                    let o = trans_origins.view_of()[sti]
+                    let model = mat4_translate(o[0u64], o[1u64], o[2u64])
+                    if !app.shadow_draw_mesh(trans_mesh_ids.view_of()[sti], model) {
+                        fail_msg = gpu.last_error()
+                        exit_code = 3u8
+                        draw_ok = false
+                        break
+                    }
+                    sti += 1u64
+                }
+                if !draw_ok { break }
                 if !app.shadow_end() {
                     fail_msg = gpu.last_error()
                     exit_code = 3u8
@@ -1140,6 +1226,40 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                     break
                 }
                 mi += 1u64
+            }
+            if !draw_ok { break }
+            // Translucent pass: sort chunk meshes back-to-front by chunk-center distance to eye.
+            let draws: Vec<DrawItem> = Vec.with_capacity<DrawItem>(trans_mesh_ids.len())
+            let ti: u64 = 0u64
+            while ti < trans_mesh_ids.len() {
+                let o = trans_origins.view_of()[ti]
+                let dx: f32 = eye[0u64] - (o[0u64] + 8.0f32)
+                let dy: f32 = eye[1u64] - (world_pivot[1u64] + 8.0f32)
+                let dz: f32 = eye[2u64] - (o[2u64] + 8.0f32)
+                draws.push(DrawItem { dist: dx * dx + dy * dy + dz * dz, idx: ti })
+                ti += 1u64
+            }
+            draws.sort_by(|a: DrawItem, b: DrawItem| -> Ordering {
+                if a.dist > b.dist {
+                    Ordering.Less
+                } else if a.dist < b.dist {
+                    Ordering.Greater
+                } else {
+                    Ordering.Equal
+                }
+            })
+            let di: u64 = 0u64
+            while di < draws.len() {
+                let item = draws.view_of()[di]
+                let o = trans_origins.view_of()[item.idx]
+                let model = mat4_translate(o[0u64], o[1u64], o[2u64])
+                if !app.draw_mesh_blend(trans_mesh_ids.view_of()[item.idx], model) {
+                    fail_msg = gpu.last_error()
+                    exit_code = 3u8
+                    draw_ok = false
+                    break
+                }
+                di += 1u64
             }
             let _ = app.end_scene()
             if !draw_ok { break }
@@ -1240,7 +1360,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     let total_ns: u64 = if end_ns > t_start { end_ns - t_start } else { 1u64 }
     let st = app.stats()
     if world_mode {
-        cleanup_meshes(app, mesh_ids, tex_id)
+        cleanup_meshes(app, mesh_ids, trans_mesh_ids, tex_id)
     } else if is_mesh {
         if platform_id.raw != 0u64 { let _ = app.mesh_destroy(platform_id) }
         if props_id.raw != 0u64 { let _ = app.mesh_destroy(props_id) }
@@ -1279,8 +1399,12 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         summary.push_u64(mesh_ids.len())
         summary.push(" meshes")
         if st.world { summary.push(", world PSO") } else { summary.push(", world PSO unavailable") }
+        if st.world_blend { summary.push(", blend PSO") }
         if st.sky { summary.push(", sky") }
         if st.shadows { summary.push(", shadows 2048") }
+        summary.push(", ")
+        summary.push_u64(trans_mesh_ids.len())
+        summary.push(" translucent meshes")
     } else if is_mesh {
         summary.push(", demo mesh, ")
         summary.push_u64(TEX_LAYERS.to_u64())
@@ -1316,7 +1440,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, std.mem.Arena, gpu.Vx } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, std.mem.Arena, std.tasks.PoolTasks, gpu.Vx } {
         run()
     }
 }

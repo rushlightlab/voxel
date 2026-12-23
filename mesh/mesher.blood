@@ -5,11 +5,18 @@ namespace mesh
 
 /// Dense 16x16x16 section whose cells hold global block-state ids in vanilla order
 /// (`y * 256 + z * 16 + x`). Uniform sections keep one id and leave `cells` empty.
+///
+/// Biomes: `biome_palette` holds the section's biome ids (empty when absent); when
+/// `biome_uniform` is true every 4x4x4 cell uses `biome_palette[0]` (if present), otherwise
+/// `biome_cells` holds 64 indices in quart order (`qy * 16 + qz * 4 + qx`).
 pub struct SectionData {
     pub y: i32,
     pub uniform: bool,
     pub uniform_state: u32,
     pub cells: Vec<u32>,
+    pub biome_palette: Vec<str>,
+    pub biome_uniform: bool,
+    pub biome_cells: Vec<u16>,
 }
 
 pub struct ChunkData {
@@ -29,23 +36,57 @@ pub struct ChunkSet {
     priv chunks: Map<ChunkKey, ChunkData>,
 }
 
+/// Result of meshing one chunk, split into the opaque (+cutout) mesh and the translucent mesh
+/// (water/ice/glass/...). `quads` counts opaque+cutout quads; `translucent_quads` counts the
+/// translucent buffer's quads (both zero when the chunk has no such geometry).
 pub struct MeshBuffers {
     pub vertices: Vec<gpu.WorldVertex>,
     pub indices: Vec<u32>,
     pub quads: u64,
+    pub translucent_vertices: Vec<gpu.WorldVertex>,
+    pub translucent_indices: Vec<u32>,
+    pub translucent_quads: u64,
 }
 
 /// Baked geometry for one block state plus its texture layers and culling classification.
 pub struct StateMesh {
+    pub name: str,
     pub is_air: bool,
+    /// True when this state can hide a neighbor's face: full 0..1 cube (6 faces with matching
+    /// cullface) whose block name is not in the transparent keyword list.
     pub opaque: bool,
+    /// True for water/ice/glass/panes/slime/honey (drawn in the translucent pass).
+    pub translucent: bool,
+    /// True when any quad uses an alpha-cutout texture (leaves/plants/flowers).
+    pub cutout: bool,
+    /// Tint colormap kind: 0 = grass, 1 = foliage (leaves/vine), 2 = water.
+    pub tint_kind: u8,
     pub quads: Vec<mcdata.BakedQuad>,
     pub layers: Vec<u32>,
+}
+
+/// Biome tint lookup: packed sRGB `0x00RRGGBB` grass/foliage/water colors precomputed from
+/// `mcdata.Tints` (biomes in the biome table + vanilla override ids + defaults). Immutable and
+/// cheap to share across parallel mesh workers. `has_tints = false` (`TintLookup.none()`)
+/// leaves every vertex tint white (no biome tinting).
+pub struct TintLookup {
+    pub has_tints: bool,
+    pub grass: Map<str, u32>,
+    pub foliage: Map<str, u32>,
+    pub water: Map<str, u32>,
+    pub default_grass: u32,
+    pub default_foliage: u32,
+    pub default_water: u32,
 }
 
 /// Per-state bake cache + the texture bank built from every referenced texture.
 pub struct MeshTable {
     pub entries: Vec<StateMesh>,
+    /// Dense per-state packed info indexed by state id: bit 0 opaque, bit 1 translucent, bit 2
+    /// cutout, bits 8.. = translucent cull group (same-name translucent blocks share a group).
+    /// One extra sentinel entry (0) at index `state_count` stands in for missing neighbors, so
+    /// the mesher's hot neighbor/AO loops never need Option lookups or bounds branches.
+    pub state_info: Vec<u32>,
     pub textures: TextureBank,
     pub missing_models: u64,
     /// Names of states whose blockstate/model could not be baked (rendered as fallback cubes).
@@ -69,30 +110,108 @@ pub fn name_is_air(name: str) -> bool {
         || name == "air" || name == "cave_air" || name == "void_air"
 }
 
-/// Opaque-neighbor heuristic used only to decide whether a `cullface` quad may be hidden.
-/// Names containing any translucent/partial/plant keyword are treated as non-opaque, so faces
-/// toward them are kept (leaves, glass, water, ice, plants, fences, slabs, stairs, snow, ...).
+/// Transparent keyword list (kept tight on purpose): a block whose name contains one of these
+/// is never treated as an opaque neighbor even when its model is a full cube, so faces toward
+/// leaves/glass/water/ice stay visible and leaves keep their cutout canopy look.
+pub fn name_is_transparent(name: str) -> bool {
+    let keys: [str; 8] = ["leaves", "glass", "water", "lava", "ice", "pane", "slime", "honey"]
+    let i: u64 = 0u64
+    while i < 8u64 {
+        if std.text.contains(name, keys[i]) {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// True for blocks rendered in the translucent pass (water, ice, glass/stained glass/panes,
+/// slime, honey). Matching the keyword list above keeps the two classifications consistent.
+pub fn name_is_translucent(name: str) -> bool {
+    let keys: [str; 6] = ["water", "ice", "glass", "pane", "slime", "honey"]
+    let i: u64 = 0u64
+    while i < 6u64 {
+        if std.text.contains(name, keys[i]) {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Opaque-neighbor candidate: not air and not in the transparent keyword list. The final
+/// `StateMesh.opaque` flag also requires the baked model to be a full 0..1 cube, so snow
+/// blocks, grass blocks, dirt, stone, concrete, ... count as opaque while plants/fences/slabs/
+/// stairs fall out by model shape.
 pub fn name_is_opaque(name: str) -> bool {
     if name_is_air(name) {
         return false
     }
-    let keys: [str; 64] = [
-        "leaves", "glass", "water", "lava", "ice", "sapling", "grass", "fern", "flower", "vine",
-        "sign", "fence", "pane", "door", "trapdoor", "slab", "stairs", "wall", "torch", "lantern",
-        "rail", "carpet", "snow", "button", "pressure", "plant", "mushroom", "crop", "wheat",
-        "carrot", "potato", "beetroot", "bamboo", "kelp", "seagrass", "coral", "candle", "cobweb",
-        "ladder", "azalea", "lichen", "dripstone", "chain", "bell", "head", "skull", "banner",
-        "bed", "chest", "barrel", "pot", "anvil", "hopper", "brewing", "cake", "cactus", "sugar",
-        "pointed", "spore", "sculk_vein", "hanging", "glow", "end_rod", "amethyst_bud",
-    ]
+    !name_is_transparent(name)
+}
+
+/// True when `quads` are exactly the six full-size 0..1 cube faces (each face once, each with
+/// `cullface == Some(face)`). Used together with the transparent keyword list to derive
+/// `StateMesh.opaque` from the baked model instead of a block-name allowlist.
+priv fn quads_form_full_cube(quads: [mcdata.BakedQuad]) -> bool {
+    if quads.len() != 6u64 {
+        return false
+    }
+    let mask: u32 = 0u32
     let i: u64 = 0u64
-    while i < 64u64 {
-        if std.text.contains(name, keys[i]) {
+    while i < 6u64 {
+        let q: view mcdata.BakedQuad = quads[i]
+        let cf = match q.cullface {
+            .Some(f) => f,
+            .None => return false,
+        }
+        if cf >= 6u8 {
             return false
+        }
+        let bit = 1u32 << cf.to_u32()
+        if (mask & bit) != 0u32 {
+            return false
+        }
+        mask = mask | bit
+        let p = q.positions
+        let minx: f32 = p[0u64]
+        let maxx: f32 = p[0u64]
+        let miny: f32 = p[1u64]
+        let maxy: f32 = p[1u64]
+        let minz: f32 = p[2u64]
+        let maxz: f32 = p[2u64]
+        let v: u64 = 1u64
+        while v < 4u64 {
+            let x = p[v * 3u64]
+            let y = p[v * 3u64 + 1u64]
+            let z = p[v * 3u64 + 2u64]
+            if x < minx { minx = x }
+            if x > maxx { maxx = x }
+            if y < miny { miny = y }
+            if y > maxy { maxy = y }
+            if z < minz { minz = z }
+            if z > maxz { maxz = z }
+            v += 1u64
+        }
+        // Full-size face: the two tangent axes span 0..1, the normal axis is flat at 0 or 1.
+        let full_x: bool = minx <= 0.001f32 && maxx >= 0.999f32
+        let full_y: bool = miny <= 0.001f32 && maxy >= 0.999f32
+        let full_z: bool = minz <= 0.001f32 && maxz >= 0.999f32
+        let spans: i32 = (if full_x { 1i32 } else { 0i32 }) + (if full_y { 1i32 } else { 0i32 })
+            + (if full_z { 1i32 } else { 0i32 })
+        if spans != 2i32 {
+            return false
+        }
+        if cf == 0u8 || cf == 1u8 {
+            if !full_x || !full_z { return false }
+        } else if cf == 2u8 || cf == 3u8 {
+            if !full_x || !full_y { return false }
+        } else {
+            if !full_y || !full_z { return false }
         }
         i += 1u64
     }
-    true
+    mask == 63u32
 }
 
 // ---------------------------------------------------------------------------
@@ -111,16 +230,27 @@ priv fn raw_state_properties(state: view anvil.RawState) -> Vec<mcdata.Property>
     props
 }
 
-/// Interns a decoded section's palette into the registry and maps its cells to state ids.
+/// Interns a decoded section's palette into the registry and maps its cells to state ids,
+/// copying the section's biome palette/cells alongside the block data.
 pub fn intern_section(mut registry: mcdata.BlockStateRegistry, raw: view anvil.RawSection) -> SectionData {
     let palette_ids: Vec<u32> = Vec.with_capacity<u32>(raw.palette.len())
     for p in raw.palette {
         palette_ids.push(registry.intern(p.name, raw_state_properties(p)))
     }
     let first_id: u32 = if palette_ids.len() > 0u64 { palette_ids.view_of()[0u64] } else { 0u32 }
+    let biome_palette: Vec<str> = Vec.with_capacity<str>(raw.biome_palette.len())
+    for b in raw.biome_palette {
+        biome_palette.push(b.clone())
+    }
+    let biome_cells: Vec<u16> = Vec.with_capacity<u16>(raw.biome_cells.len())
+    for c in raw.biome_cells {
+        biome_cells.push(c)
+    }
     if raw.uniform {
         return SectionData {
             y: raw.y, uniform: true, uniform_state: first_id, cells: Vec.new<u32>(),
+            biome_palette: biome_palette, biome_uniform: raw.biome_uniform,
+            biome_cells: biome_cells,
         }
     }
     let cells: Vec<u32> = Vec.with_capacity<u32>(raw.cells.len())
@@ -132,10 +262,60 @@ pub fn intern_section(mut registry: mcdata.BlockStateRegistry, raw: view anvil.R
             cells.push(first_id)
         }
     }
-    SectionData { y: raw.y, uniform: false, uniform_state: first_id, cells: cells }
+    SectionData {
+        y: raw.y, uniform: false, uniform_state: first_id, cells: cells,
+        biome_palette: biome_palette, biome_uniform: raw.biome_uniform,
+        biome_cells: biome_cells,
+    }
 }
 
-/// Interning helper for one chunk: decodes all raw sections into a `ChunkData`.
+/// Biome id at section-local quart coordinates `(qx, qy, qz)` in 0..4; empty string when the
+/// section carries no biome data (callers fall back to the plains default tint).
+pub fn SectionData.biome_name(sec: view SectionData, qx: i32, qy: i32, qz: i32) -> str {
+    if sec.biome_palette.len() == 0u64 {
+        return ""
+    }
+    let first: str = sec.biome_palette.view_of()[0u64].clone()
+    if sec.biome_uniform {
+        return first
+    }
+    if qx < 0i32 || qx > 3i32 || qy < 0i32 || qy > 3i32 || qz < 0i32 || qz > 3i32 {
+        return first
+    }
+    let idx = (qy * 16i32 + qz * 4i32 + qx).to_u64()
+    if idx >= sec.biome_cells.len() {
+        return first
+    }
+    let pi = sec.biome_cells.view_of()[idx].to_u64()
+    if pi >= sec.biome_palette.len() {
+        return first
+    }
+    sec.biome_palette.view_of()[pi].clone()
+}
+
+/// Biome palette index at section-local quart coordinates `(qx, qy, qz)` in 0..4; 0 when the
+/// section has no biome data or the coordinates/cell are out of range.
+pub fn SectionData.biome_index(sec: view SectionData, qx: i32, qy: i32, qz: i32) -> u64 {
+    if sec.biome_uniform || sec.biome_palette.len() == 0u64 {
+        return 0u64
+    }
+    if qx < 0i32 || qx > 3i32 || qy < 0i32 || qy > 3i32 || qz < 0i32 || qz > 3i32 {
+        return 0u64
+    }
+    let idx = (qy * 16i32 + qz * 4i32 + qx).to_u64()
+    if idx >= sec.biome_cells.len() {
+        return 0u64
+    }
+    let pi = sec.biome_cells.view_of()[idx].to_u64()
+    if pi >= sec.biome_palette.len() {
+        0u64
+    } else {
+        pi
+    }
+}
+
+/// Interning helper for one chunk: decodes all raw sections into a `ChunkData` with sections
+/// sorted by `y` (so `state_at_local` can binary search).
 pub fn intern_chunk(
     mut registry: mcdata.BlockStateRegistry,
     cx: i32,
@@ -146,20 +326,39 @@ pub fn intern_chunk(
     for r in raw_sections {
         sections.push(intern_section(mut registry, r))
     }
+    // Insertion sort by section Y (a chunk has at most ~24 sections, mostly ordered already).
+    let sn = sections.len()
+    let a: u64 = 1u64
+    while a < sn {
+        let b = a
+        while b > 0u64 && sections.view_of()[b - 1u64].y > sections.view_of()[b].y {
+            sections.swap(b - 1u64, b)
+            b -= 1u64
+        }
+        a += 1u64
+    }
     ChunkData { cx: cx, cz: cz, sections: sections }
 }
 
+/// Block-state id at chunk-local block coordinates. Sections are kept sorted by `y`
+/// (`intern_chunk`), so the lookup is a binary search (hot path for AO/culling across edges).
 pub fn ChunkData.state_at_local(chunk: view ChunkData, lx: i32, y: i32, lz: i32) -> Option<u32> {
     if lx < 0i32 || lx >= 16i32 || lz < 0i32 || lz >= 16i32 {
         return .None
     }
     let sy = floor_div16(y)
     let ly = y - sy * 16i32
-    let i: u64 = 0u64
-    let n = chunk.sections.len()
-    while i < n {
-        let s = chunk.sections.view_of()[i]
-        if s.y == sy {
+    let lo: u64 = 0u64
+    let hi = chunk.sections.len()
+    let secs: [SectionData] = chunk.sections.view_of()
+    while lo < hi {
+        let mid = (lo + hi) / 2u64
+        let s: view SectionData = secs[mid]
+        if s.y < sy {
+            lo = mid + 1u64
+        } else if s.y > sy {
+            hi = mid
+        } else {
             if s.uniform {
                 return .Some(s.uniform_state)
             }
@@ -169,7 +368,6 @@ pub fn ChunkData.state_at_local(chunk: view ChunkData, lx: i32, y: i32, lz: i32)
             }
             return .Some(s.cells.view_of()[idx])
         }
-        i += 1u64
     }
     .None
 }
@@ -199,6 +397,100 @@ pub fn ChunkSet.state_at(set: ChunkSet, x: i32, y: i32, z: i32) -> Option<u32> {
         return .None
     }
     chunk.state_at_local(x - cx * 16i32, y, z - cz * 16i32)
+}
+
+// ---------------------------------------------------------------------------
+// Biome tint lookup
+// ---------------------------------------------------------------------------
+
+/// Empty tint lookup: no biome colors, every quad keeps a white vertex tint.
+pub fn TintLookup.none() -> TintLookup {
+    TintLookup {
+        has_tints: false,
+        grass: Map.new<str, u32>(),
+        foliage: Map.new<str, u32>(),
+        water: Map.new<str, u32>(),
+        default_grass: 0u32,
+        default_foliage: 0u32,
+        default_water: 0u32,
+    }
+}
+
+/// Precomputes grass/foliage/water colors for every biome in `tints.biomes` plus the vanilla
+/// color-override biomes, and default colors for unknown/absent biome ids. Immutable after
+/// construction, so parallel mesh workers can share it freely.
+pub fn TintLookup.from_tints(tints: mcdata.Tints) -> TintLookup {
+    let grass = Map.new<str, u32>()
+    let foliage = Map.new<str, u32>()
+    let water = Map.new<str, u32>()
+    for key in tints.biomes.biomes.keys_view() {
+        let id = key.clone()
+        grass.insert(id.clone(), tints.grass(id))
+        foliage.insert(id.clone(), tints.foliage(id))
+        water.insert(id.clone(), tints.water(id))
+    }
+    let special: [str; 10] = [
+        "minecraft:swamp", "minecraft:mangrove_swamp", "minecraft:warm_ocean",
+        "minecraft:lukewarm_ocean", "minecraft:deep_lukewarm_ocean", "minecraft:cold_ocean",
+        "minecraft:deep_cold_ocean", "minecraft:frozen_ocean", "minecraft:deep_frozen_ocean",
+        "minecraft:frozen_river",
+    ]
+    let si: u64 = 0u64
+    while si < 10u64 {
+        let id: str = special[si]
+        if !grass.contains(id) {
+            grass.insert(id.clone(), tints.grass(id))
+        }
+        if !foliage.contains(id) {
+            foliage.insert(id.clone(), tints.foliage(id))
+        }
+        if !water.contains(id) {
+            water.insert(id.clone(), tints.water(id))
+        }
+        si += 1u64
+    }
+    let unknown: str = "voxel:unknown"
+    TintLookup {
+        has_tints: true,
+        grass: grass,
+        foliage: foliage,
+        water: water,
+        default_grass: tints.grass(unknown),
+        default_foliage: tints.foliage(unknown),
+        default_water: tints.water(unknown),
+    }
+}
+
+priv fn map_tint(m: Map<str, u32>, biome: str, fallback: u32) -> u32 {
+    if biome.len() == 0u64 {
+        return fallback
+    }
+    m.lookup(biome) ?? fallback
+}
+
+pub fn TintLookup.grass_color(t: TintLookup, biome: str) -> u32 {
+    map_tint(t.grass, biome, t.default_grass)
+}
+
+pub fn TintLookup.foliage_color(t: TintLookup, biome: str) -> u32 {
+    map_tint(t.foliage, biome, t.default_foliage)
+}
+
+pub fn TintLookup.water_color(t: TintLookup, biome: str) -> u32 {
+    map_tint(t.water, biome, t.default_water)
+}
+
+/// Biome tint colormap for a tinted quad (`tintindex >= 0`): water blocks -> water tint; block
+/// names containing `leaves`/`vine` -> foliage tint; everything else (grass_block, grass,
+/// tall_grass, fern, flowers, ...) -> grass tint.
+pub fn TintLookup.color_for(t: TintLookup, block_name: str, biome: str) -> u32 {
+    if std.text.contains(block_name, "water") {
+        return t.water_color(biome)
+    }
+    if std.text.contains(block_name, "leaves") || std.text.contains(block_name, "vine") {
+        return t.foliage_color(biome)
+    }
+    t.grass_color(biome)
 }
 
 // ---------------------------------------------------------------------------
@@ -358,32 +650,77 @@ pub fn bake_registry(pack: mcdata.Pack, registry: mcdata.BlockStateRegistry) -> 
 
     let bank = TextureBank.from_names(pack, names.view_of())
     let entries: Vec<StateMesh> = Vec.with_capacity<StateMesh>(n)
+    let state_info: Vec<u32> = Vec.with_capacity<u32>(n + 1u64)
+    let trans_groups: Map<str, u32> = Map.new<str, u32>()
     let id2: u64 = 0u64
     while id2 < n {
-        let is_air: bool = match registry.get_view(id2.to_u32()) {
-            .Some(st) => name_is_air(st.name),
-            .None => true,
-        }
-        let opaque: bool = match registry.get_view(id2.to_u32()) {
-            .Some(st) => name_is_opaque(st.name),
-            .None => false,
+        let name: str = ""
+        let is_air: bool = true
+        let translucent: bool = false
+        match registry.get_view(id2.to_u32()) {
+            .Some(st) => {
+                name = st.name.clone()
+                is_air = name_is_air(st.name)
+                translucent = name_is_translucent(st.name)
+            },
+            .None => {}
         }
         let src = baked.view_of()[id2]
         let quads: Vec<mcdata.BakedQuad> = Vec.with_capacity<mcdata.BakedQuad>(src.len())
         let layers: Vec<u32> = Vec.with_capacity<u32>(src.len())
+        let has_cutout: bool = false
         let qi: u64 = 0u64
         while qi < src.len() {
-            let q = src.view_of()[qi]
+            let q: view mcdata.BakedQuad = src.view_of()[qi]
             quads.push(mcdata.clone_quad(q))
-            layers.push(bank.layer_of(q.texture))
+            let layer = bank.layer_of(q.texture)
+            layers.push(layer)
+            if !translucent && bank.layer_has_cutout(layer) {
+                has_cutout = true
+            }
             qi += 1u64
         }
-        entries.push(StateMesh { is_air: is_air, opaque: opaque, quads: quads, layers: layers })
+        // Opaque culling is derived from the baked model: a full 0..1 cube (6 cullface faces)
+        // whose block name is not in the transparent keyword list.
+        let opaque: bool = !is_air && !translucent && name_is_opaque(name)
+            && quads_form_full_cube(quads.view_of())
+        let tint_kind: u8 = if std.text.contains(name, "water") {
+            2u8
+        } else if std.text.contains(name, "leaves") || std.text.contains(name, "vine") {
+            1u8
+        } else {
+            0u8
+        }
+        let group: u32 = if translucent {
+            let g: u32 = match trans_groups.lookup(name) {
+                .Some(v) => v,
+                .None => {
+                    let next = (trans_groups.len() + 1u64).to_u32()
+                    trans_groups.insert(name.clone(), next)
+                    next
+                },
+            }
+            g
+        } else {
+            0u32
+        }
+        let info: u32 = 0u32
+        if opaque { info = info | 1u32 }
+        if translucent { info = info | 2u32 }
+        if has_cutout { info = info | 4u32 }
+        info = info | (group << 8u32)
+        state_info.push(info)
+        entries.push(StateMesh {
+            name: name, is_air: is_air, opaque: opaque, translucent: translucent,
+            cutout: has_cutout, tint_kind: tint_kind, quads: quads, layers: layers,
+        })
         id2 += 1u64
     }
+    // Sentinel for missing neighbors (air-like: 0).
+    state_info.push(0u32)
     MeshTable {
-        entries: entries, textures: bank, missing_models: missing_models,
-        missing_model_names: missing_model_names,
+        entries: entries, state_info: state_info, textures: bank,
+        missing_models: missing_models, missing_model_names: missing_model_names,
     }
 }
 
@@ -409,6 +746,24 @@ pub fn MeshTable.state_is_opaque(table: MeshTable, id: u32) -> bool {
     }
 }
 
+pub fn MeshTable.state_is_translucent(table: MeshTable, id: u32) -> bool {
+    match table.entries.get_view(id.to_u64()) {
+        .Some(e) => e.translucent,
+        .None => false,
+    }
+}
+
+pub fn MeshTable.state_name(table: MeshTable, id: u32) -> str {
+    match table.entries.get_view(id.to_u64()) {
+        .Some(e) => e.name,
+        .None => "",
+    }
+}
+
+pub fn MeshTable.layer_has_cutout(table: MeshTable, layer: u32) -> bool {
+    table.textures.layer_has_cutout(layer)
+}
+
 /// Counts sections across loaded chunks that contain at least one non-air cell.
 pub fn count_nonempty_sections(set: ChunkSet, table: MeshTable) -> u64 {
     let count: u64 = 0u64
@@ -418,8 +773,9 @@ pub fn count_nonempty_sections(set: ChunkSet, table: MeshTable) -> u64 {
         match set.chunks.get_view(keys[ki]) {
             .Some(chunk) => {
                 let si: u64 = 0u64
+                let secs: [SectionData] = chunk.sections.view_of()
                 while si < chunk.sections.len() {
-                    let s = chunk.sections.view_of()[si]
+                    let s: view SectionData = secs[si]
                     if s.uniform {
                         if !table.state_is_air(s.uniform_state) {
                             count += 1u64
@@ -491,27 +847,223 @@ priv fn neighbor_state(
     world.state_at(nwx, nwy, nwz)
 }
 
-/// Meshes one chunk into chunk-origin-relative vertices and triangle indices. `world` is used
-/// for border face culling (neighbors in other chunks/sections; missing chunks read as air).
-pub fn mesh_chunk(chunk: view ChunkData, world: ChunkSet, table: MeshTable) -> MeshBuffers {
-    let vertices: Vec<gpu.WorldVertex> = []
-    let indices: Vec<u32> = []
+/// Neighbor state info at section-local block coords (may fall outside 0..15): fast per-section
+/// info grid inside the section, `state_at_local`/`ChunkSet` across section/chunk edges, and
+/// the sentinel 0 (air-like) for missing neighbors.
+@inline(always)
+priv fn neighbor_info(
+    sec: view SectionData, chunk: view ChunkData, world: ChunkSet,
+    grid: [u32], uniform_info: u32, info_table: [u32],
+    lx: i32, ly: i32, lz: i32,
+) -> u32 {
+    if lx >= 0i32 && lx < 16i32 && ly >= 0i32 && ly < 16i32 && lz >= 0i32 && lz < 16i32 {
+        if sec.uniform {
+            return uniform_info
+        }
+        let idx = ly.to_u64() * 256u64 + lz.to_u64() * 16u64 + lx.to_u64()
+        if idx >= grid.len() {
+            return 0u32
+        }
+        return grid[idx]
+    }
+    match neighbor_state(
+        chunk, world, chunk.cx * 16i32 + lx, sec.y * 16i32 + ly, chunk.cz * 16i32 + lz,
+    ) {
+        .Some(nid) => info_table[nid.to_u64()],
+        .None => 0u32,
+    }
+}
+
+/// Opaque query for AO: reads `neighbor_info` and tests bit 0.
+@inline(always)
+priv fn sec_opaque_at(
+    sec: view SectionData, chunk: view ChunkData, world: ChunkSet,
+    grid: [u32], uniform_info: u32, info_table: [u32],
+    lx: i32, ly: i32, lz: i32,
+) -> bool {
+    let ni = neighbor_info(
+        sec, chunk, world, grid, uniform_info, info_table, lx, ly, lz,
+    )
+    (ni & 1u32) != 0u32
+}
+
+/// Axis direction of a snorm normal when exactly one component is nonzero (full cube faces);
+/// cross/rotated quads return `.None` and skip AO.
+@inline(always)
+priv fn normal_dir(ni: [i8; 3]) -> Option<(i32, i32, i32)> {
+    let nx: i32 = if ni[0u64] > 0i8 { 1i32 } else if ni[0u64] < 0i8 { -1i32 } else { 0i32 }
+    let ny: i32 = if ni[1u64] > 0i8 { 1i32 } else if ni[1u64] < 0i8 { -1i32 } else { 0i32 }
+    let nz: i32 = if ni[2u64] > 0i8 { 1i32 } else if ni[2u64] < 0i8 { -1i32 } else { 0i32 }
+    let count: i32 = (if nx != 0i32 { 1i32 } else { 0i32 })
+        + (if ny != 0i32 { 1i32 } else { 0i32 }) + (if nz != 0i32 { 1i32 } else { 0i32 })
+    if count != 1i32 {
+        return .None
+    }
+    .Some((nx, ny, nz))
+}
+
+/// Classic voxel vertex AO: 0 (both sides occluded or fully surrounded) .. 3 (unoccluded).
+/// Samples the opaque neighbors around the vertex in the layer in front of the face: side1,
+/// side2 and the diagonal corner. `px/py/pz` is the vertex position in block-local 0..1 space.
+@inline(always)
+priv fn ao_level(
+    sec: view SectionData, chunk: view ChunkData, world: ChunkSet,
+    grid: [u32], uniform_info: u32, info_table: [u32],
+    lx: i32, ly: i32, lz: i32, dir: (i32, i32, i32), px: f32, py: f32, pz: f32,
+) -> u8 {
+    let (dx, dy, dz) = dir
+    let bx = lx + dx
+    let by = ly + dy
+    let bz = lz + dz
+    let s1: bool = false
+    let s2: bool = false
+    let co: bool = false
+    if dx != 0i32 {
+        let sy: i32 = if py > 0.5f32 { 1i32 } else { -1i32 }
+        let sz: i32 = if pz > 0.5f32 { 1i32 } else { -1i32 }
+        s1 = sec_opaque_at(sec, chunk, world, grid, uniform_info, info_table, bx, by + sy, bz)
+        s2 = sec_opaque_at(sec, chunk, world, grid, uniform_info, info_table, bx, by, bz + sz)
+        co = sec_opaque_at(
+            sec, chunk, world, grid, uniform_info, info_table, bx, by + sy, bz + sz,
+        )
+    } else if dy != 0i32 {
+        let sx: i32 = if px > 0.5f32 { 1i32 } else { -1i32 }
+        let sz: i32 = if pz > 0.5f32 { 1i32 } else { -1i32 }
+        s1 = sec_opaque_at(sec, chunk, world, grid, uniform_info, info_table, bx + sx, by, bz)
+        s2 = sec_opaque_at(sec, chunk, world, grid, uniform_info, info_table, bx, by, bz + sz)
+        co = sec_opaque_at(
+            sec, chunk, world, grid, uniform_info, info_table, bx + sx, by, bz + sz,
+        )
+    } else {
+        let sx: i32 = if px > 0.5f32 { 1i32 } else { -1i32 }
+        let sy: i32 = if py > 0.5f32 { 1i32 } else { -1i32 }
+        s1 = sec_opaque_at(sec, chunk, world, grid, uniform_info, info_table, bx + sx, by, bz)
+        s2 = sec_opaque_at(sec, chunk, world, grid, uniform_info, info_table, bx, by + sy, bz)
+        co = sec_opaque_at(
+            sec, chunk, world, grid, uniform_info, info_table, bx + sx, by + sy, bz,
+        )
+    }
+    if s1 && s2 {
+        return 0u8
+    }
+    let occ: i32 = (if s1 { 1i32 } else { 0i32 }) + (if s2 { 1i32 } else { 0i32 })
+        + (if co { 1i32 } else { 0i32 })
+    (3i32 - occ).to_u8()
+}
+
+/// Meshes one chunk into chunk-origin-relative vertices and triangle indices, split into an
+/// opaque (+cutout) buffer and a translucent buffer. `world` is used for border face culling
+/// and AO (neighbors in other chunks/sections; missing chunks read as air). Quads with
+/// `tintindex >= 0` get biome tints from `tint`; cutout quads get the cutout flag; solid faces
+/// get per-vertex AO levels; translucent blocks (water/ice/glass/...) go to the second buffer
+/// with the translucent flag and full-bright AO.
+pub fn mesh_chunk(
+    chunk: view ChunkData, world: ChunkSet, table: MeshTable, tint: TintLookup,
+) -> MeshBuffers {
+    let vertices: Vec<gpu.WorldVertex> = Vec.with_capacity<gpu.WorldVertex>(65536u64)
+    let indices: Vec<u32> = Vec.with_capacity<u32>(98304u64)
     let quad_count: u64 = 0u64
-    let chunk_x0 = chunk.cx * 16i32
-    let chunk_z0 = chunk.cz * 16i32
+    let t_vertices: Vec<gpu.WorldVertex> = Vec.with_capacity<gpu.WorldVertex>(8192u64)
+    let t_indices: Vec<u32> = Vec.with_capacity<u32>(12288u64)
+    let t_quad_count: u64 = 0u64
+    let entries = table.entries.view_of()
+    let entry_count = table.entries.len()
+    let info_table = table.state_info.view_of()
+    let cutout_layers = table.textures.cutout.view_of()
+    let cutout_layer_count = cutout_layers.len()
+    // Reused per-section scratch buffers (cleared per section) so the parallel mesher does not
+    // hammer the allocator with per-section allocations.
+    let grid: Vec<u32> = Vec.with_capacity<u32>(4096u64)
+    let tint_g: Vec<u32> = Vec.with_capacity<u32>(16u64)
+    let tint_f: Vec<u32> = Vec.with_capacity<u32>(16u64)
+    let tint_w: Vec<u32> = Vec.with_capacity<u32>(16u64)
 
     let si: u64 = 0u64
+    let secs: [SectionData] = chunk.sections.view_of()
     while si < chunk.sections.len() {
-        let sec = chunk.sections.view_of()[si]
+        let sec: view SectionData = secs[si]
         let world_y0 = sec.y * 16i32
+        let uid = sec.uniform_state.to_u64()
         if sec.uniform {
-            let .Some(e) = table.entries.get_view(sec.uniform_state.to_u64()) else {
+            if uid >= entry_count {
                 si += 1u64
                 continue
             }
-            if e.is_air || e.quads.len() == 0u64 {
+            let ue: view StateMesh = entries[uid]
+            if ue.is_air || ue.quads.len() == 0u64 {
                 si += 1u64
                 continue
+            }
+        }
+        // Per-section neighbor info grid (opaque bit + translucent group + cutout) for fast AO
+        // and culling inside the section; uniform sections use one constant info value.
+        let uniform_info: u32 = if sec.uniform && uid < entry_count {
+            info_table[uid]
+        } else {
+            0u32
+        }
+        grid.clear()
+        let all_opaque: bool = if sec.uniform {
+            (uniform_info & 1u32) != 0u32
+        } else {
+            let cells = sec.cells.view_of()
+            let cn = cells.len()
+            let ci: u64 = 0u64
+            let every_op: bool = cn == 4096u64
+            while ci < cn {
+                let sid = cells[ci].to_u64()
+                let info: u32 = if sid < entry_count { info_table[sid] } else { 0u32 }
+                if (info & 1u32) == 0u32 {
+                    every_op = false
+                }
+                grid.push(info)
+                ci += 1u64
+            }
+            every_op
+        }
+        let grid_slice = grid.view_of()
+        // Fully enclosed solid section (every cell opaque and all 6 boundary planes opaque):
+        // nothing inside can be seen from outside, skip all 4096 cells at once.
+        if all_opaque {
+            let enclosed = true
+            let a: i32 = 0i32
+            while a < 16i32 && enclosed {
+                let b2: i32 = 0i32
+                while b2 < 16i32 && enclosed {
+                    if (neighbor_info(sec, chunk, world, grid_slice, uniform_info, info_table, a, 16i32, b2) & 1u32) == 0u32 {
+                        enclosed = false
+                    } else if (neighbor_info(sec, chunk, world, grid_slice, uniform_info, info_table, a, -1i32, b2) & 1u32) == 0u32 {
+                        enclosed = false
+                    } else if (neighbor_info(sec, chunk, world, grid_slice, uniform_info, info_table, -1i32, a, b2) & 1u32) == 0u32 {
+                        enclosed = false
+                    } else if (neighbor_info(sec, chunk, world, grid_slice, uniform_info, info_table, 16i32, a, b2) & 1u32) == 0u32 {
+                        enclosed = false
+                    } else if (neighbor_info(sec, chunk, world, grid_slice, uniform_info, info_table, a, b2, -1i32) & 1u32) == 0u32 {
+                        enclosed = false
+                    } else if (neighbor_info(sec, chunk, world, grid_slice, uniform_info, info_table, a, b2, 16i32) & 1u32) == 0u32 {
+                        enclosed = false
+                    }
+                    b2 += 1i32
+                }
+                a += 1i32
+            }
+            if enclosed {
+                si += 1u64
+                continue
+            }
+        }
+        // Per-section biome palette tint colors (resolved once per palette entry; no per-quad
+        // string allocations or map lookups).
+        let bpal_len = sec.biome_palette.len()
+        let has_bpal: bool = bpal_len > 0u64
+        tint_g.clear()
+        tint_f.clear()
+        tint_w.clear()
+        if tint.has_tints && has_bpal {
+            for bname in sec.biome_palette {
+                tint_g.push(tint.grass_color(bname))
+                tint_f.push(tint.foliage_color(bname))
+                tint_w.push(tint.water_color(bname))
             }
         }
         let cell_count: u64 = if sec.uniform { 4096u64 } else { sec.cells.len() }
@@ -522,10 +1074,12 @@ pub fn mesh_chunk(chunk: view ChunkData, world: ChunkSet, table: MeshTable) -> M
             } else {
                 sec.cells.view_of()[k]
             }
-            let .Some(entry) = table.entries.get_view(sid.to_u64()) else {
+            let su = sid.to_u64()
+            if su >= entry_count {
                 k += 1u64
                 continue
             }
+            let entry: view StateMesh = entries[su]
             if entry.is_air || entry.quads.len() == 0u64 {
                 k += 1u64
                 continue
@@ -533,64 +1087,140 @@ pub fn mesh_chunk(chunk: view ChunkData, world: ChunkSet, table: MeshTable) -> M
             let lx = (k & 15u64).to_i32()
             let lz = ((k >> 4u64) & 15u64).to_i32()
             let ly = ((k >> 8u64) & 15u64).to_i32()
-            let wx = chunk_x0 + lx
-            let wy = world_y0 + ly
-            let wz = chunk_z0 + lz
+            let sinfo: u32 = info_table[su]
+            // Fully enclosed opaque cube (all 6 neighbors opaque): all 6 faces culled at once.
+            if entry.opaque {
+                let enclosed: bool =
+                    (neighbor_info(sec, chunk, world, grid_slice, uniform_info, info_table, lx, ly + 1i32, lz) & 1u32) != 0u32
+                    && (neighbor_info(sec, chunk, world, grid_slice, uniform_info, info_table, lx, ly - 1i32, lz) & 1u32) != 0u32
+                    && (neighbor_info(sec, chunk, world, grid_slice, uniform_info, info_table, lx - 1i32, ly, lz) & 1u32) != 0u32
+                    && (neighbor_info(sec, chunk, world, grid_slice, uniform_info, info_table, lx + 1i32, ly, lz) & 1u32) != 0u32
+                    && (neighbor_info(sec, chunk, world, grid_slice, uniform_info, info_table, lx, ly, lz - 1i32) & 1u32) != 0u32
+                    && (neighbor_info(sec, chunk, world, grid_slice, uniform_info, info_table, lx, ly, lz + 1i32) & 1u32) != 0u32
+                if enclosed {
+                    k += 1u64
+                    continue
+                }
+            }
+            let is_trans: bool = entry.translucent
+            let tint_kind: u8 = entry.tint_kind
+            let group: u32 = sinfo >> 8u32
+            let ox: f32 = lx.to_f32()
+            let oy: f32 = (world_y0 + ly).to_f32()
+            let oz: f32 = lz.to_f32()
             let qi: u64 = 0u64
+            let quads: [mcdata.BakedQuad] = entry.quads.view_of()
+            let layers: [u32] = entry.layers.view_of()
             while qi < entry.quads.len() {
-                let q = entry.quads.view_of()[qi]
-                let layer = entry.layers.view_of()[qi]
+                let q: view mcdata.BakedQuad = quads[qi]
+                let layer = layers[qi]
                 let emit = true
                 if q.cullface is .Some(face) {
                     let (dx, dy, dz) = face_offset(face)
-                    let nlx = lx + dx
-                    let nly = ly + dy
-                    let nlz = lz + dz
-                    let neighbor_id: Option<u32> = if !sec.uniform
-                        && nlx >= 0i32 && nlx < 16i32 && nly >= 0i32 && nly < 16i32
-                        && nlz >= 0i32 && nlz < 16i32
+                    let ninfo = neighbor_info(
+                        sec, chunk, world, grid_slice, uniform_info, info_table,
+                        lx + dx, ly + dy, lz + dz,
+                    )
+                    if (ninfo & 1u32) != 0u32 {
+                        emit = false
+                    } else if is_trans && (ninfo & 2u32) != 0u32
+                        && (ninfo >> 8u32) == group
                     {
-                        let nidx = nly.to_u64() * 256u64 + nlz.to_u64() * 16u64 + nlx.to_u64()
-                        Option.Some(sec.cells.view_of()[nidx])
-                    } else {
-                        neighbor_state(chunk, world, wx + dx, wy + dy, wz + dz)
-                    }
-                    match neighbor_id {
-                        .Some(nid) => {
-                            if table.state_is_opaque(nid) {
-                                emit = false
-                            }
-                        },
-                        .None => {}
+                        // Adjacent same translucent block (water-water, glass-glass): cull the
+                        // shared face so interior faces are not double-blended.
+                        emit = false
                     }
                 }
                 if emit {
-                    let base: u32 = vertices.len().to_u32()
                     let p = q.positions
                     let n = q.normal
                     let ni: [i8; 3] = [snorm8(n[0u64]), snorm8(n[1u64]), snorm8(n[2u64])]
                     let uv = q.uv
-                    let ox: f32 = lx.to_f32()
-                    let oy: f32 = (world_y0 + ly).to_f32()
-                    let oz: f32 = lz.to_f32()
-                    let tint: u32 = gpu.TINT_WHITE
-                    let vi: u64 = 0u64
-                    while vi < 4u64 {
-                        let px = ox + p[vi * 3u64]
-                        let py = oy + p[vi * 3u64 + 1u64]
-                        let pz = oz + p[vi * 3u64 + 2u64]
-                        vertices.push(gpu.WorldVertex.new(
-                            [px, py, pz], ni, [uv[vi * 2u64], uv[vi * 2u64 + 1u64]], layer, tint,
-                        ))
-                        vi += 1u64
+                    let tint_val: u32 = gpu.TINT_WHITE
+                    if q.tintindex >= 0i32 && tint.has_tints {
+                        let col: u32 = if has_bpal {
+                            let bi = sec.biome_index(lx / 4i32, ly / 4i32, lz / 4i32)
+                            let bii = if bi < bpal_len { bi } else { 0u64 }
+                            if tint_kind == 2u8 {
+                                tint_w.view_of()[bii]
+                            } else if tint_kind == 1u8 {
+                                tint_f.view_of()[bii]
+                            } else {
+                                tint_g.view_of()[bii]
+                            }
+                        } else if tint_kind == 2u8 {
+                            tint.default_water
+                        } else if tint_kind == 1u8 {
+                            tint.default_foliage
+                        } else {
+                            tint.default_grass
+                        }
+                        let parts = mcdata.rgba_parts(col)
+                        tint_val = gpu.tint_rgba(parts[0u64], parts[1u64], parts[2u64], 255u8)
                     }
-                    indices.push(base)
-                    indices.push(base + 1u32)
-                    indices.push(base + 2u32)
-                    indices.push(base)
-                    indices.push(base + 2u32)
-                    indices.push(base + 3u32)
-                    quad_count += 1u64
+                    let lu = layer.to_u64()
+                    let layer_cut: bool = lu < cutout_layer_count && cutout_layers[lu]
+                    let cutout: bool = !is_trans && (sinfo & 4u32) != 0u32 && layer_cut
+                    let base_flags: u8 = if is_trans {
+                        gpu.VERTEX_TRANSLUCENT
+                    } else if cutout {
+                        gpu.VERTEX_CUTOUT
+                    } else {
+                        0u8
+                    }
+                    let dir = normal_dir(ni)
+                    if is_trans {
+                        let base: u32 = t_vertices.len().to_u32()
+                        let vi: u64 = 0u64
+                        while vi < 4u64 {
+                            let px = ox + p[vi * 3u64]
+                            let py = oy + p[vi * 3u64 + 1u64]
+                            let pz = oz + p[vi * 3u64 + 2u64]
+                            t_vertices.push(gpu.WorldVertex {
+                                pos: [px, py, pz], normal: ni,
+                                flags: base_flags | gpu.VERTEX_AO_MAX,
+                                uv: [uv[vi * 2u64], uv[vi * 2u64 + 1u64]],
+                                layer: layer, tint: tint_val,
+                            })
+                            vi += 1u64
+                        }
+                        t_indices.push(base)
+                        t_indices.push(base + 1u32)
+                        t_indices.push(base + 2u32)
+                        t_indices.push(base)
+                        t_indices.push(base + 2u32)
+                        t_indices.push(base + 3u32)
+                        t_quad_count += 1u64
+                    } else {
+                        let base: u32 = vertices.len().to_u32()
+                        let vi: u64 = 0u64
+                        while vi < 4u64 {
+                            let lpx = p[vi * 3u64]
+                            let lpy = p[vi * 3u64 + 1u64]
+                            let lpz = p[vi * 3u64 + 2u64]
+                            let ao: u8 = match dir {
+                                .Some(d) => ao_level(
+                                    sec, chunk, world, grid_slice, uniform_info, info_table,
+                                    lx, ly, lz, d, lpx, lpy, lpz,
+                                ),
+                                .None => gpu.VERTEX_AO_MAX,
+                            }
+                            vertices.push(gpu.WorldVertex {
+                                pos: [ox + lpx, oy + lpy, oz + lpz], normal: ni,
+                                flags: base_flags | (ao & gpu.VERTEX_AO_MASK),
+                                uv: [uv[vi * 2u64], uv[vi * 2u64 + 1u64]],
+                                layer: layer, tint: tint_val,
+                            })
+                            vi += 1u64
+                        }
+                        indices.push(base)
+                        indices.push(base + 1u32)
+                        indices.push(base + 2u32)
+                        indices.push(base)
+                        indices.push(base + 2u32)
+                        indices.push(base + 3u32)
+                        quad_count += 1u64
+                    }
                 }
                 qi += 1u64
             }
@@ -598,13 +1228,23 @@ pub fn mesh_chunk(chunk: view ChunkData, world: ChunkSet, table: MeshTable) -> M
         }
         si += 1u64
     }
-    MeshBuffers { vertices: vertices, indices: indices, quads: quad_count }
+    MeshBuffers {
+        vertices: vertices, indices: indices, quads: quad_count,
+        translucent_vertices: t_vertices, translucent_indices: t_indices,
+        translucent_quads: t_quad_count,
+    }
 }
 
 /// Meshes the chunk at `(cx, cz)` from a `ChunkSet`; returns empty buffers when absent.
-pub fn mesh_chunk_at(world: ChunkSet, cx: i32, cz: i32, table: MeshTable) -> MeshBuffers {
+pub fn mesh_chunk_at(
+    world: ChunkSet, cx: i32, cz: i32, table: MeshTable, tint: TintLookup,
+) -> MeshBuffers {
     let .Some(chunk) = world.chunks.get_view(ChunkKey { cx: cx, cz: cz }) else {
-        return MeshBuffers { vertices: Vec.new<gpu.WorldVertex>(), indices: Vec.new<u32>(), quads: 0u64 }
+        return MeshBuffers {
+            vertices: Vec.new<gpu.WorldVertex>(), indices: Vec.new<u32>(), quads: 0u64,
+            translucent_vertices: Vec.new<gpu.WorldVertex>(),
+            translucent_indices: Vec.new<u32>(), translucent_quads: 0u64,
+        }
     }
-    mesh_chunk(chunk, world, table)
+    mesh_chunk(chunk, world, table, tint)
 }

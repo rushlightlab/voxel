@@ -1,2 +1,2 @@
-/// `mesh`: chunk section mesher — anvil sections + mcdata block models -> GPU-ready WorldVertex/index buffers.
+/// `mesh`: chunk section mesher - anvil sections + mcdata block models -> GPU-ready WorldVertex/index buffers (split opaque+cutout / translucent, biome tints, per-vertex AO, alpha-cutout flags).
 namespace mesh
