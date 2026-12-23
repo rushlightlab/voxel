@@ -1,0 +1,320 @@
+/// Java Edition NBT (Named Binary Tag) reader.
+///
+/// The wire format is big-endian: every tag starts with a type byte; named tags are followed by a
+/// `u16`-length-prefixed UTF-8 name, except list elements and array elements which are unnamed.
+/// All lengths are checked against explicit caps so malformed input fails with `Error` instead of
+/// allocating or trapping.
+namespace nbt
+
+pub const DEFAULT_MAX_DEPTH: u32 = 512u32
+pub const MAX_LIST_ITEMS: u64 = 16_777_216u64
+pub const MAX_ARRAY_ITEMS: u64 = 16_777_216u64
+pub const MAX_STRING_BYTES: u64 = 1_048_576u64
+
+pub const TAG_END: u8 = 0u8
+pub const TAG_BYTE: u8 = 1u8
+pub const TAG_SHORT: u8 = 2u8
+pub const TAG_INT: u8 = 3u8
+pub const TAG_LONG: u8 = 4u8
+pub const TAG_FLOAT: u8 = 5u8
+pub const TAG_DOUBLE: u8 = 6u8
+pub const TAG_BYTE_ARRAY: u8 = 7u8
+pub const TAG_STRING: u8 = 8u8
+pub const TAG_LIST: u8 = 9u8
+pub const TAG_COMPOUND: u8 = 10u8
+pub const TAG_INT_ARRAY: u8 = 11u8
+pub const TAG_LONG_ARRAY: u8 = 12u8
+
+@derive(Eq, Show, Copy)
+pub enum Error {
+    Truncated,
+    BadTag(u8),
+    BadString,
+    BadListType(u8),
+    NegativeLength,
+    DepthExceeded,
+    TooLarge,
+    GzipFailed,
+    ZlibFailed,
+    EmptyInput,
+}
+
+@derive(Eq, Show, Copy)
+pub enum Compression {
+    Raw,
+    Gzip,
+    Zlib,
+}
+
+/// A homogeneous NBT list: `elem` is the element tag type and `items` each hold that payload.
+pub struct List {
+    pub elem: u8,
+    pub items: Vec<Value>,
+}
+
+/// Any NBT payload, tagged by variant.
+pub enum Value {
+    Byte(i8),
+    Short(i16),
+    Int(i32),
+    Long(i64),
+    Float(f32),
+    Double(f64),
+    ByteArray(Vec<u8>),
+    Str(str),
+    List(List),
+    Compound(Map<str, Value>),
+    IntArray(Vec<i32>),
+    LongArray(Vec<i64>),
+}
+
+/// A parsed root: the root compound's name (usually empty) and its value.
+pub struct Root {
+    pub name: str,
+    pub value: Value,
+}
+
+// ---------------------------------------------------------------------------
+// Value accessors (the enum is matched by borrow; strings clone or return views)
+// ---------------------------------------------------------------------------
+
+pub fn Value.as_i64(v: Value) -> Option<i64> {
+    match v {
+        .Byte(x) => .Some(x.to_i64()),
+        .Short(x) => .Some(x.to_i64()),
+        .Int(x) => .Some(x.to_i64()),
+        .Long(x) => .Some(x),
+        _ => .None,
+    }
+}
+
+pub fn Value.as_f64(v: Value) -> Option<f64> {
+    match v {
+        .Float(x) => .Some(x.to_f64()),
+        .Double(x) => .Some(x),
+        _ => .None,
+    }
+}
+
+pub fn Value.as_bool(v: Value) -> Option<bool> {
+    match v {
+        .Byte(x) => .Some(x != 0i8),
+        _ => .None,
+    }
+}
+
+pub fn Value.as_str(v: Value) -> Option<str> {
+    match v {
+        .Str(s) => .Some(s.clone()),
+        _ => .None,
+    }
+}
+
+pub fn Value.as_str_view(v: Value) -> Option<view str> {
+    match v {
+        .Str(s) => .Some(s),
+        _ => .None,
+    }
+}
+
+/// Borrows the entry named `key` when `v` is a compound.
+pub fn Value.compound_get(v: Value, key: str) -> Option<view Value> {
+    if v is .Compound(m) {
+        m.get_view(key)
+    } else {
+        .None
+    }
+}
+
+/// Borrows the entry named `key` on the root compound.
+pub fn Root.get(r: Root, key: str) -> Option<view Value> {
+    r.value.compound_get(key)
+}
+
+// ---------------------------------------------------------------------------
+// Compression
+// ---------------------------------------------------------------------------
+
+pub fn detect_compression(data: [u8]) -> Compression {
+    if data.len() >= 2u64 && data[0] == 0x1Fu8 && data[1] == 0x8Bu8 {
+        .Gzip
+    } else if data.len() >= 2u64 && data[0] == 0x78u8 {
+        .Zlib
+    } else {
+        .Raw
+    }
+}
+
+/// Decompresses a gzip- or zlib-wrapped payload (other bytes are returned unchanged by `open`).
+pub fn decompress_gzip(data: [u8], max_out: u64) -> Vec<u8> fails { Error } {
+    let dec = std.compress.gzip.Decoder.with_options(std.compress.gzip.Options { max_out })
+    let out: Vec<u8> = []
+    let _ = dec.push_bounded(data, 0u64, mut out) catch {
+        _ => fail .GzipFailed,
+    }
+    let _ = dec.finish(mut out) catch {
+        _ => fail .GzipFailed,
+    }
+    out
+}
+
+pub fn decompress_zlib(data: [u8], max_out: u64) -> Vec<u8> fails { Error } {
+    std.compress.deflate.inflate_zlib(data, std.compress.deflate.Options { max_out: max_out }) catch {
+        _ => fail .ZlibFailed,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Reader
+// ---------------------------------------------------------------------------
+
+@derive(Copy)
+struct Reader {
+    data: [u8],
+    pos: u64,
+    depth: u32,
+}
+
+priv fn Reader.take_u8(mut r: Reader) -> u8 fails { Error } {
+    if r.pos >= r.data.len() { fail .Truncated }
+    let b = r.data[r.pos]
+    r.pos += 1u64
+    b
+}
+
+priv fn Reader.take_u16(mut r: Reader) -> u16 fails { Error } {
+    let hi = r.take_u8()?.to_u16()
+    let lo = r.take_u8()?.to_u16()
+    (hi << 8u16) | lo
+}
+
+priv fn Reader.take_u32(mut r: Reader) -> u32 fails { Error } {
+    let hi = r.take_u16()?.to_u32()
+    let lo = r.take_u16()?.to_u32()
+    (hi << 16u32) | lo
+}
+
+priv fn Reader.take_u64(mut r: Reader) -> u64 fails { Error } {
+    let hi = r.take_u32()?.to_u64()
+    let lo = r.take_u32()?.to_u64()
+    (hi << 32u64) | lo
+}
+
+/// Reads an i32 length prefix and rejects negative or over-cap values.
+priv fn Reader.take_len(mut r: Reader, max_items: u64) -> u64 fails { Error } {
+    let raw = r.take_u32()?
+    if raw > 0x7FFF_FFFFu32 { fail .NegativeLength }
+    let n = raw.to_u64()
+    if n > max_items { fail .TooLarge }
+    n
+}
+
+priv fn Reader.take_vec(mut r: Reader, n: u64) -> Vec<u8> fails { Error } {
+    if n > r.data.len() - r.pos { fail .Truncated }
+    let out: Vec<u8> = Vec.with_capacity_u8(n)
+    out.push_bytes(r.data[r.pos..r.pos + n])
+    r.pos += n
+    out
+}
+
+priv fn Reader.read_string(mut r: Reader) -> str fails { Error } {
+    let n = r.take_u16()?.to_u64()
+    if n > MAX_STRING_BYTES { fail .TooLarge }
+    if n > r.data.len() - r.pos { fail .Truncated }
+    let out = std.text.from_utf8_lossy(r.data[r.pos..r.pos + n])
+    r.pos += n
+    out
+}
+
+priv fn Reader.parse_list(mut r: Reader) -> Value fails { Error } {
+    let elem = r.take_u8()?
+    if elem > TAG_LONG_ARRAY { fail .BadListType(elem) }
+    let n = r.take_len(MAX_LIST_ITEMS)?
+    let items: Vec<Value> = Vec.with_capacity<Value>(n)
+    if elem == TAG_END {
+        if n > 0u64 { fail .BadListType(elem) }
+        return .List(List { elem: TAG_END, items: items })
+    }
+    if r.depth >= DEFAULT_MAX_DEPTH { fail .DepthExceeded }
+    r.depth += 1u32
+    for _: u64 in 0u64..n {
+        items.push(r.parse_payload(elem)?)
+    }
+    r.depth -= 1u32
+    .List(List { elem: elem, items: items })
+}
+
+priv fn Reader.parse_compound(mut r: Reader) -> Value fails { Error } {
+    if r.depth >= DEFAULT_MAX_DEPTH { fail .DepthExceeded }
+    r.depth += 1u32
+    let map: Map<str, Value> = Map.new()
+    while true {
+        let tag = r.take_u8()?
+        if tag == TAG_END { break }
+        if tag > TAG_LONG_ARRAY { fail .BadTag(tag) }
+        let name = r.read_string()?
+        let value = r.parse_payload(tag)?
+        map.insert(name, value)
+    }
+    r.depth -= 1u32
+    .Compound(map)
+}
+
+priv fn Reader.parse_payload(mut r: Reader, tag: u8) -> Value fails { Error } {
+    if tag == TAG_BYTE { return .Byte(r.take_u8()?.to_i8()) }
+    if tag == TAG_SHORT { return .Short(r.take_u16()?.to_i16()) }
+    if tag == TAG_INT { return .Int(r.take_u32()?.to_i32()) }
+    if tag == TAG_LONG { return .Long(r.take_u64()?.to_i64()) }
+    if tag == TAG_FLOAT { return .Float(std.f32.from_bits(r.take_u32()?)) }
+    if tag == TAG_DOUBLE { return .Double(std.f64.from_bits(r.take_u64()?)) }
+    if tag == TAG_BYTE_ARRAY {
+        let n = r.take_len(MAX_ARRAY_ITEMS)?
+        return .ByteArray(r.take_vec(n)?)
+    }
+    if tag == TAG_STRING { return .Str(r.read_string()?) }
+    if tag == TAG_LIST { return r.parse_list()? }
+    if tag == TAG_COMPOUND { return r.parse_compound()? }
+    if tag == TAG_INT_ARRAY {
+        let n = r.take_len(MAX_ARRAY_ITEMS)?
+        let items: Vec<i32> = Vec.with_capacity<i32>(n)
+        for _: u64 in 0u64..n {
+            items.push(r.take_u32()?.to_i32())
+        }
+        return .IntArray(items)
+    }
+    if tag == TAG_LONG_ARRAY {
+        let n = r.take_len(MAX_ARRAY_ITEMS)?
+        let items: Vec<i64> = Vec.with_capacity<i64>(n)
+        for _: u64 in 0u64..n {
+            items.push(r.take_u64()?.to_i64())
+        }
+        return .LongArray(items)
+    }
+    fail .BadTag(tag)
+}
+
+/// Parses one uncompressed root compound (tag byte, root name, payload).
+pub fn parse_root(data: [u8]) -> Root fails { Error } {
+    if data.len() == 0u64 { fail .EmptyInput }
+    let r = Reader { data: data, pos: 0u64, depth: 0u32 }
+    let tag = r.take_u8()?
+    if tag != TAG_COMPOUND { fail .BadTag(tag) }
+    let name = r.read_string()?
+    let value = r.parse_payload(TAG_COMPOUND)?
+    Root { name: name, value: value }
+}
+
+/// Opens a raw, gzip-wrapped or zlib-wrapped NBT file and parses its root compound.
+pub fn open(data: [u8], max_out: u64) -> Root fails { Error } {
+    if data.len() == 0u64 { fail .EmptyInput }
+    let comp = detect_compression(data)
+    if comp is .Gzip {
+        let raw = decompress_gzip(data, max_out)?
+        parse_root(raw)?
+    } else if comp is .Zlib {
+        let raw = decompress_zlib(data, max_out)?
+        parse_root(raw)?
+    } else {
+        parse_root(data)?
+    }
+}

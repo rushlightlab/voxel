@@ -1,0 +1,7 @@
+/// `nbt`: Java Edition NBT (Named Binary Tag) reader in pure Blood — big-endian tags,
+/// bounded sizes and depth, gzip/zlib payload helpers. No capabilities, no FFI.
+Package {
+    name: "nbt"
+    src: "."
+    caps: []
+}

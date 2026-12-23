@@ -1,0 +1,301 @@
+namespace nbt
+
+// ---------------------------------------------------------------------------
+// Tiny big-endian builders for test payloads
+// ---------------------------------------------------------------------------
+
+priv fn put_u8(mut out: Vec<u8>, v: u8) {
+    out.push(v)
+}
+
+priv fn put_u16(mut out: Vec<u8>, v: u16) {
+    out.push((v >> 8u16).to_u8())
+    out.push(v.to_u8())
+}
+
+priv fn put_u32(mut out: Vec<u8>, v: u32) {
+    out.push((v >> 24u32).to_u8())
+    out.push((v >> 16u32).to_u8())
+    out.push((v >> 8u32).to_u8())
+    out.push(v.to_u8())
+}
+
+priv fn put_u64(mut out: Vec<u8>, v: u64) {
+    put_u32(mut out, (v >> 32u64).to_u32())
+    put_u32(mut out, v.to_u32())
+}
+
+priv fn put_str(mut out: Vec<u8>, s: str) {
+    put_u16(mut out, s.len().to_u16())
+    out.push_bytes(std.bytes.of_str(s).view_of())
+}
+
+priv fn put_named_int(mut out: Vec<u8>, name: str, v: i32) {
+    put_u8(mut out, TAG_INT)
+    put_str(mut out, name)
+    put_u32(mut out, v.to_u32())
+}
+
+priv fn put_named_str(mut out: Vec<u8>, name: str, v: str) {
+    put_u8(mut out, TAG_STRING)
+    put_str(mut out, name)
+    put_str(mut out, v)
+}
+
+/// Root compound named "" with `answer: int 42`, `greeting: "hello"`, `flag: byte 1`,
+/// `nums: list<int>[1, 2, 3]`, `bytes: byte_array[1, 2, 255]`, `longs: long_array[-1]`.
+priv fn sample_nbt() -> Vec<u8> {
+    let b: Vec<u8> = []
+    put_u8(mut b, TAG_COMPOUND)
+    put_str(mut b, "")
+    put_named_int(mut b, "answer", 42i32)
+    put_named_str(mut b, "greeting", "hello")
+    put_u8(mut b, TAG_BYTE)
+    put_str(mut b, "flag")
+    put_u8(mut b, 1u8)
+    put_u8(mut b, TAG_LIST)
+    put_str(mut b, "nums")
+    put_u8(mut b, TAG_INT)
+    put_u32(mut b, 3u32)
+    put_u32(mut b, 1u32)
+    put_u32(mut b, 2u32)
+    put_u32(mut b, 3u32)
+    put_u8(mut b, TAG_BYTE_ARRAY)
+    put_str(mut b, "bytes")
+    put_u32(mut b, 3u32)
+    put_u8(mut b, 1u8)
+    put_u8(mut b, 2u8)
+    put_u8(mut b, 255u8)
+    put_u8(mut b, TAG_LONG_ARRAY)
+    put_str(mut b, "longs")
+    put_u32(mut b, 1u32)
+    put_u64(mut b, 0xFFFF_FFFF_FFFF_FFFFu64)
+    put_u8(mut b, TAG_END)
+    b
+}
+
+priv fn parse_ok(b: [u8]) -> Root {
+    let res: Result<Root, Error> = try { .Ok(parse_root(b)?) } catch { e => .Err(e) }
+    match res {
+        .Ok(r) => r,
+        .Err(_) => {
+            assert false
+            Root { name: "", value: .Int(0) }
+        }
+    }
+}
+
+priv fn parse_err(b: [u8]) -> Error {
+    let res: Result<Root, Error> = try { .Ok(parse_root(b)?) } catch { e => .Err(e) }
+    match res {
+        .Ok(_) => {
+            assert false
+            .Truncated
+        }
+        .Err(e) => e,
+    }
+}
+
+priv fn open_ok(b: [u8], max_out: u64) -> Root {
+    let res: Result<Root, Error> = try { .Ok(open(b, max_out)?) } catch { e => .Err(e) }
+    match res {
+        .Ok(r) => r,
+        .Err(_) => {
+            assert false
+            Root { name: "", value: .Int(0) }
+        }
+    }
+}
+
+priv fn expect_i64(root: Root, key: str, want: i64) {
+    let .Some(v) = root.get(key) else {
+        assert false
+        return
+    }
+    assert v.as_i64() == .Some(want)
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+test "parses every payload kind in a root compound" {
+    let root = parse_ok(sample_nbt())
+    assert root.name == ""
+    expect_i64(root, "answer", 42i64)
+    let .Some(greeting) = root.get("greeting") else {
+        assert false
+        return
+    }
+    assert greeting.as_str_view() == .Some("hello")
+    let .Some(flag) = root.get("flag") else {
+        assert false
+        return
+    }
+    assert flag.as_bool() == .Some(true)
+    let .Some(nums) = root.get("nums") else {
+        assert false
+        return
+    }
+    if nums is .List(list) {
+        assert list.elem == TAG_INT
+        assert list.items.len() == 3u64
+        assert list.items[0u64].as_i64() == .Some(1i64)
+        assert list.items[2u64].as_i64() == .Some(3i64)
+    } else {
+        assert false
+    }
+    let .Some(bytes) = root.get("bytes") else {
+        assert false
+        return
+    }
+    if bytes is .ByteArray(arr) {
+        assert arr.len() == 3u64
+        assert arr[0u64] == 1u8
+        assert arr[2u64] == 255u8
+    } else {
+        assert false
+    }
+    let .Some(longs) = root.get("longs") else {
+        assert false
+        return
+    }
+    if longs is .LongArray(arr) {
+        assert arr.len() == 1u64
+        assert arr[0u64] == -1i64
+    } else {
+        assert false
+    }
+}
+
+test "parses nested compounds like a level.dat Data block" {
+    let b: Vec<u8> = []
+    put_u8(mut b, TAG_COMPOUND)
+    put_str(mut b, "")
+    put_u8(mut b, TAG_COMPOUND)
+    put_str(mut b, "Data")
+    put_u8(mut b, TAG_COMPOUND)
+    put_str(mut b, "Version")
+    put_named_str(mut b, "Name", "1.20.1")
+    put_named_int(mut b, "Id", 3465i32)
+    put_u8(mut b, TAG_END)
+    put_named_int(mut b, "SpawnX", 600i32)
+    put_u8(mut b, TAG_END)
+    put_u8(mut b, TAG_END)
+    let root = parse_ok(b)
+    let .Some(data) = root.get("Data") else {
+        assert false
+        return
+    }
+    let .Some(spawn_x) = data.compound_get("SpawnX") else {
+        assert false
+        return
+    }
+    assert spawn_x.as_i64() == .Some(600i64)
+    let .Some(version) = data.compound_get("Version") else {
+        assert false
+        return
+    }
+    let .Some(name) = version.compound_get("Name") else {
+        assert false
+        return
+    }
+    assert name.as_str_view() == .Some("1.20.1")
+}
+
+test "reads big-endian floats and doubles bit-exactly" {
+    let b: Vec<u8> = []
+    put_u8(mut b, TAG_COMPOUND)
+    put_str(mut b, "")
+    put_u8(mut b, TAG_FLOAT)
+    put_str(mut b, "f")
+    put_u32(mut b, 0x3FC0_0000u32)
+    put_u8(mut b, TAG_DOUBLE)
+    put_str(mut b, "d")
+    put_u64(mut b, 0xC002_0000_0000_0000u64)
+    put_u8(mut b, TAG_END)
+    let root = parse_ok(b)
+    let .Some(f) = root.get("f") else {
+        assert false
+        return
+    }
+    let .Some(d) = root.get("d") else {
+        assert false
+        return
+    }
+    assert f.as_f64() == .Some(1.5f64)
+    assert d.as_f64() == .Some(-2.25f64)
+}
+
+test "every truncated prefix fails cleanly" {
+    let b = sample_nbt()
+    let k: u64 = 0u64
+    while k < b.len() {
+        let res: Result<Root, Error> = try { .Ok(parse_root(b[0u64..k])?) } catch { e => .Err(e) }
+        assert res is .Err
+        k += 1u64
+    }
+    assert parse_err(b[0u64..0u64]) is .EmptyInput
+}
+
+test "rejects malformed tags and lengths" {
+    // Root that is not a compound.
+    let not_root: Vec<u8> = [TAG_INT, 0u8, 0u8, 0u8, 0u8, 0u8, 1u8]
+    assert parse_err(not_root) is .BadTag(TAG_INT)
+
+    // Unknown tag inside a compound.
+    let bad_tag: Vec<u8> = [TAG_COMPOUND, 0u8, 0u8, 13u8, 0u8, 0u8]
+    assert parse_err(bad_tag) is .BadTag(13u8)
+
+    // List with an unknown element type.
+    let bad_list: Vec<u8> = [TAG_COMPOUND, 0u8, 0u8, TAG_LIST, 0u8, 1u8, 120u8, 99u8, 0u8, 0u8, 0u8, 0u8]
+    assert parse_err(bad_list) is .BadListType(99u8)
+
+    // Negative list length.
+    let neg_len: Vec<u8> = [TAG_COMPOUND, 0u8, 0u8, TAG_LIST, 0u8, 1u8, 120u8, TAG_INT, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8]
+    assert parse_err(neg_len) is .NegativeLength
+
+    // Over-cap list length.
+    let huge: Vec<u8> = [TAG_COMPOUND, 0u8, 0u8, TAG_LIST, 0u8, 1u8, 120u8, TAG_INT, 0x7Fu8, 0xFFu8, 0xFFu8, 0xFFu8]
+    assert parse_err(huge) is .TooLarge
+
+    // Non-empty list of TAG_End.
+    let end_list: Vec<u8> = [TAG_COMPOUND, 0u8, 0u8, TAG_LIST, 0u8, 1u8, 120u8, TAG_END, 0u8, 0u8, 0u8, 1u8]
+    assert parse_err(end_list) is .BadListType(TAG_END)
+}
+
+test "depth limit stops deeply nested compounds" {
+    let b: Vec<u8> = []
+    put_u8(mut b, TAG_COMPOUND)
+    put_str(mut b, "")
+    let k: u64 = 0u64
+    while k < 600u64 {
+        put_u8(mut b, TAG_COMPOUND)
+        put_str(mut b, "a")
+        k += 1u64
+    }
+    let res: Result<Root, Error> = try { .Ok(parse_root(b)?) } catch { e => .Err(e) }
+    assert res is .Err(.DepthExceeded)
+}
+
+test "open decodes gzip and zlib payloads transparently" {
+    let raw = sample_nbt()
+    let gz = std.compress.gzip.compress(raw)
+    let zl = std.compress.deflate.deflate_zlib(raw)
+    assert detect_compression(gz) is .Gzip
+    assert detect_compression(zl) is .Zlib
+    assert detect_compression(raw) is .Raw
+    let r1 = open_ok(gz, 1_048_576u64)
+    let r2 = open_ok(zl, 1_048_576u64)
+    expect_i64(r1, "answer", 42i64)
+    let .Some(greeting) = r2.get("greeting") else {
+        assert false
+        return
+    }
+    assert greeting.as_str_view() == .Some("hello")
+    // Output cap is honoured.
+    let res: Result<Root, Error> = try { .Ok(open(gz, 4u64)?) } catch { e => .Err(e) }
+    assert res is .Err(.GzipFailed)
+    let res2: Result<Root, Error> = try { .Ok(open(zl, 4u64)?) } catch { e => .Err(e) }
+    assert res2 is .Err(.ZlibFailed)
+}
