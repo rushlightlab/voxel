@@ -212,6 +212,21 @@ Verified against the local 1.20.4 jar: 64 biome JSONs, plains grass `0x91BD59` /
 `0x77AB2F`, snowy_plains grass `0x80B497`, snowy_taiga foliage `0x60A17B`, desert grass
 `0xBFB755`, unknown-biome (0.5, 0.5) grass `0x8EB971` / foliage `0x71A74D`.
 
+## Emissive blocks (`emissive.blood`)
+
+Pure lookup table for emissive block states (no jar/pack needed): `emissive_for(name) ->
+Option<EmissiveSpec>` and `is_emissive(name)` (plus `emissive_path`, tolerant of namespace
+prefixes and `|...` / `[...` / `{...` state suffixes). `EmissiveSpec { r, g, b, power, radius }`:
+linear RGB light colour (0..1), surface emission gain (HDR, ~1.1..4.2) and local-light radius
+in blocks (4..16). Covers torches/wall torches, soul variants (cyan-blue), lanterns, glowstone,
+sea lantern, shroomlight, end rod, lava, fire/soul fire, campfire/soul campfire, jack o'lantern,
+redstone lamp/torch, sea pickle, glow lichen, ochre/verdant/pearlescent froglights, copper
+bulbs (all waxed/exposed/weathered/oxidized variants by `contains`), candles and candle cakes
+(by `contains`), crying obsidian, magma block, respawn anchor, beacon, conduit, enchanting
+table, amethyst clusters/buds (soft violet) and sculk catalyst (dim cyan). Non-emissive blocks
+return `.None`. `emissive_tests.blood` has 5 tests (known families/colours, contains families,
+namespaced/suffixed names, non-emissive None, channel/range/distinctness checks).
+
 ## Validation against a real client jar
 
 `mcdata_tests.blood` includes an optional test that runs when
@@ -223,7 +238,7 @@ and skips silently otherwise. On the local 1.20.4 jar it reports:
 - 70 multipart blockstates, 638 multipart apply models
 - 6,494 models baked, 0 missing models, 64,671 quads total
 
-`mcdata_tests.blood` and `tint_tests.blood` have 22 tests in total. `mcdata_tests.blood` covers
+`mcdata_tests.blood`, `tint_tests.blood` and `emissive_tests.blood` have 27 tests in total. `mcdata_tests.blood` covers
 pack stacking, zip/folder/memory sources, registry interning, variant defaults/fallbacks,
 multipart AND/OR/string/list forms, parent chains and texture variable substitution,
 cube/cube_column models, default UVs for all six faces, explicit UV flips and UV rotation,

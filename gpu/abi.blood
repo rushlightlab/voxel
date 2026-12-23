@@ -44,7 +44,9 @@ pub struct StatsRaw {
 /// and overlapping NORMAL.w); `uv` f32x2 at 16; `layer` (Texture2DArray slice) u32 at 24;
 /// `tint` RGBA8 UNORM (R = bits 0..7, A = bits 24..31) at 28 (RGB sRGB-encoded multiplier).
 /// `flags`: bits 0..1 = AO level (0..3), bit 2 (0x04) = alpha cutout, bit 3 (0x08) = translucent,
-/// bit 4 (0x10) = water (water shader branch; glass/ice/other translucents leave it clear).
+/// bit 4 (0x10) = water (water shader branch; glass/ice/other translucents leave it clear),
+/// bit 5 (0x20) = emissive block (world shader adds surface emission), bit 6 (0x40) = foliage /
+/// plant (backlit translucency + ambient floor in the world shader).
 @repr(C) @derive(Eq, Show, abi.C, Copy)
 pub struct WorldVertex {
     pub pos: [f32; 3]
@@ -107,6 +109,24 @@ pub struct SceneParamsRaw {
     dof_max_blur: f32
     tilt_shift: f32
     pad: [f32; 2]
+    // Emissive / foliage / god-ray tail (realism pass 4; 432 bytes total).
+    light_count: f32
+    emissive_gain: f32
+    leaf_translucency: f32
+    godray_intensity: f32
+    godray_decay: f32
+    pad2: [f32; 3]
+}
+
+/// `VxLight`: 32 bytes, align 4 — one world-space coloured point light for `vx_set_lights`.
+/// `pos` = world position (block center), `radius` = influence radius in blocks, `color` =
+/// linear RGB light colour, `intensity` = HDR diffuse multiplier at the light center.
+@repr(C) @derive(Eq, Show, abi.C, Copy)
+pub struct LightRaw {
+    pub pos: [f32; 3]
+    pub radius: f32
+    pub color: [f32; 3]
+    pub intensity: f32
 }
 
 /// `VxUiVertex`: 20 bytes, align 4, matching the UI PSO input layout byte-for-byte.
@@ -158,6 +178,8 @@ pub extern service Vx {
     fn draw_mesh(handle: u64, mesh_id: u64, @ptr model: [f32]) -> bool = "vx_draw_mesh"
     fn draw_mesh_blend(handle: u64, mesh_id: u64, @ptr model: [f32]) -> bool = "vx_draw_mesh_blend"
     fn scene_end(handle: u64) -> bool = "vx_scene_end"
+    // World-space coloured local lights (up to 64; persists across frames and stills).
+    fn set_lights(handle: u64, lights: [LightRaw]) -> bool = "vx_set_lights"
     // 2D UI batch + text + relative mouse input.
     fn ui_draw(handle: u64, vertices: [UiVertexRaw]) -> bool = "vx_ui_draw"
     fn text_emit(handle: u64, x: f32, y: f32, text: std.ffi.CStr, size_px: f32, weight: u32, rgba: u32, @ptr mut out: [UiVertexRaw], cap: u32) -> u32 = "vx_text_emit"

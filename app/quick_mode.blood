@@ -62,6 +62,12 @@ pub struct LightRig {
     pub tint_rgb: [f32; 3],
     pub halation: f32,
     pub grain: f32,
+    /// Realism pass 4: emissive surface gain, backlit foliage translucency, god-ray strength
+    /// (0..1) and per-step decay (0.5..0.995).
+    pub emissive_gain: f32,
+    pub leaf_translucency: f32,
+    pub godray_intensity: f32,
+    pub godray_decay: f32,
     /// Default camera filter id for this rig (reset when the preset is selected).
     pub filter_id: str,
 }
@@ -196,6 +202,10 @@ pub fn time_rig(t: f32) -> LightRig {
         tint_rgb: [1.0f32, 1.0f32, 1.0f32],
         halation: 0.0f32,
         grain: 0.0f32,
+        emissive_gain: 1.0f32,
+        leaf_translucency: 0.5f32,
+        godray_intensity: 0.15f32,
+        godray_decay: 0.92f32,
         filter_id: "natural",
     }
 }
@@ -344,6 +354,10 @@ priv fn rig_neutral() -> LightRig {
         tint_rgb: [1.0f32, 1.0f32, 1.0f32],
         halation: 0.0f32,
         grain: 0.0f32,
+        emissive_gain: 1.0f32,
+        leaf_translucency: 0.5f32,
+        godray_intensity: 0.15f32,
+        godray_decay: 0.92f32,
         filter_id: "natural",
     }
 }
@@ -379,6 +393,10 @@ pub fn look_rig(id: str) -> LightRig {
         r.moon_dir = moon_opposite_sun(gpu.noon_sun_dir())
         r.moon_intensity = 0.0f32
         r.stars = 0.0f32
+        r.emissive_gain = 1.0f32
+        r.leaf_translucency = 0.45f32
+        r.godray_intensity = 0.12f32
+        r.godray_decay = 0.94f32
         return r
     }
     if id == "blue_hour" {
@@ -404,6 +422,10 @@ pub fn look_rig(id: str) -> LightRig {
         r.moon_dir = night_moon_dir()
         r.moon_intensity = 0.35f32
         r.stars = 0.35f32
+        r.emissive_gain = 1.0f32
+        r.leaf_translucency = 0.40f32
+        r.godray_intensity = 0.30f32
+        r.godray_decay = 0.92f32
         return r
     }
     if id == "starry_night" {
@@ -429,6 +451,10 @@ pub fn look_rig(id: str) -> LightRig {
         r.moon_dir = night_moon_dir()
         r.moon_intensity = 1.0f32
         r.stars = 1.0f32
+        r.emissive_gain = 1.4f32
+        r.leaf_translucency = 0.15f32
+        r.godray_intensity = 0.25f32
+        r.godray_decay = 0.92f32
         return r
     }
     if id == "diorama_white" {
@@ -465,6 +491,10 @@ pub fn look_rig(id: str) -> LightRig {
         r.dof_aperture = 0.0f32
         r.dof_max_blur = 8.0f32
         r.tilt_shift = 0.35f32
+        r.emissive_gain = 0.8f32
+        r.leaf_translucency = 0.35f32
+        r.godray_intensity = 0.0f32
+        r.godray_decay = 0.90f32
         return r
     }
     if id == "snow_spires" {
@@ -496,6 +526,10 @@ pub fn look_rig(id: str) -> LightRig {
         r.mist_falloff = 10.0f32
         r.dof_enabled = 0.0f32
         r.tilt_shift = 0.0f32
+        r.emissive_gain = 1.0f32
+        r.leaf_translucency = 0.35f32
+        r.godray_intensity = 0.10f32
+        r.godray_decay = 0.94f32
         return r
     }
     if id == "pastel_dream" {
@@ -534,6 +568,10 @@ pub fn look_rig(id: str) -> LightRig {
         r.tilt_shift = 0.15f32
         r.lift = 0.06f32
         r.gamma = 1.02f32
+        r.emissive_gain = 0.9f32
+        r.leaf_translucency = 0.50f32
+        r.godray_intensity = 0.20f32
+        r.godray_decay = 0.92f32
         return r
     }
     if id == "noir" {
@@ -571,6 +609,10 @@ pub fn look_rig(id: str) -> LightRig {
         r.mono = 1.0f32
         r.grain = 0.12f32
         r.halation = 0.55f32
+        r.emissive_gain = 1.0f32
+        r.leaf_translucency = 0.30f32
+        r.godray_intensity = 0.60f32
+        r.godray_decay = 0.94f32
         return r
     }
     // Golden Hour (default): matches gpu.SceneParams.golden_hour.
@@ -596,6 +638,10 @@ pub fn look_rig(id: str) -> LightRig {
     r.moon_dir = moon_opposite_sun(gpu.golden_hour_sun_dir())
     r.moon_intensity = 0.0f32
     r.stars = 0.0f32
+    r.emissive_gain = 1.0f32
+    r.leaf_translucency = 0.60f32
+    r.godray_intensity = 0.45f32
+    r.godray_decay = 0.93f32
     r
 }
 
@@ -649,6 +695,10 @@ pub fn time_in_rig(base: LightRig, t: f32) -> LightRig {
         tint_rgb: base.tint_rgb,
         halation: base.halation,
         grain: base.grain,
+        emissive_gain: base.emissive_gain,
+        leaf_translucency: base.leaf_translucency,
+        godray_intensity: base.godray_intensity,
+        godray_decay: base.godray_decay,
         filter_id: base.filter_id.clone(),
     }
 }
@@ -706,6 +756,11 @@ pub fn rig_to_params(
         dof_aperture: rig.dof_aperture,
         dof_max_blur: rig.dof_max_blur,
         tilt_shift: rig.tilt_shift,
+        light_count: 0.0f32,
+        emissive_gain: rig.emissive_gain,
+        leaf_translucency: rig.leaf_translucency,
+        godray_intensity: rig.godray_intensity,
+        godray_decay: rig.godray_decay,
     }
 }
 

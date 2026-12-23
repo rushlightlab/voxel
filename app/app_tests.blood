@@ -1153,3 +1153,150 @@ test "quick state: filter chip cycles all 10 filters, preset resets filter, time
     assert q.current_rig().mono == 1.0f32
     assert q.current_rig().backdrop_kind == 0u32
 }
+
+// ---------------------------------------------------------------------------
+// Realism pass 4: emissive/leaf/god-ray rig fields + light collection
+// ---------------------------------------------------------------------------
+
+test "look rigs: emissive gain, leaf translucency and god rays per preset" {
+    let golden = look_rig("golden_hour")
+    assert golden.emissive_gain == 1.0f32
+    assert golden.leaf_translucency == 0.6f32
+    assert golden.godray_intensity == 0.45f32
+    assert golden.godray_decay == 0.93f32
+    let clean = look_rig("clean_daylight")
+    assert clean.emissive_gain == 1.0f32 && clean.leaf_translucency == 0.45f32
+    assert clean.godray_intensity == 0.12f32 && clean.godray_decay == 0.94f32
+    let blue = look_rig("blue_hour")
+    assert blue.leaf_translucency == 0.40f32 && blue.godray_intensity == 0.30f32
+    let starry = look_rig("starry_night")
+    assert starry.emissive_gain == 1.4f32
+    assert starry.leaf_translucency == 0.15f32
+    assert starry.godray_intensity == 0.25f32
+    let dio = look_rig("diorama_white")
+    assert dio.emissive_gain == 0.8f32 && dio.leaf_translucency == 0.35f32
+    assert dio.godray_intensity == 0.0f32
+    let snow = look_rig("snow_spires")
+    assert snow.emissive_gain == 1.0f32 && snow.leaf_translucency == 0.35f32
+    assert snow.godray_intensity == 0.10f32
+    let pastel = look_rig("pastel_dream")
+    assert pastel.emissive_gain == 0.9f32 && pastel.leaf_translucency == 0.50f32
+    assert pastel.godray_intensity == 0.20f32
+    let noir = look_rig("noir")
+    assert noir.emissive_gain == 1.0f32 && noir.leaf_translucency == 0.30f32
+    assert noir.godray_intensity == 0.60f32
+
+    // All 8 looks stay in documented ranges; starry night glows strongest, diorama has no rays.
+    for id in look_cycle() {
+        let r = look_rig(id)
+        assert r.emissive_gain >= 0.5f32 && r.emissive_gain <= 2.0f32
+        assert r.leaf_translucency >= 0.0f32 && r.leaf_translucency <= 1.0f32
+        assert r.godray_intensity >= 0.0f32 && r.godray_intensity <= 1.0f32
+        assert r.godray_decay >= 0.5f32 && r.godray_decay <= 0.995f32
+    }
+    assert starry.emissive_gain > golden.emissive_gain
+    assert noir.godray_intensity > golden.godray_intensity
+    assert golden.godray_intensity > clean.godray_intensity
+
+    // rig_to_params copies the four fields and leaves light_count at 0 (use the uploaded list).
+    let idmat = [0.0f32; 16]
+    idmat[0u64] = 1.0f32
+    let eye: [f32; 3] = [1.0f32, 2.0f32, 3.0f32]
+    let p = rig_to_params(noir, idmat, eye, idmat, 100.0f32, 3.5f32, 64.0f32, 40.0f32)
+    assert p.emissive_gain == noir.emissive_gain
+    assert p.leaf_translucency == noir.leaf_translucency
+    assert p.godray_intensity == noir.godray_intensity
+    assert p.godray_decay == noir.godray_decay
+    assert p.light_count == 0.0f32
+
+    // Light slider keeps the preset's emissive/leaf/god-ray values; time_rig has sane defaults.
+    let timed = time_in_rig(noir, 12.0f32)
+    assert timed.emissive_gain == noir.emissive_gain
+    assert timed.leaf_translucency == noir.leaf_translucency
+    assert timed.godray_intensity == noir.godray_intensity
+    assert timed.godray_decay == noir.godray_decay
+    let tr = time_rig(0.0f32)
+    assert tr.emissive_gain == 1.0f32 && tr.leaf_translucency == 0.5f32
+    assert tr.godray_intensity > 0.0f32 && tr.godray_intensity < 0.3f32
+    assert tr.godray_decay == 0.92f32
+}
+
+test "collect_emissive_candidates: block centers, spec scaling and type counts" {
+    let registry = mcdata.BlockStateRegistry.new()
+    let air_id = registry.intern("minecraft:air", Vec.new<mcdata.Property>())
+    let torch_id = registry.intern("minecraft:torch", Vec.new<mcdata.Property>())
+    let lantern_id = registry.intern("minecraft:lantern", Vec.new<mcdata.Property>())
+    let stone_id = registry.intern("minecraft:stone", Vec.new<mcdata.Property>())
+    let cells: Vec<u32> = Vec.filled(4096u64, air_id)
+    let cv = cells.slice_mut(0u64, 4096u64)
+    cv[0u64] = torch_id // (0, 0, 0)
+    cv[258u64] = lantern_id // (2, 1, 0)
+    cv[5u64] = stone_id
+    let sec = mesh.SectionData {
+        y: 0i32, uniform: false, uniform_state: air_id, cells: cells,
+        biome_palette: Vec.new<str>(), biome_uniform: true, biome_cells: Vec.new<u16>(),
+    }
+    let set = mesh.ChunkSet.new()
+    set.insert(mesh.ChunkData { cx: 0i32, cz: 0i32, sections: [sec] })
+    let coords: Vec<(i32, i32)> = []
+    coords.push((0i32, 0i32))
+    let pivot: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
+    let res = collect_emissive_candidates(set, coords, registry, pivot)
+    let cands = res.0
+    let total = res.1
+    let tnames = res.2
+    let tcounts = res.3
+    assert total == 2u64
+    assert cands.len() == 2u64
+    assert tnames.len() == 2u64
+    let text = light_types_text(tnames, tcounts)
+    assert text == "torch x1, lantern x1"
+
+    // Nearest-64 selector: eye at the lantern picks the lantern first with exact spec scaling.
+    let eye: [f32; 3] = [2.5f32, 1.5f32, 0.5f32]
+    let sel = select_lights(cands, eye)
+    assert sel.len() == 2u64
+    let l0 = sel.view_of()[0u64]
+    assert l0.pos[0u64] == 2.5f32 && l0.pos[1u64] == 1.5f32 && l0.pos[2u64] == 0.5f32
+    assert near(l0.radius, 12.0f32)
+    assert near(l0.color[0u64], 1.0f32) && near(l0.color[1u64], 0.62f32) && near(l0.color[2u64], 0.28f32)
+    assert near(l0.intensity, 3.2f32 * 0.50f32)
+    let l1 = sel.view_of()[1u64]
+    assert l1.pos[0u64] == 0.5f32 && l1.pos[1u64] == 0.5f32 && l1.pos[2u64] == 0.5f32
+    assert near(l1.radius, 9.0f32)
+}
+
+test "select_lights caps at 64 and orders nearest-first" {
+    let cands: Vec<EmissiveCandidate> = []
+    let i: u64 = 0u64
+    while i < 100u64 {
+        let x: f32 = i.to_f32() + 0.5f32
+        cands.push(EmissiveCandidate {
+            pos: [x, 0.0f32, 0.0f32], color: [1.0f32, 0.6f32, 0.3f32], radius: 8.0f32, intensity: 2.0f32,
+        })
+        i += 1u64
+    }
+    let sel = select_lights(cands, [0.0f32, 0.0f32, 0.0f32])
+    assert sel.len() == 64u64
+    assert sel.view_of()[0u64].pos[0u64] == 0.5f32
+    assert sel.view_of()[63u64].pos[0u64] == 63.5f32
+    // Viewed from far along +x the far candidates win instead.
+    let sel_far = select_lights(cands, [100.0f32, 0.0f32, 0.0f32])
+    assert sel_far.view_of()[0u64].pos[0u64] == 99.5f32
+    assert sel_far.view_of()[63u64].pos[0u64] == 36.5f32
+}
+
+test "parse_time_arg: decimal hours and HH:MM with range checks" {
+    assert near(parse_time_arg("17.2") ?? -1.0f32, 17.2f32)
+    assert near(parse_time_arg("17:20") ?? -1.0f32, 17.333332f32)
+    assert near(parse_time_arg("6") ?? -1.0f32, 6.0f32)
+    assert near(parse_time_arg("0") ?? -1.0f32, 0.0f32)
+    assert near(parse_time_arg("24:00") ?? -1.0f32, 24.0f32)
+    assert parse_time_arg("").is_none()
+    assert parse_time_arg("25").is_none()
+    assert parse_time_arg("17:60").is_none()
+    assert parse_time_arg("24:01").is_none()
+    assert parse_time_arg("abc").is_none()
+    assert parse_time_arg("1:2:3").is_none()
+    assert parse_time_arg("-1").is_none()
+}

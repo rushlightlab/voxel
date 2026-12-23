@@ -20,6 +20,7 @@
 //   t1 descriptor table: 1 SRV = shadow map (R32_FLOAT view of D32_FLOAT, heap slot 0)
 //   t2 descriptor table: 1 SRV = scene_copy (RGBA16F, opaque scene copy for refraction)
 //   t3 descriptor table: 1 SRV = scene depth (R32_FLOAT view of D32_FLOAT, heap slot 67)
+//   b3 root CBV:       2048 B local light buffer (same 64-light layout as world.hlsl b3)
 //   s0 static sampler: trilinear, wrap UV, clamp W (albedo; scene copy is clamped manually)
 //   s1 static sampler: comparison LESS_EQUAL, border OPAQUE_WHITE (shadow map), pixel
 //
@@ -59,6 +60,13 @@ cbuffer WaterScene : register(b2) {
     float4 g_grade_tint;        // rgb = camera filter tint multiplier, w = grain
     float4 g_dof;         // x dof_enabled, y dof_focus, z dof_aperture, w dof_max_blur
     float4 g_tilt;        // x tilt_shift, yzw reserved
+    float4 g_extra;       // x emissive_gain, y leaf_translucency, z godray_intensity, w godray_decay
+    float4 g_light_info;  // x active light count (0..64)
+    float4 g_reserved[8];
+};
+
+cbuffer WaterLights : register(b3) {
+    float4 g_lights[128]; // 64 x (pos.xyz, radius), (color.rgb, intensity)
 };
 
 Texture2DArray g_albedo : register(t0);
@@ -236,6 +244,25 @@ float4 water_ps(WaterVSOut i) : SV_Target {
         float glint = pow(rcos, 90.0) * 0.40 + pow(rcos, 12.0) * 0.08 + smoothstep(0.99975, 0.99993, rcos) * 2.0;
         float spec = pow(nh, 420.0) * 3.2 + pow(nh, 56.0) * 0.12;
         float3 reflection = sky + sun_col * ((glint + spec) * shadow);
+
+        // Coloured local lights: tight specular glints + a soft diffuse lift so lanterns and
+        // glowstone sparkle on ponds at night (same falloff as world.hlsl: (1 - d^2/r^2)^2).
+        uint light_count = (uint)clamp(g_light_info.x + 0.5, 0.0, 64.0);
+        [loop] for (uint li = 0u; li < light_count; li++) {
+            float4 lp = g_lights[li * 2u];
+            float4 lc = g_lights[li * 2u + 1u];
+            float3 ld = lp.xyz - world_pos;
+            float d2 = dot(ld, ld);
+            float r2 = max(lp.w * lp.w, 1e-4);
+            float att = saturate(1.0 - d2 / r2);
+            att *= att;
+            float3 ldir = ld * rsqrt(max(d2, 1e-4));
+            float3 Hl = normalize(ldir + V);
+            float ndh = saturate(dot(N, Hl));
+            float lspec = pow(ndh, 160.0) * 2.2 + pow(ndh, 24.0) * 0.18;
+            float ldiff = saturate(dot(N, ldir)) * 0.20;
+            reflection += lc.rgb * (lc.w * att * (lspec + ldiff));
+        }
 
         // Refraction: sample the opaque scene copy at a small ripple-perturbed screen uv.
         float2 offs = N.xz * (0.032 * clamp(26.0 / max(dist, 1.0), 0.35, 1.8));

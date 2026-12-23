@@ -87,6 +87,13 @@ pub const VERTEX_CUTOUT: u8 = 4u8
 pub const VERTEX_TRANSLUCENT: u8 = 8u8
 // WorldVertex.flags bit 4: water block (water shader ripples/fresnel/refraction/absorption).
 pub const VERTEX_WATER: u8 = 16u8
+// WorldVertex.flags bit 5: emissive block (world shader adds surface emission = albedo * gain).
+pub const VERTEX_EMISSIVE: u8 = 32u8
+// WorldVertex.flags bit 6: foliage / plant block (backlit translucency + ambient floor).
+pub const VERTEX_LEAF: u8 = 64u8
+
+/// Maximum world-space coloured local lights accepted by `App.set_lights` / `vx_set_lights`.
+pub const MAX_LIGHTS: u32 = 64u32
 
 /// Edge length of the fixed sun shadow map (VX_SHADOW_MAP_SIZE).
 pub const SHADOW_MAP_SIZE: u32 = 2048u32
@@ -186,6 +193,22 @@ pub struct Stats {
     /// True once the offscreen still renderer has completed a frame (`STATS_FLAG_STILL`).
     pub still: bool,
     pub last_frame_cpu_ms: f32,
+}
+
+/// One world-space coloured point light for `App.set_lights` (32 bytes): world position (block
+/// center), influence radius in blocks, linear RGB colour and HDR diffuse intensity at the
+/// light center. The world (and water) shader adds `albedo * color * intensity * att * ndl`
+/// where `att = saturate(1 - d^2 / radius^2)^2`. Up to `MAX_LIGHTS` (64) lights are active.
+@derive(Eq, Show, Copy)
+pub struct Light {
+    pub pos: [f32; 3]
+    pub radius: f32
+    pub color: [f32; 3]
+    pub intensity: f32
+}
+
+pub fn Light.new(pos: [f32; 3], radius: f32, color: [f32; 3], intensity: f32) -> Light {
+    Light { pos: pos, radius: radius, color: color, intensity: intensity }
 }
 
 /// One 2D UI vertex (20 bytes): pixel position (origin top-left, +y down), atlas uv, packed
@@ -339,6 +362,16 @@ pub struct SceneParams {
     pub dof_max_blur: f32,
     /// 0..1 tilt-shift miniature band blur (edges only; sharp band around the center).
     pub tilt_shift: f32,
+    /// Requested cap on active local lights (0 = use every light set by `App.set_lights`).
+    pub light_count: f32,
+    /// Emissive surface emission multiplier (1.0 = base HDR gain; rigs tune ~0.8..1.4).
+    pub emissive_gain: f32,
+    /// Backlit foliage translucency strength (0 = off; default 0.5).
+    pub leaf_translucency: f32,
+    /// Screen-space god-ray strength 0..1 (0 = no sun shafts).
+    pub godray_intensity: f32,
+    /// God-ray decay per radial step (0.5..0.995; higher = longer shafts).
+    pub godray_decay: f32,
 }
 
 /// `SceneParams.backdrop_kind` values.
@@ -411,6 +444,11 @@ pub fn SceneParams.golden_hour(
         dof_aperture: 0.0f32,
         dof_max_blur: 8.0f32,
         tilt_shift: 0.0f32,
+        light_count: 0.0f32,
+        emissive_gain: 1.0f32,
+        leaf_translucency: 0.6f32,
+        godray_intensity: 0.45f32,
+        godray_decay: 0.93f32,
     }
 }
 
@@ -463,6 +501,11 @@ pub fn SceneParams.noon(
         dof_aperture: 0.0f32,
         dof_max_blur: 8.0f32,
         tilt_shift: 0.0f32,
+        light_count: 0.0f32,
+        emissive_gain: 1.0f32,
+        leaf_translucency: 0.45f32,
+        godray_intensity: 0.12f32,
+        godray_decay: 0.94f32,
     }
 }
 
@@ -516,6 +559,11 @@ pub fn SceneParams.overcast(
         dof_aperture: 0.0f32,
         dof_max_blur: 8.0f32,
         tilt_shift: 0.0f32,
+        light_count: 0.0f32,
+        emissive_gain: 1.0f32,
+        leaf_translucency: 0.35f32,
+        godray_intensity: 0.08f32,
+        godray_decay: 0.92f32,
     }
 }
 
@@ -567,6 +615,12 @@ priv fn scene_params_raw(p: SceneParams) -> SceneParamsRaw {
         dof_max_blur: p.dof_max_blur,
         tilt_shift: p.tilt_shift,
         pad: [0.0f32, 0.0f32],
+        light_count: p.light_count,
+        emissive_gain: p.emissive_gain,
+        leaf_translucency: p.leaf_translucency,
+        godray_intensity: p.godray_intensity,
+        godray_decay: p.godray_decay,
+        pad2: [0.0f32, 0.0f32, 0.0f32],
     }
 }
 
@@ -579,6 +633,8 @@ pub enum GpuError {
     UploadFailed(str),
     /// An offscreen still render (or its PNG-side GPU pass) failed; message from `vx_last_error()`.
     StillFailed(str),
+    /// `App.set_lights` was rejected (invalid handle or more than `MAX_LIGHTS` lights).
+    LightFailed(str),
 }
 
 /// One mesh draw in an offscreen still: an uploaded mesh id plus its column-major 4x4 model
@@ -886,6 +942,29 @@ pub fn App.draw_mesh_blend(a: App, id: MeshId, model: [f32; 16]) -> bool needs {
 /// Ends the scene opened by `App.begin_scene` (no more meshes until the next `begin_scene`).
 pub fn App.end_scene(a: App) -> bool needs { Vx } {
     Vx.scene_end(a.handle)
+}
+
+/// Uploads the world-space coloured local light list (up to `MAX_LIGHTS` = 64 lights; `lights`
+/// beyond 64 are rejected). The list replaces any previously set lights and persists across
+/// frames and `App.still_render` calls (the shim copies it into the per-frame light buffer at
+/// `begin_scene`). Call between frames, before `begin_scene`. `SceneParams.light_count` can cap
+/// the active count for a single frame (0 = use all). `SceneParams.emissive_gain` scales the
+/// emissive surface glow separately from these lights. Requires `gpu.Vx`.
+pub fn App.set_lights(a: App, lights: Vec<Light>) -> Result<(), GpuError> needs { Vx } {
+    let n: u64 = lights.len()
+    let raw: Vec<LightRaw> = Vec.with_capacity<LightRaw>(n)
+    let i: u64 = 0u64
+    while i < n {
+        let l = lights.view_of()[i]
+        raw.push(LightRaw {
+            pos: l.pos, radius: l.radius, color: l.color, intensity: l.intensity,
+        })
+        i += 1u64
+    }
+    if !Vx.set_lights(a.handle, raw.view_of()) {
+        return .Err(GpuError.LightFailed(last_error_msg()))
+    }
+    .Ok(())
 }
 
 // ---------------------------------------------------------------------------

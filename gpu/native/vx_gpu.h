@@ -108,7 +108,9 @@ typedef struct VxStats {
 //   offset 15: flags      u8               TEXFLAGS0 R8_UINT
 //       bits 0..1 = AO level (0 darkest .. 3 unoccluded), bit 2 (0x04) = alpha cutout
 //       (clip alpha < 0.5), bit 3 (0x08) = translucent, bit 4 (0x10) = water (water.hlsl water
-//       branch: ripples/fresnel/refraction/absorption vs the glass/ice branch), bits 5..7 = 0
+//       branch: ripples/fresnel/refraction/absorption vs the glass/ice branch), bit 5 (0x20) =
+//       emissive block (world.hlsl adds HDR surface emission), bit 6 (0x40) = foliage / plant
+//       (backlit sun translucency + ambient floor), bit 7 = 0
 //   offset 16: uv[2]      f32x2            TEXCOORD0 R32G32_FLOAT
 //   offset 24: layer      u32              TEXLAYER0 R32_UINT (Texture2DArray slice)
 //   offset 28: tint       u32 (RGBA8, UNORM: R = bits 0..7, A = bits 24..31) COLOR0 R8G8B8A8_UNORM
@@ -123,7 +125,7 @@ typedef struct VxWorldVertex {
     uint32_t tint;
 } VxWorldVertex;
 
-// Scene look parameters (400 bytes, align 4, no padding), passed to vx_scene_begin. All colors
+// Scene look parameters (432 bytes, align 4, no padding), passed to vx_scene_begin. All colors
 // are linear HDR (pre-exposure / pre-tonemap) RGB. Matrices are column-major 4x4.
 //   view_proj[16]      camera view-projection (camera -> clip)
 //   camera_pos[3]      world-space eye position
@@ -173,6 +175,14 @@ typedef struct VxWorldVertex {
 //   dof_max_blur       maximum blur radius in pixels at 720p (scaled by height / 720)
 //   tilt_shift         0..1 miniature band blur: sharp for |uv.y-0.5| <= 0.18, ramping to
 //                      dof_max_blur * tilt_shift at the top/bottom edge
+// Emissive / foliage / god-ray tail (appended after the original 400-byte record):
+//   light_count        requested cap on active local lights (0 = use all lights from vx_set_lights)
+//   emissive_gain      emissive surface HDR gain multiplier (1.0 = base; world shader also
+//                      multiplies by EMISSIVE_SURFACE_GAIN = 3.0)
+//   leaf_translucency  backlit foliage translucency strength (0 = off; default ~0.5)
+//   godray_intensity   screen-space god-ray strength 0..1 (0 = off)
+//   godray_decay       god-ray per-step decay 0.5..0.995 (higher = longer shafts)
+//   pad2[3]            padding to 432 bytes (16-byte multiple)
 typedef struct VxSceneParams {
     float view_proj[16];
     float camera_pos[3];
@@ -218,8 +228,27 @@ typedef struct VxSceneParams {
     float dof_aperture;
     float dof_max_blur;
     float tilt_shift;
-    float pad[2]; // 392..399: pad to a 16-byte multiple (400 bytes total)
+    float pad[2]; // 392..399: pad to a 16-byte multiple (original 400-byte record)
+    float light_count;       // 400
+    float emissive_gain;     // 404
+    float leaf_translucency; // 408
+    float godray_intensity;  // 412
+    float godray_decay;      // 416
+    float pad2[3];           // 420..431: pad to 432 bytes (16-byte multiple)
 } VxSceneParams;
+
+// World-space coloured local light for vx_set_lights (32 bytes, align 4). `pos` is the world
+// position (block centers), `radius` the influence radius in blocks, `color` linear RGB and
+// `intensity` the HDR diffuse multiplier at the light center. World.hlsl attenuates each light
+// with saturate(1 - d^2/radius^2)^2 and a Lambert ndl term; water.hlsl adds specular glints.
+typedef struct VxLight {
+    float pos[3];
+    float radius;
+    float color[3];
+    float intensity;
+} VxLight;
+
+#define VX_MAX_LIGHTS 64u
 
 // Mesh table / texture-array table limits (per app).
 #define VX_MAX_MESHES 4096u
@@ -308,7 +337,8 @@ bool vx_shadow_end(uint64_t handle);
 /// the sky fullscreen triangle first (depth off, behind the world), then binds the world PSO,
 /// depth state (D32_FLOAT, LESS, write on), the shader-visible SRV heap + the texture array and
 /// shadow-map SRV tables, the per-frame SceneConstants CBV (exposure, sun/sky/ground, fog,
-/// light matrix), and the camera root constants. `params` is a VxSceneParams record (232 B).
+/// light matrix), and the camera root constants. `params` is a VxSceneParams record (432 B);
+/// pending local lights from vx_set_lights are copied into the per-frame light buffer here.
 /// If no shadow pass ran for this frame, shadow_strength is forced to 0 (fully lit sun) for
 /// this frame. Meshes drawn afterwards (vx_draw_mesh) are depth-tested against each other and
 /// against the cleared depth buffer.
@@ -328,6 +358,15 @@ bool vx_draw_mesh_blend(uint64_t handle, uint64_t mesh_id, const float *model16)
 /// Ends the scene opened by vx_scene_begin. No more meshes may be drawn until the next
 /// vx_scene_begin. Returns false if no scene was active.
 bool vx_scene_end(uint64_t handle);
+
+/// Replaces the world-space coloured local light list used by the world and water shaders.
+/// `count` is 0..VX_MAX_LIGHTS (64); each VxLight is 32 bytes (pos.xyz + radius, color.rgb +
+/// intensity). The list is stored on the app and persists across frames and vx_still_render
+/// calls; it is copied into the per-frame light buffer at the next vx_scene_begin (the still
+/// renderer uses the same pending list). `params.light_count` in vx_scene_begin can cap the
+/// active count for one frame (0 = all). Safe between frames or during a frame before
+/// vx_scene_begin. Returns false on an invalid handle, count > 64 or NULL lights with count>0.
+bool vx_set_lights(uint64_t handle, const VxLight *lights, uint32_t count);
 
 /// Frame end: starts the (empty) render pass if nothing was drawn this frame, transitions the
 /// back buffer RENDER_TARGET -> PRESENT, closes the command list, executes it, signals the

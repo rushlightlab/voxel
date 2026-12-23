@@ -97,6 +97,54 @@ priv fn parse_i64(s: str) -> Option<i64> {
     return .Some(v)
 }
 
+/// Parses a time-of-day argument in hours: decimal ("17.3") or "HH:MM" ("17:20"), 0..24.
+priv fn parse_time_arg(s: str) -> Option<f32> {
+    let bytes: [u8] = s
+    if bytes.len == 0u64 || bytes.len > 16u64 { return .None }
+    let colon: i64 = -1i64
+    let i: u64 = 0u64
+    while i < bytes.len {
+        if bytes[i] == 58u8 {
+            if colon >= 0i64 { return .None }
+            colon = i.to_i64()
+        }
+        i += 1u64
+    }
+    if colon >= 0i64 {
+        let hh_s: str = s[0u64..colon.to_u64()]
+        let mm_s: str = s[colon.to_u64() + 1u64..bytes.len]
+        let .Some(hh) = parse_i64(hh_s) else { return .None }
+        let .Some(mm) = parse_i64(mm_s) else { return .None }
+        if hh < 0i64 || hh > 24i64 || mm < 0i64 || mm > 59i64 { return .None }
+        let t: f32 = hh.to_f32() + mm.to_f32() / 60.0f32
+        if t > 24.0f32 { return .None }
+        return .Some(t)
+    }
+    let v: f32 = 0.0f32
+    let scale: f32 = 0.1f32
+    let dot: bool = false
+    let j: u64 = 0u64
+    while j < bytes.len {
+        let c: u8 = bytes[j]
+        if c == 46u8 && !dot {
+            dot = true
+            j += 1u64
+            continue
+        }
+        if c < 48u8 || c > 57u8 { return .None }
+        let d: f32 = (c - 48u8).to_f32()
+        if dot {
+            v = v + d * scale
+            scale = scale * 0.1f32
+        } else {
+            v = v * 10.0f32 + d
+        }
+        j += 1u64
+    }
+    if v < 0.0f32 || v > 24.0f32 { return .None }
+    .Some(v)
+}
+
 /// Drops a parenthesized suffix from a token ("Radeon(TM)" -> "Radeon", "(TM)" -> "").
 priv fn strip_paren(tok: str) -> str {
     let segs = std.text.split(tok, "(")
@@ -159,6 +207,8 @@ priv fn usage() -> str {
     s.push("  --filter ID   camera filter override after the preset: natural, golden_warm, portrait_400,\n")
     s.push("                tungsten_800, vivid, mono_classic, noir, pastel_dream, pro_mist, vintage_90s\n")
     s.push("  --elev DEG    initial orbit camera elevation in degrees, -5..85 (default: 38)\n")
+    s.push("  --azimuth DEG initial orbit camera azimuth in degrees, -360..360 (default: 41.25)\n")
+    s.push("  --time H      custom time of day in hours (decimal or HH:MM) driving the Light slider\n")
     s.push("  --render PATH CLI render mode (world mode): render one still PNG after warm-up, save it\n")
     s.push("                to PATH, print 'still saved: <path> (WxH, N ms)' and exit 0\n")
     s.push("  --size WxH    still target size (default: 3840x2160 for 16:9, 2048x2048 for 1:1)\n")
@@ -168,6 +218,7 @@ priv fn usage() -> str {
     s.push("  --logo PATH   logo image (PNG) drawn bottom-right in stills\n")
     s.push("  --mark S      mark text drawn bottom-right when no --logo is given\n")
     s.push("  --out DIR     in-app still output directory (default: %USERPROFILE%\\Pictures\\Voxel)\n")
+    s.push("  --lights MODE emissive local lights + god rays: on (default) or off (A/B captures)\n")
     return s
 }
 
@@ -309,6 +360,257 @@ priv fn cleanup_meshes(
 priv struct DrawItem {
     dist: f32,
     idx: u64,
+}
+
+// ---------------------------------------------------------------------------
+// Emissive block light collection (realism pass 4)
+// ---------------------------------------------------------------------------
+
+/// Local light intensity scale applied to `mcdata.EmissiveSpec.power` when building light
+/// candidates (HDR diffuse multiplier at the block center).
+const LIGHT_INTENSITY_SCALE: f32 = 0.50f32
+/// Maximum emissive block candidates kept (nearest to the world pivot); the per-frame selector
+/// picks the nearest 64 to the camera from these.
+const LIGHT_CANDIDATE_CAP: u64 = 512u64
+/// Maximum lights uploaded per frame (== gpu.MAX_LIGHTS).
+const LIGHT_UPLOAD_MAX: u64 = 64u64
+
+/// One emissive block candidate found while scanning the loaded sections: world-space block
+/// center + local-light parameters derived from `mcdata.EmissiveSpec`.
+@derive(Copy)
+priv struct EmissiveCandidate {
+    pos: [f32; 3],
+    color: [f32; 3],
+    radius: f32,
+    intensity: f32,
+}
+
+@derive(Copy)
+priv struct LightPick {
+    dist: f32,
+    idx: u64,
+}
+
+priv fn dist2_pts(a: [f32; 3], b: [f32; 3]) -> f32 {
+    let dx: f32 = a[0u64] - b[0u64]
+    let dy: f32 = a[1u64] - b[1u64]
+    let dz: f32 = a[2u64] - b[2u64]
+    dx * dx + dy * dy + dz * dz
+}
+
+priv fn make_emissive_candidate(wx: i32, wy: i32, wz: i32, sp: mcdata.EmissiveSpec) -> EmissiveCandidate {
+    EmissiveCandidate {
+        pos: [wx.to_f32() + 0.5f32, wy.to_f32() + 0.5f32, wz.to_f32() + 0.5f32],
+        color: [sp.r, sp.g, sp.b],
+        radius: sp.radius,
+        intensity: sp.power * LIGHT_INTENSITY_SCALE,
+    }
+}
+
+/// Keeps `cands` at `LIGHT_CANDIDATE_CAP` entries nearest `pivot`: when full, replaces the
+/// current farthest candidate if the new one is closer (so huge glowing sections stay bounded).
+priv fn push_candidate_capped(mut cands: Vec<EmissiveCandidate>, cand: EmissiveCandidate, pivot: [f32; 3]) {
+    let n = cands.len()
+    if n < LIGHT_CANDIDATE_CAP {
+        cands.push(cand)
+        return
+    }
+    let nd: f32 = dist2_pts(cand.pos, pivot)
+    let cv = cands.slice_mut(0u64, n)
+    let worst_i: u64 = 0u64
+    let worst_d: f32 = dist2_pts(cv[0u64].pos, pivot)
+    let i: u64 = 1u64
+    while i < n {
+        let d: f32 = dist2_pts(cv[i].pos, pivot)
+        if d > worst_d {
+            worst_d = d
+            worst_i = i
+        }
+        i += 1u64
+    }
+    if nd < worst_d {
+        cv[worst_i] = cand
+    }
+}
+
+/// Scans every loaded section for block states that are emissive per `mcdata.emissive_for`,
+/// building world-space light candidates at block centers (+0.5) and per-type counts. Returns
+/// `(candidates capped at 512 nearest the pivot, total emissive blocks found, type names, type
+/// counts)`. Cheap because the per-state emissive flag/spec is resolved once per registry id.
+priv fn collect_emissive_candidates(
+    set: mesh.ChunkSet, coords: Vec<(i32, i32)>, registry: mcdata.BlockStateRegistry, pivot: [f32; 3],
+) -> (Vec<EmissiveCandidate>, u64, Vec<str>, Vec<u64>) {
+    let state_len: u64 = mcdata.BlockStateRegistry.len(registry)
+    let flags: Vec<u8> = Vec.filled(state_len, 0u8)
+    let specs: Vec<mcdata.EmissiveSpec> = Vec.filled(state_len, mcdata.EmissiveSpec {
+        r: 0.0f32, g: 0.0f32, b: 0.0f32, power: 0.0f32, radius: 0.0f32,
+    })
+    let counts: Vec<u64> = Vec.filled(state_len, 0u64)
+    let fv = flags.slice_mut(0u64, state_len)
+    let sv = specs.slice_mut(0u64, state_len)
+    let sid: u64 = 0u64
+    while sid < state_len {
+        match registry.get_view(sid.to_u32()) {
+            .Some(st) => {
+                match mcdata.emissive_for(st.name) {
+                    .Some(sp) => {
+                        fv[sid] = 1u8
+                        sv[sid] = sp
+                    },
+                    .None => {}
+                }
+            },
+            .None => {}
+        }
+        sid += 1u64
+    }
+    let fview = flags.view_of()
+    let sview = specs.view_of()
+    let cands: Vec<EmissiveCandidate> = Vec.with_capacity<EmissiveCandidate>(LIGHT_CANDIDATE_CAP)
+    let total: u64 = 0u64
+    let ci: u64 = 0u64
+    while ci < coords.len() {
+        let (cx, cz) = coords.view_of()[ci]
+        let wx0: i32 = cx * 16i32
+        let wz0: i32 = cz * 16i32
+        match set.chunk_view(cx, cz) {
+            .Some(chunk) => {
+                for sec in chunk.sections {
+                    let wy0: i32 = sec.y * 16i32
+                    if sec.uniform {
+                        let uid = sec.uniform_state.to_u64()
+                        if uid < state_len && fview[uid] != 0u8 {
+                            let sp = sview[uid]
+                            let ly: i32 = 0i32
+                            while ly < 16i32 {
+                                let lz: i32 = 0i32
+                                while lz < 16i32 {
+                                    let lx: i32 = 0i32
+                                    while lx < 16i32 {
+                                        let cand = make_emissive_candidate(wx0 + lx, wy0 + ly, wz0 + lz, sp)
+                                        push_candidate_capped(mut cands, cand, pivot)
+                                        total += 1u64
+                                        lx += 1i32
+                                    }
+                                    lz += 1i32
+                                }
+                                ly += 1i32
+                            }
+                            let cv = counts.slice_mut(0u64, state_len)
+                            cv[uid] = cv[uid] + 4096u64
+                        }
+                    } else {
+                        let cells = sec.cells.view_of()
+                        let k: u64 = 0u64
+                        while k < cells.len() {
+                            let s = cells[k].to_u64()
+                            if s < state_len && fview[s] != 0u8 {
+                                let lx = (k & 15u64).to_i32()
+                                let lz = ((k >> 4u64) & 15u64).to_i32()
+                                let ly = ((k >> 8u64) & 15u64).to_i32()
+                                let cand = make_emissive_candidate(wx0 + lx, wy0 + ly, wz0 + lz, sview[s])
+                                push_candidate_capped(mut cands, cand, pivot)
+                                total += 1u64
+                                let cv = counts.slice_mut(0u64, state_len)
+                                cv[s] = cv[s] + 1u64
+                            }
+                            k += 1u64
+                        }
+                    }
+                }
+            },
+            .None => {}
+        }
+        ci += 1u64
+    }
+    // Aggregate per-state counts into per-type (block path) totals for the load report.
+    let type_names: Vec<str> = []
+    let type_counts: Vec<u64> = []
+    let cview = counts.view_of()
+    let si: u64 = 0u64
+    while si < state_len {
+        if fview[si] != 0u8 && cview[si] > 0u64 {
+            let cnt = cview[si]
+            match registry.get_view(si.to_u32()) {
+                .Some(st) => {
+                    let short = mcdata.emissive_path(st.name)
+                    let n = type_names.len()
+                    let found: bool = false
+                    let ti: u64 = 0u64
+                    while ti < n && !found {
+                        if type_names.view_of()[ti] == short {
+                            let tc = type_counts.slice_mut(0u64, n)
+                            tc[ti] = tc[ti] + cnt
+                            found = true
+                        } else {
+                            ti += 1u64
+                        }
+                    }
+                    if !found && n < 24u64 {
+                        type_names.push(short)
+                        type_counts.push(cnt)
+                    }
+                },
+                .None => {}
+            }
+        }
+        si += 1u64
+    }
+    (cands, total, type_names, type_counts)
+}
+
+/// Picks the nearest `LIGHT_UPLOAD_MAX` (64) candidates to `eye`, sorted nearest-first, as
+/// `gpu.Light` records for `App.set_lights`. Called every frame so moving the camera keeps the
+/// nearby lanterns/torches lit.
+priv fn select_lights(cands: Vec<EmissiveCandidate>, eye: [f32; 3]) -> Vec<gpu.Light> {
+    let n: u64 = cands.len()
+    let picks: Vec<LightPick> = Vec.with_capacity<LightPick>(n)
+    let i: u64 = 0u64
+    while i < n {
+        picks.push(LightPick { dist: dist2_pts(cands.view_of()[i].pos, eye), idx: i })
+        i += 1u64
+    }
+    picks.sort_by(|a: LightPick, b: LightPick| -> Ordering {
+        if a.dist < b.dist {
+            Ordering.Less
+        } else if a.dist > b.dist {
+            Ordering.Greater
+        } else {
+            Ordering.Equal
+        }
+    })
+    let m: u64 = if n < LIGHT_UPLOAD_MAX { n } else { LIGHT_UPLOAD_MAX }
+    let out: Vec<gpu.Light> = Vec.with_capacity<gpu.Light>(m)
+    let k: u64 = 0u64
+    while k < m {
+        let c = cands.view_of()[picks.view_of()[k].idx]
+        out.push(gpu.Light.new(c.pos, c.radius, c.color, c.intensity))
+        k += 1u64
+    }
+    out
+}
+
+/// Human-readable type list for the load report, e.g. "lantern x5, torch x3" (up to 8 types).
+priv fn light_types_text(type_names: Vec<str>, type_counts: Vec<u64>) -> str {
+    let s: str = ""
+    let n: u64 = type_names.len()
+    let i: u64 = 0u64
+    while i < n && i < 8u64 {
+        if i > 0u64 {
+            s.push(", ")
+        }
+        s.push(type_names.view_of()[i])
+        s.push(" x")
+        s.push_u64(type_counts.view_of()[i])
+        i += 1u64
+    }
+    if n > 8u64 {
+        s.push(", ...")
+    }
+    if s.len() == 0u64 {
+        s.push("none")
+    }
+    s
 }
 
 // ---------------------------------------------------------------------------
@@ -659,7 +961,7 @@ priv fn save_still_png(path: str, png: Vec<u8>) -> Result<str, str> needs { std.
 /// PNG file bytes.
 priv fn render_current_still(
     app: gpu.App, tex_id: gpu.TexArrayId, width: u32, height: u32, q: QuickState, world_pivot: [f32; 3],
-    radius: i64, elapsed_s: f32, mesh_ids: [gpu.MeshId], mesh_origins: [[f32; 3]],
+    radius: i64, elapsed_s: f32, lights_on: bool, mesh_ids: [gpu.MeshId], mesh_origins: [[f32; 3]],
     trans_mesh_ids: [gpu.MeshId], trans_origins: [[f32; 3]], template: StillTemplate, credits: str,
     mark: str, has_logo: bool, logo_w: u32, logo_h: u32, logo_rgba: [u8],
 ) -> Result<Vec<u8>, str> needs { std.mem.Arena, gpu.Vx } {
@@ -674,6 +976,9 @@ priv fn render_current_still(
     let light_center: [f32; 3] = [world_pivot[0u64], world_pivot[1u64] + 4.0f32, world_pivot[2u64]]
     let light_vp = light_view_proj(rig.sun_dir, light_center, half_ext)
     let params = rig_to_params(rig, view_proj, eye, light_vp, rad_blocks, elapsed_s, world_pivot[1u64], q.distance)
+    if !lights_on {
+        params.godray_intensity = 0.0f32
+    }
     let opaque: Vec<gpu.StillDraw> = Vec.with_capacity<gpu.StillDraw>(mesh_ids.len())
     let i: u64 = 0u64
     while i < mesh_ids.len() {
@@ -714,6 +1019,10 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     let filter_arg: str = ""
     let has_filter_arg: bool = false
     let elev_deg: f32 = 38.0f32
+    let azimuth_deg: f32 = 41.25f32
+    let has_azimuth_arg: bool = false
+    let time_arg: f32 = 0.0f32
+    let has_time_arg: bool = false
     let render_arg: str = ""
     let has_render_arg: bool = false
     let still_w: u32 = 0u32
@@ -727,6 +1036,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     let mark_arg: str = ""
     let out_dir_arg: str = ""
     let has_out_arg: bool = false
+    let lights_on: bool = true
     let ai: u64 = 0u64
     while ai < args.len() {
         let a: str = args[ai]
@@ -849,6 +1159,28 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 return 2u8
             }
             ai += 1u64
+        } else if a == "--azimuth" && ai + 1u64 < args.len() {
+            let v = parse_i64(args[ai + 1u64]) ?? 999i64
+            if v >= -360i64 && v <= 360i64 {
+                azimuth_deg = v.to_f32()
+                has_azimuth_arg = true
+            } else {
+                let _ = write_out("error: --azimuth expects an integer in -360..360 degrees\n")
+                return 2u8
+            }
+            ai += 1u64
+        } else if a == "--time" && ai + 1u64 < args.len() {
+            match parse_time_arg(args[ai + 1u64]) {
+                .Some(t) => {
+                    time_arg = t
+                    has_time_arg = true
+                }
+                .None => {
+                    let _ = write_out("error: --time expects hours in 0..24 (e.g. 17.3 or 17:20)\n")
+                    return 2u8
+                }
+            }
+            ai += 1u64
         } else if a == "--render" && ai + 1u64 < args.len() {
             render_arg = args[ai + 1u64].clone()
             has_render_arg = true
@@ -891,6 +1223,17 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         } else if a == "--out" && ai + 1u64 < args.len() {
             out_dir_arg = args[ai + 1u64].clone()
             has_out_arg = true
+            ai += 1u64
+        } else if a == "--lights" && ai + 1u64 < args.len() {
+            let lv: str = std.text.lower(args[ai + 1u64])
+            if lv == "off" || lv == "0" || lv == "false" {
+                lights_on = false
+            } else if lv == "on" || lv == "1" || lv == "true" {
+                lights_on = true
+            } else {
+                let _ = write_out("error: --lights expects 'on' or 'off'\n")
+                return 2u8
+            }
             ai += 1u64
         } else if a == "--tearing" {
             tearing = true
@@ -954,7 +1297,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             let detail: str = match e {
                 .CreateFailed(m) => m,
                 .UploadFailed(m) => m,
-                .StillFailed(m) => m,
+                .StillFailed(m) => m, .LightFailed(m) => m,
             }
             let msg: str = "error: could not create the window/GPU device: "
             msg.push(detail)
@@ -996,6 +1339,13 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         q.aspect = aspect_arg
     }
     q.elevation_deg = elev_deg
+    if has_azimuth_arg {
+        q.azimuth = azimuth_deg * (std.f32.PI / 180.0f32)
+    }
+    if has_time_arg {
+        q.time_mode_custom = true
+        q.time_hours = time_arg
+    }
 
     let cur_w: u32 = st0.width
     let cur_h: u32 = st0.height
@@ -1027,6 +1377,10 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     let bake_ms: u64 = 0u64
     let mesh_ms: u64 = 0u64
     let upload_ms: u64 = 0u64
+    let light_cands: Vec<EmissiveCandidate> = Vec.new<EmissiveCandidate>()
+    let world_lights_total: u64 = 0u64
+    let world_lights_uploaded: u64 = 0u64
+    let world_light_types: str = ""
 
     // 3a. World mode: load chunks -> intern states -> bake models + textures -> mesh + upload.
     if world_mode {
@@ -1145,6 +1499,15 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         }
         decode_ms = (std.sys.Clock.now() - t_dec) / 1_000_000u64
 
+        // Emissive block scan (mcdata.emissive_for): world-space light candidates at block
+        // centers, capped at the 512 nearest the pivot; the render loop uploads the nearest 64
+        // to the camera each frame via App.set_lights.
+        let collected = collect_emissive_candidates(set, chunk_coords, registry, world_pivot)
+        light_cands = collected.0
+        world_lights_total = collected.1
+        world_light_types = light_types_text(collected.2, collected.3)
+        world_lights_uploaded = if light_cands.len() < LIGHT_UPLOAD_MAX { light_cands.len() } else { LIGHT_UPLOAD_MAX }
+
         let t_bake = std.sys.Clock.now()
         let table = mesh.bake_registry(pack, registry)
         bake_ms = (std.sys.Clock.now() - t_bake) / 1_000_000u64
@@ -1174,7 +1537,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         let t_tex = std.sys.Clock.now()
         tex_id = app.texarray_create(mesh.TEX_SIZE, mesh.TEX_SIZE, world_layers, table.textures.rgba.view_of()) catch {
             e => {
-                let detail: str = match e { .CreateFailed(m) => m, .UploadFailed(m) => m, .StillFailed(m) => m }
+                let detail: str = match e { .CreateFailed(m) => m, .UploadFailed(m) => m, .StillFailed(m) => m, .LightFailed(m) => m }
                 let _ = err_line("texture array upload failed: ${detail}")
                 cleanup_meshes(app, mesh_ids, trans_mesh_ids, tex_id)
                 app.destroy()
@@ -1212,7 +1575,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 let t_up0 = std.sys.Clock.now()
                 let id = app.mesh_upload(mb.vertices.view_of(), mb.indices.view_of()) catch {
                     e => {
-                        let detail: str = match e { .CreateFailed(m) => m, .UploadFailed(m) => m, .StillFailed(m) => m }
+                        let detail: str = match e { .CreateFailed(m) => m, .UploadFailed(m) => m, .StillFailed(m) => m, .LightFailed(m) => m }
                         let _ = err_line("chunk mesh upload failed: ${detail}")
                         cleanup_meshes(app, mesh_ids, trans_mesh_ids, tex_id)
                         app.destroy()
@@ -1232,7 +1595,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                     mb.translucent_vertices.view_of(), mb.translucent_indices.view_of(),
                 ) catch {
                     e => {
-                        let detail: str = match e { .CreateFailed(m) => m, .UploadFailed(m) => m, .StillFailed(m) => m }
+                        let detail: str = match e { .CreateFailed(m) => m, .UploadFailed(m) => m, .StillFailed(m) => m, .LightFailed(m) => m }
                         let _ = err_line("chunk translucent mesh upload failed: ${detail}")
                         cleanup_meshes(app, mesh_ids, trans_mesh_ids, tex_id)
                         app.destroy()
@@ -1260,6 +1623,13 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         load_msg.push("geometry: ${world_quads} quads, ${world_verts} vertices, ${world_indices} indices\n")
         load_msg.push("translucent: ${world_trans_quads} quads, ${world_trans_verts} vertices, ${trans_mesh_ids.len()} meshes (${state_water} water states: ${trans_kinds})\n")
         load_msg.push("textures: ${world_layers} layers (${world_missing_textures} missing), ${world_missing_models} missing models\n")
+        let lights_line: str = "lights: ${world_lights_total} emissive blocks (${world_light_types}), "
+        if lights_on {
+            lights_line.push("${world_lights_uploaded} uploaded (max 64)\n")
+        } else {
+            lights_line.push("0 uploaded (disabled by --lights off)\n")
+        }
+        load_msg.push(lights_line)
         let post_line: str = "post: golden hour, exposure 0.56, ACES"
         if st0.post { post_line.push(", HDR scene") } else { post_line.push(", HDR scene off") }
         if st0.bloom { post_line.push(", bloom 1/2+1/4") } else { post_line.push(", bloom off") }
@@ -1291,7 +1661,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 let detail: str = match e {
                     .CreateFailed(m) => m,
                     .UploadFailed(m) => m,
-                    .StillFailed(m) => m,
+                    .StillFailed(m) => m, .LightFailed(m) => m,
                 }
                 let msg: str = "error: texture array upload failed: "
                 msg.push(detail)
@@ -1307,7 +1677,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 let detail: str = match e {
                     .CreateFailed(m) => m,
                     .UploadFailed(m) => m,
-                    .StillFailed(m) => m,
+                    .StillFailed(m) => m, .LightFailed(m) => m,
                 }
                 let msg: str = "error: platform mesh upload failed: "
                 msg.push(detail)
@@ -1323,7 +1693,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 let detail: str = match e {
                     .CreateFailed(m) => m,
                     .UploadFailed(m) => m,
-                    .StillFailed(m) => m,
+                    .StillFailed(m) => m, .LightFailed(m) => m,
                 }
                 let msg: str = "error: props mesh upload failed: "
                 msg.push(detail)
@@ -1454,8 +1824,19 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                     break
                 }
             }
+            // Emissive local lights: pick the nearest 64 candidates to the current camera and
+            // upload them (persists as the pending list the still renderer also uses).
+            if lights_on {
+                let frame_lights = select_lights(light_cands, eye)
+                let _ = app.set_lights(frame_lights)
+            } else {
+                let _ = app.set_lights(Vec.new<gpu.Light>())
+            }
             // Pass 2: main pass = sky (fullscreen, depth off) -> world meshes.
             let params = rig_to_params(rig, view_proj, eye, light_vp, rad_blocks, elapsed_s, world_pivot[1u64], q.distance)
+            if !lights_on {
+                params.godray_intensity = 0.0f32
+            }
             if !app.begin_scene(tex_id, params) {
                 fail_msg = gpu.last_error()
                 exit_code = 3u8
@@ -1602,7 +1983,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             let tpl: StillTemplate = if has_template_arg { template_arg } else { still_template_for(q.aspect) }
             let t_still0 = std.sys.Clock.now()
             let png_result = render_current_still(
-                app, tex_id, sw, sh, q, world_pivot, radius, elapsed_s, mesh_ids.view_of(),
+                app, tex_id, sw, sh, q, world_pivot, radius, elapsed_s, lights_on, mesh_ids.view_of(),
                 mesh_origins.view_of(), trans_mesh_ids.view_of(), trans_origins.view_of(), tpl,
                 credits_arg, mark_arg, has_logo, logo.w, logo.h, logo.rgba.view_of(),
             )
@@ -1733,6 +2114,13 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         summary.push(", ")
         summary.push_u64(trans_mesh_ids.len())
         summary.push(" translucent meshes")
+        if lights_on && world_lights_uploaded > 0u64 {
+            summary.push(", ")
+            summary.push_u64(world_lights_uploaded)
+            summary.push(" lights")
+        } else if !lights_on {
+            summary.push(", lights off")
+        }
     } else if is_mesh {
         summary.push(", demo mesh, ")
         summary.push_u64(TEX_LAYERS.to_u64())

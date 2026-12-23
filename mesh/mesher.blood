@@ -156,6 +156,44 @@ pub fn name_is_opaque(name: str) -> bool {
     !name_is_transparent(name)
 }
 
+/// True when `name` is an emissive block per `mcdata.emissive_for` (torches, lanterns, glowstone,
+/// sea lanterns, froglights, candles, lava, ...). Emissive quads get `VERTEX_EMISSIVE` (bit 5)
+/// so the world shader adds HDR surface emission; the app also scans the loaded sections with the
+/// same table to place coloured local lights.
+pub fn name_is_emissive(name: str) -> bool {
+    mcdata.is_emissive(name)
+}
+
+/// Foliage / plant rule for the `VERTEX_LEAF` flag (bit 6) and backlit leaf translucency: a
+/// block whose path contains one of `leaves`, `vine`, `grass`, `fern`, `flower`, `sapling`,
+/// `bush`, `mushroom` (plus a few common flower/plant names that do not carry the word flower:
+/// poppy, dandelion, tulip, orchid, allium, bluet, lily, sunflower, lilac, peony, azalea, bamboo,
+/// kelp, seagrass, spore_blossom, torchflower, pitcher_plant, sugar_cane, cactus, `*_bush`).
+/// `grass_block` (and legacy `grass_path`) are full terrain blocks, not plants, and return false.
+/// Namespace prefixes and state suffixes are tolerated the same way `mcdata` lookup helpers do.
+pub fn name_is_foliage(name: str) -> bool {
+    let path = mcdata.emissive_path(name)
+    if path.len() == 0u64 { return false }
+    if path == "grass_block" || path == "grass_path" || path == "dirt_path" { return false }
+    let keys: [str; 8] = ["leaves", "vine", "grass", "fern", "flower", "sapling", "bush", "mushroom"]
+    let i: u64 = 0u64
+    while i < 8u64 {
+        if std.text.contains(path, keys[i]) { return true }
+        i += 1u64
+    }
+    let extras: [str; 22] = [
+        "poppy", "dandelion", "tulip", "orchid", "allium", "bluet", "lily", "sunflower", "lilac",
+        "peony", "azalea", "bamboo", "kelp", "seagrass", "spore_blossom", "torchflower",
+        "pitcher_plant", "sugar_cane", "cactus", "sweet_berry", "mangrove_propagule", "daisy",
+    ]
+    let j: u64 = 0u64
+    while j < 22u64 {
+        if std.text.contains(path, extras[j]) { return true }
+        j += 1u64
+    }
+    false
+}
+
 /// True when `quads` are exactly the six full-size 0..1 cube faces (each face once, each with
 /// `cullface == Some(face)`). Used together with the transparent keyword list to derive
 /// `StateMesh.opaque` from the baked model instead of a block-name allowlist.
@@ -1110,6 +1148,10 @@ pub fn mesh_chunk(
             }
             let is_trans: bool = entry.translucent
             let is_water: bool = is_trans && name_is_water(entry.name)
+            // Emissive (torches/lanterns/glowstone/...) and foliage flags are per block state;
+            // translucent water/glass quads never get them.
+            let flag_emissive: u8 = if !is_trans && name_is_emissive(entry.name) { gpu.VERTEX_EMISSIVE } else { 0u8 }
+            let flag_leaf: u8 = if !is_trans && name_is_foliage(entry.name) { gpu.VERTEX_LEAF } else { 0u8 }
             let tint_kind: u8 = entry.tint_kind
             let group: u32 = sinfo >> 8u32
             let ox: f32 = lx.to_f32()
@@ -1175,9 +1217,9 @@ pub fn mesh_chunk(
                             gpu.VERTEX_TRANSLUCENT
                         }
                     } else if cutout {
-                        gpu.VERTEX_CUTOUT
+                        gpu.VERTEX_CUTOUT | flag_emissive | flag_leaf
                     } else {
-                        0u8
+                        flag_emissive | flag_leaf
                     }
                     let dir = normal_dir(ni)
                     if is_trans {

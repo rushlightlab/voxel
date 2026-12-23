@@ -40,7 +40,7 @@
 #define VX_SWAPCHAIN_BUFFERS 3u
 #define VX_NAME_CAP 128u
 #define VX_ERROR_CAP 512u
-#define VX_SRV_HEAP_CAP 74u        // 0 shadow, 1..64 tex arrays, 65 UI, 66..72 HDR/post, 73 still image
+#define VX_SRV_HEAP_CAP 75u        // 0 shadow, 1..64 tex arrays, 65 UI, 66..72 HDR/post, 73 still image, 74 god rays
 #define VX_SRV_SHADOW_SLOT 0u      // fixed SRV slot of the sun shadow map
 #define VX_SRV_TEXARRAY_BASE 1u    // texture array table slot i -> SRV slot 1 + i
 #define VX_SRV_UI_SLOT 65u         // fixed SRV slot of the 2D UI glyph/fill atlas
@@ -52,14 +52,17 @@
 #define VX_SRV_BLOOM_QUARTER_A_SLOT 71u
 #define VX_SRV_BLOOM_QUARTER_B_SLOT 72u
 #define VX_SRV_UI_IMAGE_SLOT 73u   // still logo image bound to the UI PSO while drawing image quads
+#define VX_SRV_GODRAY_SLOT 74u     // quarter-res RGBA16F god-ray target (post composite t4)
 // RTV heap: slots 0..2 = swapchain back buffers, 3 = HDR scene, 4..7 = bloom ping-pong targets,
-// 8 = temporary offscreen still output target (B8G8R8A8_UNORM_SRGB, used while still_active).
+// 8 = temporary offscreen still output target (B8G8R8A8_UNORM_SRGB, used while still_active),
+// 9 = quarter-res god-ray target (RGBA16F).
 #define VX_RTV_HDR_SLOT 3u
 #define VX_RTV_BLOOM_HALF_A_SLOT 4u
 #define VX_RTV_BLOOM_HALF_B_SLOT 5u
 #define VX_RTV_BLOOM_QUARTER_A_SLOT 6u
 #define VX_RTV_BLOOM_QUARTER_B_SLOT 7u
 #define VX_RTV_STILL_SLOT 8u
+#define VX_RTV_GODRAY_SLOT 9u
 #define VX_UI_ATLAS_BYTES ((size_t)VX_UI_ATLAS_DIM * (size_t)VX_UI_ATLAS_DIM * 4u)
 #define VX_UI_VERTEX_BYTES 20u     // sizeof(VxUiVertex), asserted in vx_gpu.c
 #define VX_WORLD_CAMERA_DWORDS 20u // view_proj[16] + camera xyz + reserve
@@ -69,6 +72,8 @@
 #define VX_POST_CONST_DWORDS 12u   // p0 (threshold/intensity/sat/contrast), p1 (warm/vig/aspect/exp), p2 (dir, texel)
 #define VX_SCENE_CB_BYTES 512u     // per-frame SceneConstants slot (one per back buffer, 256-aligned)
 #define VX_SCENE_CB_SLOTS VX_SWAPCHAIN_BUFFERS
+#define VX_LIGHT_CB_BYTES 2048u    // per-frame local light buffer: 64 x VxLight (32 B each)
+#define VX_LIGHT_CB_SLOTS VX_SWAPCHAIN_BUFFERS
 
 typedef struct VxPendingEvents {
     VxEvent items[VX_MAX_PENDING_EVENTS];
@@ -114,7 +119,9 @@ typedef struct VxSceneGpu {
     float tint[4];             // 400  rgb = tint multiplier, w = grain
     float dof[4];              // 416  x dof_enabled, y dof_focus, z dof_aperture, w dof_max_blur
     float tilt[4];             // 432  x tilt_shift, yzw reserved
-    float reserved[16];        // 448..511 pad to 512 B
+    float extra[4];            // 448  x emissive_gain, y leaf_translucency, z godray_intensity, w godray_decay
+    float light_info[4];       // 464  x active local light count (0..64), yzw reserved
+    float reserved[8];         // 480..511 pad to 512 B
 } VxSceneGpu;
 
 // One uploaded Texture2DArray: DEFAULT-heap sRGB texture with a full mip chain, SRV in slot
@@ -181,6 +188,7 @@ typedef struct VxApp {
     ID3D12Resource *scene_copy;  // opaque scene copy for refraction (SRV slot 66)
     ID3D12Resource *bloom_half[2];
     ID3D12Resource *bloom_quarter[2];
+    ID3D12Resource *godray_target; // quarter-res RGBA16F god-ray target (RTV 9, SRV 74)
     uint32_t bloom_half_w;
     uint32_t bloom_half_h;
     uint32_t bloom_quarter_w;
@@ -210,6 +218,7 @@ typedef struct VxApp {
     ID3D12PipelineState *post_bright_pso;    // RGBA16F bloom target
     ID3D12PipelineState *post_down_pso;      // RGBA16F bloom target
     ID3D12PipelineState *post_blur_pso;      // RGBA16F bloom target
+    ID3D12PipelineState *post_godray_pso;    // quarter-res RGBA16F god-ray target
     ID3D12PipelineState *post_composite_pso; // swapchain sRGB RTV
     bool has_post;
     bool has_bloom;
@@ -226,9 +235,16 @@ typedef struct VxApp {
     bool has_shadow;
     bool shadow_in_psr; // map currently in PIXEL_SHADER_RESOURCE (else DEPTH_WRITE)
 
-    // --- Per-frame scene constants: mapped UPLOAD buffer, VX_SCENE_CB_SLOTS x 256 B ---
+    // --- Per-frame scene constants: mapped UPLOAD buffer, VX_SCENE_CB_SLOTS x 512 B ---
     ID3D12Resource *scene_cb;
     uint8_t *scene_cb_mapped;
+
+    // --- World-space local lights: CPU-side pending list (persists across frames/stills) +
+    //     per-back-buffer mapped UPLOAD light buffer (VX_LIGHT_CB_SLOTS x 2048 B, root CBV b3) ---
+    ID3D12Resource *lights_cb;
+    uint8_t *lights_cb_mapped;
+    VxLight pending_lights[VX_MAX_LIGHTS];
+    uint32_t pending_light_count;
 
     // --- 2D UI pipeline: pixel-space quads + glyph/fill atlas, premultiplied alpha, depth off ---
     ID3D12RootSignature *ui_root_sig;
@@ -270,10 +286,12 @@ typedef struct VxApp {
     // Scene bindings saved at vx_scene_begin so later draws can rebind root state.
     float scene_cam[VX_WORLD_CAMERA_DWORDS]; // view_proj[16] + camera xyz
     D3D12_GPU_VIRTUAL_ADDRESS scene_cb_va;
+    D3D12_GPU_VIRTUAL_ADDRESS scene_lights_va;
     uint32_t scene_tex_slot;
     float scene_exposure;
     float scene_bloom[4]; // post p0: threshold, intensity, saturation, contrast
     float scene_grade[4]; // post p1: warmth, vignette, aspect, exposure
+    float scene_godray[4]; // godray_ps p2: sun_uv.x, sun_uv.y, sun_visible, screen_aspect
     bool device_removed;
     uint32_t device_removed_count;
     LARGE_INTEGER frame_ts;

@@ -1,0 +1,166 @@
+namespace mcdata
+
+priv fn near_f(a: f32, b: f32) -> bool {
+    let d: f32 = a - b
+    let ad: f32 = if d < 0.0f32 { -d } else { d }
+    ad < 0.0005f32
+}
+
+priv fn spec_of(name: str) -> EmissiveSpec {
+    match emissive_for(name) {
+        .Some(s) => s,
+        .None => {
+            assert false
+            EmissiveSpec { r: 0.0f32, g: 0.0f32, b: 0.0f32, power: 0.0f32, radius: 0.0f32 }
+        },
+    }
+}
+
+test "emissive_for: known block families and colours" {
+    // Torch / lantern / fire warm amber-orange family.
+    let torch = spec_of("minecraft:torch")
+    assert torch.r > 0.95f32 && torch.g > 0.5f32 && torch.g < 0.6f32 && torch.b < 0.25f32
+    assert torch.radius >= 6.0f32 && torch.radius <= 14.0f32
+    assert torch.power >= 1.5f32 && torch.power <= 5.0f32
+    let wt = spec_of("minecraft:wall_torch")
+    assert near_f(wt.r, torch.r) && near_f(wt.g, torch.g) && near_f(wt.b, torch.b)
+    let lantern = spec_of("minecraft:lantern")
+    assert near_f(lantern.r, 1.0f32) && near_f(lantern.g, 0.62f32) && near_f(lantern.b, 0.28f32)
+    assert lantern.radius >= 6.0f32 && lantern.radius <= 14.0f32
+    let glow = spec_of("minecraft:glowstone")
+    assert glow.radius >= 12.0f32 && glow.radius <= 18.0f32
+    assert glow.power > lantern.power
+    assert glow.r > glow.b // warm
+    assert is_emissive("minecraft:shroomlight") && is_emissive("minecraft:redstone_lamp")
+    assert is_emissive("minecraft:jack_o_lantern")
+    assert is_emissive("minecraft:lava") && is_emissive("minecraft:fire") && is_emissive("minecraft:campfire")
+    assert is_emissive("minecraft:magma_block") && is_emissive("minecraft:crying_obsidian")
+    assert is_emissive("minecraft:respawn_anchor") && is_emissive("minecraft:beacon")
+    assert is_emissive("minecraft:conduit") && is_emissive("minecraft:enchanting_table")
+
+    // Soul family: cyan-blue with blue > red.
+    let soul_lantern = spec_of("minecraft:soul_lantern")
+    let soul_torch = spec_of("minecraft:soul_torch")
+    assert soul_lantern.b > soul_lantern.r * 1.5f32
+    assert soul_torch.b > soul_torch.r * 1.5f32
+    assert near_f(soul_lantern.b, 1.0f32)
+    assert is_emissive("minecraft:wall_soul_torch")
+    assert is_emissive("minecraft:soul_fire") && is_emissive("minecraft:soul_campfire")
+    let sf = spec_of("minecraft:soul_fire")
+    assert sf.b > sf.r
+
+    // Cool / white emitters.
+    let sea = spec_of("minecraft:sea_lantern")
+    assert sea.b >= 0.9f32 && sea.g >= 0.9f32 && sea.r < 0.7f32
+    assert sea.radius >= 12.0f32 && sea.radius <= 18.0f32
+    let end_rod = spec_of("minecraft:end_rod")
+    assert end_rod.r > 0.9f32 && end_rod.g > 0.9f32 && end_rod.b > 0.95f32
+    let lichen = spec_of("minecraft:glow_lichen")
+    assert lichen.g > lichen.r * 1.8f32 && lichen.b > lichen.r * 1.5f32
+    assert lichen.radius >= 4.0f32 && lichen.radius <= 6.0f32
+    let pickle = spec_of("minecraft:sea_pickle")
+    assert pickle.radius >= 4.0f32 && pickle.radius <= 6.0f32
+    assert is_emissive("minecraft:sculk_catalyst")
+    assert is_emissive("minecraft:amethyst_cluster")
+    assert is_emissive("minecraft:small_amethyst_bud")
+    assert is_emissive("minecraft:large_amethyst_bud")
+    assert is_emissive("minecraft:medium_amethyst_bud")
+
+    // Froglights: three distinct colours, large radius.
+    let ochre = spec_of("minecraft:ochre_froglight")
+    let verdant = spec_of("minecraft:verdant_froglight")
+    let pearl = spec_of("minecraft:pearlescent_froglight")
+    assert ochre.radius >= 12.0f32 && verdant.radius >= 12.0f32 && pearl.radius >= 12.0f32
+    assert verdant.g > verdant.r && verdant.g > ochre.g
+    assert pearl.b > ochre.b
+    assert ochre.r > ochre.b
+}
+
+test "emissive_for: copper bulbs, candles and cakes by contains" {
+    let cb = spec_of("minecraft:copper_bulb")
+    assert is_emissive("minecraft:waxed_copper_bulb")
+    assert is_emissive("minecraft:exposed_copper_bulb")
+    assert is_emissive("minecraft:waxed_exposed_copper_bulb")
+    assert is_emissive("minecraft:weathered_copper_bulb")
+    assert is_emissive("minecraft:oxidized_copper_bulb")
+    assert is_emissive("minecraft:waxed_oxidized_copper_bulb")
+    let ox = spec_of("minecraft:oxidized_copper_bulb")
+    assert near_f(ox.r, cb.r) && near_f(ox.radius, cb.radius)
+
+    let candle = spec_of("minecraft:candle")
+    assert is_emissive("minecraft:white_candle")
+    assert is_emissive("minecraft:black_candle")
+    assert is_emissive("minecraft:candle_cake")
+    assert is_emissive("minecraft:blue_candle_cake")
+    assert candle.radius >= 4.0f32 && candle.radius <= 6.0f32
+    let cc = spec_of("minecraft:red_candle_cake")
+    assert near_f(cc.r, candle.r)
+    // A plain cake is not a candle.
+    assert emissive_for("minecraft:cake").is_none()
+}
+
+test "emissive_for: namespaced, bare and state-suffixed names agree" {
+    let a = spec_of("minecraft:lantern")
+    let b = spec_of("lantern")
+    let c = spec_of("minecraft:lantern|hanging=true,waterlogged=false")
+    let d = spec_of("minecraft:lantern[waterlogged=false]")
+    let e = spec_of("minecraft:lantern{waterlogged=false}")
+    assert near_f(a.r, b.r) && near_f(a.power, b.power) && near_f(a.radius, b.radius)
+    assert near_f(a.g, c.g) && near_f(a.b, d.b) && near_f(a.radius, e.radius)
+    assert is_emissive("torch")
+    assert is_emissive("soul_lantern")
+    assert emissive_path("minecraft:soul_lantern[hanging=true]") == "soul_lantern"
+    assert emissive_path("oxide:weird:shroomlight") == "shroomlight"
+    assert emissive_path("").len() == 0u64
+    assert emissive_for("").is_none()
+}
+
+test "emissive_for: non-emissive blocks return None" {
+    let names: [str; 14] = [
+        "minecraft:stone", "minecraft:dirt", "minecraft:grass_block", "minecraft:snow_block",
+        "minecraft:oak_planks", "minecraft:glass", "minecraft:water", "minecraft:ice",
+        "minecraft:spruce_leaves", "minecraft:white_wool", "minecraft:iron_block",
+        "minecraft:cake", "minecraft:copper_block", "minecraft:blast_furnace",
+    ]
+    let i: u64 = 0u64
+    while i < 14u64 {
+        assert emissive_for(names[i]).is_none()
+        assert !is_emissive(names[i])
+        i += 1u64
+    }
+}
+
+test "emissive_for: all channels in range, distinct colours, radius/power ordering" {
+    // One representative per colour family (torch/fire/campfire share the warm fire colour,
+    // soul_torch/soul_fire/soul_campfire share the soul cyan-blue, lantern/jack_o_lantern amber).
+    let names = ["minecraft:torch", "minecraft:soul_torch", "minecraft:lantern",
+        "minecraft:glowstone", "minecraft:sea_lantern",
+        "minecraft:shroomlight", "minecraft:end_rod", "minecraft:lava",
+        "minecraft:redstone_lamp", "minecraft:sea_pickle",
+        "minecraft:glow_lichen", "minecraft:ochre_froglight", "minecraft:verdant_froglight",
+        "minecraft:pearlescent_froglight", "minecraft:copper_bulb", "minecraft:candle",
+        "minecraft:crying_obsidian", "minecraft:magma_block", "minecraft:respawn_anchor",
+        "minecraft:beacon", "minecraft:conduit", "minecraft:enchanting_table",
+        "minecraft:amethyst_cluster", "minecraft:sculk_catalyst", "minecraft:redstone_torch"]
+    let i: u64 = 0u64
+    while i < names.len() {
+        let s = spec_of(names[i])
+        assert s.r >= 0.0f32 && s.r <= 1.0f32
+        assert s.g >= 0.0f32 && s.g <= 1.0f32
+        assert s.b >= 0.0f32 && s.b <= 1.0f32
+        assert s.r + s.g + s.b > 0.4f32
+        assert s.power >= 1.0f32 && s.power <= 5.0f32
+        assert s.radius >= 4.0f32 && s.radius <= 18.0f32
+        // No two named families share the exact same colour triple.
+        let j: u64 = i + 1u64
+        while j < names.len() {
+            let o = spec_of(names[j])
+            let same: bool = near_f(s.r, o.r) && near_f(s.g, o.g) && near_f(s.b, o.b)
+            assert !same
+            j += 1u64
+        }
+        i += 1u64
+    }
+    // Reversed pairs are still reported as equal / distinct correctly.
+    assert near_f(1.0f32, 1.0001f32) && !near_f(0.2f32, 0.3f32)
+}

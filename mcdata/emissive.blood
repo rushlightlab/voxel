@@ -1,0 +1,132 @@
+/// Emissive block table: maps block-state names to their light colour, surface emission gain
+/// and local-light radius. Pure lookup (no pack/jar needed) so the mesher, GPU light collector
+/// and tests all share one source of truth.
+///
+/// Units:
+///   * `r`, `g`, `b` - linear RGB light colour in 0..1 (pre-exposure, pre-tonemap). These tint
+///     both the emissive surface emission (via the block texture albedo) and the coloured local
+///     light pool cast on nearby blocks.
+///   * `power` - surface emission gain (HDR multiplier, roughly 1.0..4.5). Multiplied by a base
+///     surface gain in the world shader (`EMISSIVE_SURFACE_GAIN`) and by the rig's
+///     `emissive_gain`, and also scaled into the local light intensity by the app.
+///   * `radius` - local light influence radius in world blocks (6..16 for lanterns/torches,
+///     12..18 for glowstone/sea_lantern/froglights, 4..6 for candles/glow_lichen).
+///
+/// Name handling is tolerant: any namespace prefix (`minecraft:lantern` or bare `lantern`) is
+/// stripped, and a block-state suffix after `|`, `[` or `{` (e.g. `minecraft:lantern|hanging=true`
+/// or `lantern[waterlogged=false]`) is ignored, so callers can pass a registry name, a
+/// `BlockState.key()` string or a verbose state name.
+namespace mcdata
+
+/// Emissive light description for one block: linear RGB colour, surface emission power (HDR
+/// gain) and local-light radius in blocks. See the file header for units.
+@derive(Eq, Show, Copy)
+pub struct EmissiveSpec {
+    pub r: f32
+    pub g: f32
+    pub b: f32
+    pub power: f32
+    pub radius: f32
+}
+
+/// Strips the namespace (`ns:`) and any block-state suffix (`|...`, `[...`, `{...`) leaving the
+/// bare block path, e.g. `minecraft:lantern[waterlogged=false]` -> `lantern`.
+pub fn emissive_path(name: str) -> str {
+    let bytes: [u8] = name
+    let end: u64 = bytes.len
+    let i: u64 = 0u64
+    while i < bytes.len {
+        let c: u8 = bytes[i]
+        if c == 124u8 || c == 91u8 || c == 123u8 { // '|' '[' '{'
+            end = i
+            break
+        }
+        i += 1u64
+    }
+    let base: str = name[0u64..end]
+    let bb: [u8] = base
+    let start: u64 = 0u64
+    let j: u64 = 0u64
+    while j < bb.len {
+        if bb[j] == 58u8 { // ':'
+            start = j + 1u64
+        }
+        j += 1u64
+    }
+    base[start..bb.len].clone()
+}
+
+priv fn em(r: f32, g: f32, b: f32, power: f32, radius: f32) -> EmissiveSpec {
+    EmissiveSpec { r: r, g: g, b: b, power: power, radius: radius }
+}
+
+/// Emissive lookup for a block-state name (namespace prefix and state suffix tolerated).
+/// Returns `.None` for non-emissive blocks.
+pub fn emissive_for(name: str) -> Option<EmissiveSpec> {
+    let path = emissive_path(name)
+    if path.len() == 0u64 { return .None }
+
+    // --- Torches, lanterns, fires, campfires ---
+    // Warm amber lantern glow.
+    if path == "lantern" { return .Some(em(1.0f32, 0.62f32, 0.28f32, 3.2f32, 12.0f32)) }
+    if path == "jack_o_lantern" { return .Some(em(1.0f32, 0.62f32, 0.28f32, 3.0f32, 12.0f32)) }
+    // Soul variants: cyan-blue.
+    if path == "soul_lantern" { return .Some(em(0.45f32, 0.78f32, 1.0f32, 2.9f32, 12.0f32)) }
+    if path == "soul_torch" || path == "wall_soul_torch" {
+        return .Some(em(0.45f32, 0.78f32, 1.0f32, 2.5f32, 9.0f32))
+    }
+    // Torches / fires: warm orange.
+    if path == "torch" || path == "wall_torch" { return .Some(em(1.0f32, 0.55f32, 0.20f32, 2.8f32, 9.0f32)) }
+    if path == "fire" { return .Some(em(1.0f32, 0.55f32, 0.20f32, 3.2f32, 11.0f32)) }
+    if path == "soul_fire" { return .Some(em(0.45f32, 0.78f32, 1.0f32, 2.8f32, 10.0f32)) }
+    if path == "campfire" { return .Some(em(1.0f32, 0.55f32, 0.20f32, 3.3f32, 12.0f32)) }
+    if path == "soul_campfire" { return .Some(em(0.45f32, 0.78f32, 1.0f32, 2.9f32, 12.0f32)) }
+    if path == "redstone_torch" || path == "wall_redstone_torch" {
+        return .Some(em(1.0f32, 0.22f32, 0.12f32, 1.4f32, 5.0f32))
+    }
+
+    // --- Lamps, crystals, glowing blocks ---
+    if path == "glowstone" { return .Some(em(1.0f32, 0.78f32, 0.45f32, 3.6f32, 16.0f32)) }
+    if path == "redstone_lamp" { return .Some(em(1.0f32, 0.75f32, 0.40f32, 3.2f32, 13.0f32)) }
+    if path == "sea_lantern" { return .Some(em(0.60f32, 0.95f32, 0.95f32, 3.2f32, 15.0f32)) }
+    if path == "shroomlight" { return .Some(em(1.0f32, 0.60f32, 0.30f32, 3.4f32, 14.0f32)) }
+    if path == "end_rod" { return .Some(em(0.95f32, 0.92f32, 1.0f32, 2.8f32, 11.0f32)) }
+    if path == "lava" { return .Some(em(1.0f32, 0.42f32, 0.12f32, 4.2f32, 14.0f32)) }
+    if path == "magma_block" { return .Some(em(1.0f32, 0.45f32, 0.15f32, 2.3f32, 8.0f32)) }
+    if path == "beacon" { return .Some(em(0.80f32, 0.95f32, 1.0f32, 3.2f32, 14.0f32)) }
+    if path == "conduit" { return .Some(em(0.55f32, 0.85f32, 1.0f32, 2.6f32, 11.0f32)) }
+    if path == "crying_obsidian" { return .Some(em(0.65f32, 0.35f32, 1.0f32, 1.6f32, 7.0f32)) }
+    if path == "respawn_anchor" { return .Some(em(0.75f32, 0.30f32, 0.95f32, 2.0f32, 8.0f32)) }
+    if path == "enchanting_table" { return .Some(em(0.60f32, 0.40f32, 0.95f32, 1.4f32, 6.0f32)) }
+    if path == "sculk_catalyst" { return .Some(em(0.25f32, 0.75f32, 0.85f32, 1.1f32, 6.0f32)) }
+
+    // --- Froglights (1.21): cyan / green / magenta-white ---
+    if path == "ochre_froglight" { return .Some(em(1.0f32, 0.85f32, 0.45f32, 3.3f32, 15.0f32)) }
+    if path == "verdant_froglight" { return .Some(em(0.60f32, 1.0f32, 0.55f32, 3.1f32, 15.0f32)) }
+    if path == "pearlescent_froglight" { return .Some(em(0.95f32, 0.78f32, 1.0f32, 3.1f32, 15.0f32)) }
+
+    // --- Small / soft emitters ---
+    if path == "sea_pickle" { return .Some(em(0.55f32, 0.90f32, 0.70f32, 1.9f32, 5.0f32)) }
+    if path == "glow_lichen" { return .Some(em(0.35f32, 0.90f32, 0.75f32, 1.6f32, 5.0f32)) }
+    if path == "amethyst_cluster" || std.text.contains(path, "amethyst_bud") {
+        return .Some(em(0.70f32, 0.50f32, 1.0f32, 1.2f32, 5.0f32))
+    }
+
+    // --- Contains families: copper bulbs (copper/waxed/exposed/weathered/oxidized) and
+    // candles (colored candles + candle cakes). ---
+    if std.text.contains(path, "copper_bulb") {
+        return .Some(em(1.0f32, 0.70f32, 0.35f32, 3.0f32, 12.0f32))
+    }
+    if std.text.contains(path, "candle") {
+        return .Some(em(1.0f32, 0.68f32, 0.32f32, 1.9f32, 5.0f32))
+    }
+    .None
+}
+
+/// True when `name` is an emissive block per `emissive_for`.
+pub fn is_emissive(name: str) -> bool {
+    match emissive_for(name) {
+        .Some(_) => true,
+        .None => false,
+    }
+}

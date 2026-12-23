@@ -775,3 +775,139 @@ test "uniform sections, air sections and missing models are handled" {
     assert count_nonempty_sections(set_stone, table) == 1u64
     }
 }
+
+// ---------------------------------------------------------------------------
+// Emissive + foliage vertex flags (realism pass 4)
+// ---------------------------------------------------------------------------
+
+test "name_is_foliage: plants and leaves yes, terrain grass/stone no" {
+    assert name_is_foliage("minecraft:oak_leaves")
+    assert name_is_foliage("minecraft:spruce_leaves")
+    assert name_is_foliage("minecraft:vine")
+    assert name_is_foliage("minecraft:short_grass")
+    assert name_is_foliage("minecraft:tall_grass")
+    assert name_is_foliage("minecraft:fern")
+    assert name_is_foliage("minecraft:poppy")
+    assert name_is_foliage("minecraft:oxeye_daisy")
+    assert name_is_foliage("minecraft:oak_sapling")
+    assert name_is_foliage("minecraft:sweet_berry_bush")
+    assert name_is_foliage("minecraft:brown_mushroom")
+    assert name_is_foliage("spruce_leaves[persistent=true]")
+    assert !name_is_foliage("minecraft:grass_block")
+    assert !name_is_foliage("grass_block")
+    assert !name_is_foliage("minecraft:stone")
+    assert !name_is_foliage("minecraft:snow_block")
+    assert !name_is_foliage("minecraft:lantern")
+    assert !name_is_foliage("")
+    assert name_is_emissive("minecraft:lantern")
+    assert name_is_emissive("soul_lantern[hanging=true]")
+    assert !name_is_emissive("minecraft:stone")
+    assert !name_is_emissive("minecraft:oak_leaves")
+}
+
+test "emissive and foliage flags: lantern 32, leaves 64, grass/stone/water neither" {
+    provide { std.sys.SystemFs } {
+    let pack = tint_pack()
+    // Reuse the existing solid/cutout textures for a lantern cube and a short_grass plant.
+    add_cube_model(mut pack, "lantern", "block/stone", "block/stone", "block/stone", false, false)
+    add_cube_model(mut pack, "short_grass", "block/leaves", "block/leaves", "block/leaves", false, false)
+    let registry = mcdata.BlockStateRegistry.new()
+    let air_id = registry.intern("minecraft:air", Vec.new<mcdata.Property>())
+    let stone_id = registry.intern("minecraft:stone", Vec.new<mcdata.Property>())
+    let grass_id = registry.intern("minecraft:grass_block", Vec.new<mcdata.Property>())
+    let leaves_id = registry.intern("minecraft:oak_leaves", Vec.new<mcdata.Property>())
+    let water_id = registry.intern("minecraft:water", Vec.new<mcdata.Property>())
+    let lantern_id = registry.intern("minecraft:lantern", Vec.new<mcdata.Property>())
+    let short_grass_id = registry.intern("minecraft:short_grass", Vec.new<mcdata.Property>())
+    let table = bake_registry(pack, registry)
+    assert table.missing_models == 0u64
+    // Isolated single blocks: stone x=0, lantern x=2, leaves x=4, grass_block x=6, short_grass x=8.
+    let sec = make_section(0i32, air_id, [
+        (0u64, stone_id), (2u64, lantern_id), (4u64, leaves_id), (6u64, grass_id),
+        (8u64, short_grass_id),
+    ])
+    let set = ChunkSet.new()
+    set.insert(ChunkData { cx: 0i32, cz: 0i32, sections: [sec] })
+    let m = mesh_chunk_at(set, 0i32, 0i32, table, TintLookup.none())
+    assert m.vertices.len() == 6u64 * 4u64 * 5u64
+
+    let n_stone: u32 = 0u32
+    let n_lantern: u32 = 0u32
+    let n_leaves: u32 = 0u32
+    let n_grass: u32 = 0u32
+    let n_plant: u32 = 0u32
+    let lantern_bad: u32 = 0u32
+    let leaves_bad: u32 = 0u32
+    let grass_bad: u32 = 0u32
+    let stone_bad: u32 = 0u32
+    let plant_bad: u32 = 0u32
+    // Cells are scanned in index order, so vertex ranges are 24 per block: stone, lantern,
+    // leaves, grass_block, short_grass.
+    let i: u64 = 0u64
+    while i < m.vertices.len() {
+        let v: view gpu.WorldVertex = m.vertices.view_of()[i]
+        let bi: u64 = i / 24u64
+        if bi == 0u64 {
+            n_stone += 1u32
+            if (v.flags & (gpu.VERTEX_EMISSIVE | gpu.VERTEX_LEAF)) != 0u8 { stone_bad += 1u32 }
+        } else if bi == 1u64 {
+            n_lantern += 1u32
+            if (v.flags & gpu.VERTEX_EMISSIVE) == 0u8 || (v.flags & gpu.VERTEX_LEAF) != 0u8
+                || (v.flags & gpu.VERTEX_CUTOUT) != 0u8 {
+                lantern_bad += 1u32
+            }
+        } else if bi == 2u64 {
+            n_leaves += 1u32
+            if (v.flags & gpu.VERTEX_LEAF) == 0u8 || (v.flags & gpu.VERTEX_EMISSIVE) != 0u8
+                || (v.flags & gpu.VERTEX_CUTOUT) == 0u8 {
+                leaves_bad += 1u32
+            }
+        } else if bi == 3u64 {
+            n_grass += 1u32
+            if (v.flags & (gpu.VERTEX_EMISSIVE | gpu.VERTEX_LEAF)) != 0u8 { grass_bad += 1u32 }
+        } else if bi == 4u64 {
+            n_plant += 1u32
+            if (v.flags & gpu.VERTEX_LEAF) == 0u8 || (v.flags & gpu.VERTEX_EMISSIVE) != 0u8 {
+                plant_bad += 1u32
+            }
+        }
+        i += 1u64
+    }
+    assert n_stone == 24u32 && stone_bad == 0u32
+    assert n_lantern == 24u32 && lantern_bad == 0u32
+    assert n_leaves == 24u32 && leaves_bad == 0u32
+    assert n_grass == 24u32 && grass_bad == 0u32
+    assert n_plant == 24u32 && plant_bad == 0u32
+    // AO bits still live alongside the new flag bits.
+    let lv: view gpu.WorldVertex = m.vertices.view_of()[24u64]
+    assert (lv.flags & gpu.VERTEX_AO_MASK) <= gpu.VERTEX_AO_MAX
+
+    // Water/translucent vertices are never flagged emissive or leaf, even for names like
+    // waterlogged plants would not be (water keyword wins the translucent path).
+    let wsec = make_section(0i32, air_id, [(0u64, water_id), (2u64, lantern_id)])
+    let wset = ChunkSet.new()
+    wset.insert(ChunkData { cx: 0i32, cz: 0i32, sections: [wsec] })
+    let mw = mesh_chunk_at(wset, 0i32, 0i32, table, TintLookup.none())
+    assert mw.translucent_vertices.len() == 24u64
+    let wi: u64 = 0u64
+    while wi < mw.translucent_vertices.len() {
+        let v: view gpu.WorldVertex = mw.translucent_vertices.view_of()[wi]
+        assert (v.flags & gpu.VERTEX_TRANSLUCENT) != 0u8
+        assert (v.flags & gpu.VERTEX_EMISSIVE) == 0u8
+        assert (v.flags & gpu.VERTEX_LEAF) == 0u8
+        wi += 1u64
+    }
+    // The opaque lantern cube still carries the emissive flag.
+    let lcount: u64 = 0u64
+    let oi: u64 = 0u64
+    while oi < mw.vertices.len() {
+        let v: view gpu.WorldVertex = mw.vertices.view_of()[oi]
+        if v.pos[0u64] > 1.5f32 {
+            assert (v.flags & gpu.VERTEX_EMISSIVE) != 0u8
+            lcount += 1u64
+        }
+        oi += 1u64
+    }
+    assert lcount == 24u64
+    }
+}

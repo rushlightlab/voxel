@@ -8,7 +8,12 @@
 // uses water.hlsl + its own PSO when available; the translucent world PSO remains the fallback):
 //   * Vertex `flags` (R8_UINT, byte 3 of the normal): bits 0..1 = AO level (0 darkest .. 3
 //     unoccluded), bit 2 = alpha cutout (clip alpha below 0.5), bit 3 = translucent (PS scales
-//     the sampled alpha for blending), bit 4 = water (used by water.hlsl), bits 5..7 = 0.
+//     the sampled alpha for blending), bit 4 = water (used by water.hlsl), bit 5 = emissive
+//     (adds HDR surface emission = albedo * EMISSIVE_SURFACE_GAIN * g_extra.x), bit 6 = foliage
+//     (backlit sun translucency + small sky-ambient floor), bit 7 = 0.
+//   * Local lights: cbuffer b3 holds up to 64 world-space coloured point lights (pos.xyz +
+//     radius, color.rgb + intensity); g_light_info.x = active count. Diffuse attenuation
+//     (1 - d^2/r^2)^2 with Lambert ndl, added to the lit colour before fog.
 //   * Vertex `tint` RGB is an sRGB-encoded color multiplier (biome grass/foliage/water tints,
 //     or white); the PS decodes sRGB -> linear (pow 2.2) before multiplying the linear albedo.
 //
@@ -27,6 +32,7 @@
 //   b2 root CBV:       512 B SceneConstants (light/camera/sun/sky/ground/fog/post/sky extras)
 //   t0 descriptor table: 1 SRV = Texture2DArray albedo (R8G8B8A8_UNORM_SRGB, full mip chain)
 //   t1 descriptor table: 1 SRV = shadow map (R32_FLOAT view of D32_FLOAT, fixed heap slot 0)
+//   b3 root CBV:       2048 B local light buffer = 64 x (float4 pos+radius, float4 color+intensity)
 //   s0 static sampler:  trilinear, wrap UV, clamp W (array slice)
 //   s1 static sampler:  comparison (LESS_EQUAL), border OPAQUE_WHITE (outside map = lit), pixel
 //
@@ -66,6 +72,14 @@ cbuffer WorldScene : register(b2) {
     float4 g_grade_tint;        // rgb = camera filter tint multiplier, w = grain
     float4 g_dof;         // x dof_enabled, y dof_focus, z dof_aperture, w dof_max_blur
     float4 g_tilt;        // x tilt_shift, yzw reserved
+    float4 g_extra;       // x emissive_gain, y leaf_translucency, z godray_intensity, w godray_decay
+    float4 g_light_info;  // x active light count (0..64)
+    float4 g_reserved[8];
+};
+
+// 64 world-space local lights: each light is two float4s (pos.xyz + radius, color.rgb + intensity).
+cbuffer WorldLights : register(b3) {
+    float4 g_lights[128];
 };
 
 Texture2DArray g_albedo : register(t0);
@@ -78,6 +92,12 @@ static const float SHADOW_MAP_SIZE = 2048.0;
 static const uint FLAG_AO_MASK = 3u;
 static const uint FLAG_CUTOUT = 4u;
 static const uint FLAG_TRANSLUCENT = 8u;
+static const uint FLAG_EMISSIVE = 32u;
+static const uint FLAG_LEAF = 64u;
+static const uint MAX_LIGHTS = 64u;
+static const float EMISSIVE_SURFACE_GAIN = 3.0;
+static const float LEAF_AMBIENT_FLOOR = 0.08;
+static const float LEAF_TRANSLUCENCY_GAIN = 2.4;
 static const float TRANSLUCENT_ALPHA = 0.72;
 
 struct WorldVSIn {
@@ -198,6 +218,44 @@ float4 world_ps(WorldVSOut i) : SV_Target {
     // both the sun and ambient terms so crevices stay readable.
     float ao = lerp(0.55, 1.0, saturate((float)(flags & FLAG_AO_MASK) / 3.0));
     float3 color = albedo * (sun + ambient) * ao;
+
+    // --- Emissive blocks (torches, lanterns, glowstone, sea lanterns, froglights, lava, ...):
+    // HDR surface emission on top of the normal lit result. g_extra.x is the rig multiplier
+    // (around 1.0); EMISSIVE_SURFACE_GAIN lifts it into bloom/ACES range so the block itself
+    // glows white-hot at its bright texels while still showing its texture.
+    float emissive_gain = max(g_extra.x, 0.0);
+    if ((flags & FLAG_EMISSIVE) != 0u) {
+        color += albedo * (emissive_gain * EMISSIVE_SURFACE_GAIN);
+    }
+
+    // --- Coloured local point lights (block centers): quadratic smooth falloff
+    // att = saturate(1 - d^2/r^2)^2, Lambert diffuse, AO-weighted. World space, pre-fog.
+    uint light_count = (uint)clamp(g_light_info.x + 0.5, 0.0, (float)MAX_LIGHTS);
+    [loop] for (uint li = 0u; li < light_count; li++) {
+        float4 lp = g_lights[li * 2u];
+        float4 lc = g_lights[li * 2u + 1u];
+        float3 ld = lp.xyz - i.world_pos;
+        float d2 = dot(ld, ld);
+        float r2 = max(lp.w * lp.w, 1e-4);
+        float att = saturate(1.0 - d2 / r2);
+        att *= att;
+        float3 ldir = ld * rsqrt(max(d2, 1e-4));
+        float lndl = saturate(dot(n, ldir));
+        color += albedo * lc.rgb * (lc.w * att * lndl * ao);
+    }
+
+    // --- Backlit foliage translucency: leaves/plants transmit sun light that hits their back
+    // face, so a low sun behind a canopy lights the leaves warm green instead of leaving them
+    // as dark silhouettes. A small sky-horizon floor keeps shadowed canopy readable at night.
+    if ((flags & FLAG_LEAF) != 0u) {
+        float leaf_t = clamp(g_extra.y, 0.0, 2.0) * LEAF_TRANSLUCENCY_GAIN;
+        float back = saturate(dot(-n, sun_dir) * 0.8 + 0.2);
+        // Canopies shadow themselves: soft-transmit half the shadowed sun so camera-facing
+        // leaves on the shade side still glow warm green backlit instead of reading black.
+        float trans_shadow = lerp(1.0, shadow, 0.5);
+        color += albedo * g_sun_color.rgb * (leaf_t * back * trans_shadow);
+        color += albedo * g_sky_horizon.rgb * (LEAF_AMBIENT_FLOOR * (0.5 + 0.5 * back));
+    }
 
     // Distance fog toward the linear (pre-tonemap) haze color so distant terrain melts into the
     // sky shader's below-horizon color (both stay linear HDR until the post pass).

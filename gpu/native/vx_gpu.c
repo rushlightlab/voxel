@@ -23,7 +23,7 @@ _Static_assert(offsetof(VxWorldVertex, flags) == 15u, "VxWorldVertex.flags offse
 _Static_assert(offsetof(VxWorldVertex, uv) == 16u, "VxWorldVertex.uv offset");
 _Static_assert(offsetof(VxWorldVertex, layer) == 24u, "VxWorldVertex.layer offset");
 _Static_assert(offsetof(VxWorldVertex, tint) == 28u, "VxWorldVertex.tint offset");
-_Static_assert(sizeof(VxSceneParams) == 400u, "VxSceneParams ABI size");
+_Static_assert(sizeof(VxSceneParams) == 432u, "VxSceneParams ABI size");
 _Static_assert(offsetof(VxSceneParams, light_view_proj) == 168u, "VxSceneParams.light_view_proj offset");
 _Static_assert(offsetof(VxSceneParams, time_seconds) == 232u, "VxSceneParams.time_seconds offset");
 _Static_assert(offsetof(VxSceneParams, moon_dir) == 268u, "VxSceneParams.moon_dir offset");
@@ -51,6 +51,16 @@ _Static_assert(offsetof(VxSceneGpu, mist) == 368u, "VxSceneGpu.mist offset");
 _Static_assert(offsetof(VxSceneGpu, filters) == 384u, "VxSceneGpu.filters offset");
 _Static_assert(offsetof(VxSceneGpu, dof) == 416u, "VxSceneGpu.dof offset");
 _Static_assert(offsetof(VxSceneGpu, tilt) == 432u, "VxSceneGpu.tilt offset");
+_Static_assert(offsetof(VxSceneGpu, extra) == 448u, "VxSceneGpu.extra offset");
+_Static_assert(offsetof(VxSceneGpu, light_info) == 464u, "VxSceneGpu.light_info offset");
+_Static_assert(sizeof(VxSceneParams) == 432u, "VxSceneParams ABI size");
+_Static_assert(offsetof(VxSceneParams, light_count) == 400u, "VxSceneParams.light_count offset");
+_Static_assert(offsetof(VxSceneParams, emissive_gain) == 404u, "VxSceneParams.emissive_gain offset");
+_Static_assert(offsetof(VxSceneParams, leaf_translucency) == 408u, "VxSceneParams.leaf_translucency offset");
+_Static_assert(offsetof(VxSceneParams, godray_intensity) == 412u, "VxSceneParams.godray_intensity offset");
+_Static_assert(offsetof(VxSceneParams, godray_decay) == 416u, "VxSceneParams.godray_decay offset");
+_Static_assert(sizeof(VxLight) == 32u, "VxLight ABI size");
+_Static_assert(VX_MAX_LIGHTS * sizeof(VxLight) == VX_LIGHT_CB_BYTES, "light buffer holds VX_MAX_LIGHTS");
 _Static_assert(VX_SWAPCHAIN_BUFFERS == 3u, "RTV slots 3..7 assume 3 swapchain buffers");
 _Static_assert(VX_RTV_HDR_SLOT == VX_SWAPCHAIN_BUFFERS, "hdr RTV slot follows swapchain RTVs");
 _Static_assert(sizeof(VxUiVertex) == VX_UI_VERTEX_BYTES, "VxUiVertex ABI size");
@@ -59,7 +69,9 @@ _Static_assert(offsetof(VxUiVertex, rgba) == 16u, "VxUiVertex.rgba offset");
 _Static_assert(sizeof(VxStillDraw) == 72u, "VxStillDraw ABI size");
 _Static_assert(offsetof(VxStillDraw, model) == 8u, "VxStillDraw.model offset");
 _Static_assert(VX_RTV_STILL_SLOT == VX_SWAPCHAIN_BUFFERS + 5u, "still RTV slot follows the bloom RTVs");
-_Static_assert(VX_SRV_UI_IMAGE_SLOT + 1u == VX_SRV_HEAP_CAP, "SRV heap ends with the still image slot");
+_Static_assert(VX_RTV_GODRAY_SLOT == VX_SWAPCHAIN_BUFFERS + 6u, "god-ray RTV slot follows the still slot");
+_Static_assert(VX_SRV_UI_IMAGE_SLOT + 1u == VX_SRV_GODRAY_SLOT, "god-ray SRV slot follows the still image slot");
+_Static_assert(VX_SRV_GODRAY_SLOT + 1u == VX_SRV_HEAP_CAP, "SRV heap ends with the god-ray slot");
 
 static uint32_t overlay_rtv_slot(VxApp *a);
 static void ui_upload_dirty_atlas(VxApp *a);
@@ -422,7 +434,7 @@ static bool create_pipeline(VxApp *a) {
 // Texture2DArray plus the sun shadow map, scene constants through a root CBV, and two static
 // samplers (trilinear albedo; comparison shadow with opaque-white border = lit outside).
 static bool create_world_pipeline(VxApp *a) {
-    D3D12_ROOT_PARAMETER params[5];
+    D3D12_ROOT_PARAMETER params[6];
     memset(params, 0, sizeof(params));
     params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     params[0].Constants.ShaderRegister = 0u;
@@ -467,6 +479,12 @@ static bool create_world_pipeline(VxApp *a) {
     params[4].DescriptorTable.pDescriptorRanges = &srv_ranges[1];
     params[4].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
+    // b3: local light buffer (64 x 32 B, root CBV, pixel visibility).
+    params[5].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+    params[5].Descriptor.ShaderRegister = 3u;
+    params[5].Descriptor.RegisterSpace = 0u;
+    params[5].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+
     D3D12_STATIC_SAMPLER_DESC samplers[2];
     memset(samplers, 0, sizeof(samplers));
     // s0: albedo trilinear sampler (wrap UV, clamp array slice).
@@ -501,7 +519,7 @@ static bool create_world_pipeline(VxApp *a) {
 
     D3D12_ROOT_SIGNATURE_DESC rsd;
     memset(&rsd, 0, sizeof(rsd));
-    rsd.NumParameters = 5u;
+    rsd.NumParameters = 6u;
     rsd.pParameters = params;
     rsd.NumStaticSamplers = 2u;
     rsd.pStaticSamplers = samplers;
@@ -618,7 +636,7 @@ static bool create_world_pipeline(VxApp *a) {
 // for refraction) and the scene depth buffer (t3, used for depth-based absorption). Alpha
 // blend SRC_ALPHA / INV_SRC_ALPHA, depth test on, depth write off, renders into the HDR scene.
 static bool create_water_pipeline(VxApp *a) {
-    D3D12_ROOT_PARAMETER params[7];
+    D3D12_ROOT_PARAMETER params[8];
     memset(params, 0, sizeof(params));
     params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     params[0].Constants.ShaderRegister = 0u;
@@ -647,6 +665,11 @@ static bool create_water_pipeline(VxApp *a) {
         params[3u + i].DescriptorTable.pDescriptorRanges = &ranges[i];
         params[3u + i].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
     }
+    // b3: local light buffer (same 64 x 32 B layout as the world PSO).
+    params[7].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+    params[7].Descriptor.ShaderRegister = 3u;
+    params[7].Descriptor.RegisterSpace = 0u;
+    params[7].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
     D3D12_STATIC_SAMPLER_DESC samplers[2];
     memset(samplers, 0, sizeof(samplers));
@@ -673,7 +696,7 @@ static bool create_water_pipeline(VxApp *a) {
 
     D3D12_ROOT_SIGNATURE_DESC rsd;
     memset(&rsd, 0, sizeof(rsd));
-    rsd.NumParameters = 7u;
+    rsd.NumParameters = 8u;
     rsd.pParameters = params;
     rsd.NumStaticSamplers = 2u;
     rsd.pStaticSamplers = samplers;
@@ -765,7 +788,7 @@ static bool create_water_pipeline(VxApp *a) {
 // and one linear clamp sampler s0. Passes that write the RGBA16F bloom targets use bright/down/
 // blur PSOs; the final composite targets the swapchain sRGB RTV.
 static bool create_post_pipeline(VxApp *a) {
-    D3D12_ROOT_PARAMETER params[6];
+    D3D12_ROOT_PARAMETER params[7];
     memset(params, 0, sizeof(params));
     params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     params[0].Constants.ShaderRegister = 0u;
@@ -773,12 +796,12 @@ static bool create_post_pipeline(VxApp *a) {
     params[0].Constants.Num32BitValues = VX_POST_CONST_DWORDS;
     params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 
-    D3D12_DESCRIPTOR_RANGE ranges[4];
+    D3D12_DESCRIPTOR_RANGE ranges[5];
     memset(ranges, 0, sizeof(ranges));
-    for (uint32_t i = 0u; i < 4u; i++) {
+    for (uint32_t i = 0u; i < 5u; i++) {
         ranges[i].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
         ranges[i].NumDescriptors = 1u;
-        ranges[i].BaseShaderRegister = i;
+        ranges[i].BaseShaderRegister = i; // t0 source, t1 half bloom, t2 quarter bloom, t3 depth, t4 god rays
         ranges[i].RegisterSpace = 0u;
         ranges[i].OffsetInDescriptorsFromTableStart = 0u;
         params[1u + i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
@@ -786,10 +809,10 @@ static bool create_post_pipeline(VxApp *a) {
         params[1u + i].DescriptorTable.pDescriptorRanges = &ranges[i];
         params[1u + i].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
     }
-    params[5].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
-    params[5].Descriptor.ShaderRegister = 1u;
-    params[5].Descriptor.RegisterSpace = 0u;
-    params[5].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    params[6].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+    params[6].Descriptor.ShaderRegister = 1u;
+    params[6].Descriptor.RegisterSpace = 0u;
+    params[6].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
     D3D12_STATIC_SAMPLER_DESC smp;
     memset(&smp, 0, sizeof(smp));
@@ -806,7 +829,7 @@ static bool create_post_pipeline(VxApp *a) {
 
     D3D12_ROOT_SIGNATURE_DESC rsd;
     memset(&rsd, 0, sizeof(rsd));
-    rsd.NumParameters = 6u;
+    rsd.NumParameters = 7u;
     rsd.pParameters = params;
     rsd.NumStaticSamplers = 1u;
     rsd.pStaticSamplers = &smp;
@@ -837,13 +860,14 @@ static bool create_post_pipeline(VxApp *a) {
         size_t len;
         DXGI_FORMAT rtv;
         ID3D12PipelineState **out;
-    } passes[4] = {
+    } passes[5] = {
         { vx_dxil_bright_ps, sizeof(vx_dxil_bright_ps), DXGI_FORMAT_R16G16B16A16_FLOAT, &a->post_bright_pso },
         { vx_dxil_down_ps, sizeof(vx_dxil_down_ps), DXGI_FORMAT_R16G16B16A16_FLOAT, &a->post_down_pso },
         { vx_dxil_blur_ps, sizeof(vx_dxil_blur_ps), DXGI_FORMAT_R16G16B16A16_FLOAT, &a->post_blur_pso },
+        { vx_dxil_godray_ps, sizeof(vx_dxil_godray_ps), DXGI_FORMAT_R16G16B16A16_FLOAT, &a->post_godray_pso },
         { vx_dxil_composite_ps, sizeof(vx_dxil_composite_ps), DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, &a->post_composite_pso },
     };
-    for (uint32_t i = 0u; i < 4u; i++) {
+    for (uint32_t i = 0u; i < 5u; i++) {
         D3D12_GRAPHICS_PIPELINE_STATE_DESC d;
         memset(&d, 0, sizeof(d));
         d.pRootSignature = a->post_root_sig;
@@ -1503,6 +1527,8 @@ static void create_scene_views(VxApp *a) {
         create_hdr_rtv_srv(a, a->bloom_quarter[0], VX_RTV_BLOOM_QUARTER_A_SLOT, VX_SRV_BLOOM_QUARTER_A_SLOT);
     if (a->bloom_quarter[1])
         create_hdr_rtv_srv(a, a->bloom_quarter[1], VX_RTV_BLOOM_QUARTER_B_SLOT, VX_SRV_BLOOM_QUARTER_B_SLOT);
+    if (a->godray_target)
+        create_hdr_rtv_srv(a, a->godray_target, VX_RTV_GODRAY_SLOT, VX_SRV_GODRAY_SLOT);
     if (a->scene_copy) {
         D3D12_SHADER_RESOURCE_VIEW_DESC srv;
         memset(&srv, 0, sizeof(srv));
@@ -1519,7 +1545,7 @@ static void create_scene_views(VxApp *a) {
 
 // (Re)creates the HDR scene target (client size RGBA16F), the opaque-scene copy used for water
 // and glass refraction (client size RGBA16F) and the half/quarter-res bloom ping-pong targets,
-// with their RTVs (slots 3..7) and fixed SRV slots 66..72. Safe on resize after GPU idle.
+// with their RTVs (slots 3..7 + 9 god-ray) and fixed SRV slots 66..72 + 74. Safe on resize after GPU idle.
 static bool create_scene_targets(VxApp *a) {
     if (!a || !a->device || !a->rtv_heap || !a->srv_heap) return false;
     COM_RELEASE(a->hdr_scene);
@@ -1528,6 +1554,7 @@ static bool create_scene_targets(VxApp *a) {
     COM_RELEASE(a->bloom_half[1]);
     COM_RELEASE(a->bloom_quarter[0]);
     COM_RELEASE(a->bloom_quarter[1]);
+    COM_RELEASE(a->godray_target);
     uint32_t w = a->width > 0u ? a->width : 1u;
     uint32_t h = a->height > 0u ? a->height : 1u;
     a->bloom_half_w = w > 1u ? (w >> 1) : 1u;
@@ -1541,14 +1568,16 @@ static bool create_scene_targets(VxApp *a) {
     a->bloom_half[1] = create_hdr_texture(a, a->bloom_half_w, a->bloom_half_h);
     a->bloom_quarter[0] = create_hdr_texture(a, a->bloom_quarter_w, a->bloom_quarter_h);
     a->bloom_quarter[1] = create_hdr_texture(a, a->bloom_quarter_w, a->bloom_quarter_h);
+    a->godray_target = create_hdr_texture(a, a->bloom_quarter_w, a->bloom_quarter_h);
     if (!a->hdr_scene || !a->scene_copy || !a->bloom_half[0] || !a->bloom_half[1] ||
-        !a->bloom_quarter[0] || !a->bloom_quarter[1]) {
+        !a->bloom_quarter[0] || !a->bloom_quarter[1] || !a->godray_target) {
         COM_RELEASE(a->hdr_scene);
         COM_RELEASE(a->scene_copy);
         COM_RELEASE(a->bloom_half[0]);
         COM_RELEASE(a->bloom_half[1]);
         COM_RELEASE(a->bloom_quarter[0]);
         COM_RELEASE(a->bloom_quarter[1]);
+        COM_RELEASE(a->godray_target);
         return false;
     }
     create_scene_views(a);
@@ -1765,7 +1794,7 @@ static bool init_gpu(VxApp *a, int32_t adapter_index, uint32_t flags) {
     D3D12_DESCRIPTOR_HEAP_DESC rhd;
     memset(&rhd, 0, sizeof(rhd));
     rhd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
-    rhd.NumDescriptors = VX_SWAPCHAIN_BUFFERS + 6u; // back buffers + HDR scene + 4 bloom targets + still target
+    rhd.NumDescriptors = VX_SWAPCHAIN_BUFFERS + 7u; // back buffers + HDR scene + 4 bloom + still + god-ray targets
     rhd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
     rhd.NodeMask = 0u;
     hr = ID3D12Device_CreateDescriptorHeap(a->device, &rhd, &IID_ID3D12DescriptorHeap, (void **)&a->rtv_heap);
@@ -1878,6 +1907,7 @@ static bool init_gpu(VxApp *a, int32_t adapter_index, uint32_t flags) {
         COM_RELEASE(a->post_bright_pso);
         COM_RELEASE(a->post_down_pso);
         COM_RELEASE(a->post_blur_pso);
+        COM_RELEASE(a->post_godray_pso);
         COM_RELEASE(a->post_composite_pso);
         COM_RELEASE(a->post_root_sig);
         a->has_post = false;
@@ -1931,6 +1961,24 @@ static bool init_gpu(VxApp *a, int32_t adapter_index, uint32_t flags) {
     }
     if (!a->scene_cb_mapped) {
         vx_set_error("scene constant buffer allocation failed");
+        return false;
+    }
+
+    // Per-frame local light buffer (64 lights x 32 B per back buffer, mapped UPLOAD heap).
+    a->pending_light_count = 0u;
+    memset(a->pending_lights, 0, sizeof(a->pending_lights));
+    a->lights_cb = create_buffer_resource(a->device, D3D12_HEAP_TYPE_UPLOAD,
+                                          D3D12_RESOURCE_STATE_GENERIC_READ,
+                                          (uint64_t)VX_LIGHT_CB_SLOTS * VX_LIGHT_CB_BYTES);
+    if (a->lights_cb) {
+        void *mapped = NULL;
+        if (SUCCEEDED(ID3D12Resource_Map(a->lights_cb, 0u, NULL, &mapped)) && mapped) {
+            a->lights_cb_mapped = (uint8_t *)mapped;
+            memset(a->lights_cb_mapped, 0, (size_t)VX_LIGHT_CB_SLOTS * VX_LIGHT_CB_BYTES);
+        }
+    }
+    if (!a->lights_cb_mapped) {
+        vx_set_error("local light buffer allocation failed");
         return false;
     }
 
@@ -2578,6 +2626,7 @@ static void release_app(VxApp *a) {
     COM_RELEASE(a->bloom_half[1]);
     COM_RELEASE(a->bloom_quarter[0]);
     COM_RELEASE(a->bloom_quarter[1]);
+    COM_RELEASE(a->godray_target);
     COM_RELEASE(a->shadow_map);
     COM_RELEASE(a->dsv_heap);
     COM_RELEASE(a->pso);
@@ -2590,6 +2639,7 @@ static void release_app(VxApp *a) {
     COM_RELEASE(a->post_bright_pso);
     COM_RELEASE(a->post_down_pso);
     COM_RELEASE(a->post_blur_pso);
+    COM_RELEASE(a->post_godray_pso);
     COM_RELEASE(a->post_composite_pso);
     COM_RELEASE(a->post_root_sig);
     COM_RELEASE(a->sky_pso);
@@ -2601,6 +2651,11 @@ static void release_app(VxApp *a) {
         a->scene_cb_mapped = NULL;
     }
     COM_RELEASE(a->scene_cb);
+    if (a->lights_cb && a->lights_cb_mapped) {
+        ID3D12Resource_Unmap(a->lights_cb, 0u, NULL);
+        a->lights_cb_mapped = NULL;
+    }
+    COM_RELEASE(a->lights_cb);
     if (a->text) {
         vx_text_destroy(a->text);
         a->text = NULL;
@@ -2949,7 +3004,7 @@ static bool ensure_scene_copy(VxApp *a) {
 
 static void post_draw_fullscreen(VxApp *a, ID3D12PipelineState *pso, uint32_t rtv_slot, ID3D12Resource *target,
                                  const float p2[4], uint32_t t0_slot, uint32_t t1_slot, uint32_t t2_slot,
-                                 uint32_t t3_slot) {
+                                 uint32_t t3_slot, uint32_t t4_slot) {
     ID3D12GraphicsCommandList *cmd = a->cmd;
     if (target) {
         // Bloom target: idle in PIXEL_SHADER_RESOURCE, render target only for this pass.
@@ -2966,8 +3021,9 @@ static void post_draw_fullscreen(VxApp *a, ID3D12PipelineState *pso, uint32_t rt
     ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(cmd, 1u, srv_gpu_handle(a, t0_slot));
     if (t1_slot != UINT32_MAX) ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(cmd, 2u, srv_gpu_handle(a, t1_slot));
     if (t2_slot != UINT32_MAX) ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(cmd, 3u, srv_gpu_handle(a, t2_slot));
-    ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(cmd, 5u, a->scene_cb_va);
     if (t3_slot != UINT32_MAX) ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(cmd, 4u, srv_gpu_handle(a, t3_slot));
+    if (t4_slot != UINT32_MAX) ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(cmd, 5u, srv_gpu_handle(a, t4_slot));
+    ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(cmd, 6u, a->scene_cb_va);
     ID3D12GraphicsCommandList_IASetPrimitiveTopology(cmd, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     ID3D12GraphicsCommandList_DrawInstanced(cmd, 3u, 1u, 0u, 0u);
     if (target) {
@@ -3001,31 +3057,36 @@ static bool run_post(VxApp *a) {
     // 1. Bright-pass + half-res downsample of the HDR scene.
     float p_bright[4] = { 0.0f, 0.0f, inv_w, inv_h };
     post_draw_fullscreen(a, a->post_bright_pso, VX_RTV_BLOOM_HALF_A_SLOT, a->bloom_half[0], p_bright,
-                         VX_SRV_HDR_SCENE_SLOT, UINT32_MAX, UINT32_MAX, UINT32_MAX);
+                         VX_SRV_HDR_SCENE_SLOT, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX);
     // 2-3. Half-res separable blur (H: half[0] -> half[1], V: half[1] -> half[0]).
     float p_h[4] = { 1.0f / hw, 0.0f, 0.0f, 0.0f };
     float p_v[4] = { 0.0f, 1.0f / hh, 0.0f, 0.0f };
     post_draw_fullscreen(a, a->post_blur_pso, VX_RTV_BLOOM_HALF_B_SLOT, a->bloom_half[1], p_h,
-                         VX_SRV_BLOOM_HALF_A_SLOT, UINT32_MAX, UINT32_MAX, UINT32_MAX);
+                         VX_SRV_BLOOM_HALF_A_SLOT, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX);
     post_draw_fullscreen(a, a->post_blur_pso, VX_RTV_BLOOM_HALF_A_SLOT, a->bloom_half[0], p_v,
-                         VX_SRV_BLOOM_HALF_B_SLOT, UINT32_MAX, UINT32_MAX, UINT32_MAX);
+                         VX_SRV_BLOOM_HALF_B_SLOT, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX);
     // 4. Quarter-res downsample of the half-res bloom.
     float p_down[4] = { 0.0f, 0.0f, 1.0f / hw, 1.0f / hh };
     post_draw_fullscreen(a, a->post_down_pso, VX_RTV_BLOOM_QUARTER_A_SLOT, a->bloom_quarter[0], p_down,
-                         VX_SRV_BLOOM_HALF_A_SLOT, UINT32_MAX, UINT32_MAX, UINT32_MAX);
+                         VX_SRV_BLOOM_HALF_A_SLOT, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX);
     // 5-6. Quarter-res separable blur.
     float p_qh[4] = { 1.0f / qw, 0.0f, 0.0f, 0.0f };
     float p_qv[4] = { 0.0f, 1.0f / qh, 0.0f, 0.0f };
     post_draw_fullscreen(a, a->post_blur_pso, VX_RTV_BLOOM_QUARTER_B_SLOT, a->bloom_quarter[1], p_qh,
-                         VX_SRV_BLOOM_QUARTER_A_SLOT, UINT32_MAX, UINT32_MAX, UINT32_MAX);
+                         VX_SRV_BLOOM_QUARTER_A_SLOT, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX);
     post_draw_fullscreen(a, a->post_blur_pso, VX_RTV_BLOOM_QUARTER_A_SLOT, a->bloom_quarter[0], p_qv,
-                         VX_SRV_BLOOM_QUARTER_B_SLOT, UINT32_MAX, UINT32_MAX, UINT32_MAX);
-    // 7. Composite: HDR (DOF/tilt-shift) + bloom (halation) -> exposure -> ACES -> grade ->
-    //    vignette -> grain -> swapchain (or still) sRGB RTV. Scene depth is read for DOF.
+                         VX_SRV_BLOOM_QUARTER_B_SLOT, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX);
+    // 6b. God rays: radial march through the bright quarter bloom toward the sun's screen pos
+    //     (p2 = sun_uv.x, sun_uv.y, sun_visible, screen_aspect) -> quarter-res god-ray target.
+    float p_ray[4] = { a->scene_godray[0], a->scene_godray[1], a->scene_godray[2], a->scene_godray[3] };
+    post_draw_fullscreen(a, a->post_godray_pso, VX_RTV_GODRAY_SLOT, a->godray_target, p_ray,
+                         VX_SRV_BLOOM_QUARTER_A_SLOT, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX);
+    // 7. Composite: HDR (DOF/tilt-shift) + bloom (halation) + god rays -> exposure -> ACES ->
+    //    grade -> vignette -> grain -> swapchain (or still) sRGB RTV. Scene depth is read for DOF.
     float p_comp[4] = { 0.0f, 0.0f, inv_w, inv_h };
     post_draw_fullscreen(a, a->post_composite_pso, overlay_rtv_slot(a), NULL, p_comp,
                          VX_SRV_HDR_SCENE_SLOT, VX_SRV_BLOOM_HALF_A_SLOT, VX_SRV_BLOOM_QUARTER_A_SLOT,
-                         VX_SRV_SCENE_DEPTH_SLOT);
+                         VX_SRV_SCENE_DEPTH_SLOT, VX_SRV_GODRAY_SLOT);
     a->post_done = true;
     return true;
 }
@@ -3222,6 +3283,10 @@ static void bind_world_state(VxApp *a, ID3D12PipelineState *pso, ID3D12RootSigna
     if (water) {
         ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(cmd, 5u, srv_gpu_handle(a, VX_SRV_SCENE_COPY_SLOT));
         ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(cmd, 6u, srv_gpu_handle(a, VX_SRV_SCENE_DEPTH_SLOT));
+        ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(cmd, 7u, a->scene_lights_va);
+    } else {
+        // b3: local light buffer for the world PSO (root CBV, pixel visibility).
+        ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(cmd, 5u, a->scene_lights_va);
     }
     ID3D12GraphicsCommandList_IASetPrimitiveTopology(cmd, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 }
@@ -3369,10 +3434,32 @@ bool vx_scene_begin(uint64_t handle, uint64_t tex_id, const VxSceneParams *param
     g.tilt[1] = 0.0f;
     g.tilt[2] = 0.0f;
     g.tilt[3] = 0.0f;
+    // Emissive / foliage / god-ray extras.
+    g.extra[0] = clampf(params->emissive_gain, 0.0f, 8.0f);
+    g.extra[1] = clampf(params->leaf_translucency, 0.0f, 2.0f);
+    g.extra[2] = clampf(params->godray_intensity, 0.0f, 1.0f);
+    g.extra[3] = clampf(params->godray_decay, 0.5f, 0.995f);
+    // Local lights: copy the pending list into this back buffer's light slot (frame_begin
+    // already waited on that slot's fence). params->light_count, when > 0, caps the active count.
+    uint32_t lc = a->pending_light_count;
+    if (lc > VX_MAX_LIGHTS) lc = VX_MAX_LIGHTS;
+    if (params->light_count > 0.0f) {
+        float lcf = params->light_count + 0.5f;
+        uint32_t cap = lcf >= (float)VX_MAX_LIGHTS ? VX_MAX_LIGHTS : (uint32_t)lcf;
+        if (cap < lc) lc = cap;
+    }
+    g.light_info[0] = (float)lc;
 
     memcpy(a->scene_cb_mapped + (size_t)bi * VX_SCENE_CB_BYTES, &g, sizeof(g));
     D3D12_GPU_VIRTUAL_ADDRESS cb_va =
         ID3D12Resource_GetGPUVirtualAddress(a->scene_cb) + (uint64_t)bi * VX_SCENE_CB_BYTES;
+
+    // Pack the active local lights into this back buffer's light CB slot (zero-pad the rest).
+    uint8_t *lights_slot = a->lights_cb_mapped + (size_t)bi * VX_LIGHT_CB_BYTES;
+    memset(lights_slot, 0, VX_LIGHT_CB_BYTES);
+    if (lc > 0u) memcpy(lights_slot, a->pending_lights, (size_t)lc * sizeof(VxLight));
+    D3D12_GPU_VIRTUAL_ADDRESS lights_va =
+        ID3D12Resource_GetGPUVirtualAddress(a->lights_cb) + (uint64_t)bi * VX_LIGHT_CB_BYTES;
 
     // Save the scene bindings for the opaque/translucent draw helpers.
     memcpy(a->scene_cam, params->view_proj, 16u * sizeof(float));
@@ -3381,6 +3468,7 @@ bool vx_scene_begin(uint64_t handle, uint64_t tex_id, const VxSceneParams *param
     a->scene_cam[18] = params->camera_pos[2];
     a->scene_cam[19] = 0.0f;
     a->scene_cb_va = cb_va;
+    a->scene_lights_va = lights_va;
     a->scene_tex_slot = t->srv_slot;
     a->scene_exposure = params->exposure;
     a->scene_bloom[0] = bloom_threshold;
@@ -3391,6 +3479,30 @@ bool vx_scene_begin(uint64_t handle, uint64_t tex_id, const VxSceneParams *param
     a->scene_grade[1] = vignette;
     a->scene_grade[2] = aspect;
     a->scene_grade[3] = params->exposure;
+
+    // God rays: project a far point toward the sun into screen uv; sun_ok stays 0 when the sun
+    // is below the horizon, behind the camera, or way outside the frame -> zero contribution.
+    float gsu = 0.5f;
+    float gsv = 0.5f;
+    float gok = 0.0f;
+    if (params->sun_dir[1] > 0.005f && g.extra[2] > 0.0005f) {
+        float px = params->camera_pos[0] + params->sun_dir[0] * 500.0f;
+        float py = params->camera_pos[1] + params->sun_dir[1] * 500.0f;
+        float pz = params->camera_pos[2] + params->sun_dir[2] * 500.0f;
+        const float *vp = params->view_proj;
+        float cx = vp[0] * px + vp[4] * py + vp[8] * pz + vp[12];
+        float cy = vp[1] * px + vp[5] * py + vp[9] * pz + vp[13];
+        float cw = vp[3] * px + vp[7] * py + vp[11] * pz + vp[15];
+        if (cw > 1e-4f) {
+            gsu = (cx / cw) * 0.5f + 0.5f;
+            gsv = 0.5f - (cy / cw) * 0.5f;
+            if (gsu > -0.8f && gsu < 1.8f && gsv > -0.8f && gsv < 1.8f) gok = 1.0f;
+        }
+    }
+    a->scene_godray[0] = gsu;
+    a->scene_godray[1] = gsv;
+    a->scene_godray[2] = gok;
+    a->scene_godray[3] = aspect;
 
     ID3D12GraphicsCommandList *cmd = a->cmd;
 
@@ -3498,6 +3610,26 @@ bool vx_scene_end(uint64_t handle) {
     VxApp *a = app_from_handle(handle);
     if (!a || !a->in_frame || !a->scene_active) return false;
     finish_scene(a);
+    return true;
+}
+
+bool vx_set_lights(uint64_t handle, const VxLight *lights, uint32_t count) {
+    g_last_error[0] = '\0';
+    VxApp *a = app_from_handle(handle);
+    if (!a) {
+        vx_set_error("vx_set_lights: invalid app handle");
+        return false;
+    }
+    if (count > VX_MAX_LIGHTS) {
+        vx_set_error("vx_set_lights: count %u exceeds VX_MAX_LIGHTS (%u)", count, VX_MAX_LIGHTS);
+        return false;
+    }
+    if (count > 0u && !lights) {
+        vx_set_error("vx_set_lights: null lights pointer");
+        return false;
+    }
+    a->pending_light_count = count;
+    if (count > 0u) memcpy(a->pending_lights, lights, (size_t)count * sizeof(VxLight));
     return true;
 }
 
@@ -3924,6 +4056,7 @@ uint64_t vx_still_render(uint64_t handle, uint64_t tex_id, uint32_t width, uint3
     ID3D12Resource *s_copy = NULL;
     ID3D12Resource *s_bh[2] = { NULL, NULL };
     ID3D12Resource *s_bq[2] = { NULL, NULL };
+    ID3D12Resource *s_god = NULL;
     ID3D12Resource *s_target = NULL;
     ID3D12Resource *s_readback = NULL;
     ID3D12Resource *s_logo_tex = NULL;
@@ -3937,10 +4070,11 @@ uint64_t vx_still_render(uint64_t handle, uint64_t tex_id, uint32_t width, uint3
     s_bh[1] = create_hdr_texture(a, hw, hh);
     s_bq[0] = create_hdr_texture(a, qw, qh);
     s_bq[1] = create_hdr_texture(a, qw, qh);
+    s_god = create_hdr_texture(a, qw, qh);
     s_target = create_still_target(a, width, height);
     s_readback = create_buffer_resource(a->device, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST,
                                         (uint64_t)row_pitch * (uint64_t)height);
-    if (!s_depth || !s_hdr || !s_copy || !s_bh[0] || !s_bh[1] || !s_bq[0] || !s_bq[1] || !s_target || !s_readback) {
+    if (!s_depth || !s_hdr || !s_copy || !s_bh[0] || !s_bh[1] || !s_bq[0] || !s_bq[1] || !s_god || !s_target || !s_readback) {
         ok = false;
         if (s_readback == NULL) vx_set_error("vx_still_render: readback buffer allocation failed");
     }
@@ -3969,7 +4103,7 @@ uint64_t vx_still_render(uint64_t handle, uint64_t tex_id, uint32_t width, uint3
     }
 
     // Save live scene state, then point the shared scene fields at the temporary targets and
-    // rewrite the fixed descriptors (RTV 3..7, DSV 0/2, SRV 66..72) for them.
+    // rewrite the fixed descriptors (RTV 3..7 + 9, DSV 0/2, SRV 66..72 + 74) for them.
     uint32_t save_w = a->width;
     uint32_t save_h = a->height;
     ID3D12Resource *save_hdr = a->hdr_scene;
@@ -3979,6 +4113,7 @@ uint64_t vx_still_render(uint64_t handle, uint64_t tex_id, uint32_t width, uint3
     ID3D12Resource *save_bh1 = a->bloom_half[1];
     ID3D12Resource *save_bq0 = a->bloom_quarter[0];
     ID3D12Resource *save_bq1 = a->bloom_quarter[1];
+    ID3D12Resource *save_god = a->godray_target;
     uint32_t save_hw = a->bloom_half_w;
     uint32_t save_hh = a->bloom_half_h;
     uint32_t save_qw = a->bloom_quarter_w;
@@ -3997,6 +4132,7 @@ uint64_t vx_still_render(uint64_t handle, uint64_t tex_id, uint32_t width, uint3
         a->bloom_half[1] = s_bh[1];
         a->bloom_quarter[0] = s_bq[0];
         a->bloom_quarter[1] = s_bq[1];
+        a->godray_target = s_god;
         a->bloom_half_w = hw;
         a->bloom_half_h = hh;
         a->bloom_quarter_w = qw;
@@ -4219,6 +4355,7 @@ uint64_t vx_still_render(uint64_t handle, uint64_t tex_id, uint32_t width, uint3
     a->bloom_half[1] = save_bh1;
     a->bloom_quarter[0] = save_bq0;
     a->bloom_quarter[1] = save_bq1;
+    a->godray_target = save_god;
     a->bloom_half_w = save_hw;
     a->bloom_half_h = save_hh;
     a->bloom_quarter_w = save_qw;
@@ -4237,6 +4374,7 @@ uint64_t vx_still_render(uint64_t handle, uint64_t tex_id, uint32_t width, uint3
     COM_RELEASE(s_bh[1]);
     COM_RELEASE(s_bq[0]);
     COM_RELEASE(s_bq[1]);
+    COM_RELEASE(s_god);
     COM_RELEASE(s_target);
     COM_RELEASE(s_readback);
     COM_RELEASE(s_logo_tex);

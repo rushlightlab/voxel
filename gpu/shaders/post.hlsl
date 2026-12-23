@@ -8,8 +8,12 @@
 //   2. blur_ps      separable 5-tap gaussian (linear-sampled offsets along p2.xy = dir * texel)
 //                   ping-pong at half res (H, V) and again at quarter res (H, V).
 //   3. down_ps      half-res bloom -> quarter-res bloom: 4-tap box downsample.
-//   4. composite_ps hdr_scene (t0) + half bloom (t1) + quarter bloom (t2) + scene depth (t3)
-//                   -> swapchain:
+//   4. godray_ps     quarter-res screen-space god rays (volumetric sun shafts): radial march
+//                   from each pixel toward the sun's screen position (p2.xy), sampling the
+//                   bright quarter bloom source (t0) with 28 decay-weighted jittered taps;
+//                   gated by p2.z (sun visible) and g_extra.z/w (godray_intensity/decay).
+//   5. composite_ps hdr_scene (t0) + half bloom (t1) + quarter bloom (t2) + scene depth (t3)
+//                   + god rays (t4) -> swapchain:
 //                   DOF + tilt-shift scatter blur (depth-reconstructed view distance from the
 //                   scene CB b1: inv_view_proj + camera_pos + g_dof/g_tilt), bloom add tinted by
 //                   halation (warm red-orange), exposure, ACES (Narkowicz), contrast around 0.5,
@@ -20,11 +24,13 @@
 //   b0 root constants: 12 dwords = float4 p0, float4 p1, float4 p2
 //     p0 = (bloom_threshold, bloom_intensity, saturation, contrast)
 //     p1 = (warmth, vignette, aspect, exposure)
-//     p2 = (blur dir x, blur dir y, src texel x, src texel y)
+//     p2 = (blur dir x, blur dir y, src texel x, src texel y) for bloom passes; for godray_ps:
+//          p2 = (sun_uv.x, sun_uv.y, sun_visible, screen_aspect)
 //   b1 root CBV: 512 B SceneConstants (inv_view_proj, camera_pos, g_filters, g_grade_tint, g_dof,
-//                g_tilt, g_sky_extra.zw = screen size)
-//   t0 / t1 / t2 / t3 descriptor tables: 1 SRV each (pixel visibility) — HDR scene, half bloom,
-//     quarter bloom, scene depth (R32_FLOAT view of D32_FLOAT, heap slot 67)
+//                g_tilt, g_extra = emissive/leaf/godray params, g_sky_extra.zw = screen size)
+//   t0 / t1 / t2 / t3 / t4 descriptor tables: 1 SRV each (pixel visibility) — HDR scene (or the
+//     quarter bloom source for godray_ps), half bloom, quarter bloom, scene depth (R32_FLOAT
+//     view of D32_FLOAT, heap slot 67), god-ray target (quarter-res RGBA16F)
 //   s0 static sampler: linear, clamp, pixel visibility
 //
 // Compiled offline to signed SM 6.0 DXIL by gpu/shaders/build.ps1 -> gpu/native/post_dxil.inc.
@@ -59,12 +65,16 @@ cbuffer PostScene : register(b1) {
     float4 g_grade_tint;    // rgb = tint multiplier, w = grain
     float4 g_dof;     // x dof_enabled, y dof_focus, z dof_aperture, w dof_max_blur (px @720p)
     float4 g_tilt;    // x tilt_shift, yzw reserved
+    float4 g_extra;   // x emissive_gain, y leaf_translucency, z godray_intensity, w godray_decay
+    float4 g_light_info; // x active light count (unused here)
+    float4 g_reserved[8];
 };
 
 Texture2D<float4> t_src : register(t0);
 Texture2D<float4> t_bloom_half : register(t1);
 Texture2D<float4> t_bloom_quarter : register(t2);
 Texture2D<float> t_depth : register(t3);
+Texture2D<float4> t_godray : register(t4);
 SamplerState s_linear : register(s0);
 
 struct PostVSOut {
@@ -128,6 +138,52 @@ float4 blur_ps(PostVSOut i) : SV_Target {
     return float4(c, 1.0);
 }
 
+// 4b. Screen-space god rays (volumetric sun shafts) at quarter resolution. Marches radially
+// from each pixel toward the sun's screen position through the bright quarter-res source,
+// accumulating with per-step decay; per-pixel jitter breaks banding. Returns 0 when the sun is
+// below the horizon / behind the camera (p2.z = 0) or godray_intensity is 0.
+static const int GODRAY_TAPS = 28;
+
+float4 godray_ps(PostVSOut i) : SV_Target {
+    float intensity = saturate(g_extra.z);
+    float2 sun_uv = p2.xy;
+    float sun_ok = p2.z;
+    if (intensity <= 0.0005 || sun_ok <= 0.0005) {
+        return float4(0.0, 0.0, 0.0, 1.0);
+    }
+    float decay = clamp(g_extra.w, 0.5, 0.995);
+    float2 delta = (sun_uv - i.uv) / (float)GODRAY_TAPS;
+    // Per-pixel jitter along the ray (quarter-res pixel coordinates).
+    float2 qpx = floor(i.uv * max(float2(g_sky_extra.z, g_sky_extra.w), float2(1.0, 1.0)) * 0.25);
+    float jitter = frac(sin(dot(qpx, float2(12.9898, 78.233))) * 43758.5453);
+    float2 uv = i.uv + delta * jitter;
+    float3 acc = float3(0.0, 0.0, 0.0);
+    float w = 1.0;
+    float wsum = 0.0;
+    [loop] for (int k = 0; k < GODRAY_TAPS; k++) {
+        float2 suv = clamp(uv, float2(0.001, 0.001), float2(0.999, 0.999));
+        float3 s = t_src.SampleLevel(s_linear, suv, 0).rgb;
+        // Selective source: only true highlights (the sun disc / sunlit hot spots, far above the
+        // bloom threshold) feed the shafts, so a uniformly bright bright-pass sky does not turn
+        // the whole frame into a flat additive wash.
+        float lum = max(max(s.r, s.g), s.b);
+        float sel = saturate((lum - 1.8) / 3.0);
+        acc += s * (sel * w);
+        wsum += w;
+        w *= decay;
+        uv += delta;
+    }
+    acc /= max(wsum, 1e-4);
+    // Clamp the normalized integral so the sun disc's firefly-clamped 16 does not blow out the
+    // pixels right beside the sun, then scale for a soft additive shaft (~0.1..1.2 linear HDR
+    // near the sun at intensity 0.45) that bloom/ACES roll off without washing out the frame.
+    acc = min(acc, float3(3.0, 3.0, 3.0));
+    // Radial falloff around the sun (aspect-corrected in p2.w) so shafts hug the sun side.
+    float2 dsun = (i.uv - sun_uv) * float2(p2.w, 1.0);
+    float radial = exp(-dot(dsun, dsun) * 0.65);
+    return float4(acc * (intensity * radial * 1.0), 1.0);
+}
+
 static const float GOLDEN_ANGLE = 2.39996323;
 static const int DOF_TAPS = 12;
 
@@ -177,7 +233,9 @@ float4 composite_ps(PostVSOut i) : SV_Target {
     float halation = saturate(g_filters.w);
     float3 bloom_col = lerp(float3(1.0, 1.0, 1.0), float3(1.0, 0.35, 0.12), halation);
     float3 bloom = (bh * 0.50 + bq * 0.70) * bloom_col;
-    float3 c = hdr + bloom * max(p0.y, 0.0);
+    // Screen-space god rays (already scaled by godray_intensity + radial mask in godray_ps).
+    float3 rays = t_godray.SampleLevel(s_linear, i.uv, 0).rgb;
+    float3 c = hdr + bloom * max(p0.y, 0.0) + rays;
 
     // --- Exposure + ACES tone mapping ---
     c = aces_narkowicz(c * max(p1.w, 0.0));

@@ -10,13 +10,13 @@ the render loop, and from M5 the **Quick mode** UI shell over the live world. `m
 | File | Contents |
 |---|---|
 | `package.blood` | Deps: `gpu` (`allow_ffi`), `anvil`, `mcdata`, `mesh`, `scene`, `image` (PNG logo decode + PNG still encode). Entry `app.main`. |
-| `app.blood` | CLI flags, DXGI adapter list, window/device creation, world loading (chunks → registry → bake → mesh → upload), the render loop (shadow → sky/world → translucent → UI), still triggers (Render 4K / F9 / `--render`), title bar, load report, summary, exit codes. |
+| `app.blood` | CLI flags, DXGI adapter list, window/device creation, world loading (chunks → registry → bake → mesh → upload), the render loop (shadow → sky/world → translucent → UI), still triggers (Render 4K / F9 / `--render`), title bar, load report (`lights: N emissive blocks (...), 64 uploaded (max 64)`), summary (`+ N lights`), exit codes. Also owns the emissive light collection: `collect_emissive_candidates` scans loaded sections with `mcdata.emissive_for` (block centers, 512 nearest the pivot), `select_lights` picks the nearest 64 to the camera each frame and uploads via `gpu.App.set_lights`; `--lights off` uploads none and zeroes god rays. |
 | `theme.blood` | Design tokens from `docs/ui-drafts.md` ("Colors — dark and light themes"): `Theme.dark()` / `Theme.light()` / `theme_for(name)`, RGBA8 packing helpers (`rgba`, `rgb`, `with_alpha`), `clamp01`, `lerpf`. |
 | `ui.blood` | 2D primitives over `gpu.UiBatch` (rects, rounded rects via CPU triangle fans, circles, panels, outlines, text helpers) and the Voxel widgets: `chip`, `primary_button`, `plain_text_toggle`, `slider`, plus `Rect` + `hit(rect, x, y)`. |
 | `filters.blood` | Camera-filter table (10 film-style filters: `FilterSpec`, `filters()`, `filter_at`, `filter_label`, `next_filter`, `filter_index_of`, `resolve_filter_arg`) and the pure `apply_filter(rig, spec)` merge over a `LightRig` (multiplicative bloom/sat/contrast/exposure/tint/gamma, additive lift/vignette/warmth/halation/grain, mono max). |
-| `quick_mode.blood` | Quick mode state, layout, interaction and drawing: light rigs (`time_rig`, `look_rig` with 8 preset rigs, `time_in_rig`, `rig_to_params`), preset/recipe/filter/aspect cycles, orbit camera helpers, `QuickState` (incl. `render_requested` + still-save toast, `current_rig` = rig/time + filter), `QuickLayout.compute`, `QuickState.on_event`, `QuickState.tick`, `draw_quick`. |
+| `quick_mode.blood` | Quick mode state, layout, interaction and drawing: light rigs (`time_rig`, `look_rig` with 8 preset rigs, `time_in_rig`, `rig_to_params` incl. the realism-pass-4 `emissive_gain`, `leaf_translucency`, `godray_intensity`, `godray_decay` fields), preset/recipe/filter/aspect cycles, orbit camera helpers, `QuickState` (incl. `render_requested` + still-save toast, `current_rig` = rig/time + filter), `QuickLayout.compute`, `QuickState.on_event`, `QuickState.tick`, `draw_quick`. |
 | `still.blood` | Still composition/export: `StillTemplate` (clean / gallery / cinema), target-size defaults + `--size` parsing, pure `still_layout` (frame crop, dim strips, gallery border inset, credits/logo boxes, letterbox bars, text scale from the 760 px live reference), `still_view_proj` (vertical-FOV-preserving reprojection), output naming (`StillName`, `still_file_name`, `still_output_path`, `unique_output_path`, `sanitize_slug`, `path_dir`), `LogoImage` + `load_logo` (pkg/image decode + Lanczos cap), `build_still_overlay` (overlay-only UI batches: guide/border/credits/mark + logo image quads, multi-copy soft shadow so credits read on white backdrops), `render_still_png` (gpu still render → PNG encode). |
-| `app_tests.blood` | 29 pure-logic tests (tokens, hit testing, time→sun arc, time/preset rigs incl. HDR post/cloud/moon/star values, 8 preset rigs / backdrop / mist / DOF / tilt-shift expectations, 10-filter table + `apply_filter` merge + `--filter` parsing, `SceneParams` mapping, clock formatting, slider mapping, aspect + frame-guide geometry, orbit drag / zoom clamps, recipe/filter cycles, `QuickState` transitions incl. filter reset + custom time keeping rig defaults; still target sizes + `--size`/template parsing, gallery/clean/cinema layout geometry, output naming + paths, 1:1 vertical-FOV projection, render request + toast). |
+| `app_tests.blood` | 33 pure-logic tests (tokens, hit testing, time→sun arc, time/preset rigs incl. HDR post/cloud/moon/star values, 8 preset rigs / backdrop / mist / DOF / tilt-shift expectations, 10-filter table + `apply_filter` merge + `--filter` parsing, `SceneParams` mapping, clock formatting, slider mapping, aspect + frame-guide geometry, orbit drag / zoom clamps, recipe/filter cycles, `QuickState` transitions incl. filter reset + custom time keeping rig defaults; still target sizes + `--size`/template parsing, gallery/clean/cinema layout geometry, output naming + paths, 1:1 vertical-FOV projection, render request + toast). |
 
 ## Flags
 
@@ -24,6 +24,7 @@ the render loop, and from M5 the **Quick mode** UI shell over the live world. `m
 voxel [--world <folder>] [--jar <path>] [--radius N] [--demo mesh|gradient]
       [--adapter N] [--w N] [--h N] [--frames N] [--tearing] [--help]
       [--theme dark|light] [--aspect 16:9|1:1] [--preset ID] [--filter ID] [--elev DEG]
+      [--azimuth DEG] [--time H] [--lights on|off]
       [--render <out.png>] [--size WxH] [--template clean|gallery|cinema]
       [--credits "TITLE | BY AUTHOR"] [--logo <path.png>] [--mark "text"] [--out <dir>]
 ```
@@ -41,8 +42,17 @@ voxel [--world <folder>] [--jar <path>] [--radius N] [--demo mesh|gradient]
 - `--filter ID` — camera filter override applied after the preset: `natural`, `golden_warm`,
   `portrait_400`, `tungsten_800`, `vivid`, `mono_classic`, `noir`, `pastel_dream`, `pro_mist`,
   `vintage_90s` (ids or labels, case-insensitive). Applies live and to stills.
-- `--elev DEG` — initial orbit camera elevation in degrees, −5..85 (default 38; low values like
+- `--elev DEG` - initial orbit camera elevation in degrees, -5..85 (default 38; low values like
   `10`/`12` show the sky above the terrain for sky/night captures).
+- `--azimuth DEG` - initial orbit camera azimuth in degrees, -360..360 (default 41.25 ≈ 0.72 rad).
+  The sun is ~100° off-screen at the default azimuth in Golden Hour; pass `--azimuth 184` with a
+  low `--time` (sunset sun sits at ~94° azimuth) to face the sun for god-ray/backlit captures.
+- `--time H` - custom time of day in hours (decimal `17.8` or `HH:MM` `17:48`), equivalent to
+  dragging the Light slider: keeps the preset's backdrop/clouds/grade/emissive/leaf/god-ray
+  values but drives sun/sky/fog/exposure/moon/stars from `time_rig(H)`.
+- `--lights on|off` - `off` uploads no local lights (pools disappear) and zeroes
+  `godray_intensity` for an A/B comparison; vertex emissive glow and leaf translucency stay on.
+  Default `on`.
 - `--render PATH` — **CLI render mode** (world mode only): after the load report and 3 warm-up
   frames (or `--frames N` when smaller), renders one offscreen still of the current
   camera/look/time, writes the PNG to PATH, prints
@@ -129,6 +139,13 @@ Layout follows `docs/ui-drafts.md` "Draft 1 — Quick mode", scaled to the live 
   - **Noir**: mono (mono 1.0) high contrast 1.22, low backlight rim sun (10° behind the build),
     bloom 0.38 @ 0.85, halation 0.55, vignette 0.35, grain 0.12, low mist, subtle DOF
     (aperture 0.35, max blur 5 px), mono high-contrast grade.
+  Emissive / foliage / god-ray values per rig (`emissive_gain`, `leaf_translucency`,
+  `godray_intensity`, `godray_decay`): Golden Hour `1.0 / 0.60 / 0.45 / 0.93`; Clean Daylight
+  `1.0 / 0.45 / 0.12 / 0.94`; Blue Hour `1.0 / 0.40 / 0.30 / 0.92`; Starry Night
+  `1.4 / 0.15 / 0.25 / 0.92`; Diorama White `0.8 / 0.35 / 0.0 / 0.90`; Snow Spires
+  `1.0 / 0.35 / 0.10 / 0.94`; Pastel Dream `0.9 / 0.50 / 0.20 / 0.92`; Noir
+  `1.0 / 0.30 / 0.60 / 0.94`. `time_rig` uses `1.0 / 0.50 / 0.15 / 0.92`, and `time_in_rig`
+  keeps the preset's four values while taking the time-of-day lighting.
   The Light slider inside the current rig takes the sun/sky/fog/exposure/moon/stars from
   `time_rig(t)` while keeping the preset's backdrop, mist, DOF/tilt-shift, clouds, grade and
   filter (`time_in_rig`; label becomes `Custom ▾`); for non-sky backdrops the preset's fog
@@ -160,9 +177,12 @@ One still is **one complete frame rendered offscreen** (`gpu.App.still_render` �
 `vx_still_render`) at the target size with the same pass chain as the live frame: shadow pass
 (opaque + cutout meshes only, `light_view_proj` from the current rig) → HDR RGBA16F scene +
 depth (sky + opaque meshes) → scene copy + read-only depth → translucent water/glass meshes
-(the shim sorts them back-to-front by distance to the still camera) → 7-pass post chain
-(bloom 1/2 + 1/4, ACES, grade, vignette) onto an sRGB target → overlay-only UI batch + optional
-logo image → readback to tight RGBA8 (top-to-bottom) → `pkg/image` PNG encode → file write.
+(the shim sorts them back-to-front by distance to the still camera) → 8-pass post chain
+(bright + bloom 1/2 + 1/4, screen-space god rays at quarter res, composite with ACES/grade/
+grain onto an sRGB target) → overlay-only UI batch + optional logo image → readback to tight
+RGBA8 (top-to-bottom) → `pkg/image` PNG encode → file write. The still reuses the pending local
+light list last uploaded by the live loop (same orbit camera, so the same nearest-64 lights)
+and the current rig's `emissive_gain` / `leaf_translucency` / `godray_*` values.
 
 - **What is in the frame:** world + post + **frame composition only** (dim strips, gallery
   hairline, letterbox bars, credits text, placeholder mark text, logo image). Editor chrome
@@ -233,6 +253,22 @@ window; all in `captures\`, gitignored):
   Daylight with Natural vs `--filter tungsten_800` (cool/greenish tint, halation, vignette).
 - `captures\m6-pastel.png` etc. use the `--render` path; the still goes through the same DOF/
   tilt-shift/filter post chain as the live view.
+- **Realism pass 4** (1280×720 stills unless noted; CardyCraft radius 4 reports
+  `lights: 658 emissive blocks (glow_lichen x518, soul_lantern x101, end_rod x32, sea_lantern x7),
+  64 uploaded (max 64)`):
+  - `captures\m7-lights-night.png` — `--preset starry_night --elev 16`: night with glowing
+    soul lanterns / sea lanterns / end rods / glow lichen and cool cyan pools on the snow and
+    garden; the scene still reads as night.
+  - `captures\m7-godrays-golden.png` — `--preset golden_hour --time 17.8 --azimuth 184 --elev 14`:
+    low sunset sun visible between the two central spruces with soft god-ray shafts radiating
+    over the arch/garden and snow; cyan local light pools in the garden.
+  - `captures\m7-foliage-golden.png` — `--preset golden_hour --time 17.8 --azimuth 184 --elev 16`:
+    same backlit framing; warm translucent spruce canopies and green backlit leaves on the near
+    tree (vs black silhouettes without translucency).
+  - `captures\m7-diorama-1x1.png` — `--preset diorama_white --aspect 1:1 --size 1024x1024`:
+    studio white card, mist cloud sea, gallery border + credits/logo placeholders unchanged.
+  - `captures\m7-lights-ui.png` — live window (1266×760 crop) in Starry Night at elev 16: Quick
+    mode UI + glowing emissives + light pools (~177 fps on the RTX 3060).
 
 ### Quick mode visuals / known gaps
 

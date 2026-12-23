@@ -205,6 +205,10 @@ pub fn apply_filter(rig: LightRig, spec: FilterSpec) -> LightRig {
         ],
         halation: crange(rig.halation + m.halation, 0.0f32, 1.0f32),
         grain: crange(rig.grain + m.grain, 0.0f32, 1.0f32),
+        emissive_gain: rig.emissive_gain,
+        leaf_translucency: rig.leaf_translucency,
+        godray_intensity: rig.godray_intensity,
+        godray_decay: rig.godray_decay,
         filter_id: rig.filter_id.clone(),
     }
 }

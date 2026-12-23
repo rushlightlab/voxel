@@ -115,6 +115,7 @@ $targets = @(
             @{ Entry = 'bright_ps'; Profile = 'ps_6_0' },
             @{ Entry = 'down_ps'; Profile = 'ps_6_0' },
             @{ Entry = 'blur_ps'; Profile = 'ps_6_0' },
+            @{ Entry = 'godray_ps'; Profile = 'ps_6_0' },
             @{ Entry = 'composite_ps'; Profile = 'ps_6_0' }
         )
     }

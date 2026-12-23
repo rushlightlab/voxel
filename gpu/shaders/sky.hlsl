@@ -39,6 +39,9 @@ cbuffer SkyScene : register(b0) {
     float4 g_grade_tint;        // rgb = camera filter tint multiplier, w = grain
     float4 g_dof;         // x dof_enabled, y dof_focus, z dof_aperture, w dof_max_blur
     float4 g_tilt;        // x tilt_shift, yzw reserved
+    float4 g_extra;       // x emissive_gain, y leaf_translucency, z godray_intensity, w godray_decay
+    float4 g_light_info;  // x active light count (0..64)
+    float4 g_reserved[8];
 };
 
 struct SkyVSOut {
