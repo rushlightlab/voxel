@@ -11,7 +11,7 @@ cinematic, "made in Blender/C4D" style stills and renders without ever leaving t
 | Document | What it covers |
 |---|---|
 | [docs/PLAN.md](docs/PLAN.md) | The full plan: architecture, renderer design, every tool/feature, settings, UI, performance, milestones, risks |
-| [docs/art-direction.md](docs/art-direction.md) | The visual target, derived from the two C4D+Octane portfolios ([Imagine Creations 2016](https://imgur.com/gallery/imagine-creations-portafolio-dK2uY), [Cmelvard Creations 2018](https://imgur.com/a/cmelvard-creations-render-portfolio-2018-yJCP3)): the nine signatures, what each needs in Voxel, and 22 built-in look presets + frame templates |
+| [docs/art-direction.md](docs/art-direction.md) | The visual target, derived from the two C4D+Octane portfolios ([Imagine Creations 2016](https://imgur.com/gallery/imagine-creations-portafolio-dK2uY), [Cmelvard Creations 2018](https://imgur.com/a/cmelvard-creations-render-portfolio-2018-yJCP3)): the ten signatures, what each needs in Voxel, camera-filter/FX recipes, frame templates and 22 built-in look presets |
 | [docs/blood-windows-setup.md](docs/blood-windows-setup.md) | How to get Blood running on this Windows machine (bootstrap from WSL2 + LLVM; no Windows release ZIP exists yet) |
 
 ## The short version
@@ -29,8 +29,11 @@ cinematic, "made in Blender/C4D" style stills and renders without ever leaving t
   floating-island dioramas on white backdrops with mist around the base, Octane-style GI, emissive blocks and neon
   block signs glowing as colored lights, snow with big soft bokeh flakes, rippling ocean vs. mirror-calm water,
   god rays and dust motes, macro DOF / tilt-shift, huge full-moon nights, and finished-card framing (1:1 gallery
-  border or 2.39:1 letterbox with credits and a corner logo lockup). Real-time uses approximations; a DXR
-  path-traced still mode is planned for true Octane-level finals.
+  border or 2.39:1 letterbox with credits and a corner logo lockup). The old "finish it in Photoshop" step is
+  replaced by an in-app non-destructive **Finishing stack**: camera filters (film looks), curves / HSL color mixer
+  / LUTs, halation, Pro-Mist, lens flare, star filter, procedural light leaks, overlay images, and real 3D **spark
+  / floating-light emitter layers** placed with a gizmo. Real-time uses approximations; a DXR path-traced still
+  mode is planned for true Octane-level finals.
 - **Stack:** Blood for everything above the GPU API boundary (NBT/Anvil, assets, meshing, culling, scene,
   editor UI, render planning); a small C23 shim (`gpu/native/`) owns D3D12, DXGI, Win32 and DirectWrite;
   shaders are HLSL compiled offline with `dxc` to DXIL. This mirrors how Blood's own `pkg/ui` works on Windows.

@@ -40,7 +40,7 @@ The references are your two Imgur portfolios — [Imagine Creations | PORTAFOLIO
 (2016, 23 items) and [Cmelvard Creations — Render Portfolio — 2018](https://imgur.com/a/cmelvard-creations-render-portfolio-2018-yJCP3)
 (2018, 23 items): Minecraft builds rendered in Cinema 4D + Octane. Full breakdown in
 [art-direction.md](art-direction.md); the short version is that the look is **not** "Minecraft shaders" — it is
-**studio product photography of voxel builds, delivered as finished cards**. Nine signatures recur, and each maps
+**studio product photography of voxel builds, delivered as finished cards**. Ten signatures recur, and each maps
 to concrete features:
 
 | Signature in your renders | What Voxel needs | Milestone |
@@ -54,6 +54,7 @@ to concrete features:
 | **Water as a scene element** — rippling ocean with glints (*Sx1L0Dw*), mirror-calm water reflecting buildings and neon (*FdYstrN*, *NfnmRZK*, *DE1Nc1w*, *78nVPW8*) | Water moods `Ocean` (wave normals) and `Mirror calm` (planar reflections) + SSR; emissives reflect in water | M4 / M7 |
 | **Branding in the corner** ("DROOLIE" logo + icon bottom-right, "Necrosys" bottom-left; 2018: **cmelvard** mark + year bottom-right on the black bar, "TITLE \| BY AUTHOR" bottom-left) | Watermark layers (image + text, anchors, opacity, shadow, blend, gizmo, world placement) + **brand lockups + credits slots** | M5 |
 | **Presentation frames** — 1:1 "gallery card" with thin white inset border (*irJpMR4*…*Sx1L0Dw*), 2.39:1 letterbox with credits bar (*FdYstrN*, *9CHaKsI*, *CyNZKap*…) | **Output Frame**: aspect presets (1:1, 4:5, 3:2, 16:9, 2.39:1, 9:16), gallery border/mat, letterbox bars, auto-placed credits, safe-area guide in viewport | M5 |
+| **Photoshop finishing** — the raw Octane frame was finished in Photoshop: hand-added lights, sparks, light leaks, hue shifts, curves, grain, filter-style grades | **Finishing stack** (§6.7): camera filters (film sims, strength slider), adjustment layers (curves, HSL color mixer, split toning, LUTs), HDR effects (halation, Pro-Mist, lens flare, star filter), procedural light leaks/lens dirt, overlay images, and **3D spark / floating-light emitter layers** placed with a gizmo; non-destructive, rendered at final resolution | M4 (core) · M5 (full UI + FX emitters) |
 
 **Implication for the renderer roadmap:** a rasterizer with good approximations (sky ambient + local emissive
 lights + AO + bloom + SSR) gets close in motion, but true Octane parity for stills needs path tracing. The plan
@@ -76,8 +77,9 @@ and depth only appears when asked for.**
    modern golden-hour image, not a raw unlit viewport. A small chip may suggest a look/recipe based on the world's
    palette (see below).
 3. A **Quick bar** offers only what matters: **Style** cards (Recipes), **Light** (time dial + sky/weather),
-   **Camera** (mode + lens), **Frame** (aspect + template), **Branding**, and **Render**. Hovering a card previews it
-   live; clicking commits; "Reset to preset" is always one click away.
+   **Filter** (camera filter cards), **Camera** (mode + lens), **FX +** (one-click sparks / orbs / flare / leak /
+   glow layers), **Frame** (aspect + template), **Branding**, and **Render**. Hovering a card previews it live;
+   clicking commits; "Reset to preset" is always one click away.
 4. Press **Render Still** → a 4K image comes out with the chosen frame, credits and logo. Done.
 
 **Depth without clutter — three tiers**
@@ -85,7 +87,7 @@ and depth only appears when asked for.**
 | Tier | What you see | For whom |
 |---|---|---|
 | **Quick mode (default)** | Style/Recipe cards, light dial, camera chips, Frame (aspect + template), branding, Render button | Anyone who just wants a great image |
-| **Studio mode** (toggle in the top bar) | The full World · Look · Camera · Overlay · Render · Settings tabs; each section shows the essentials with an **Advanced** expander for the rest | People who want to shape the look |
+| **Studio mode** (toggle in the top bar) | The full World · Look · Camera · **Finishing** · Overlay · Render · Settings tabs; each section shows the essentials with an **Advanced** expander for the rest | People who want to shape the look |
 | **Advanced / debug** | Every numeric parameter, debug views, GPU timings, render-graph toggles, CLI render | Tuning, diagnosing, automation |
 
 Quick mode is a *view* over the same scene state, not a separate renderer: every Quick control writes the same
@@ -132,7 +134,8 @@ but several 2018-era Octane habits read dated in 2026. We keep the soul and mode
 | Basic materials | Micro-PBR normals/roughness derived from the 16×16 textures **by default** (kills the plastic sheen), plus LabPBR resource-pack support; per-family metal / roughness / emissive / subsurface |
 | 2018 block palette | Modern material families: copper + oxidation patina (metal), amethyst (crystal), tinted glass (dark glass), candles / campfires / soul fire (flickering warm lights), lantern chains, sculk & froglights (cyan/orange emissives), cherry grove petals (particles), pale oak + resin, tuff / deepslate / calcite gradient palettes, copper bulbs — whatever the user's jar or pack contains; the asset pipeline never hardcodes a block list |
 | Square 1:1 and 2.39:1 banners | Full format set: 1:1, 4:5, 3:2, 16:9, 2.39:1, 9:16; 4K standard, 8K tiled, optional HDR/EXR |
-| Finishing in Photoshop | Everything in-app: grade, LUTs, halation/grain (subtle), frames, letterbox, credits, logo lockups, one-click export |
+| Finishing in Photoshop — hand-painted glows/sparks/leaks, hue sliders, curves, grain | **In-app Finishing stack** (§6.7): camera filters as real film-style grades (halation, Pro-Mist, grain, split tone), Curves / HSL color mixer / LUTs, procedural light leaks & lens dirt, overlay images, and true 3D **spark / floating-light emitter layers** that bloom, occlude and blur with DOF — non-destructive, rendered at final resolution |
+| Flat digital grade, one "hue" slider | Filmic camera filters (`Portrait 400`, `Tungsten 800`, `Vivid`, `Mono Classic`, `Pastel Dream`, `Vintage 90s`, …) with strength; per-color-range HSL mixer, curves, split toning; everything editable and stackable |
 | Hours: export → C4D → materials → render | Open world → Recipe → tweak → Render: minutes, with the result live the whole time |
 
 **What we keep on purpose (and make one click):** the diorama-on-white product shot, neon emissives as
@@ -830,6 +833,55 @@ Additional realism controls:
 - **Assets:** watermark images are referenced by path and optionally embedded/copied beside `.voxel` files so
   scenes stay portable (relative path).
 
+### 6.7 Finishing stack: camera filters, light & spark FX, overlays
+
+Back then the render stopped at the raw Octane frame and the rest happened in Photoshop: painted glows, sparks, light
+leaks, hue shifts, curves, grain. Voxel turns that "Photoshop layer" into a **non-destructive Finishing stack**
+stored in the scene — rendered at final resolution in stills, live in the viewport, and as easy to use as the rest
+of the tool.
+
+**Where it runs.** At the end of the frame graph:
+
+```
+scene → HDR post (bloom, god rays, DOF, motion blur) → tonemap → grade & filters → display effects → frame/credits/watermarks → output
+```
+
+Each stack item is one of four kinds:
+
+| Kind | When it runs | Examples |
+|---|---|---|
+| **Camera filter** (preset pack of adjustments) | display-referred, after tonemap | `Natural` (no-op default), `Golden Warm`, `Portrait 400`, `Tungsten 800`, `Vivid`, `Mono Classic`, `Pastel Dream`, `Teal & Orange`, `Noir`, `Pro-Mist`, `Vintage 90s` — one strength slider; applies as editable adjustment layers, not a black box |
+| **Adjustment layer** | display-referred (exposure also HDR-aware) | Exposure & Contrast, White Balance (temp/tint), Curves (RGB + R/G/B), **Color Mixer (HSL × 8 ranges: hue / saturation / luminance)**, Split Toning / Lift-Gamma-Gain, Vibrance/Saturation + B&W mix, LUT `.cube` import + intensity, Clarity / Dehaze / Sharpen |
+| **HDR effect** | before tonemap (so bloom/flares react) | Bloom/glare, **Halation** (red-orange film halo around highlights), **Pro-Mist / diffusion**, god rays, **lens flare** (sun ghosts/streaks), **star filter** (4/6/8-point sparkle on bright points), anamorphic streak, chromatic aberration, lens distortion |
+| **Overlay & FX layer** | mixed | procedural **light leaks**, **lens dirt / dust & scratches**, **bokeh overlay**, rain streaks; user-loaded PNG overlays; and **3D FX emitters** (below) |
+
+**3D FX emitter layers — the painted sparks and lights, made real.** Placed in the world with a gizmo (click to drop,
+drag radius/direction; point / sphere / box / line / cone shapes; optional snap to block), depth-tested, DOF-aware and
+HDR so bloom and lenses pick them up:
+
+- **Sparks** — burst or continuous emitter: count/rate, lifetime, speed + spread, gravity, drag, turbulence, size,
+  `streak` (motion-stretched sparks), color ramp over life (white-hot → orange → ember), twinkle, brightness.
+  Presets: `Ember burst`, `Campfire sparks`, `Magic sparkle`, `Welding spray`.
+- **Floating lights / fireflies / orbs** — slow drifting glowing points that blur into bokeh discs: count, size,
+  color, drift speed, wander, blink. Presets: `Fireflies`, `Floating orbs`, `Fairy dust`.
+- **Ambient particles** (§7.3) — dust motes, embers, petals/sparkles, snow bokeh, ash — share the same layer UI.
+- Optional: high-power FX particles feed the colored local-light list so sparks/orbs glint in water and on glass
+  (capped at N lights) — P2.
+
+**Stack rules — Photoshop-simple, not Photoshop-deep:**
+
+- Top-to-bottom list; drag to reorder; per-item toggle, opacity/strength, duplicate, delete; full undo/redo
+  (`Ctrl+Z`); "Reset to filter default".
+- **Lightweight masks (P1):** per-layer soft masks for display effects — radial (glow/spotlight around a point),
+  linear gradient, invert. Enough to paint focus without a brush engine. Freehand painting, clone stamp, liquefy and
+  text-on-path are explicitly out of scope.
+- **Quick additions:** the Quick bar gets a `Filter ▾` chip (camera-filter cards with hover preview) and an `FX +`
+  menu of one-click layers (`Sparks`, `Floating orbs`, `Lens flare`, `Light leak`, `Pro-Mist glow`, `Star sparkle`,
+  `Film grain`, `Vignette`) that drop in at sensible defaults.
+- **Output:** every still renders the full stack at target resolution (never upscaled from the viewport);
+  a transparent backdrop keeps its alpha except where additive effects (leaks, flares) explicitly paint into it.
+  The stack lives in `.voxel` scenes/shots and works identically in the DXR path-traced still mode.
+
 ---
 
 ## 7. Tools and features — full catalog
@@ -927,7 +979,7 @@ Priority: **P0** = v1 must have, **P1** = should have, **P2** = nice later, **P3
   optional anamorphic streak — P0 (god rays & streak P1)
 - Exposure, tonemapper (AgX/ACES/Filmic/Reinhard/Neutral), white balance (temp/tint) — P0
 - Contrast, saturation, shadows/highlights, lift/gamma/gain, vibrance — P0
-- 3D LUT (`.cube`) import + intensity — P1
+- 3D LUT (`.cube`) import + intensity — P1; curves / HSL mixer / filter stack live in §7.8
 - Depth of field (auto/manual focus, aperture/f-stop, max blur, bokeh blades) — P0
 - Motion blur (camera shutter), vignette, film grain, chromatic aberration, sharpen — P1
 - Before/after compare (hold `V` shows vanilla/no-post reference or previous preset) — P1
@@ -950,7 +1002,39 @@ Priority: **P0** = v1 must have, **P1** = should have, **P2** = nice later, **P3
   + optional logo image — P1
 - Frame templates: `Clean Full-bleed`, `Gallery Square`, `Cinema Letterbox`; per-shot saved; preview toggle — P1
 
-### 7.8 Render & export
+### 7.8 Finishing: camera filters, light & spark FX, overlays
+- (Full detail in §6.7.) Non-destructive **Finishing stack** at the end of the frame graph: reorder, toggle,
+  duplicate, delete, per-layer opacity/strength, undo/redo, saved in scenes/shots, rendered at final resolution — P0
+- **Camera filters** (one strength slider, editable after applying): `Natural` (default), `Golden Warm`,
+  `Portrait 400`, `Tungsten 800`, `Vivid`, `Mono Classic` (+ B&W color filter), `Pastel Dream`, `Teal & Orange`,
+  `Noir`, `Pro-Mist`, `Vintage 90s` — P0 (core filters in M4, full set + cards in M5)
+- **Adjustment layers:** Exposure & Contrast, White Balance (temp/tint), Curves (RGB + R/G/B), **Color Mixer HSL**
+  (8 ranges × hue/sat/lum), Split Toning / Lift-Gamma-Gain (with color wheels), Vibrance/Saturation + B&W mix,
+  Clarity / Dehaze / Sharpen, LUT `.cube` import + intensity — P0 core / P1 curves editor & color wheels
+- **HDR effects (pre-tonemap):** bloom/glare, **halation** (red-orange film halo), **Pro-Mist / diffusion**, god
+  rays, **lens flare** (ghosts, streaks; sun position from the sun/moon), **star filter** (4/6/8-point on bright
+  points), anamorphic streak, chromatic aberration, lens distortion — P0/P1
+- **Display-space effects:** vignette (amount, midpoint, roundness, feather), film grain (amount, size, roughness,
+  color), **light leaks** (procedural: position, angle, color, intensity, Screen blend; multiple), lens dirt,
+  dust & scratches, bokeh overlay, rain streaks — P1
+- **Overlay image layer:** user PNG/JPG with blend mode (Normal, Screen, Add, Multiply, Overlay, Soft Light, Hard
+  Light, Difference), opacity, transform — same layer system as light leaks — P1
+- **3D FX emitter layers** (in-scene, HDR, depth-tested, DOF-aware; gizmo placement: point / sphere / box / line /
+  cone; snap to block optional):
+  - `Sparks` — burst/continuous; count, rate, lifetime, speed, spread, gravity, drag, turbulence, size, streak,
+    color ramp over life, twinkle, brightness; presets `Ember burst`, `Campfire sparks`, `Magic sparkle`,
+    `Welding spray` — P1
+  - `Floating lights / fireflies / orbs` — drift, wander, blink, bokeh; presets `Fireflies`, `Floating orbs`,
+    `Fairy dust` — P1
+  - ambient particles (dust motes, embers, petals/sparkles, snow bokeh, ash) share the same layer UI — P1
+  - high-power FX particles optionally feed the colored local-light list (glints in water/glass) — P2
+- **Lightweight layer masks:** radial, linear gradient, invert (for per-layer glow/tint/vignette shaping); no
+  freehand painting, clone stamp or liquefy — P1
+- **Quick access:** Quick bar `Filter ▾` chip (hover-preview cards) and `FX +` menu of one-click layers (`Sparks`,
+  `Floating orbs`, `Lens flare`, `Light leak`, `Pro-Mist glow`, `Star sparkle`, `Film grain`, `Vignette`) — P0 (M5)
+- Compare per layer or whole stack (`V`), copy/paste the stack between scenes, save filter/FX presets — P1
+
+### 7.9 Render & export
 - Snapshot render: current view, 1× viewport to 8K (tiled), supersampling, PNG/JPG/WebP, quality slider, target
   folder — P0
 - Still / Progressive accumulation mode (samples count or time budget, converge on UI thread, cancel) — P0
@@ -966,7 +1050,7 @@ Priority: **P0** = v1 must have, **P1** = should have, **P2** = nice later, **P3
 - EXR/HDR/16-bit output; layered exports (beauty/alpha/depth) — P2
 - Export world slice to glTF/OBJ (for DCC users) — P3
 
-### 7.9 HUD, diagnostics & debug
+### 7.10 HUD, diagnostics & debug
 - FPS / frame time graph, frame-time percentiles, GPU timings per pass, VRAM usage (budget/used), draw calls,
   triangles, sections (resident/visible/meshing queue), worker counts — P0 (basic) / P1 (detailed)
 - Debug view modes: Final, Albedo, Normal, Roughness/Metal, Emissive, Depth, AO, Shadow cascades, Bloom, Overlay,
@@ -975,12 +1059,13 @@ Priority: **P0** = v1 must have, **P1** = should have, **P2** = nice later, **P3
 - Log viewer + open log folder; crash report with adapter/driver info — P1
 - Toggle UI (`H`), toggle HUD (`Tab`?), fullscreen (`F11`), hide cursor during mouselook — P0
 
-### 7.10 Stretch / not v1
+### 7.11 Stretch / not v1
 Entity rendering (mobs, players, armor stands, item frames, paintings), block-entity text/banners details,
 Distant-Horizons-style LOD for far views, VR/360 video, multiplayer/collaboration, cloud preset sharing, audio
-soundscape, world diffing, Linux/macOS ports (the Blood core should already be portable; only `gpu/native` is
-Windows-specific, and C sources for other platforms would sit beside it). Path-traced stills and real-time RT
-effects are no longer on this list — they were promoted to planned milestones because of the portfolio reference.
+soundscape, world diffing, freehand paint/clone/liquify style image editing, Linux/macOS ports (the Blood core
+should already be portable; only `gpu/native` is Windows-specific, and C sources for other platforms would sit
+beside it). Path-traced stills, real-time RT effects and the in-app Finishing stack are no longer on this list —
+they were promoted to planned milestones because of the portfolio reference.
 
 ---
 
@@ -1022,9 +1107,10 @@ then shows the new adapter in the status bar. Auto picks `DXGI_GPU_PREFERENCE_HI
 
 Camera (mode, position, target, FOV/focal/ortho, roll, near/far, DOF, tilt-shift), sun & moon, sky/atmosphere,
 **backdrop**, clouds, **mist band**, weather, **atmosphere particles**, fog, post, water/glass/ice/leaves/material
-overrides, emissive light settings, **diorama clip region**, watermarks (layers), **output frame (aspect, gallery
-border, letterbox, credits)**, stream/render region, quality overrides, output (resolution, format, samples,
-alpha). HUD/debug toggles are **not** saved in scenes.
+overrides, emissive light settings, **diorama clip region**, **finishing stack (camera filter, adjustment layers,
+HDR/display effects, light leaks, overlay images, 3D FX emitter layers with their transforms)**, watermarks
+(layers), **output frame (aspect, gallery border, letterbox, credits)**, stream/render region, quality overrides,
+output (resolution, format, samples, alpha). HUD/debug toggles are **not** saved in scenes.
 
 ### 8.4 Defaults for iGPU vs dGPU
 
@@ -1056,8 +1142,8 @@ floating **Quick bar** sits along the bottom of the viewport (one or two compact
 │                                                                                           │
 │ ┌───────────────────────────────────────────────────────────────────────────────────────┐ │
 │ │ Style  [Diorama Card] [Cinematic Vista] [Close-up] [Night Hub] [Snow] [Ocean]  …  ⌄    │ │  Quick bar
-│ │ Light  (sun/moon dial 17:20 ▶)   Sky [Clear][Snow][Studio]   Camera [Orbit][Fly][Iso]  │ │  (floats over
-│ │ Frame  [1:1][4:5][16:9][2.39:1]   [Gallery][Letterbox][None]   Logo [Add…] ●   Scout ✦ │ │   the viewport)
+│ │ Light  (sun/moon dial 17:20 ▶)  Sky [Clear][Snow][Studio]  Filter [Natural ▾]          │ │  (floats over
+│ │ Camera [Orbit][Fly][Iso] 35mm  Frame [1:1][4:5][16:9][2.39:1] [Gallery]  FX +  Logo ●  │ │   the viewport)
 │ └───────────────────────────────────────────────────────────────────────────────────────┘ │
 ├───────────────────────────────────────────────────────────────────────────────────────────┤
 │ RTX 3060 Laptop · 2560×1440 · 74 fps (13.5 ms) · GPU 9.8 ms · VRAM 1.8/6.0 GB · 1,204 sections │
@@ -1070,8 +1156,14 @@ floating **Quick bar** sits along the bottom of the viewport (one or two compact
 - **Light:** draggable 24 h sun/moon dial with a play/pause button for time-lapse. Sky/weather chips are shortcuts
   to preset values (Clear / Overcast / Snow / Rain / Studio White / Night); they display derived state, nothing is
   locked.
+- **Filter:** camera-filter cards (`Natural`, `Golden Warm`, `Portrait 400`, `Tungsten 800`, `Vivid`, `Mono
+  Classic`, `Pastel Dream`, `Noir`, `Pro-Mist`, `Vintage 90s`, …) with hover preview and a strength slider in the
+  popover — the same stack as Studio → Finishing.
 - **Camera:** mode chips (Orbit / Fly / Isometric), focal chips (Wide 18 · Natural 35 · Portrait 85 · Macro 135 ·
   Ortho), **Find a shot** (scout) button, reset-to-follow.
+- **FX +:** one-click effect layers that drop in at sensible defaults and can be moved with a gizmo: `Sparks`,
+  `Floating orbs`, `Lens flare`, `Light leak`, `Pro-Mist glow`, `Star sparkle`, `Film grain`, `Vignette`. Active FX
+  show as small removable chips.
 - **Frame:** aspect chips, frame template chips, `Credits…` popover (title / byline / mark) — the same state as
   Studio's Overlay tab.
 - **Logo:** adds a watermark image/text layer (same layers as Studio → Overlay) with quick size/opacity.
@@ -1087,6 +1179,7 @@ floating **Quick bar** sits along the bottom of the viewport (one or two compact
 │ ◧ World    │                                                                              │
 │ ◑ Look     │                        3D VIEWPORT  (fills)                                 │
 │ ◉ Camera   │             overlay: gizmo handles · frame guide · HUD chip                  │
+│ ✦ Finish   │                                                                              │
 │ ▣ Overlay  │                                                                              │
 │ ⤓ Render   │                                                                              │
 │ ⚙ Settings │  (left icon rail 48 px + panel 320 px, collapsible with [ )                  │
@@ -1103,11 +1196,14 @@ floating **Quick bar** sits along the bottom of the viewport (one or two compact
   "Save as…", Reset to preset), `Quick | Studio` toggle, Live/Still toggle, Render Still button (shows target
   size), overflow menu (Save scene, Load scene, Screenshot, Find a shot, About).
 - **Look tab groups** (collapsible): `Sky & Sun` · `Backdrop` · `Clouds & Mist` · `Particles` · `Water` ·
-  `Materials` · `Lighting & Shadows` · `Post & Grade`. `Camera` tab: lens/framing · camera mode · DOF · tilt-shift ·
-  bookmarks. `World` tab: info · clip region · assets/resource packs · scan & caches. `Overlay` tab: watermark
-  layers + brand lockups · Frame (aspect, gallery border/mat, letterbox, credits). `Render` tab: aspect + output
-  size presets, format, accumulation samples, shots, batch queue. The viewport draws the frame guide (crop dimming,
-  border line, credits placeholders) as a non-destructive overlay.
+  `Materials` · `Lighting & Shadows` · `Post & Grade` (tonemap, exposure, DOF, motion blur). `Camera` tab:
+  lens/framing · camera mode · DOF · tilt-shift · bookmarks. `World` tab: info · clip region · assets/resource
+  packs · scan & caches. **`Finishing` tab:** the layer stack — `+ Filter`, `+ Adjustment`, `+ HDR effect`,
+  `+ Overlay`, `+ FX emitter`; stack list with visibility/strength/drag-reorder; selected-layer parameters; preset
+  cards for camera filters; FX emitter placement gizmo in the viewport. `Overlay` tab: watermark layers + brand
+  lockups · Frame (aspect, gallery border/mat, letterbox, credits). `Render` tab: aspect + output size presets,
+  format, accumulation samples, shots, batch queue. The viewport draws the frame guide (crop dimming, border line,
+  credits placeholders) as a non-destructive overlay.
 - **Viewport overlays:** top-left small HUD chip (camera mode + hint line: "RMB look · WASD move · Tab cycle mode"),
   bottom-left watermark gizmo hint when a layer is selected, transient toasts ("Saved preset", "Copied to clipboard").
 - **Empty state:** centered card "Open a Minecraft world" with [Choose folder…] [Use .minecraft save (P1)] and
@@ -1149,12 +1245,19 @@ floating **Quick bar** sits along the bottom of the viewport (one or two compact
 ### 9.3 Look and feel
 
 Dark, dense, professional (Blender/C4D/Houdini territory), not a generic web dashboard: neutral charcoal panels
-(#15171a–#1e2126), one accent color (amber/orange `#f59e0b`-ish or teal — decide in a design pass), tabular numerals
-for all values, thin separators instead of boxes, 12–13 px UI text (Segoe UI Variable), crisp pixel icons, subtle
-hover fills, no decorative gradients. Viewport is the hero: panels collapse, nothing competes with the image. The
-immediate-mode toolkit gives us: panels, sections, sliders with numeric entry, dropdowns, checkboxes, radio,
-segmented controls, color swatches with picker popover, vector fields, text fields, tooltips, modal dialogs,
-context menus, scroll views, toasts. We write the layout/hit-test/state in Blood; the shim only batches quads/text.
+(#15171a–#1e2126), one restrained accent color (amber `#f59e0b`-ish or teal — chosen in the design pass), tabular
+numerals for all values, thin separators instead of boxes, 12–13 px UI text (Segoe UI Variable), crisp custom
+icons, subtle hover fills, no decorative gradients, no emoji in chrome, no all-caps helper micro-labels. Viewport is
+the hero: panels collapse, nothing competes with the image. The immediate-mode toolkit gives us: panels, sections,
+sliders with numeric entry, dropdowns, checkboxes, radio, segmented controls, color swatches with picker popover,
+vector fields, text fields, tooltips, modal dialogs, context menus, scroll views, layer stacks (drag-reorder),
+toasts. We write the layout/hit-test/state in Blood; the shim only batches quads/text.
+
+**Design pass (M5 prep).** Before the full editor UI is built, we run a dedicated product-design pass with the
+`product-design-rules` workflow: study the reference library, design the two screens that matter (the Quick-mode
+viewport and the Studio Look/Finishing workspace) in code first, render them at 1600×900, compare against the
+references and check every control state — real content only, no placeholder lorem. The Quick-bar, Finishing stack
+and Studio panel mock-ups in this plan are information architecture, not the final visual design.
 
 ---
 
@@ -1297,10 +1400,10 @@ ends with a working, demoable artifact.
 | **M1** | World pipeline | `nbt`, `anvil`: folder resolution, `level.dat`, region index, parallel chunk decode, section store, inventory scan, block-entity records; World tab: info cards, scan progress, top blocks; `tools/scan` CLI + benchmarks; integration tests on CardyCraft | CardyCraft world opens: 65,536 chunks, 4,096×4,096 bounds, 1.20.1/fabric info, 99+ block names, scan < 1.5 s, zero panics on all 65,536 chunks |
 | **M2** | Assets + block gallery | `mcdata`: pack sources (jar/zip/folder + `.minecraft` detect), registry, blockstate/model baker (variants, multipart, parents, rotations, uv, tintindex, cullface), texture array + mips + animation meta, biome colormaps; GPU gallery mode rendering every resolved block state in a grid | All 99 world block types + glass/ice/water/snow/plants resolve; gallery renders on RTX and WARP; unknown-state report works; asset bake cached |
 | **M3** | First world view | `mesh` + `render` core: section mesher (opaque + cutout, culling, vertex AO, biome tint, T1/T2 specials), stream scheduler/priority ring, render region, orbit + fly camera + picking, shadow map, basic sun + sky, first UI panels (World/Look minimal); **camera opens on the player with the `Golden Hour` default look already applied; product-style first-run flow (open world → image)** | Open world → fly around spawn/park area in real time at 1440p 60+ fps on RTX 3060; water/ice/snow/leaves/glass at least shape- and texture-correct; the first frame already looks like a deliberate golden-hour image, not a raw viewport |
-| **M4** | Realism pass | Deferred lighting resolve, sky atmosphere + LUTs + time of day + sun/moon (size, glow, phase) + stars, CSM shadows (soft), fog/aerial perspective, clean water (**`Ocean` and `Mirror calm` moods**, SSR/refraction/absorption/caustics), glass, ice, snow, foliage translucency, derived + pack PBR, SSAO, TAA, bloom, DOF (macro close-up + focal presets), tilt-shift, tonemap/grade; **emissive colored local lights + neon boost; backdrop modes (studio white / solid / gradient / image / transparent); diorama clip region; mist band; atmosphere particles (dust motes, embers, petals/sparkles, snow bokeh, ash); **modern default look `Golden Hour` (AgX, selective bloom, natural grade); 22 look presets in Featured + Classics rows incl. both albums' archetypes; `Retro Bloom` modifier; 5 quality presets; world-mood look suggestion; Find-a-shot scout v0 (candidate chips); auto-tune benchmark per GPU** | The default `Golden Hour` view at spawn looks like a modern 2026 render — clean, crisp, natural — and `Snowfall` / `Snow Spires` fit the winter world; four archetype stills (**Diorama White**, **Neon Night**, **Noir**, **Pastel Dream**) look render-quality; time-lapse scrubs smoothly; preset switching is instant |
-| **M5** | Editor + Quick mode + watermark + frames | Full `ui` toolkit; **Quick mode (default): Style/Recipe cards with hover previews, light dial, camera chips, Frame chips, Logo, Render**; Studio mode with all panels (World, Look, Camera, Overlay, Render, Settings) and every P0 setting + Advanced expanders; **Recipes (`Diorama Card`, `Cinematic Vista`, `Close-up Portrait`, `Night Hub Poster`, `Snow Postcard`, `Ocean View`, `Vertical Story`)**; Find-a-shot chips in the UI; adapter selector + persistence; watermark layers (image/text, screen + world, gizmos, blend modes) + brand lockups; **output frame: aspect presets, gallery border/mat, letterbox bars, credits slots, frame templates, viewport frame guide**; presets (Featured/Classics/My presets, reset to preset), `.voxel` scene JSON; diagnostics HUD; keymap; coach marks | Open world → click `Diorama Card` → Render gives a finished square card with logo in under a minute without opening Studio; a corner logo lockup and a world-space logo dragged in the viewport appear identically in a still; one scene exported as an Instagram square card (gallery border) and a 2.39:1 letterboxed banner (credits + cmelvard-style mark) without touching the scene; settings survive restart |
-| **M6** | Output | Still render (viewport→8K tiled, output aspect/size presets, formats PNG/JPG/WebP, transparent-background PNG), accumulation mode, shots list + batch, clipboard, CLI render, output folder handling | 4K Ultra accumulated still < 15 s; scene saved and re-rendered from CLI bit-comparable; 8K still succeeds; transparent PNG composites cleanly; square/letterbox frame export pixel-exact |
-| **M7** | Octane-class + extras | **DXR 1.1 path-traced still mode** (BVH, PBR, sun/sky/emissives, glass/water transmission, accumulation + denoise, raster fallback); volumetric sun shadows/clouds, weather (snow/rain + wetness), camera paths/timeline + image sequence/video, LUT import, lens flare, bookmarks UI, mini-map, dimensions switcher, Walk mode, HDR/EXR, real-time RT experiments, LOD | A **Neon Night** / **Noir** / **Diorama White** / **Mirror Palace** / **Snow Spires** still in path-traced mode reaches or beats the old C4D+Octane reference look on GI, emissive glow, water reflections and soft shadows; raster benchmark stays within budget |
+| **M4** | Realism + core finishing pass | Deferred lighting resolve, sky atmosphere + LUTs + time of day + sun/moon (size, glow, phase) + stars, CSM shadows (soft), fog/aerial perspective, clean water (**`Ocean` and `Mirror calm` moods**, SSR/refraction/absorption/caustics), glass, ice, snow, foliage translucency, derived + pack PBR, SSAO, TAA, bloom, DOF (macro close-up + focal presets), tilt-shift, tonemap/grade; emissive colored local lights + neon boost; backdrop modes (studio white / solid / gradient / image / transparent); diorama clip region; mist band; atmosphere particles (dust motes, embers, petals/sparkles, snow bokeh, ash); **camera filters + core Finishing stack** (Exposure/Contrast, White Balance, Curves, HSL Color Mixer, Split Toning, LUT `.cube` import; HDR halation, Pro-Mist, lens flare, star filter, chromatic aberration, lens distortion; light leaks, lens dirt, vignette, grain; filters `Natural`, `Golden Warm`, `Portrait 400`, `Tungsten 800`, `Vivid`, `Mono Classic`, `Noir`, `Pro-Mist`); **modern default look `Golden Hour`** (AgX, selective bloom, natural grade); 22 look presets in Featured + Classics rows; `Retro Bloom` modifier; 5 quality presets; world-mood look suggestion; Find-a-shot scout v0 (candidate chips); auto-tune benchmark per GPU | The default `Golden Hour` view at spawn looks like a modern 2026 render — clean, crisp, natural — and `Snowfall` / `Snow Spires` fit the winter world; four archetype stills (**Diorama White**, **Neon Night**, **Noir**, **Pastel Dream**) look render-quality; a still finished in-app with a camera filter + light leak + halation/flare needs no Photoshop; time-lapse scrubs smoothly; preset switching is instant |
+| **M5** | Editor + Quick mode + Finishing UI + watermark + frames | Full `ui` toolkit; **Quick mode (default): Style/Recipe cards with hover previews, light dial, `Filter ▾` cards, camera chips, `FX +` menu, Frame chips, Logo, Render**; Studio mode with all panels (World, Look, Camera, **Finishing**, Overlay, Render, Settings) and every P0 setting + Advanced expanders; **Finishing tab:** layer stack with drag-reorder/visibility/strength, `+ Filter / + Adjustment / + HDR effect / + Overlay / + FX emitter`, curves + HSL + color-wheel editors, full camera-filter card set, light-leak/lens-dirt/overlay-image layers, lightweight masks (radial, gradient, invert), **3D FX emitter layers (`Sparks` with presets, `Floating lights / fireflies / orbs`) placed with viewport gizmos**; **Recipes (`Diorama Card`, `Cinematic Vista`, `Close-up Portrait`, `Night Hub Poster`, `Snow Postcard`, `Ocean View`, `Vertical Story`)**; Find-a-shot chips; adapter selector + persistence; watermark layers (image/text, screen + world, gizmos, blend modes) + brand lockups; **output frame: aspect presets, gallery border/mat, letterbox bars, credits slots, frame templates, viewport frame guide**; presets (Featured/Classics/My presets, reset to preset), `.voxel` scene JSON; diagnostics HUD; keymap; coach marks | Open world → click `Diorama Card` → Render gives a finished square card with logo in under a minute without opening Studio; drop a `Sparks` emitter at a lantern, add a `Light leak` + `Portrait 400` filter and render — the whole Photoshop step happens in-app; a corner logo lockup and a world-space logo dragged in the viewport appear identically in a still; one scene exported as an Instagram square card (gallery border) and a 2.39:1 letterboxed banner (credits + cmelvard-style mark) without touching the scene; settings survive restart |
+| **M6** | Output | Still render (viewport→8K tiled, output aspect/size presets, formats PNG/JPG/WebP, transparent-background PNG), accumulation mode, **full Finishing stack + frame/credits rendered at final resolution**, shots list + batch, clipboard, CLI render, output folder handling | 4K Ultra accumulated still < 15 s; scene saved and re-rendered from CLI bit-comparable; 8K still succeeds; transparent PNG composites cleanly; framing, overlays and finishing effects are pixel-exact at output resolution |
+| **M7** | Octane-class + extras | **DXR 1.1 path-traced still mode** (BVH, PBR, sun/sky/emissives, glass/water transmission, accumulation + denoise, raster fallback; same Finishing stack applied); volumetric sun shadows/clouds, weather (snow/rain + wetness), camera paths/timeline + image sequence/video, FX particles feeding local lights, bookmarks UI, mini-map, dimensions switcher, Walk mode, HDR/EXR, real-time RT experiments, LOD | A **Neon Night** / **Noir** / **Diorama White** / **Mirror Palace** / **Snow Spires** still in path-traced mode + finishing stack reaches or beats the old C4D+Octane+Photoshop reference look on GI, emissive glow, water reflections, soft shadows and finishing; raster benchmark stays within budget |
 
 **Suggested order of attack after approval:** M0 → M1 → M2 → M3, then review the first real image before M4.
 
@@ -1321,6 +1424,7 @@ ends with a working, demoable artifact.
 | Legal (Mojang assets) | Low if disciplined | High | Never commit/ship assets; runtime loading from user install/packs; `.gitignore` for testdata |
 | Rasterizer cannot fully match Octane's path-traced GI (bounce light, emissive fill, soft shadows) | High | Medium | Set expectations: real-time = approximations (sky shear ambient, AO, emissive local lights, SSR); final stills = DXR path-traced mode (M7); compare against the portfolio archetypes at M4 and M7 |
 | DXR path tracer scope creep (water/glass/foliage in path tracing is hard) | Medium | Medium | Stage it: opaque + cutout + emissive + sun/sky first; glass/water as roughness/transmission approximations; denoise + accumulate; always keep raster accumulation as fallback and ship behind a toggle |
+| Finishing stack grows into a full image editor (brushes, hundreds of filters, masking) | Medium | Medium | Curated library only (≈11 camera filters, ≈15 adjustment/effect types, 2 FX emitter families, light leaks, overlays); lightweight radial/gradient masks; freehand paint/clone/liquify explicitly out of scope; non-destructive stack keeps it bounded |
 | Scope creep (entities, video, etc.) | High | Medium | Explicit P0/P1/P2/P3 catalog and milestone gates; extras only after M6 |
 | `pkg/ui`-style UI toolkit effort underestimated | Medium | Medium | Keep editor UI to a compact widget set; shader + text via DirectWrite; fall back to fewer widgets if needed |
 
@@ -1416,5 +1520,11 @@ Implications folded into this plan: **backdrop override** (incl. Image plate), *
 band / cloud sea**, **atmosphere particles** (dust, embers, petals/sparkles, snow bokeh, ash), **emissive → colored
 local lights + neon boost**, **water moods (`Ocean`, `Mirror calm`)**, **output frame** (aspect presets, gallery
 border/mat, letterbox, credits slots, frame templates), **brand lockups**, **22 look presets** modeled on the
-archetypes, and a **DXR 1.1 path-traced still mode** for true Octane-level fidelity. Details and preset recipes:
+archetypes, and a **DXR 1.1 path-traced still mode** for true Octane-level fidelity.
+
+**And the Photoshop half:** the raw renders in both albums were finished outside the 3D program — lights, sparks,
+glows and light leaks painted in, hue/curves tweaks, grain and film-style grades. Voxel's **Finishing stack**
+(§6.7) brings that in-app as camera filters, adjustment layers (curves, HSL color mixer, split toning, LUTs), HDR
+effects (halation, Pro-Mist, lens flare, star filter), procedural light leaks/lens dirt, overlay images, and true
+3D **spark / floating-light emitter layers** placed with a gizmo. Details and preset recipes:
 [art-direction.md](art-direction.md). Images are not committed to the repo; both albums stay on Imgur.

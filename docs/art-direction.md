@@ -18,7 +18,8 @@ to make that workflow a few sliders (or one Recipe card) instead of an export to
 > **These albums are the reference *language*, not our default aesthetic.** Voxel's first-launch default is
 > **`Golden Hour` (Modern)** — our own 2026 take: crisp, natural, AgX-graded, selective bloom, PBR water, micro-PBR
 > detail (spec in [PLAN.md §1.2–1.3, §6.4](PLAN.md)). The 2016–2018 looks (pastel bloom, heavy tilt-shift, mirror
-> water, neon, framed cards) stay available as **Classics**, **Featured** looks and **Recipes** — one click away.
+> water, neon, framed cards, hand-painted sparks/leaks) stay available as **Classics**, **Featured** looks,
+> **camera filters** and **Recipes** — one click away.
 
 ## What we keep, what we modernize
 
@@ -175,6 +176,34 @@ The 2018 portfolio is as much about **framing** as rendering:
   color, inner margin, optional outer mat blur), `Letterbox` bars, and `Credits` text slots that auto-place on the
   bar/safe area. Saved as part of a shot, so a look can be exported as a square card, a 16:9 still and a banner
   without touching the scene.
+
+### 10. Finishing — the "Photoshop layer" (camera filters, lights & sparks)
+The Octane frame was never the final image: lights, sparks, glows and leaks were painted in afterwards, and hue,
+curves, grain and camera-style grades were added in Photoshop. That is exactly where a lot of the "wow" came from —
+and exactly what Voxel should own natively, non-destructively and in real time:
+
+- **Camera filters (finishing grades):** film-style looks defined by a tone curve + split tone + optional halation,
+  Pro-Mist glow, grain and vignette, applied as one editable layer with a strength slider:
+  `Natural` (default, no-op), `Golden Warm`, `Portrait 400` (warm daylight portrait film), `Tungsten 800`
+  (cool shadows + red-orange halation — the neon-night film), `Vivid` (punchy Velvia-style greens/blues),
+  `Mono Classic` (B&W, optional red/green filter), `Pastel Dream` (lifted pastel bloom), `Teal & Orange`, `Noir`,
+  `Pro-Mist` (soft highlight diffusion), `Vintage 90s` (faded, warm-green, grain, light leaks baked in), plus user
+  `.cube` LUTs.
+- **Photoshop-grade adjustments as layers:** Exposure/Contrast, White Balance, Curves (RGB + per-channel),
+  **Color Mixer HSL** (8 ranges × hue/sat/lum — the "hue" slider done properly), Split Toning /
+  Lift-Gamma-Gain wheels, Vibrance & Saturation, B&W mix, Clarity / Dehaze / Sharpen.
+- **Lights & sparks as real 3D FX emitters** (not flat paint): `Sparks` (ember burst, campfire sparks, magic
+  sparkles, welding spray — gravity, turbulence, streaks, color ramp over life), `Floating lights / fireflies /
+  orbs` (drift + blink, turning into bokeh discs through the DOF), plus the ambient dust/petal/snow/ash particles.
+  Because they live in the scene they occlude, get blurred, light the fog and bloom naturally — better than what
+  painting in Photoshop could do.
+- **Lens & film effects:** halation (red-orange highlight halo), Pro-Mist/diffusion, lens flare with ghosts and
+  streaks, star filter (4/6/8-point sparkle on bright points), anamorphic streak, chromatic aberration, lens
+  distortion, light leaks (procedural colored blobs, Screen), lens dirt, dust & scratches, bokeh overlay, film
+  grain, vignette — all stacked, reorderable, toggleable, and rendered at final resolution.
+- **Overlay images:** any PNG/JPG (pre-made flare, leak, sparkle sheet) with blend mode + transform for the
+  classic Photoshop compositing trick.
+- **Easy access:** Quick bar `Filter ▾` and `FX +` menus; full layer stack lives in Studio → **Finishing**.
 
 ## Built-in look presets that recreate these archetypes
 
