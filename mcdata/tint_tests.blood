@@ -1,0 +1,418 @@
+namespace mcdata
+
+// ---------------------------------------------------------------------------
+// Synthetic PNG fixtures (stored-deflate RGBA8 with bitwise CRC32/Adler32)
+// ---------------------------------------------------------------------------
+
+priv fn tint_crc32(bytes: [u8]) -> u32 {
+    let crc: u32 = 0xFFFF_FFFFu32
+    for b in bytes {
+        crc = crc ^ b.to_u32()
+        let k: u32 = 0u32
+        while k < 8u32 {
+            if (crc & 1u32) != 0u32 {
+                crc = (crc >> 1u32) ^ 0xEDB8_8320u32
+            } else {
+                crc = crc >> 1u32
+            }
+            k += 1u32
+        }
+    }
+    crc ^ 0xFFFF_FFFFu32
+}
+
+priv fn tint_adler32(bytes: [u8]) -> u32 {
+    let a: u32 = 1u32
+    let b: u32 = 0u32
+    for x in bytes {
+        a = (a + x.to_u32()) % 65521u32
+        b = (b + a) % 65521u32
+    }
+    (b << 16u32) | a
+}
+
+priv fn tint_push_be32(mut out: Vec<u8>, v: u32) {
+    out.push(((v >> 24u32) & 0xFFu32).to_u8())
+    out.push(((v >> 16u32) & 0xFFu32).to_u8())
+    out.push(((v >> 8u32) & 0xFFu32).to_u8())
+    out.push((v & 0xFFu32).to_u8())
+}
+
+priv fn tint_push_le16(mut out: Vec<u8>, v: u32) {
+    out.push((v & 0xFFu32).to_u8())
+    out.push(((v >> 8u32) & 0xFFu32).to_u8())
+}
+
+priv fn tint_push_chunk(mut out: Vec<u8>, kind: str, data: [u8]) {
+    tint_push_be32(mut out, data.len().to_u32())
+    let start: u64 = out.len()
+    let kind_bytes = std.bytes.of_str(kind)
+    out.push_bytes(kind_bytes.view_of())
+    out.push_bytes(data)
+    let crc = tint_crc32(out.view_of()[start..out.len()])
+    tint_push_be32(mut out, crc)
+}
+
+/// Encodes RGBA8 pixels as a minimal PNG (filter 0 rows, zlib stored blocks).
+priv fn tint_encode_png(w: u32, h: u32, rgba: [u8]) -> Vec<u8> {
+    let raw: Vec<u8> = Vec.with_capacity<u8>(h.to_u64() * (1u64 + w.to_u64() * 4u64))
+    let row_bytes: u64 = w.to_u64() * 4u64
+    let y: u32 = 0u32
+    while y < h {
+        raw.push(0u8)
+        let start: u64 = y.to_u64() * row_bytes
+        raw.push_bytes(rgba[start..start + row_bytes])
+        y += 1u32
+    }
+    let z: Vec<u8> = []
+    z.push(0x78u8)
+    z.push(0x01u8)
+    let off: u64 = 0u64
+    while off < raw.len() {
+        let rem: u64 = raw.len() - off
+        let n: u64 = if rem > 65535u64 { 65535u64 } else { rem }
+        let last: bool = off + n >= raw.len()
+        if last {
+            z.push(1u8)
+        } else {
+            z.push(0u8)
+        }
+        let len16: u32 = n.to_u32()
+        tint_push_le16(mut z, len16)
+        tint_push_le16(mut z, (len16 ^ 0xFFFFu32) & 0xFFFFu32)
+        z.push_bytes(raw.view_of()[off..off + n])
+        off += n
+    }
+    tint_push_be32(mut z, tint_adler32(raw.view_of()))
+
+    let out: Vec<u8> = []
+    let sig: [u8; 8] = [137u8, 80u8, 78u8, 71u8, 13u8, 10u8, 26u8, 10u8]
+    out.push_bytes(sig)
+    let ihdr: Vec<u8> = []
+    tint_push_be32(mut ihdr, w)
+    tint_push_be32(mut ihdr, h)
+    ihdr.push(8u8)
+    ihdr.push(6u8)
+    ihdr.push(0u8)
+    ihdr.push(0u8)
+    ihdr.push(0u8)
+    tint_push_chunk(mut out, "IHDR", ihdr.view_of())
+    tint_push_chunk(mut out, "IDAT", z.view_of())
+    tint_push_chunk(mut out, "IEND", [])
+    out
+}
+
+/// 256x256 gradient: variant 0 => R=x, G=y, B=x^y; variant 1 => R=y, G=x, B=7.
+priv fn tint_gradient_png(variant: u32) -> Vec<u8> {
+    let rgba: Vec<u8> = Vec.with_capacity<u8>(256u64 * 256u64 * 4u64)
+    let y: u32 = 0u32
+    while y < 256u32 {
+        let x: u32 = 0u32
+        while x < 256u32 {
+            if variant == 0u32 {
+                rgba.push(x.to_u8())
+                rgba.push(y.to_u8())
+                rgba.push(((x ^ y) & 0xFFu32).to_u8())
+            } else {
+                rgba.push(y.to_u8())
+                rgba.push(x.to_u8())
+                rgba.push(7u8)
+            }
+            rgba.push(255u8)
+            x += 1u32
+        }
+        y += 1u32
+    }
+    tint_encode_png(256u32, 256u32, rgba.view_of())
+}
+
+priv fn tint_add_asset(mut pack: Pack, path: str, text: str) {
+    pack.add_memory(path, std.bytes.of_str(text).view_of())
+}
+
+priv fn tint_add_biome(mut pack: Pack, id: str, json: str) {
+    tint_add_asset(mut pack, "data/minecraft/worldgen/biome/${id}.json", json)
+}
+
+priv fn tint_pack_with_gradients() -> Pack {
+    let pack = Pack.new()
+    let grass_png = tint_gradient_png(0u32)
+    let foliage_png = tint_gradient_png(1u32)
+    pack.add_memory("textures/colormap/grass.png", grass_png.view_of())
+    pack.add_memory("textures/colormap/foliage.png", foliage_png.view_of())
+    tint_add_biome(mut pack, "test_quarter", "{\"temperature\":0.25,\"downfall\":0.5}")
+    tint_add_biome(mut pack, "hot_dry", "{\"temperature\":2.0,\"downfall\":0.0}")
+    tint_add_biome(mut pack, "cold", "{\"temperature\":-1.0,\"downfall\":0.0}")
+    tint_add_biome(mut pack, "hot_wet", "{\"temperature\":2.0,\"downfall\":1.0}")
+    tint_add_biome(mut pack, "defaults", "{}")
+    tint_add_biome(mut pack, "effects_biome", "{\"temperature\":2.0,\"downfall\":0.0,\"effects\":{\"grass_color\":9470285,\"foliage_color\":10387789,\"water_color\":1193046}}")
+    pack
+}
+
+// ---------------------------------------------------------------------------
+// Colormap sampling and biome table
+// ---------------------------------------------------------------------------
+
+test "colormaps sample by vanilla temperature/downfall coordinates" {
+    provide { std.sys.SystemFs } {
+        // Direct index math: truncation toward zero, then clamp 0..255.
+        assert colormap_x(0.0f32) == 255u32
+        assert colormap_x(1.0f32) == 0u32
+        assert colormap_x(0.5f32) == 127u32
+        assert colormap_x(-1.0f32) == 255u32
+        assert colormap_x(-0.5f32) == 255u32
+        assert colormap_x(2.0f32) == 0u32
+        assert colormap_y(0.25f32, 0.5f32) == 223u32
+        assert colormap_y(0.5f32, 0.5f32) == 191u32
+        assert colormap_y(-1.0f32, 0.0f32) == 255u32
+        assert colormap_y(2.0f32, 1.0f32) == 0u32
+        assert colormap_y(0.0f32, 0.5f32) == 255u32
+
+        let pack = tint_pack_with_gradients()
+        let tints = Tints.from_pack(pack)
+        assert tints.has_colormaps()
+        assert tints.biomes.len() == 6u64
+
+        // test_quarter: x=191, y=223 => grass (191,223,191^223=96), foliage (223,191,7).
+        assert tints.grass("minecraft:test_quarter") == pack_rgb(191u8, 223u8, 96u8)
+        assert tints.grass("test_quarter") == pack_rgb(191u8, 223u8, 96u8)
+        assert tints.foliage("minecraft:test_quarter") == pack_rgb(223u8, 191u8, 7u8)
+
+        // Clamping: hot/dry -> (0,255); cold -> (255,255); hot/wet -> (0,0).
+        assert tints.grass("minecraft:hot_dry") == 0x00FFFFu32
+        assert tints.foliage("minecraft:hot_dry") == 0xFF0007u32
+        assert tints.grass("minecraft:cold") == 0xFFFF00u32
+        assert tints.foliage("minecraft:cold") == 0xFFFF07u32
+        assert tints.grass("minecraft:hot_wet") == 0x000000u32
+        assert tints.foliage("minecraft:hot_wet") == 0x000007u32
+
+        // Missing fields default to temperature 0.5, downfall 0.5 -> (127,191).
+        assert tints.grass("minecraft:defaults") == 0x7FBFC0u32
+        assert tints.foliage("minecraft:defaults") == 0xBF7F07u32
+
+        // Unknown biome uses climate (0.5, 0.5) as well.
+        assert tints.grass("minecraft:not_a_biome") == 0x7FBFC0u32
+        assert tints.foliage("minecraft:not_a_biome") == 0xBF7F07u32
+        assert tints.grass("also_unknown") == 0x7FBFC0u32
+
+        // Biome JSON effects colors override the colormap lookup.
+        assert tints.grass("minecraft:effects_biome") == 0x90814Du32
+        assert tints.foliage("minecraft:effects_biome") == 0x9E814Du32
+        assert tints.water("minecraft:effects_biome") == 0x123456u32
+
+        // Unknown biome water falls back to the vanilla default.
+        assert tints.water("minecraft:not_a_biome") == 0x3F76E4u32
+        assert tints.water("minecraft:defaults") == 0x3F76E4u32
+
+        // Swamp / mangrove_swamp grass uses vanilla's special modifier color.
+        tint_add_biome(mut pack, "swamp", "{\"temperature\":0.8,\"downfall\":0.9}")
+        tint_add_biome(mut pack, "mangrove_swamp", "{\"temperature\":0.8,\"downfall\":0.9}")
+        let tints2 = Tints.from_pack(pack)
+        assert tints2.grass("minecraft:swamp") == 0x6A7039u32
+        assert tints2.grass("mangrove_swamp") == 0x6A7039u32
+    }
+}
+
+test "water color overrides and color packing helpers" {
+    provide { std.sys.SystemFs } {
+        let tints = Tints.flat()
+        assert tints.water("minecraft:plains") == 0x3F76E4u32
+        assert tints.water("minecraft:swamp") == 0x617B64u32
+        assert tints.water("swamp") == 0x617B64u32
+        assert tints.water("minecraft:mangrove_swamp") == 0x3A7F7Cu32
+        assert tints.water("minecraft:warm_ocean") == 0x43D5EEu32
+        assert tints.water("minecraft:lukewarm_ocean") == 0x45ADF2u32
+        assert tints.water("minecraft:deep_lukewarm_ocean") == 0x45ADF2u32
+        assert tints.water("minecraft:cold_ocean") == 0x3D57D6u32
+        assert tints.water("minecraft:deep_cold_ocean") == 0x3D57D6u32
+        assert tints.water("minecraft:frozen_ocean") == 0x3938C9u32
+        assert tints.water("minecraft:deep_frozen_ocean") == 0x3938C9u32
+        assert tints.water("minecraft:frozen_river") == 0x3938C9u32
+        assert tints.water("minecraft:mystery") == 0x3F76E4u32
+        assert water_color_override("minecraft:swamp") == .Some(0x617B64u32)
+        assert water_color_override("minecraft:plains") == .None
+
+        // Flat fallbacks when no pack was loaded.
+        assert tints.grass("minecraft:plains") == 0x91BD59u32
+        assert tints.foliage("minecraft:plains") == 0x77AB2Fu32
+
+        // 0x00RRGGBB packing and RGBA8 parts.
+        let (r, g, b) = rgb_parts(0x3A7F7Cu32)
+        assert r == 58u8 && g == 127u8 && b == 124u8
+        let rgba = rgba_parts(0x91BD59u32)
+        assert rgba[0u64] == 145u8 && rgba[1u64] == 189u8 && rgba[2u64] == 89u8 && rgba[3u64] == 255u8
+        assert pack_rgb(145u8, 189u8, 89u8) == 0x91BD59u32
+        assert pack_rgb(58u8, 127u8, 124u8) == 0x3A7F7Cu32
+    }
+}
+
+test "missing or corrupt colormaps fall back to flat vanilla colors" {
+    provide { std.sys.SystemFs } {
+        let empty = Pack.new()
+        let t0 = Tints.from_pack(empty)
+        assert !t0.has_colormaps()
+        assert t0.grass("minecraft:plains") == 0x91BD59u32
+        assert t0.foliage("minecraft:plains") == 0x77AB2Fu32
+        assert t0.grass("minecraft:snowy_plains") == 0x91BD59u32
+        assert t0.water("minecraft:plains") == 0x3F76E4u32
+
+        // Corrupt PNG bytes decode to None and use the flat fallback.
+        let bad = Pack.new()
+        bad.add_memory("textures/colormap/grass.png", b"not a png")
+        bad.add_memory("textures/colormap/foliage.png", b"still not a png")
+        tint_add_biome(mut bad, "plain", "{\"temperature\":0.8,\"downfall\":0.4}")
+        let t1 = Tints.from_pack(bad)
+        assert !t1.has_colormaps()
+        assert t1.grass("minecraft:plain") == 0x91BD59u32
+        assert t1.foliage("minecraft:plain") == 0x77AB2Fu32
+
+        // Fallback still respects explicit biome JSON colors and the swamp special case.
+        let mixed = Pack.new()
+        tint_add_biome(mut mixed, "effects_biome", "{\"temperature\":2.0,\"downfall\":0.0,\"effects\":{\"grass_color\":9470285,\"foliage_color\":10387789}}")
+        tint_add_biome(mut mixed, "swamp", "{\"temperature\":0.8,\"downfall\":0.9}")
+        let t2 = Tints.from_pack(mixed)
+        assert !t2.has_colormaps()
+        assert t2.grass("minecraft:effects_biome") == 0x90814Du32
+        assert t2.foliage("minecraft:effects_biome") == 0x9E814Du32
+        assert t2.grass("minecraft:swamp") == 0x6A7039u32
+    }
+}
+
+test "list_assets and list_paths enumerate memory, zip, and folder sources" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let z = zip.Archive.new()
+        z.put("assets/minecraft/textures/colormap/grass.png", b"zip-grass", .Stored)?
+        z.put("assets/minecraft/textures/colormap/foliage.png", b"zip-foliage", .Stored)?
+        z.put("data/minecraft/worldgen/biome/plains.json", b"{\"temperature\":0.8,\"downfall\":0.4}", .Deflated)?
+        z.put("data/minecraft/worldgen/biome/taiga.json", b"{\"temperature\":0.25,\"downfall\":0.8}", .Deflated)?
+        z.put("data/minecraft/worldgen/biome/notes.txt", b"not json", .Stored)?
+        let zip_bytes = zip.Archive.to_bytes(z)
+
+        let pack = match Pack.from_jar(zip_bytes.view_of()) {
+            .Ok(p) => p,
+            .Err(_) => {
+                assert false
+                return
+            },
+        }
+        // Memory source overrides one zip file and adds another; list must dedupe.
+        pack.add_memory("textures/colormap/grass.png", b"memory-grass")
+        pack.add_memory("data/minecraft/worldgen/biome/savanna.json", b"{\"temperature\":1.2,\"downfall\":0.0}")
+
+        let cmap_paths = pack.list_assets("minecraft", "textures/colormap/")
+        assert cmap_paths.len() == 2u64
+        assert cmap_paths.view_of()[0u64] == "assets/minecraft/textures/colormap/grass.png"
+        assert cmap_paths.view_of()[1u64] == "assets/minecraft/textures/colormap/foliage.png"
+        let explicit = pack.list_assets("", "textures/colormap/")
+        assert explicit.len() == 2u64
+        assert pack.list_assets("mymod", "textures/colormap/").len() == 0u64
+
+        let biome_paths = pack.list_paths("data/minecraft/worldgen/biome/")
+        assert biome_paths.len() == 4u64
+        let table = BiomeTable.from_pack(pack)
+        // Only the three valid .json direct children are loaded.
+        assert table.len() == 3u64
+        assert table.contains("minecraft:plains")
+        assert table.contains("minecraft:taiga")
+        assert table.contains("minecraft:savanna")
+        let plains = table.get("plains")
+        assert (plains.temperature - 0.8f32) < 0.0001f32 && (plains.temperature - 0.8f32) > -0.0001f32
+        assert (plains.downfall - 0.4f32) < 0.0001f32 && (plains.downfall - 0.4f32) > -0.0001f32
+
+        // Folder source listing walks the matching directory on disk.
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("mcdata-tint")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let root = td.path()
+        std.sys.Fs.make_dir_all("${root}/assets/minecraft/textures/colormap")?
+        std.sys.Fs.write("${root}/assets/minecraft/textures/colormap/grass.png", b"folder-grass")?
+        std.sys.Fs.make_dir_all("${root}/data/minecraft/worldgen/biome")?
+        std.sys.Fs.write("${root}/data/minecraft/worldgen/biome/desert.json", std.bytes.of_str("{\"temperature\":2.0,\"downfall\":0.0}"))?
+
+        let folder_pack = Pack.from_folder(root)
+        let fcmap = folder_pack.list_assets("minecraft", "textures/colormap/")
+        assert fcmap.len() == 1u64
+        assert fcmap.view_of()[0u64] == "assets/minecraft/textures/colormap/grass.png"
+        let fb = folder_pack.list_paths("data/minecraft/worldgen/biome/")
+        assert fb.len() == 1u64
+        let ftable = BiomeTable.from_pack(folder_pack)
+        assert ftable.len() == 1u64
+        assert ftable.contains("minecraft:desert")
+        assert folder_pack.list_paths("assets/minecraft/models/").len() == 0u64
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Optional real-jar validation (skips silently when the local 1.20.4 jar is absent)
+// ---------------------------------------------------------------------------
+
+priv fn tint_local_jar_path() -> Option<str> needs { std.sys.Fs } {
+    let linux_path = "/mnt/c/Users/Abraham/AppData/Roaming/.minecraft/versions/1.20.4/1.20.4.jar"
+    let ok1 = std.sys.Fs.exists(linux_path) catch { std.sys.IoError { .. } => false }
+    if ok1 {
+        return .Some(linux_path.clone())
+    }
+    let win_path = "C:\\Users\\Abraham\\AppData\\Roaming\\.minecraft\\versions\\1.20.4\\1.20.4.jar"
+    let ok2 = std.sys.Fs.exists(win_path) catch { std.sys.IoError { .. } => false }
+    if ok2 {
+        return .Some(win_path.clone())
+    }
+    .None
+}
+
+priv fn tint_validate_local_jar() needs { std.sys.Fs } {
+        let .Some(jar_path) = tint_local_jar_path() else {
+            return
+        }
+        let raw: Vec<u8> = std.sys.Fs.read(jar_path) catch {
+            std.sys.IoError { .. } => return,
+        }
+        let pack = match Pack.from_jar(raw.view_of()) {
+            .Ok(p) => p,
+            .Err(_) => {
+                assert false
+                return
+            },
+        }
+        let biome_files = pack.list_paths("data/minecraft/worldgen/biome/")
+        assert biome_files.len() == 64u64
+
+        let tints = Tints.from_pack(pack)
+        assert tints.has_colormaps()
+        assert tints.biomes.len() == 64u64
+
+        // Colormap values from the jar's grass.png / foliage.png.
+        assert tints.grass("minecraft:plains") == 0x91BD59u32
+        assert tints.foliage("minecraft:plains") == 0x77AB2Fu32
+        assert tints.grass("minecraft:snowy_plains") == 0x80B497u32
+        assert tints.foliage("minecraft:snowy_taiga") == 0x60A17Bu32
+
+        // Desert/unknown extremes and unknown-biome climate (0.5, 0.5).
+        assert tints.grass("minecraft:desert") == 0xBFB755u32
+        assert tints.grass("minecraft:not_a_biome") == 0x8EB971u32
+        assert tints.foliage("minecraft:not_a_biome") == 0x71A74Du32
+
+        // Swamp grass special case; badlands/cherry effects colors from biome JSON.
+        assert tints.grass("minecraft:swamp") == 0x6A7039u32
+        assert tints.grass("minecraft:badlands") == 0x90814Du32
+        assert tints.foliage("minecraft:badlands") == 0x9E814Du32
+        assert tints.grass("minecraft:cherry_grove") == 0xB6DB61u32
+
+        // Water overrides.
+        assert tints.water("minecraft:swamp") == 0x617B64u32
+        assert tints.water("minecraft:mangrove_swamp") == 0x3A7F7Cu32
+        assert tints.water("minecraft:warm_ocean") == 0x43D5EEu32
+        assert tints.water("minecraft:lukewarm_ocean") == 0x45ADF2u32
+        assert tints.water("minecraft:deep_lukewarm_ocean") == 0x45ADF2u32
+        assert tints.water("minecraft:cold_ocean") == 0x3D57D6u32
+        assert tints.water("minecraft:deep_cold_ocean") == 0x3D57D6u32
+        assert tints.water("minecraft:frozen_ocean") == 0x3938C9u32
+        assert tints.water("minecraft:deep_frozen_ocean") == 0x3938C9u32
+        assert tints.water("minecraft:frozen_river") == 0x3938C9u32
+        assert tints.water("minecraft:plains") == 0x3F76E4u32
+}
+
+test "local 1.20.4 jar colormaps and biome tints" {
+    provide { std.sys.SystemFs } {
+        tint_validate_local_jar()
+    }
+}

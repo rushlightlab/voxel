@@ -1,0 +1,409 @@
+/// Biome tint colors: vanilla grass/foliage colormaps (`textures/colormap/*.png`), the biome
+/// temperature/downfall table parsed from `data/<ns>/worldgen/biome/*.json`, vanilla water
+/// color overrides, and helpers to split packed colors for vertex tinting.
+///
+/// Color convention: every tint color returned here is packed `0x00RRGGBB` (bits 16..23 red,
+/// 8..15 green, 0..7 blue, alpha unused). `rgb_parts` splits it into `(r, g, b)` and
+/// `rgba_parts` returns `[r, g, b, 255]` for callers packing RGBA8 vertex tints.
+namespace mcdata
+
+/// Flat fallback when a pack has no grass colormap (vanilla plains grass color).
+pub const TINT_GRASS_FALLBACK: u32 = 0x91BD59u32
+/// Flat fallback when a pack has no foliage colormap (vanilla plains foliage color).
+pub const TINT_FOLIAGE_FALLBACK: u32 = 0x77AB2Fu32
+/// Vanilla default water color when neither the biome JSON nor the override table names one.
+pub const TINT_WATER_DEFAULT: u32 = 0x3F76E4u32
+/// Vanilla swamp / mangrove_swamp grass color modifier (GrassColorModifier.SWAMP).
+pub const TINT_GRASS_SWAMP: u32 = 0x6A7039u32
+pub const BIOME_DEFAULT_TEMPERATURE: f32 = 0.5f32
+pub const BIOME_DEFAULT_DOWNFALL: f32 = 0.5f32
+/// Vanilla colormap lookup resolution (the PNGs are 256x256).
+pub const COLORMAP_SIZE: u32 = 256u32
+
+/// Splits a packed `0x00RRGGBB` color into `(r, g, b)`.
+pub fn rgb_parts(color: u32) -> (u8, u8, u8) {
+    let r: u8 = ((color >> 16u32) & 0xFFu32).to_u8()
+    let g: u8 = ((color >> 8u32) & 0xFFu32).to_u8()
+    let b: u8 = (color & 0xFFu32).to_u8()
+    (r, g, b)
+}
+
+/// Packed `0x00RRGGBB` -> `[r, g, b, 255]` RGBA8 vertex tint.
+pub fn rgba_parts(color: u32) -> [u8; 4] {
+    let (r, g, b) = rgb_parts(color)
+    [r, g, b, 255u8]
+}
+
+/// Packs `(r, g, b)` (and any alpha, ignored) into `0x00RRGGBB`.
+pub fn pack_rgb(r: u8, g: u8, b: u8) -> u32 {
+    (r.to_u32() << 16u32) | (g.to_u32() << 8u32) | b.to_u32()
+}
+
+/// Canonical biome id: bare `"plains"` becomes `"minecraft:plains"`.
+pub fn canonical_biome(biome: str) -> str {
+    if std.text.contains(biome, ":") {
+        biome.clone()
+    } else {
+        "minecraft:${biome}"
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Colormap sampling
+// ---------------------------------------------------------------------------
+
+/// A decoded RGBA8 colormap (vanilla: 256x256, origin top-left).
+pub struct Colormap {
+    pub width: u32,
+    pub height: u32,
+    /// `width * height * 4` RGBA8 bytes, row-major from the top-left.
+    pub rgba: Vec<u8>,
+}
+
+priv fn read_u32_be(bytes: [u8], at: u64) -> u32 {
+    (bytes[at].to_u32() << 24u32)
+        | (bytes[at + 1u64].to_u32() << 16u32)
+        | (bytes[at + 2u64].to_u32() << 8u32)
+        | bytes[at + 3u64].to_u32()
+}
+
+/// Reads PNG width/height from the IHDR header; rejects non-PNG or empty sizes.
+priv fn png_size(bytes: [u8]) -> Option<(u32, u32)> {
+    if bytes.len() < 24u64 {
+        return .None
+    }
+    if bytes[0u64] != 137u8 || bytes[1u64] != 80u8 || bytes[2u64] != 78u8 || bytes[3u64] != 71u8 {
+        return .None
+    }
+    let w = read_u32_be(bytes, 16u64)
+    let h = read_u32_be(bytes, 20u64)
+    if w == 0u32 || h == 0u32 {
+        return .None
+    }
+    .Some((w, h))
+}
+
+/// Decodes a colormap PNG to straight RGBA8 via `pkg/image`. Returns `.None` for missing,
+/// malformed, undecodable or smaller-than-1x1 inputs.
+pub fn decode_colormap(bytes: [u8]) -> Option<Colormap> {
+    let .Some((w, h)) = png_size(bytes) else {
+        return .None
+    }
+    let pixels: Vec<u8> = Vec.new<u8>()
+    let _ = image.decode_into(bytes, image.Caps.default(), mut pixels) catch {
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => return .None,
+    }
+    let expected: u64 = w.to_u64() * h.to_u64() * 4u64
+    if pixels.len() < expected {
+        return .None
+    }
+    .Some(Colormap { width: w, height: h, rgba: pixels })
+}
+
+/// Vanilla colormap X lookup: `(int)((1.0 - temperature) * 255.0)` clamped to 0..255.
+/// Truncation toward zero matches Java's `(int)` cast; out-of-range climates clamp.
+pub fn colormap_x(temperature: f32) -> u32 {
+    let v: i32 = ((1.0f64 - temperature.to_f64()) * 255.0f64).to_i32()
+    if v < 0i32 {
+        0u32
+    } else if v > 255i32 {
+        255u32
+    } else {
+        v.to_u32()
+    }
+}
+
+/// Vanilla colormap Y lookup: `(int)((1.0 - downfall * temperature) * 255.0)` clamped 0..255.
+pub fn colormap_y(temperature: f32, downfall: f32) -> u32 {
+    let v: i32 = ((1.0f64 - downfall.to_f64() * temperature.to_f64()) * 255.0f64).to_i32()
+    if v < 0i32 {
+        0u32
+    } else if v > 255i32 {
+        255u32
+    } else {
+        v.to_u32()
+    }
+}
+
+/// Samples the colormap at vanilla biome coordinates (temperature, downfall), returning packed
+/// `0x00RRGGBB`. Larger-than-256 colormaps are sampled by nearest proportional index.
+pub fn Colormap.sample(cmap: Colormap, temperature: f32, downfall: f32) -> u32 {
+    let x: u32 = colormap_x(temperature)
+    let y: u32 = colormap_y(temperature, downfall)
+    let sx: u32 = if cmap.width == COLORMAP_SIZE {
+        x
+    } else {
+        ((x.to_u64() * cmap.width.to_u64()) / COLORMAP_SIZE.to_u64()).to_u32()
+    }
+    let sy: u32 = if cmap.height == COLORMAP_SIZE {
+        y
+    } else {
+        ((y.to_u64() * cmap.height.to_u64()) / COLORMAP_SIZE.to_u64()).to_u32()
+    }
+    let at: u64 = (sy.to_u64() * cmap.width.to_u64() + sx.to_u64()) * 4u64
+    if at + 3u64 >= cmap.rgba.len() {
+        return 0u32
+    }
+    pack_rgb(cmap.rgba[at], cmap.rgba[at + 1u64], cmap.rgba[at + 2u64])
+}
+
+// ---------------------------------------------------------------------------
+// Biome climate table
+// ---------------------------------------------------------------------------
+
+/// Vanilla biome climate and optional `effects` colors. Missing JSON fields default to
+/// temperature 0.5, downfall 0.5 (plains values) and no explicit color overrides.
+@derive(Eq, Show, Copy)
+pub struct BiomeClimate {
+    pub temperature: f32,
+    pub downfall: f32,
+    pub grass_color: Option<u32>,
+    pub foliage_color: Option<u32>,
+    pub water_color: Option<u32>,
+}
+
+pub fn BiomeClimate.default() -> BiomeClimate {
+    BiomeClimate {
+        temperature: BIOME_DEFAULT_TEMPERATURE,
+        downfall: BIOME_DEFAULT_DOWNFALL,
+        grass_color: Option.None,
+        foliage_color: Option.None,
+        water_color: Option.None,
+    }
+}
+
+/// `biome id -> BiomeClimate` for every parsed biome JSON.
+pub struct BiomeTable {
+    pub biomes: Map<str, BiomeClimate>,
+}
+
+pub fn BiomeTable.new() -> BiomeTable {
+    BiomeTable { biomes: Map.new<str, BiomeClimate>() }
+}
+
+pub fn BiomeTable.len(table: BiomeTable) -> u64 {
+    table.biomes.len()
+}
+
+/// Climate for `biome` (canonical or bare id); unknown biomes get the plains-like default
+/// (temperature 0.5, downfall 0.5, no explicit colors).
+pub fn BiomeTable.get(table: BiomeTable, biome: str) -> BiomeClimate {
+    let id = canonical_biome(biome)
+    match table.biomes.lookup(id) {
+        .Some(c) => c,
+        .None => BiomeClimate.default(),
+    }
+}
+
+pub fn BiomeTable.contains(table: BiomeTable, biome: str) -> bool {
+    table.biomes.contains(canonical_biome(biome))
+}
+
+priv fn json_color(doc: std.json.Value, key: str) -> Option<u32> {
+    let .Some(v) = doc.get_view(key) else {
+        return .None
+    }
+    let .Some(n) = v.as_i64() else {
+        return .None
+    }
+    if n < 0i64 {
+        return .None
+    }
+    if n > 16_777_215i64 {
+        return .None
+    }
+    .Some(n.to_u32())
+}
+
+priv fn json_float(doc: std.json.Value, key: str, fallback: f32) -> f32 {
+    match doc.get_view(key) {
+        .Some(v) => (v.as_f64() ?? fallback.to_f64()).to_f32(),
+        .None => fallback,
+    }
+}
+
+/// Parses a biome JSON document: `temperature`/`downfall` floats (defaults 0.5/0.5) plus
+/// optional `effects.grass_color` / `effects.foliage_color` / `effects.water_color`.
+pub fn parse_biome_climate(bytes: [u8]) -> Option<BiomeClimate> {
+    let doc: std.json.Value = std.json.Value.parse_bytes(bytes) catch {
+        std.json.Bad { .. } => return .None,
+    }
+    let climate = BiomeClimate {
+        temperature: json_float(doc, "temperature", BIOME_DEFAULT_TEMPERATURE),
+        downfall: json_float(doc, "downfall", BIOME_DEFAULT_DOWNFALL),
+        grass_color: Option.None,
+        foliage_color: Option.None,
+        water_color: Option.None,
+    }
+    match doc.get_view("effects") {
+        .Some(eff) => {
+            climate.grass_color = json_color(eff, "grass_color")
+            climate.foliage_color = json_color(eff, "foliage_color")
+            climate.water_color = json_color(eff, "water_color")
+        },
+        .None => {}
+    }
+    .Some(climate)
+}
+
+/// Loads every `data/minecraft/worldgen/biome/<id>.json` file listed by the pack stack into a
+/// biome table keyed by canonical id (`minecraft:<id>`). Malformed JSON files are skipped.
+pub fn BiomeTable.from_pack(pack: Pack) -> BiomeTable needs { std.sys.Fs } {
+    let table = BiomeTable.new()
+    let prefix = "data/minecraft/worldgen/biome/"
+    for path in pack.list_paths(prefix) {
+        if !path.ends_with(".json") {
+            continue
+        }
+        let rel = path[prefix.len()..path.len() - 5u64].clone()
+        if rel.len() == 0u64 {
+            continue
+        }
+        // Only direct children of the biome directory (modded subfolders are ignored).
+        if std.text.contains(rel, "/") {
+            continue
+        }
+        let .Some(bytes) = pack.read_raw(path) else {
+            continue
+        }
+        match parse_biome_climate(bytes.view_of()) {
+            .Some(climate) => {
+                table.biomes.insert("minecraft:${rel}", climate)
+            },
+            .None => {},
+        }
+    }
+    table
+}
+
+// ---------------------------------------------------------------------------
+// Tints service
+// ---------------------------------------------------------------------------
+
+/// Vanilla water-color overrides for biomes whose water differs from `0x3F76E4`. Values match
+/// the 1.20.4 client jar biome JSON `effects.water_color` except `minecraft:mangrove_swamp`
+/// (the jar has `0x3A7A6A`; this table keeps the project-specified `0x3A7F7C`).
+pub fn water_color_override(biome: str) -> Option<u32> {
+    let id = canonical_biome(biome)
+    if id == "minecraft:swamp" {
+        .Some(0x617B64u32)
+    } else if id == "minecraft:mangrove_swamp" {
+        .Some(0x3A7F7Cu32)
+    } else if id == "minecraft:warm_ocean" {
+        .Some(0x43D5EEu32)
+    } else if id == "minecraft:lukewarm_ocean" || id == "minecraft:deep_lukewarm_ocean" {
+        .Some(0x45ADF2u32)
+    } else if id == "minecraft:cold_ocean" || id == "minecraft:deep_cold_ocean" {
+        .Some(0x3D57D6u32)
+    } else if id == "minecraft:frozen_ocean"
+        || id == "minecraft:deep_frozen_ocean"
+        || id == "minecraft:frozen_river"
+    {
+        .Some(0x3938C9u32)
+    } else {
+        Option.None
+    }
+}
+
+/// Resolved tint colors for grass, foliage and water by biome id.
+pub struct Tints {
+    pub grass_colormap: Option<Colormap>,
+    pub foliage_colormap: Option<Colormap>,
+    pub biomes: BiomeTable,
+    pub grass_fallback: u32,
+    pub foliage_fallback: u32,
+}
+
+/// A tints service with flat fallback colors and no biome table (no pack needed).
+pub fn Tints.flat() -> Tints {
+    Tints {
+        grass_colormap: Option.None,
+        foliage_colormap: Option.None,
+        biomes: BiomeTable.new(),
+        grass_fallback: TINT_GRASS_FALLBACK,
+        foliage_fallback: TINT_FOLIAGE_FALLBACK,
+    }
+}
+
+/// Loads `textures/colormap/grass.png`, `textures/colormap/foliage.png` and the biome climate
+/// table from `pack`. Missing or undecodable colormaps fall back to the flat vanilla plains
+/// colors (`0x91BD59` grass / `0x77AB2F` foliage).
+pub fn Tints.from_pack(pack: Pack) -> Tints needs { std.sys.Fs } {
+    let grass_cmap: Option<Colormap> = match pack.read("textures/colormap/grass.png") {
+        .Some(bytes) => decode_colormap(bytes.view_of()),
+        .None => Option.None,
+    }
+    let foliage_cmap: Option<Colormap> = match pack.read("textures/colormap/foliage.png") {
+        .Some(bytes) => decode_colormap(bytes.view_of()),
+        .None => Option.None,
+    }
+    Tints {
+        grass_colormap: grass_cmap,
+        foliage_colormap: foliage_cmap,
+        biomes: BiomeTable.from_pack(pack),
+        grass_fallback: TINT_GRASS_FALLBACK,
+        foliage_fallback: TINT_FOLIAGE_FALLBACK,
+    }
+}
+
+pub fn Tints.has_colormaps(tint: Tints) -> bool {
+    match tint.grass_colormap {
+        .Some(_) => match tint.foliage_colormap {
+            .Some(_) => true,
+            .None => false,
+        },
+        .None => false,
+    }
+}
+
+/// Grass tint for `biome` as packed `0x00RRGGBB`.
+/// Order: vanilla swamp/mangrove_swamp grass modifier `0x6A7039`; biome JSON
+/// `effects.grass_color`; grass colormap at the biome's (temperature, downfall); flat fallback.
+/// Unknown biomes use climate (0.5, 0.5) (plains values).
+pub fn Tints.grass(tint: Tints, biome: str) -> u32 {
+    let id = canonical_biome(biome)
+    if id == "minecraft:swamp" || id == "minecraft:mangrove_swamp" {
+        return TINT_GRASS_SWAMP
+    }
+    let climate = tint.biomes.get(id)
+    match climate.grass_color {
+        .Some(c) => return c,
+        .None => {}
+    }
+    match tint.grass_colormap {
+        .Some(cmap) => cmap.sample(climate.temperature, climate.downfall),
+        .None => tint.grass_fallback,
+    }
+}
+
+/// Foliage tint for `biome` as packed `0x00RRGGBB`.
+/// Order: biome JSON `effects.foliage_color`; foliage colormap at the biome's
+/// (temperature, downfall); flat fallback. Unknown biomes use climate (0.5, 0.5).
+pub fn Tints.foliage(tint: Tints, biome: str) -> u32 {
+    let id = canonical_biome(biome)
+    let climate = tint.biomes.get(id)
+    match climate.foliage_color {
+        .Some(c) => return c,
+        .None => {}
+    }
+    match tint.foliage_colormap {
+        .Some(cmap) => cmap.sample(climate.temperature, climate.downfall),
+        .None => tint.foliage_fallback,
+    }
+}
+
+/// Water tint for `biome` as packed `0x00RRGGBB`.
+/// Order: explicit vanilla override table (`water_color_override`); biome JSON
+/// `effects.water_color`; vanilla default `0x3F76E4`. Unknown biomes get the default.
+pub fn Tints.water(tint: Tints, biome: str) -> u32 {
+    let id = canonical_biome(biome)
+    match water_color_override(id) {
+        .Some(c) => return c,
+        .None => {}
+    }
+    let climate = tint.biomes.get(id)
+    match climate.water_color {
+        .Some(c) => c,
+        .None => TINT_WATER_DEFAULT,
+    }
+}

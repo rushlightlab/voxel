@@ -4,8 +4,9 @@ Minecraft Java Edition asset pipeline core (M2): stacked resource-pack sources (
 jar / in-memory), a dense block-state interning registry, blockstate JSON resolution, and block
 model baking to quads.
 
-Pure Blood. Filesystem access is capability-gated with `needs { std.sys.Fs }`; the only package
-dependency is the first-party `zip` reader (`Dep { name: "zip", source: .Blood }`).
+Pure Blood. Filesystem access is capability-gated with `needs { std.sys.Fs }`; the package
+dependencies are the first-party `zip` reader and `image` PNG decoder
+(`Dep { name: "zip", source: .Blood }`, `Dep { name: "image", source: .Blood }`).
 
 ## Pack sources
 
@@ -35,8 +36,16 @@ Lookup API (all `needs { std.sys.Fs }` because a folder source may be present):
   `"models/block/cube_all.json"`, `"textures/block/stone.png"`.
 - `pack.read_texture(texture_name)` — reads the PNG for a `BakedQuad.texture` name
   (`"block/stone"` or `"mymod:block/custom"`).
+- `pack.list_paths(prefix)` — unique full pack paths (`"assets/..."`, `"data/..."`) starting with
+  `prefix`, first-seen order across the stack. `Zip` sources enumerate their central directory,
+  `Memory` sources enumerate their keys, and `Folder` sources walk the matching directory on disk
+  via `std.sys.Fs` (missing/unreadable folders are skipped).
+- `pack.list_assets(ns, prefix)` — `list_paths("assets/<ns>/<prefix>")`; returns full pack paths
+  suitable for `read_raw` (`""` namespace = `minecraft`).
 
-Missing assets and unreadable/corrupt zip entries return `None`.
+Missing assets and unreadable/corrupt zip entries return `None`. `add_memory` takes asset-relative
+paths (`"blockstates/stone.json"` → `assets/minecraft/...`) or full pack paths starting with
+`assets/` or `data/`.
 
 ## Block-state registry
 
@@ -157,6 +166,52 @@ Positions rotate about `origin`; normals rotate without translation.
 **Texture helpers:** `texture_path("block/stone") == "textures/block/stone.png"`;
 `texture_asset_path("mymod:block/custom") == "assets/mymod/textures/block/custom.png"`.
 
+## Tints and biome colormaps
+
+`tint.blood` resolves `tintindex ≥ 0` colors for grass, foliage and water. All colors are packed
+`0x00RRGGBB` (bits 16–23 red, 8–15 green, 0–7 blue; alpha unused). `rgb_parts(color) -> (r,g,b)`,
+`rgba_parts(color) -> [r,g,b,255]` (for RGBA8 vertex tints) and `pack_rgb(r,g,b) -> u32` convert.
+
+```blood
+let tints = Tints.from_pack(pack)          // needs { std.sys.Fs }
+tints.grass("minecraft:plains")            // 0x91BD59 (or colormap value)
+tints.foliage("snowy_taiga")               // 0x60A17B
+tints.water("minecraft:swamp")             // 0x617B64
+tints.water("minecraft:plains")            // 0x3F76E4
+Tints.flat()                               // no pack: flat fallbacks only
+```
+
+- **Colormaps:** `textures/colormap/grass.png` and `textures/colormap/foliage.png` are decoded to
+  straight RGBA8 through `pkg/image` (`decode_colormap(png) -> Option<Colormap>`). Sampling uses
+  vanilla coordinates: `x = clamp(trunc((1 - temperature) * 255), 0, 255)` and
+  `y = clamp(trunc((1 - downfall * temperature) * 255), 0, 255)` (`colormap_x`,
+  `colormap_y`, `Colormap.sample`); `(x, y)` is the pixel with origin top-left. Colormaps larger
+  than 256×256 are sampled by nearest proportional index.
+- **Biome table:** `BiomeTable.from_pack(pack)` parses every direct child
+  `data/minecraft/worldgen/biome/<id>.json` into `BiomeClimate { temperature, downfall,
+  grass_color, foliage_color, water_color }` keyed by `minecraft:<id>` (`parse_biome_climate`
+  parses one document). Missing `temperature`/`downfall` default to `0.5`/`0.5`; explicit
+  `effects.grass_color` / `effects.foliage_color` / `effects.water_color` are captured when
+  present and override colormap/water lookups. `BiomeTable.get(biome)` returns the default climate
+  for unknown biomes; bare ids like `"plains"` normalize to `minecraft:plains`.
+- **Grass:** vanilla swamp / mangrove_swamp special color `0x6A7039`; else biome JSON
+  `effects.grass_color` (badlands, cherry grove, …); else grass colormap at the biome climate;
+  else flat `0x91BD59` when the pack has no grass colormap.
+- **Foliage:** biome JSON `effects.foliage_color` (badlands, swamp, mangrove_swamp, cherry grove);
+  else foliage colormap; else flat `0x77AB2F`.
+- **Water:** explicit override table first (`water_color_override`): swamp `0x617B64`,
+  mangrove_swamp `0x3A7F7C`, warm_ocean `0x43D5EE`, lukewarm/deep_lukewarm_ocean `0x45ADF2`,
+  cold/deep_cold_ocean `0x3D57D6`, frozen/deep_frozen_ocean and frozen_river `0x3938C9`; then
+  biome JSON `effects.water_color` (e.g. snowy_taiga `0x3D57D6`, meadow `0x0E4ECF`); then vanilla
+  default `0x3F76E4`. Unknown biomes get the default.
+- **Fallbacks:** if either colormap is missing or undecodable, the corresponding flat vanilla
+  plains color is used (`Tints.has_colormaps()` reports whether both colormaps loaded). Biome JSON
+  colors and the swamp modifier still apply.
+
+Verified against the local 1.20.4 jar: 64 biome JSONs, plains grass `0x91BD59` / foliage
+`0x77AB2F`, snowy_plains grass `0x80B497`, snowy_taiga foliage `0x60A17B`, desert grass
+`0xBFB755`, unknown-biome (0.5, 0.5) grass `0x8EB971` / foliage `0x71A74D`.
+
 ## Validation against a real client jar
 
 `mcdata_tests.blood` includes an optional test that runs when
@@ -168,12 +223,16 @@ and skips silently otherwise. On the local 1.20.4 jar it reports:
 - 70 multipart blockstates, 638 multipart apply models
 - 6,494 models baked, 0 missing models, 64,671 quads total
 
-`mcdata_tests.blood` currently has 17 tests covering pack stacking, zip/folder/memory sources,
-registry interning, variant defaults/fallbacks, multipart AND/OR/string/list forms, parent chains
-and texture variable substitution, cube/cube_column models, default UVs for all six faces,
-explicit UV flips and UV rotation, element rotation positions/normals, cullface/tintindex,
-cycle/depth guards, terminal/missing parents, multipart union baking, texture helpers, and the
-optional real-jar sweep.
+`mcdata_tests.blood` and `tint_tests.blood` have 22 tests in total. `mcdata_tests.blood` covers
+pack stacking, zip/folder/memory sources, registry interning, variant defaults/fallbacks,
+multipart AND/OR/string/list forms, parent chains and texture variable substitution,
+cube/cube_column models, default UVs for all six faces, explicit UV flips and UV rotation,
+element rotation positions/normals, cullface/tintindex, cycle/depth guards, terminal/missing
+parents, multipart union baking, texture helpers, and the optional real-jar sweep.
+`tint_tests.blood` covers synthetic gradient colormaps (x/y mapping, truncation, clamping,
+defaults and unknown-biome fallback), biome JSON parsing and effects colors, water overrides and
+color packing, missing/corrupt colormap fallback, `list_assets`/`list_paths` over memory/zip/
+folder sources, and real-jar tint checks (64 biomes, colormap colors, overrides).
 
 ## Known gaps / decisions
 
@@ -187,10 +246,18 @@ optional real-jar sweep.
   names starting with `#` as missing textures.
 - **Face winding / UV rotation** conventions are our own documented choice above (clockwise UV
   rotation); verify against vanilla screenshots when the renderer is online.
-- **Not included yet (later mcdata work):** texture PNG decode / texture array layout, `.mcmeta`
-  animation metadata, `textures/colormap` + biome temperature/downfall tables, block tags,
-  special render types (cross/liquid/pane/fence/etc. where JSON models are insufficient), PBR
-  map discovery, `pack.mcmeta` format/version reporting, and the on-disk bake cache.
+- **Tint gaps / decisions:** `mangrove_swamp` water override keeps the project-specified
+  `0x3A7F7C`; the 1.20.4 jar's biome JSON has `0x3A7A6A` (`effects.water_color` = 3832426). All
+  other table entries match the jar JSON. Dark-forest grass/foliage color modifiers and
+  biome-specific grass colormap shifts are not implemented; biome JSON `effects.grass_color` /
+  `effects.foliage_color` cover badlands, cherry grove and swamp/mangrove foliage. Only
+  `data/minecraft/worldgen/biome/*.json` is scanned (modded namespaces/subfolders are ignored).
+  `Pack.list_paths` on a `Folder` source walks the matching directory on disk, so folder listing
+  needs `std.sys.Fs` like all pack reads.
+- **Not included yet (later mcdata work):** texture array layout inclusion of colormaps, `.mcmeta`
+  animation metadata, block tags, special render types (cross/liquid/pane/fence/etc. where JSON
+  models are insufficient), PBR map discovery, `pack.mcmeta` format/version reporting, and the
+  on-disk bake cache.
 - **Pack lookup needs `std.sys.Fs`** even for memory/zip-only stacks because `Pack` may contain a
   folder source. Callers provide `std.sys.SystemFs`; unit tests use `test_caps: [.Fs, .Env]`.
 - **Toolchain note:** Blood 0.0.19 on WSL over `/mnt/c` reports every drvfs file as executable

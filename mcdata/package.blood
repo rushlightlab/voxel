@@ -5,5 +5,8 @@ Package {
     src: "."
     caps: []
     test_caps: [.Fs, .Env]
-    deps: [Dep { name: "zip", source: .Blood }]
+    deps: [
+        Dep { name: "zip", source: .Blood }
+        Dep { name: "image", source: .Blood }
+    ]
 }

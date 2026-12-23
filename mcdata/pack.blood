@@ -40,9 +40,9 @@ priv fn join_slash(root: str, rel: str) -> str {
 }
 
 /// Prefixes an asset-relative path with `assets/minecraft/` unless it already starts with
-/// `assets/` or is a full pack path.
+/// `assets/` or `data/` (full pack path).
 pub fn normalize_asset_path(path: str) -> str {
-    if path.starts_with("assets/") {
+    if path.starts_with("assets/") || path.starts_with("data/") {
         path.clone()
     } else if path.starts_with("/") {
         path[1u64..path.len()].clone()
@@ -147,8 +147,8 @@ pub fn Pack.push_jar(mut pack: Pack, bytes: [u8]) -> Result<(), PackError> {
 }
 
 /// Adds one in-memory entry. `path` is asset-relative (`"blockstates/stone.json"`) or a full
-/// pack path starting with `assets/`. Each call appends a new source, so later calls override
-/// earlier calls just like stacked sources.
+/// pack path starting with `assets/` or `data/`. Each call appends a new source, so later calls
+/// override earlier calls just like stacked sources.
 pub fn Pack.add_memory(mut pack: Pack, path: str, bytes: [u8]) {
     let files: Map<str, Vec<u8>> = Map.new()
     let full = normalize_asset_path(path)
@@ -195,4 +195,86 @@ pub fn Pack.read(pack: Pack, asset_path: str) -> Option<Vec<u8>> needs { std.sys
 pub fn Pack.read_texture(pack: Pack, texture_name: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
     let (ns, path) = split_name(texture_name)
     pack.read_asset(ns, "textures/${path}.png")
+}
+
+priv fn collect_folder_files(root: str, rel_dir: str, mut out: Vec<str>) needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(join_slash(root, rel_dir)) catch {
+        std.sys.IoError { .. } => return,
+    }
+    for e in entries {
+        let child: str = if rel_dir.len() == 0u64 {
+            e.name.clone()
+        } else {
+            "${rel_dir}/${e.name}"
+        }
+        if e.kind is std.sys.FileKind.Dir {
+            collect_folder_files(root, child, mut out)
+        } else if e.kind is std.sys.FileKind.File {
+            out.push(child)
+        }
+    }
+}
+
+/// Lists unique full pack paths (`"assets/minecraft/..."` / `"data/minecraft/..."`) starting
+/// with `prefix` across every source in the stack, preserving first-seen order. `Zip` sources
+/// enumerate their central directory, `Memory` sources enumerate their keys, and `Folder`
+/// sources walk the matching directory on disk through `std.sys.Fs` (unreadable/missing folders
+/// are skipped silently).
+pub fn Pack.list_paths(pack: Pack, prefix: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let seen: Map<str, bool> = Map.new()
+    let dir_end: u64 = prefix.len()
+    let has_slash: bool = false
+    let i: u64 = 0u64
+    while i < prefix.len() {
+        if prefix.byte(i) == 47u8 {
+            has_slash = true
+            dir_end = i
+        }
+        i += 1u64
+    }
+    let dir: str = if has_slash { prefix[0u64..dir_end].clone() } else { "" }
+    for src in pack.sources {
+        match src {
+            .Folder { root } => {
+                let files: Vec<str> = []
+                collect_folder_files(root, dir, mut files)
+                for f in files {
+                    if f.starts_with(prefix) && !seen.contains(f) {
+                        seen.insert(f.clone(), true)
+                        out.push(f.clone())
+                    }
+                }
+            },
+            .Zip { archive } => {
+                for e in zip.Archive.entries(archive) {
+                    if e.path.starts_with(prefix) && !seen.contains(e.path) {
+                        seen.insert(e.path.clone(), true)
+                        out.push(e.path.clone())
+                    }
+                }
+            },
+            .Memory { files } => {
+                let keys = files.keys_view()
+                let k: u64 = 0u64
+                while k < keys.len() {
+                    let path = keys[k]
+                    if path.starts_with(prefix) && !seen.contains(path) {
+                        seen.insert(path.clone(), true)
+                        out.push(path.clone())
+                    }
+                    k += 1u64
+                }
+            },
+        }
+    }
+    out
+}
+
+/// Lists full pack paths under `assets/<namespace>/<prefix>` (`""` namespace = `minecraft`).
+/// Returned paths are full pack paths suitable for `read_raw`; later stack sources do not hide
+/// earlier duplicates (each path is listed once).
+pub fn Pack.list_assets(pack: Pack, ns_arg: str, prefix: str) -> Vec<str> needs { std.sys.Fs } {
+    let ns: str = if ns_arg.len() == 0u64 { "minecraft" } else { ns_arg.clone() }
+    pack.list_paths("assets/${ns}/${prefix}")
 }
