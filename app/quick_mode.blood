@@ -392,6 +392,9 @@ pub fn format_time_hours(t: f32) -> str {
     return "${hs}:${ms}"
 }
 
+/// Win32 virtual-key code for F9 (still render shortcut in world mode).
+pub const KEY_F9: i32 = 120i32
+
 /// Output frame aspect toggled by the dock aspect chip and `--aspect`.
 @derive(Eq, Show, Copy)
 pub enum FrameAspect {
@@ -514,6 +517,12 @@ pub struct QuickState {
     pub mouse_x: f32,
     pub mouse_y: f32,
     pub has_mouse: bool,
+    /// Set by the Render 4K button click (and drained by the app loop, which renders the still).
+    pub render_requested: bool,
+    /// Transient status-bar toast for the latest still save (text, ok/error color, seconds left).
+    pub toast_text: str,
+    pub toast_ok: bool,
+    pub toast_secs: f32,
 }
 
 pub fn QuickState.new() -> QuickState {
@@ -534,7 +543,30 @@ pub fn QuickState.new() -> QuickState {
         mouse_x: -1.0f32,
         mouse_y: -1.0f32,
         has_mouse: false,
+        render_requested: false,
+        toast_text: "",
+        toast_ok: true,
+        toast_secs: 0.0f32,
     }
+}
+
+/// Shows a transient status-bar toast for `secs` seconds (success = green, error = red).
+pub fn QuickState.show_toast(mut q: QuickState, text: str, ok: bool, secs: f32) {
+    q.toast_text = text.clone()
+    q.toast_ok = ok
+    q.toast_secs = if secs > 0.0f32 { secs } else { 0.0f32 }
+}
+
+/// True while the still-save toast is visible.
+pub fn QuickState.toast_visible(q: QuickState) -> bool {
+    q.toast_secs > 0.0f32 && q.toast_text.len() > 0u64
+}
+
+/// Drains the Render 4K click request (true once per click).
+pub fn QuickState.take_render_request(mut q: QuickState) -> bool {
+    let was: bool = q.render_requested
+    q.render_requested = false
+    was
 }
 
 /// Applies a look: sets the chip id, moves the light slider/readout to the preset's time and
@@ -772,6 +804,7 @@ pub fn QuickState.on_event(
                     q.aspect = q.aspect.toggled()
                 } else if hit(lo.render_btn, q.mouse_x, q.mouse_y) {
                     q.render_flash = 0.45f32
+                    q.render_requested = true
                 }
             }
         }
@@ -820,6 +853,10 @@ pub fn QuickState.tick(mut q: QuickState, app: gpu.App, dt: f32) needs { std.mem
     if q.render_flash > 0.0f32 {
         q.render_flash -= dt
         if q.render_flash < 0.0f32 { q.render_flash = 0.0f32 }
+    }
+    if q.toast_secs > 0.0f32 {
+        q.toast_secs -= dt
+        if q.toast_secs < 0.0f32 { q.toast_secs = 0.0f32 }
     }
 }
 
@@ -905,7 +942,23 @@ pub fn draw_quick(
     ui_hline(mut b, 0.0f32, lo.statusbar.y, lo.w, th.hairline)
     let status_cy: f32 = lo.statusbar.y + STATUSBAR_H * 0.5f32
     ui_text_left_mid(app, mut b, 16.0f32, status_cy, status_left, STATUS_TEXT_PX, gpu.TEXT_REGULAR, th.text3)
-    ui_text_right_mid(app, mut b, lo.w - 16.0f32, status_cy, status_right, STATUS_TEXT_PX, gpu.TEXT_REGULAR, th.text3)
+    if q.toast_visible() {
+        // Still-save toast: small success/danger pill on the right of the status bar (replaces
+        // the "Auto quality" label for ~3 s).
+        let fg: u32 = if q.toast_ok { th.success } else { th.danger }
+        let (tw, _) = app.text_size(q.toast_text, STATUS_TEXT_PX, gpu.TEXT_MEDIUM)
+        let pill_h: f32 = 20.0f32
+        let pill_w: f32 = tw + 36.0f32
+        let px: f32 = lo.w - 12.0f32 - pill_w
+        let py: f32 = lo.statusbar.y + (STATUSBAR_H - pill_h) * 0.5f32
+        let fill: u32 = with_alpha(fg, 0.16f32)
+        let border: u32 = with_alpha(fg, 0.40f32)
+        ui_panel(mut b, px, py, pill_w, pill_h, 10.0f32, fill, border)
+        ui_circle(mut b, px + 11.0f32, py + pill_h * 0.5f32, 3.0f32, fg)
+        ui_text_left_mid(app, mut b, px + 18.0f32, py + pill_h * 0.5f32, q.toast_text, STATUS_TEXT_PX, gpu.TEXT_MEDIUM, fg)
+    } else {
+        ui_text_right_mid(app, mut b, lo.w - 16.0f32, status_cy, status_right, STATUS_TEXT_PX, gpu.TEXT_REGULAR, th.text3)
+    }
 }
 
 /// Quiet chip over the viewport: surface2 at 90% alpha, 1px hairline, 12px text2 (text1 when

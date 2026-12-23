@@ -548,3 +548,281 @@ test "quick state: defaults, look cycling, slider and rig switching" {
     assert q.aspect.toggled() is .Square1x1
     assert q.aspect.toggled().toggled() is .Wide16x9
 }
+
+// ---------------------------------------------------------------------------
+// M6 still render: target sizes, templates, layout, naming, projection, toast
+// ---------------------------------------------------------------------------
+
+/// Projects a world point through a column-major view-projection to NDC (x/w, y/w).
+priv fn project_ndc(m: [f32; 16], p: [f32; 3]) -> (f32, f32) {
+    let x: f32 = m[0u64] * p[0u64] + m[4u64] * p[1u64] + m[8u64] * p[2u64] + m[12u64]
+    let y: f32 = m[1u64] * p[0u64] + m[5u64] * p[1u64] + m[9u64] * p[2u64] + m[13u64]
+    let w: f32 = m[3u64] * p[0u64] + m[7u64] * p[1u64] + m[11u64] * p[2u64] + m[15u64]
+    (x / w, y / w)
+}
+
+test "still target sizes, --size parsing and templates" {
+    assert default_still_size(FrameAspect.Wide16x9) == (3840u32, 2160u32)
+    assert default_still_size(FrameAspect.Square1x1) == (2048u32, 2048u32)
+    assert still_target_size(FrameAspect.Wide16x9, false, 100u32, 100u32) == (3840u32, 2160u32)
+    assert still_target_size(FrameAspect.Square1x1, false, 100u32, 100u32) == (2048u32, 2048u32)
+    assert still_target_size(FrameAspect.Square1x1, true, 1024u32, 1024u32) == (1024u32, 1024u32)
+    assert still_target_size(FrameAspect.Wide16x9, true, 1920u32, 1080u32) == (1920u32, 1080u32)
+
+    match parse_size_arg("3840x2160") {
+        .Some(wh) => assert wh.0 == 3840u32 && wh.1 == 2160u32,
+        .None => assert false,
+    }
+    match parse_size_arg("2048X2048") {
+        .Some(wh) => assert wh.0 == 2048u32 && wh.1 == 2048u32,
+        .None => assert false,
+    }
+    match parse_size_arg("1280*720") {
+        .Some(wh) => assert wh.0 == 1280u32 && wh.1 == 720u32,
+        .None => assert false,
+    }
+    match parse_size_arg("8192x1") {
+        .Some(wh) => assert wh.0 == 8192u32 && wh.1 == 1u32,
+        .None => assert false,
+    }
+    assert parse_size_arg("0x1080").is_none()
+    assert parse_size_arg("8193x100").is_none()
+    assert parse_size_arg("1920").is_none()
+    assert parse_size_arg("1920x").is_none()
+    assert parse_size_arg("x1080").is_none()
+    assert parse_size_arg("1920x1080x3").is_none()
+    assert parse_size_arg("abcxdef").is_none()
+    assert parse_size_arg("-8x8").is_none()
+    assert parse_size_arg("").is_none()
+
+    assert still_template_for(FrameAspect.Wide16x9) is .Clean
+    assert still_template_for(FrameAspect.Square1x1) is .Gallery
+    assert resolve_template_arg("clean") == .Some(StillTemplate.Clean)
+    assert resolve_template_arg("FULL") == .Some(StillTemplate.Clean)
+    assert resolve_template_arg("gallery") == .Some(StillTemplate.Gallery)
+    assert resolve_template_arg("square") == .Some(StillTemplate.Gallery)
+    assert resolve_template_arg("Cinema") == .Some(StillTemplate.Cinema)
+    assert resolve_template_arg("letterbox") == .Some(StillTemplate.Cinema)
+    assert resolve_template_arg("other").is_none()
+}
+
+test "still layout: 1:1 gallery card at 2048 (border inset, credits, logo)" {
+    let lo = still_layout(2048.0f32, 2048.0f32, StillTemplate.Gallery, 1.0f32)
+    // Scale from the 760px live reference: 2048/760 = 2.6947.
+    assert near(lo.scale, 2048.0f32 / 760.0f32)
+    // The whole output IS the square: no dim, guide frame = full output = content.
+    assert !lo.dim
+    assert lo.frame.x == 0.0f32 && lo.frame.y == 0.0f32 && lo.frame.w == 2048.0f32 && lo.frame.h == 2048.0f32
+    assert lo.content.w == 2048.0f32 && lo.content.h == 2048.0f32
+    // Gallery hairline border inset 3% of the square, thickness 2px scaled by height (~5.4px).
+    let inset: f32 = 2048.0f32 * 0.03f32
+    let thick: f32 = 2.0f32 * (2048.0f32 / 760.0f32)
+    assert near(lo.border.x, inset) && near(lo.border.y, inset)
+    assert near(lo.border.w, 2048.0f32 - 2.0f32 * inset)
+    assert near(lo.border.h, 2048.0f32 - 2.0f32 * inset)
+    assert near(lo.border_thickness, thick)
+    assert lo.border_thickness >= 2.0f32
+    // Credits and logo sit inside the border, bottom-left / bottom-right, same row.
+    let margin: f32 = inset + 24.0f32 * (2048.0f32 / 760.0f32)
+    assert near(lo.credits_x, margin)
+    assert near(lo.credits_size, 15.0f32 * (2048.0f32 / 760.0f32))
+    assert near(lo.logo.h, 62.0f32 * (2048.0f32 / 760.0f32))
+    assert near(lo.logo.w, lo.logo.h) // square logo image (aspect 1)
+    assert near(lo.logo.right(), 2048.0f32 - margin)
+    assert near(lo.logo.bottom(), 2048.0f32 - margin)
+    assert near(lo.credits_cy, lo.logo.y + lo.logo.h * 0.5f32) // vertically centered on the logo row
+    // Inside the hairline border (clear of the border stroke) and on screen.
+    assert lo.credits_x > lo.border.x + lo.border_thickness
+    assert lo.logo.right() < lo.border.right() - lo.border_thickness
+    assert lo.logo.bottom() < lo.border.bottom() - lo.border_thickness
+    assert lo.credits_x > 0.0f32 && lo.logo.x > lo.credits_x
+    assert near(lo.bar_top.h, 0.0f32) && near(lo.bar_bottom.h, 0.0f32)
+
+    // Wide logo (aspect 2) keeps its aspect; an extreme aspect is clamped to 30% of the square.
+    let wide = still_layout(2048.0f32, 2048.0f32, StillTemplate.Gallery, 2.0f32)
+    assert near(wide.logo.w, wide.logo.h * 2.0f32)
+    assert near(wide.logo.right(), 2048.0f32 - margin)
+    let extreme = still_layout(2048.0f32, 2048.0f32, StillTemplate.Gallery, 8.0f32)
+    assert near(extreme.logo.w, 2048.0f32 * 0.30f32)
+    assert near(extreme.logo.right(), 2048.0f32 - margin)
+    assert extreme.logo.h < wide.logo.h
+}
+
+test "still layout: 1:1 gallery guide dims outside a non-square output" {
+    // 16:9 output with the gallery template: centered square crop, dim strips on left/right.
+    let lo = still_layout(1920.0f32, 1080.0f32, StillTemplate.Gallery, 1.0f32)
+    assert lo.dim
+    assert near(lo.frame.w, 1080.0f32) && near(lo.frame.h, 1080.0f32)
+    assert near(lo.frame.x, (1920.0f32 - 1080.0f32) * 0.5f32) && near(lo.frame.y, 0.0f32)
+    assert near(lo.dim_left.x, 0.0f32) && near(lo.dim_left.w, 420.0f32) && near(lo.dim_left.h, 1080.0f32)
+    assert near(lo.dim_right.x, 1500.0f32) && near(lo.dim_right.w, 420.0f32)
+    assert near(lo.dim_top.h, 0.0f32) && near(lo.dim_bottom.h, 0.0f32)
+    // Border/credits/logo are anchored inside the square crop, not the full output.
+    assert lo.border.x > 420.0f32 && lo.border.right() < 1500.0f32
+    assert lo.credits_x > 420.0f32 && lo.credits_x < 600.0f32
+    assert near(lo.logo.right(), 1500.0f32 - lo.margin)
+    assert near(lo.credits_x, 420.0f32 + lo.margin)
+
+    // Tall output (e.g. 1:1 target padded into 1080x1920): centered square, dim top/bottom.
+    let tall = still_layout(1080.0f32, 1920.0f32, StillTemplate.Gallery, 1.0f32)
+    assert tall.dim
+    assert near(tall.frame.x, 0.0f32) && near(tall.frame.y, 420.0f32)
+    assert near(tall.dim_top.h, 420.0f32) && near(tall.dim_bottom.y, 1500.0f32) && near(tall.dim_bottom.h, 420.0f32)
+    assert near(tall.dim_left.w, 0.0f32) && near(tall.dim_right.w, 0.0f32)
+}
+
+test "still layout: clean 16:9 full frame and cinema letterbox" {
+    // Clean full-bleed 4K: no dim, no border, no bars, guide = output.
+    let clean = still_layout(3840.0f32, 2160.0f32, StillTemplate.Clean, 1.0f32)
+    assert !clean.dim
+    assert clean.frame.x == 0.0f32 && clean.frame.y == 0.0f32
+    assert clean.frame.w == 3840.0f32 && clean.frame.h == 2160.0f32
+    assert clean.content.w == 3840.0f32 && clean.content.h == 2160.0f32
+    assert clean.border_thickness == 0.0f32
+    assert near(clean.bar_top.h, 0.0f32) && near(clean.bar_bottom.h, 0.0f32)
+    assert near(clean.scale, 2160.0f32 / 760.0f32)
+    let pad: f32 = 0.045f32 * 2160.0f32
+    let lh: f32 = 52.0f32 * (2160.0f32 / 760.0f32)
+    assert near(clean.credits_x, pad)
+    assert near(clean.credits_size, 15.0f32 * (2160.0f32 / 760.0f32))
+    assert near(clean.logo.x, 3840.0f32 - pad - lh)
+    assert near(clean.logo.y, 2160.0f32 - pad - lh)
+    assert near(clean.logo.w, lh) && near(clean.logo.h, lh)
+    assert near(clean.credits_cy, 2160.0f32 - pad - lh * 0.5f32)
+    assert clean.logo.x > clean.credits_x
+
+    // Cinema 2.39:1 on a 16:9 output: top + bottom black bars, 2.39:1 content band.
+    let cin = still_layout(3840.0f32, 2160.0f32, StillTemplate.Cinema, 1.0f32)
+    assert !cin.dim
+    assert wire_between(cin.content.w / cin.content.h, 2.389f32, 2.391f32)
+    assert near(cin.content.x, 0.0f32) && near(cin.content.w, 3840.0f32)
+    assert near(cin.bar_top.x, 0.0f32) && near(cin.bar_top.w, 3840.0f32)
+    assert near(cin.bar_top.h, cin.bar_bottom.h)
+    assert near(cin.bar_top.h + cin.content.h + cin.bar_bottom.h, 2160.0f32)
+    assert near(cin.bar_bottom.y, cin.bar_top.h + cin.content.h)
+    assert near(cin.bar_left.w, 0.0f32) && near(cin.bar_right.w, 0.0f32)
+    // Credits left / logo right, vertically centered on the bottom bar.
+    assert near(cin.credits_x, 0.035f32 * 3840.0f32)
+    assert near(cin.credits_cy, cin.bar_bottom.y + cin.bar_bottom.h * 0.5f32)
+    assert near(cin.credits_size, 13.0f32 * (2160.0f32 / 760.0f32))
+    assert near(cin.logo.right(), 3840.0f32 - 0.035f32 * 3840.0f32)
+    assert near(cin.logo.y + cin.logo.h * 0.5f32, cin.credits_cy)
+    assert cin.logo.y > cin.bar_bottom.y && cin.logo.bottom() < cin.bar_bottom.bottom()
+
+    // Wider than 2.39:1 (3000x1080 = 2.78:1): pillarbox bars left/right instead.
+    let ultra = still_layout(3000.0f32, 1080.0f32, StillTemplate.Cinema, 1.0f32)
+    assert near(ultra.bar_top.h, 0.0f32) && near(ultra.bar_bottom.h, 0.0f32)
+    assert near(ultra.content.h, 1080.0f32)
+    assert near(ultra.content.w, 1080.0f32 * STILL_CINEMA_RATIO)
+    assert ultra.bar_left.w > 0.0f32 && near(ultra.bar_left.w, ultra.bar_right.w)
+    assert near(ultra.bar_left.w + ultra.content.w + ultra.bar_right.w, 3000.0f32)
+    assert ultra.credits_x > 0.0f32
+}
+
+priv fn wire_between(x: f32, lo: f32, hi: f32) -> bool {
+    x > lo && x < hi
+}
+
+test "still output naming, slugs and path helpers" {
+    assert sanitize_slug("Christmas Island") == "christmas-island"
+    assert sanitize_slug("Golden Hour") == "golden-hour"
+    assert sanitize_slug("blue_hour") == "blue-hour"
+    assert sanitize_slug("  WINTER__Wonderland!! 2024  ") == "winter-wonderland-2024"
+    assert sanitize_slug("") == "world"
+    assert sanitize_slug("!!! ///") == "world"
+    assert sanitize_slug("Custom") == "custom"
+
+    let golden = StillName.new("Christmas Island", "golden_hour", "20261223-050329")
+    let blue = StillName.new("Christmas Island", "blue_hour", "20261223-050329")
+    assert still_file_name(golden, 0u64) == "voxel-christmas-island-golden-hour-20261223-050329.png"
+    assert still_file_name(blue, 1u64) == "voxel-christmas-island-blue-hour-20261223-050329-2.png"
+    assert still_file_name(blue, 4u64) == "voxel-christmas-island-blue-hour-20261223-050329-5.png"
+    assert still_output_path("captures", golden, 0u64)
+        == "captures/voxel-christmas-island-golden-hour-20261223-050329.png"
+    let short = StillName.new("w", "p", "s")
+    assert still_output_path("C:\\Pictures\\Voxel", short, 0u64)
+        == "C:\\Pictures\\Voxel/voxel-w-p-s.png"
+
+    assert path_dir("captures\\still-golden-4k.png") == "captures"
+    assert path_dir("captures/still-golden.png") == "captures"
+    assert path_dir("still-golden.png") == ""
+    assert path_dir("C:\\Users\\x\\Pictures\\Voxel\\a.png") == "C:\\Users\\x\\Pictures\\Voxel"
+    assert path_dir("C:\\a\\b\\") == "C:\\a\\b"
+}
+
+test "still view-proj: 1:1 keeps the vertical FOV (center crop of 16:9)" {
+    let pivot: [f32; 3] = [10.0f32, 64.0f32, -5.0f32]
+    let eye = orbit_eye(pivot, 0.72f32, 38.0f32, 40.0f32)
+    let fov_y: f32 = 45.0f32 * (std.f32.PI / 180.0f32)
+    let wide = still_view_proj(eye, pivot, fov_y, 0.1f32, 500.0f32, 1920u32, 1080u32)
+    let square = still_view_proj(eye, pivot, fov_y, 0.1f32, 500.0f32, 2048u32, 2048u32)
+
+    // Matches the live 16:9 formula exactly (proj * view, column-major).
+    let live = mat4_mul(
+        mat4_perspective(fov_y, 1920.0f32 / 1080.0f32, 0.1f32, 500.0f32),
+        mat4_look_at(eye, pivot, [0.0f32, 1.0f32, 0.0f32]),
+    )
+    let k: u64 = 0u64
+    while k < 16u64 {
+        assert near_tol(wide[k], live[k], 0.0001f32)
+        k += 1u64
+    }
+    // Square projection: same vertical FOV element m[5] = cot(fov_y/2), horizontal m[0] scaled
+    // by the aspect ratio (16:9), depth terms unchanged.
+    assert near_tol(square[5u64], wide[5u64], 0.0001f32)
+    assert near_tol(square[0u64], wide[0u64] * (1920.0f32 / 1080.0f32), 0.001f32)
+    assert near_tol(square[10u64], wide[10u64], 0.0001f32)
+    assert near_tol(square[11u64], wide[11u64], 0.0001f32)
+    assert near_tol(square[14u64], wide[14u64], 0.0001f32)
+    // The look-at target stays at the image center in both, and world-up points project to the
+    // SAME vertical NDC in both (same vertical FOV => the square is the centered horizontal crop).
+    let (wcx, wcy) = project_ndc(wide, pivot)
+    let (scx, scy) = project_ndc(square, pivot)
+    assert near_tol(wcx, 0.0f32, 0.0005f32) && near_tol(wcy, 0.0f32, 0.0005f32)
+    assert near_tol(scx, 0.0f32, 0.0005f32) && near_tol(scy, 0.0f32, 0.0005f32)
+    let above: [f32; 3] = [pivot[0u64], pivot[1u64] + 12.0f32, pivot[2u64]]
+    let (wux, wuy) = project_ndc(wide, above)
+    let (sux, suy) = project_ndc(square, above)
+    assert wuy > 0.0f32
+    assert near_tol(suy, wuy, 0.001f32)
+    assert near_tol(sux, wux, 0.001f32) // on the center column x stays 0
+    // A point to the right (+X) lands 16/9x farther from center horizontally in the square,
+    // while its vertical NDC is unchanged.
+    let right: [f32; 3] = [pivot[0u64] + 12.0f32, pivot[1u64], pivot[2u64]]
+    let (wrx, wry) = project_ndc(wide, right)
+    let (srx, sry) = project_ndc(square, right)
+    assert wrx > 0.0f32
+    assert near_tol(srx, wrx * (1920.0f32 / 1080.0f32), 0.002f32)
+    assert near_tol(sry, wry, 0.001f32)
+    // Aspect from the target size, not the live window: a 2048x2048 and a 1024x1024 still match.
+    let sq_small = still_view_proj(eye, pivot, fov_y, 0.1f32, 500.0f32, 1024u32, 1024u32)
+    let j: u64 = 0u64
+    while j < 16u64 {
+        assert near_tol(sq_small[j], square[j], 0.0001f32)
+        j += 1u64
+    }
+}
+
+test "quick state: render request, toast and F9 key constant" {
+    assert KEY_F9 == 120i32
+    let q = QuickState.new()
+    assert !q.render_requested
+    assert !q.toast_visible()
+    assert q.toast_text.len() == 0u64
+    assert !q.take_render_request()
+    q.render_requested = true
+    assert q.take_render_request()
+    assert !q.take_render_request() // drained once
+    assert !q.render_requested
+
+    q.show_toast("Saved 3840×2160 PNG", true, 3.0f32)
+    assert q.toast_visible()
+    assert q.toast_ok
+    assert q.toast_text == "Saved 3840×2160 PNG"
+    assert near(q.toast_secs, 3.0f32)
+    q.show_toast("Still failed", false, 0.0f32)
+    assert !q.toast_visible()
+    assert !q.toast_ok
+    q.show_toast("Save failed", false, 3.0f32)
+    assert q.toast_visible() && !q.toast_ok
+}

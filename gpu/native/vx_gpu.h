@@ -54,6 +54,10 @@ extern "C" {
 #define VX_STATS_FLAG_UI 0x20u // 2D UI batch PSO + glyph atlas are active
 #define VX_STATS_FLAG_POST 0x40u // HDR scene target + post chain (bloom/ACES/grade) are active
 #define VX_STATS_FLAG_BLOOM 0x80u // bloom bright/blur/down passes are active (with POST)
+#define VX_STATS_FLAG_STILL 0x100u // offscreen still renderer is available and has rendered a frame
+
+// Offscreen still renderer: largest width/height accepted by vx_still_render (pixels per side).
+#define VX_STILL_MAX_EDGE 8192u
 
 // Fixed shadow-map edge length (D32_FLOAT, one directional sun cascade around the orbit pivot).
 #define VX_SHADOW_MAP_SIZE 2048u
@@ -194,6 +198,13 @@ typedef struct VxUiVertex {
     float v;
     uint32_t rgba;
 } VxUiVertex;
+
+// One mesh draw for vx_still_render: an uploaded mesh id plus its column-major 4x4 model matrix
+// (rigid or uniform scale, same as vx_draw_mesh / vx_shadow_draw_mesh). 72 bytes, align 8.
+typedef struct VxStillDraw {
+    uint64_t mesh_id;
+    float model[16];
+} VxStillDraw;
 
 /// Enumerates DXGI adapters. Order: high-performance preference first (IDXGIFactory6::
 /// EnumAdapterByGpuPreference with DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE), then any remaining
@@ -338,6 +349,41 @@ bool vx_set_mouse_capture(uint64_t handle, bool on);
 /// Reads and clears the relative mouse delta accumulated since the last call (pixels; +x right,
 /// +y down). Returns false for an invalid handle or NULL out. Safe to call without capture (zeros).
 bool vx_mouse_delta(uint64_t handle, float *out_dx_dy);
+
+/// Renders ONE complete offscreen frame at `width x height` and copies it to `out_rgba` as
+/// tightly packed RGBA8 rows, top-to-bottom (`width * height * 4` bytes; the destination must
+/// have room for that many bytes). Runs the exact live pass chain synchronously on temporary
+/// offscreen targets sized to `width x height` (live swapchain/scene targets are untouched):
+///   1. depth-only sun shadow pass for `opaque` meshes (light_view_proj from `params`);
+///   2. HDR scene pass: sky + `opaque` meshes (vx_draw_mesh) on a temporary RGBA16F scene target
+///      + D32_FLOAT depth (uploaded texture array `tex_id`, meshes, and shadow map are reused);
+///   3. translucent pass: `translucent` meshes sorted back-to-front by the shim (world-space
+///      mesh-center distance to `params->camera_pos`) and drawn with the water/glass PSO;
+///   4. the same post chain as the live frame (bloom 1/2 + 1/4, ACES, grade, vignette) onto a
+///      temporary B8G8R8A8_UNORM_SRGB target;
+///   5. optional overlay `overlay` (atlas-sampled UI vertices: frame guide, glyphs) and optional
+///      logo image: `image_rgba` (width x height RGBA8, straight alpha, top-down, uploaded into a
+///      temporary sRGB texture) drawn as the `image_quads` vertices (full 0..1 UV, same UI PSO);
+///   6. readback through a staging buffer after waiting for the GPU fence; BGRA8 rows are
+///      swizzled to RGBA8 (alpha copied) into `out_rgba`.
+/// `width`/`height` must be 1..VX_STILL_MAX_EDGE (non-multiple-of-4 widths are fine; readback rows
+/// are 256-byte aligned internally). `params` must carry a view_proj authored for the target
+/// aspect (the shim uses it as-is; the post vignette uses width/height aspect). `overlay` /
+/// `image_quads` may be NULL/0 (non-zero counts must be multiples of 4 and <=
+/// VX_MAX_UI_VERTICES); `opaque` / `translucent` may be NULL/0. `image_*` are only read when
+/// `image_quad_count > 0` (`image_rgba_len == image_w * image_h * 4`, each side 1..16384).
+/// Must be called between frames (not while a swapchain frame is open). Blocks until the GPU has
+/// finished and the pixels have been copied out; live targets, descriptors and stats are
+/// restored before returning. Returns the byte count written (`width * height * 4`), or 0 on
+/// failure (sets vx_last_error()). Sets VX_STATS_FLAG_STILL after the first success and logs a
+/// one-line timing summary under VX_LOG=1.
+uint64_t vx_still_render(uint64_t handle, uint64_t tex_id, uint32_t width, uint32_t height,
+                         const VxSceneParams *params, const VxStillDraw *opaque, size_t opaque_count,
+                         const VxStillDraw *translucent, size_t translucent_count,
+                         const VxUiVertex *overlay, size_t overlay_count,
+                         const VxUiVertex *image_quads, size_t image_quad_count, uint32_t image_w,
+                         uint32_t image_h, const uint8_t *image_rgba, size_t image_rgba_len,
+                         uint8_t *out_rgba, size_t out_capacity);
 
 /// Copies the current statistics into `out`. Returns false for an invalid handle or NULL out.
 bool vx_stats(uint64_t handle, VxStats *out);

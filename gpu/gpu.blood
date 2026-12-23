@@ -52,6 +52,10 @@ pub const STATS_FLAG_UI: u32 = 32u32
 pub const STATS_FLAG_POST: u32 = 64u32
 // VxStats.flags bit: bloom bright/blur/down passes active (with POST).
 pub const STATS_FLAG_BLOOM: u32 = 128u32
+// VxStats.flags bit: offscreen still renderer available and has rendered a frame.
+pub const STATS_FLAG_STILL: u32 = 256u32
+/// Largest width/height accepted by `App.still_render` (pixels per side, VX_STILL_MAX_EDGE).
+pub const STILL_MAX_EDGE: u32 = 8192u32
 
 // 2D UI limits / constants (mirror vx_gpu.h).
 /// Maximum vertices in one `App.ui_draw` batch (4 per quad, 4096 quads).
@@ -179,6 +183,8 @@ pub struct Stats {
     pub ui: bool,
     pub post: bool,
     pub bloom: bool,
+    /// True once the offscreen still renderer has completed a frame (`STATS_FLAG_STILL`).
+    pub still: bool,
     pub last_frame_cpu_ms: f32,
 }
 
@@ -446,13 +452,104 @@ priv fn scene_params_raw(p: SceneParams) -> SceneParamsRaw {
     }
 }
 
-/// Errors returned by `App.create` / `App.mesh_upload` / `App.texarray_create`.
+/// Errors returned by `App.create` / `App.mesh_upload` / `App.texarray_create` / `App.still_render`.
 @derive(Eq, Show)
 pub enum GpuError {
     /// Window/device/swapchain creation failed; the message comes from `vx_last_error()`.
     CreateFailed(str),
     /// A mesh or texture-array upload failed; the message comes from `vx_last_error()`.
     UploadFailed(str),
+    /// An offscreen still render (or its PNG-side GPU pass) failed; message from `vx_last_error()`.
+    StillFailed(str),
+}
+
+/// One mesh draw in an offscreen still: an uploaded mesh id plus its column-major 4x4 model
+/// matrix (the same matrix `App.draw_mesh` takes). Build with `StillDraw.new(mesh, model)`.
+@derive(Eq, Show)
+pub struct StillDraw {
+    pub mesh_id: u64,
+    pub model: [f32; 16],
+}
+
+pub fn StillDraw.new(mesh: MeshId, model: [f32; 16]) -> StillDraw {
+    StillDraw { mesh_id: mesh.raw, model: model }
+}
+
+/// Everything `App.still_render` needs for one offscreen frame: target size, look/camera params
+/// (`params.view_proj` must already be authored for the target aspect), the opaque and
+/// translucent mesh draw lists (the shim runs the shadow pass on `opaque` and sorts
+/// `translucent` back-to-front by distance to `params.camera_pos`), the overlay-only UI batch
+/// (frame guide / credits glyphs — never editor chrome) and an optional logo image with its
+/// textured quads (full 0..1 UV, drawn after `overlay` with the UI PSO).
+pub struct StillInput {
+    pub width: u32,
+    pub height: u32,
+    pub params: SceneParams,
+    pub opaque: Vec<StillDraw>,
+    pub translucent: Vec<StillDraw>,
+    pub overlay: UiBatch,
+    pub image_quads: UiBatch,
+    pub image_w: u32,
+    pub image_h: u32,
+    pub image_rgba: Vec<u8>,
+}
+
+/// Renders one complete frame offscreen at `input.width` x `input.height` (1..8192 per side)
+/// and returns tightly packed RGBA8 pixels, top-to-bottom (`width * height * 4` bytes). Runs
+/// the same pass chain as the live frame (shadow -> HDR scene + depth -> scene copy ->
+/// translucent water/glass -> post -> sRGB target -> overlay) on temporary offscreen targets,
+/// then reads back synchronously (waits for the GPU fence). `input.overlay` is atlas-sampled UI
+/// (glyphs/fills); `input.image_*` + `input.image_quads` draw a logo image (straight RGBA8,
+/// top-down) with the same UI PSO. Call between frames. Requires `gpu.Vx`.
+pub fn App.still_render(a: App, tex: TexArrayId, input: StillInput) -> Result<Vec<u8>, GpuError> needs { Vx } {
+    let on: u64 = input.opaque.len()
+    let raw_opaque: Vec<StillDrawRaw> = Vec.with_capacity<StillDrawRaw>(on)
+    let oi: u64 = 0u64
+    while oi < on {
+        raw_opaque.push(StillDrawRaw {
+            mesh_id: input.opaque.view_of()[oi].mesh_id,
+            model: input.opaque.view_of()[oi].model,
+        })
+        oi += 1u64
+    }
+    let tn: u64 = input.translucent.len()
+    let raw_trans: Vec<StillDrawRaw> = Vec.with_capacity<StillDrawRaw>(tn)
+    let ti: u64 = 0u64
+    while ti < tn {
+        raw_trans.push(StillDrawRaw {
+            mesh_id: input.translucent.view_of()[ti].mesh_id,
+            model: input.translucent.view_of()[ti].model,
+        })
+        ti += 1u64
+    }
+    let ovn: u64 = input.overlay.verts.len()
+    let raw_overlay: Vec<UiVertexRaw> = Vec.with_capacity<UiVertexRaw>(ovn)
+    let vi: u64 = 0u64
+    while vi < ovn {
+        let v = input.overlay.verts.view_of()[vi]
+        raw_overlay.push(UiVertexRaw { x: v.x, y: v.y, u: v.u, v: v.v, rgba: v.rgba })
+        vi += 1u64
+    }
+    let iqn: u64 = input.image_quads.verts.len()
+    let raw_image: Vec<UiVertexRaw> = Vec.with_capacity<UiVertexRaw>(iqn)
+    let ii: u64 = 0u64
+    while ii < iqn {
+        let v = input.image_quads.verts.view_of()[ii]
+        raw_image.push(UiVertexRaw { x: v.x, y: v.y, u: v.u, v: v.v, rgba: v.rgba })
+        ii += 1u64
+    }
+    let out_len: u64 = input.width.to_u64() * input.height.to_u64() * 4u64
+    let out: Vec<u8> = Vec.filled(out_len, 0u8)
+    let written = Vx.still_render(
+        a.handle, tex.raw, input.width, input.height, scene_params_raw(input.params),
+        raw_opaque.view_of(), raw_trans.view_of(), raw_overlay.view_of(), raw_image.view_of(),
+        input.image_w, input.image_h, input.image_rgba.view_of(),
+        mut out.slice_mut(0u64, out_len), out_len,
+    )
+    if written != out_len {
+        return .Err(GpuError.StillFailed(last_error_msg()))
+    }
+    .Ok(out)
 }
 
 /// One Voxel window + D3D12 device + swapchain. Use `App.create`, then poll/begin/draw/end each
@@ -761,7 +858,7 @@ pub fn App.stats(a: App) -> Stats needs { Vx } {
             adapter_name: "", width: 0u32, height: 0u32, frame_count: 0u32,
             device_removed_count: 0u32, present_tearing: false, gradient: false, world: false,
             sky: false, shadows: false, world_blend: false, ui: false, post: false, bloom: false,
-            last_frame_cpu_ms: 0.0f32,
+            still: false, last_frame_cpu_ms: 0.0f32,
         }
     }
     Stats {
@@ -779,6 +876,7 @@ pub fn App.stats(a: App) -> Stats needs { Vx } {
         ui: (raw.flags & STATS_FLAG_UI) != 0u32,
         post: (raw.flags & STATS_FLAG_POST) != 0u32,
         bloom: (raw.flags & STATS_FLAG_BLOOM) != 0u32,
+        still: (raw.flags & STATS_FLAG_STILL) != 0u32,
         last_frame_cpu_ms: raw.last_frame_cpu_ms,
     }
 }

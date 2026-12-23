@@ -40,7 +40,7 @@
 #define VX_SWAPCHAIN_BUFFERS 3u
 #define VX_NAME_CAP 128u
 #define VX_ERROR_CAP 512u
-#define VX_SRV_HEAP_CAP 73u        // 0 shadow, 1..64 tex arrays, 65 UI, 66..72 HDR/post fixed SRVs
+#define VX_SRV_HEAP_CAP 74u        // 0 shadow, 1..64 tex arrays, 65 UI, 66..72 HDR/post, 73 still image
 #define VX_SRV_SHADOW_SLOT 0u      // fixed SRV slot of the sun shadow map
 #define VX_SRV_TEXARRAY_BASE 1u    // texture array table slot i -> SRV slot 1 + i
 #define VX_SRV_UI_SLOT 65u         // fixed SRV slot of the 2D UI glyph/fill atlas
@@ -51,12 +51,15 @@
 #define VX_SRV_BLOOM_HALF_B_SLOT 70u
 #define VX_SRV_BLOOM_QUARTER_A_SLOT 71u
 #define VX_SRV_BLOOM_QUARTER_B_SLOT 72u
-// RTV heap: slots 0..2 = swapchain back buffers, 3 = HDR scene, 4..7 = bloom ping-pong targets.
+#define VX_SRV_UI_IMAGE_SLOT 73u   // still logo image bound to the UI PSO while drawing image quads
+// RTV heap: slots 0..2 = swapchain back buffers, 3 = HDR scene, 4..7 = bloom ping-pong targets,
+// 8 = temporary offscreen still output target (B8G8R8A8_UNORM_SRGB, used while still_active).
 #define VX_RTV_HDR_SLOT 3u
 #define VX_RTV_BLOOM_HALF_A_SLOT 4u
 #define VX_RTV_BLOOM_HALF_B_SLOT 5u
 #define VX_RTV_BLOOM_QUARTER_A_SLOT 6u
 #define VX_RTV_BLOOM_QUARTER_B_SLOT 7u
+#define VX_RTV_STILL_SLOT 8u
 #define VX_UI_ATLAS_BYTES ((size_t)VX_UI_ATLAS_DIM * (size_t)VX_UI_ATLAS_DIM * 4u)
 #define VX_UI_VERTEX_BYTES 20u     // sizeof(VxUiVertex), asserted in vx_gpu.c
 #define VX_WORLD_CAMERA_DWORDS 20u // view_proj[16] + camera xyz + reserve
@@ -81,6 +84,7 @@ typedef struct VxMesh {
     uint32_t index_count;
     uint16_t gen;
     bool alive;
+    float center[3]; // local-space center of the vertex AABB (translucent still sort)
 } VxMesh;
 
 // Per-frame scene constants uploaded to the mapped constant-buffer slot for the current back
@@ -267,6 +271,15 @@ typedef struct VxApp {
     LARGE_INTEGER frame_ts;
     LARGE_INTEGER qpc_freq;
     double last_frame_cpu_ms;
+
+    // --- Offscreen still render (vx_still_render): while still_active the scene/post/overlay
+    //     passes target temporary offscreen resources swapped into the scene fields above, and
+    //     post/overlay output goes to still_target (RTV slot VX_RTV_STILL_SLOT) instead of a
+    //     swapchain back buffer. Live resources and descriptors are restored before returning. ---
+    bool still_active;
+    ID3D12Resource *still_target;
+    uint32_t still_count; // successful vx_still_render calls (drives VX_STATS_FLAG_STILL)
+    double last_still_ms;
 
     // --- Identity / stats ---
     uint8_t adapter_name[VX_NAME_CAP];

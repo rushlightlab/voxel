@@ -101,6 +101,14 @@ pub struct UiVertexRaw {
     pub rgba: u32
 }
 
+/// `VxStillDraw`: 72 bytes, align 8 — one mesh draw for the offscreen still renderer (uploaded
+/// mesh id + column-major 4x4 model matrix). Mirrors `VxStillDraw` in `vx_gpu.h`.
+@repr(C) @derive(Eq, Show, abi.C)
+pub struct StillDrawRaw {
+    pub mesh_id: u64
+    pub model: [f32; 16]
+}
+
 /// Native D3D12/Win32 shim (`gpu/native/vx_gpu.c`, `vx_win32.c`, `vx_text.c`). Provided by `main` / tests with
 /// `provide { gpu.Vx }`; the dependency on `gpu` needs `allow_ffi: true`.
 @derive(abi.C)
@@ -136,4 +144,6 @@ pub extern service Vx {
     fn text_measure(handle: u64, text: std.ffi.CStr, size_px: f32, weight: u32) -> u64 = "vx_text_measure"
     fn set_mouse_capture(handle: u64, on: bool) -> bool = "vx_set_mouse_capture"
     fn mouse_delta(handle: u64, @ptr mut out: [f32]) -> bool = "vx_mouse_delta"
+    // Offscreen still renderer: one complete offscreen frame + overlay + logo image -> RGBA8.
+    fn still_render(handle: u64, tex_id: u64, width: u32, height: u32, params: SceneParamsRaw, opaque: [StillDrawRaw], translucent: [StillDrawRaw], overlay: [UiVertexRaw], image_quads: [UiVertexRaw], image_w: u32, image_h: u32, image_rgba: [u8], @ptr mut out_rgba: [u8], out_capacity: u64) -> u64 = "vx_still_render"
 }

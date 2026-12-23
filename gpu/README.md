@@ -14,7 +14,10 @@ the four-pass HDR post chain (bright-pass + downsample, separable blur at 1/2 an
 composite with exposure, ACES, contrast/saturation/warmth/vignette to the swapchain sRGB RTV),
 and the 2D UI batch PSO (pixel-space quads + atlas, premultiplied alpha, depth off). World,
 sky and water shaders render linear HDR; the post pass owns exposure, bloom, ACES and grading;
-the 2D UI draws on top of the graded swapchain image. No runtime shader compilation and no
+the 2D UI draws on top of the graded swapchain image. It also owns a synchronous **offscreen
+still renderer** (`vx_still_render`): one complete frame at any `W×H` up to 8192 per side
+through the same pass chain on temporary targets, an overlay-only UI batch + optional logo
+image, and a readback to tightly packed RGBA8. No runtime shader compilation and no
 `d3dcompiler` DLL.
 
 ## Layout
@@ -24,7 +27,7 @@ the 2D UI draws on top of the graded swapchain image. No runtime shader compilat
 | `gpu/native/vx_gpu.h` | Public flat C ABI (structs, flags, functions). Hand-written; keep in sync with `gpu/abi.blood`. |
 | `gpu/native/vx_internal.h` | Shared `VxApp` state (including `VxSceneGpu`, mesh/texarray tables, shadow map + sky state, per-frame scene CB, scene depth + HDR scene/copy/bloom targets, SRV/RTV/DSV slot maps, upload objects) and Win32/D3D12 includes (not public). |
 | `gpu/native/vx_win32.c` | Window class, Per-Monitor-V2 DPI awareness, WndProc → event ring, message pump, `SetWindowTextW`, relative mouse capture (hide/clip/recenter + accumulated deltas). |
-| `gpu/native/vx_gpu.c` | DXGI adapter enumeration, D3D12 device/queue, swapchain/RTVs, scene depth (writable + read-only DSV + SRV), HDR scene/copy/bloom targets, shadow map, scene constants CB, gradient/sky/shadow/world/water/post/UI root signatures + PSOs, UI atlas/vertex ring, SRV heap, upload path, mesh/texture-array tables, frame loop (HDR scene pass → copy → translucent → post → overlay UI). |
+| `gpu/native/vx_gpu.c` | DXGI adapter enumeration, D3D12 device/queue, swapchain/RTVs, scene depth (writable + read-only DSV + SRV), HDR scene/copy/bloom targets, shadow map, scene constants CB, gradient/sky/shadow/world/water/post/UI root signatures + PSOs, UI atlas/vertex ring, SRV heap, upload path, mesh/texture-array tables, frame loop (HDR scene pass → copy → translucent → post → overlay UI), and the synchronous offscreen still renderer (`vx_still_render`). |
 | `gpu/native/vx_text.c` | DirectWrite text engine: 3 weights of Geist + Segoe UI / Segoe UI Symbol fallbacks, single-line shaper/measurer, grayscale glyph rasterizer with 4 horizontal subpixel bins, 1024×1024 RGBA8 shelf atlas + dirty-row tracking. |
 | `gpu/native/vx_dwrite.h` | Pure-C23 DirectWrite COM vtable declarations + IIDs (needed because the SDK `dwrite*.h` headers are C++-only). |
 | `gpu/native/first_light_dxil.inc` | Checked-in DXIL byte arrays (`vx_dxil_first_light_vs`, `vx_dxil_first_light_ps`). |
@@ -40,7 +43,7 @@ the 2D UI draws on top of the graded swapchain image. No runtime shader compilat
 | `gpu/shaders/water.hlsl` | Translucent water/glass shader: `WATER` flag selects animated ripple normals, fresnel sky reflection, shadowed sun glint/specular, screen-space refraction of `scene_copy` + depth-reconstructed Beer-Lambert absorption; other translucents use fresnel reflection + tinted/frosted transmission. Linear HDR output. |
 | `gpu/shaders/post.hlsl` | HDR post chain: bright-pass + half downsample, separable gaussian blur, quarter downsample/blur, composite (bloom add, exposure, ACES, contrast/saturation/warmth/vignette) to the swapchain sRGB RTV. |
 | `gpu/shaders/shadow.hlsl` | Depth-only shadow caster VS (`b0` light view-proj + `b1` model root constants); position-only input. |
-| `gpu/shaders/ui2d.hlsl` | 2D UI shader: pixel→NDC VS (`b0` = screen size), atlas sample + exact sRGB→linear vertex-color decode + premultiplied alpha output. |
+| `gpu/shaders/ui2d.hlsl` | 2D UI shader: pixel→NDC VS (`b0` = screen size), texture sample + exact sRGB→linear vertex-color decode, multiplies the sampled RGB (white in the glyph/fill atlas; linear logo color when bound to a still's sRGB image texture) and outputs premultiplied alpha. |
 | `gpu/shaders/build.ps1` | Recompiles all HLSL files with `dxc` and regenerates `first_light_dxil.inc`, `world_dxil.inc`, `sky_dxil.inc`, `shadow_dxil.inc`, `ui2d_dxil.inc`, `water_dxil.inc`, `post_dxil.inc`. |
 | `gpu/package.blood` | FFI manifest: `symbols: ["vx_*"]`, Windows C sources/flags/libs (incl. `dwrite`), dependency on official `abi`. |
 | `gpu/abi.blood` | `@repr(C)` raw records (`AdapterRaw`, `EventRaw`, `StatsRaw`, `WorldVertex`, `SceneParamsRaw` 288 B, `UiVertexRaw`) and `pub extern service Vx`. |
@@ -143,10 +146,13 @@ alongside `VERTEX_TRANSLUCENT`). Indices are `uint32` (`DXGI_FORMAT_R32_UINT`, t
   the DEFAULT-heap texture, then transitioned `COPY_DEST → PIXEL_SHADER_RESOURCE`.
 - **SRV:** one `Texture2DArray` SRV (sRGB, `MostDetailedMip = 0`, `MipLevels = mip_count`,
   `FirstArraySlice = 0`, `ArraySize = layers`) in the app's shader-visible CBV/SRV/UAV heap.
-  The heap has **73 slots**: slot 0 is the fixed shadow-map SRV (`VX_SRV_SHADOW_SLOT`),
+  The heap has **74 slots**: slot 0 is the fixed shadow-map SRV (`VX_SRV_SHADOW_SLOT`),
   texture-array table slot `i` (0..63) uses SRV slot `1 + i` (`VX_SRV_TEXARRAY_BASE`), slot 65
   is the UI atlas, slots 66..72 are the fixed HDR/post SRVs (`66` scene copy, `67` scene depth,
-  `68` hdr_scene, `69/70` bloom half A/B, `71/72` bloom quarter A/B).
+  `68` hdr_scene, `69/70` bloom half A/B, `71/72` bloom quarter A/B), and slot 73
+  (`VX_SRV_UI_IMAGE_SLOT`) holds a still render's temporary logo image. The RTV heap has **9
+  slots**: `0..2` swapchain back buffers, `3` HDR scene, `4..7` bloom ping-pong, `8` the
+  temporary still output target (`VX_RTV_STILL_SLOT`).
 - **Sampler:** static sampler `s0` in the world root signature — `MIN_MAG_MIP_LINEAR`
   (trilinear), `AddressU/V = WRAP`, `AddressW = CLAMP`, `ComparisonFunc = NEVER`, `MinLOD = 0`,
   `MaxLOD = FLT_MAX`, pixel visibility.
@@ -398,10 +404,14 @@ writes glyph quads into the same batch.
   `DestBlendAlpha = INV_SRC_ALPHA` (the PS outputs premultiplied alpha). Depth test/write off,
   `CULL_NONE`, `DepthClipEnable = FALSE`, RTV `B8G8R8A8_UNORM_SRGB`, DSV format `D32_FLOAT`
   (unused). Root signature cost 4 + 1 = 5 DWORDs.
-- **Shader color:** the PS samples the atlas (`RGBA8 UNORM`: white RGB, coverage in A), decodes
-  the vertex RGB with the exact sRGB→linear curve, multiplies by `color.a * atlas.a`, and
-  returns `(linear_rgb * a, a)`; the sRGB RTV re-encodes, so token bytes like `#141414` appear
-  exactly as designed.
+- **Shader color:** the PS samples the bound texture (the atlas is `RGBA8 UNORM`: white RGB,
+  coverage in A), decodes the vertex RGB with the exact sRGB→linear curve, multiplies by the
+  sampled RGB, sets `a = color.a * sample.a`, and returns `(linear_rgb * a, a)`; the sRGB RTV
+  re-encodes, so token bytes like `#141414` appear exactly as designed. Multiplying by the
+  sampled RGB is a no-op for the glyph/fill atlas (RGB is white everywhere) and lets the same
+  PSO draw a still's logo image: `vx_still_render` uploads the logo into a temporary
+  `R8G8B8A8_UNORM_SRGB` texture, puts its SRV in slot 73, and draws the caller's image quads
+  (full 0..1 UV, white vertex color) in a second `ui_draw_batch` pass bound to that texture.
 - **Atlas:** one `1024×1024` `R8G8B8A8_UNORM` texture (`VX_UI_ATLAS_DIM`), heap DEFAULT,
   initial state `PIXEL_SHADER_RESOURCE`, SRV in the fixed heap slot `VX_SRV_UI_SLOT = 65`
   (heap cap is 73; slots 66..72 are the HDR/post SRVs). Texel `(0,0)` is opaque white
@@ -436,6 +446,65 @@ writes glyph quads into the same batch.
   initialized. If UI PSO/resource creation fails the app still runs and `vx_ui_draw` returns
   false with an error; `vx_text_emit`/`vx_text_measure` return 0.
 
+## Offscreen still renderer (`vx_still_render`)
+
+`vx_still_render(handle, tex_id, width, height, params, opaque, opaque_count, translucent,
+translucent_count, overlay, overlay_count, image_quads, image_quad_count, image_w, image_h,
+image_rgba, image_rgba_len, out_rgba, out_capacity) -> u64` renders **one complete frame** at
+`width × height` (1..`VX_STILL_MAX_EDGE` = 8192 per side; non-multiple-of-4 widths are fine)
+using the uploaded texture array `tex_id`, the uploaded meshes named by the two draw lists, the
+existing 2048² shadow map, the UI atlas/text engine, and the given `VxSceneParams` (the caller
+authors `view_proj` for the target aspect; the post vignette and sky/water screen size use the
+still `width`/`height`). It is **synchronous**: call it between frames; it waits for the GPU
+fence before reading pixels back and restores every live target, descriptor and pass flag
+before returning. Returns `width * height * 4` or 0 (error in `vx_last_error()`).
+
+Pass chain (identical to the live world frame, on temporary resources sized `W×H`):
+
+1. **Shadow pass** — `vx_shadow_begin(light_view_proj)` → `vx_shadow_draw_mesh` for every
+   `opaque` draw → `vx_shadow_end` (skipped when `opaque_count == 0` or no shadow pipeline;
+   translucent meshes are not shadow casters, matching the app).
+2. **HDR scene pass** — `vx_scene_begin(tex_id, params)` on a temporary `RGBA16F` scene target
+   + `D32_FLOAT` depth (sky fullscreen triangle, then the world PSO), then `vx_draw_mesh` for
+   every `opaque` draw.
+3. **Translucent pass** — after the opaque-scene copy + read-only depth flip (`ensure_scene_copy`),
+   the shim sorts the `translucent` draws back-to-front by the world-space distance from
+   `params->camera_pos` to each mesh's transformed local AABB center (local center recorded at
+   `vx_mesh_upload`) and draws them with `vx_draw_mesh_blend` (water/glass PSO).
+4. **Post chain** — `vx_scene_end` runs the same 6 bloom draws + composite (1/2 and 1/4 res,
+   exposure, ACES, contrast/saturation/warmth/vignette) onto a temporary `B8G8R8A8_UNORM`
+   target with an `_SRGB` RTV (slot `VX_RTV_STILL_SLOT = 8`).
+5. **Overlay** — if `overlay_count > 0`: upload dirty text atlas rows (`vx_text_take_dirty`, same
+   as `vx_ui_draw`) and draw `overlay` with the UI PSO sampling the glyph/fill atlas (slot 65,
+   ring slot 0). If `image_quad_count > 0`: the logo `image_rgba` (`image_w × image_h` straight
+   RGBA8, top-down) is staged through an UPLOAD buffer into a temporary
+   `R8G8B8A8_UNORM_SRGB` texture (SRV slot 73) and `image_quads` (full 0..1 UV, white vertex
+   color) are drawn with the same UI PSO (ring slot 1). Both draw on top of the graded sRGB
+   target, unaffected by post; the overlay batch is the caller's composition (frame guide,
+   credits, placeholder mark) — never editor chrome.
+6. **Readback** — the still target transitions to `COPY_SOURCE`, `CopyTextureRegion` into a
+   READBACK buffer with a 256-byte-aligned row pitch; after `ExecuteCommandLists` + fence signal
+   + wait, rows are mapped and BGRA8 is swizzled to tightly packed RGBA8 (alpha copied) into
+   `out_rgba`.
+
+Implementation notes:
+
+- The live swapchain, its back buffers, and the live scene/depth/bloom resources are never
+  touched. The still swaps its temporary targets into the `VxApp` scene fields, sets
+  `still_active` (so `begin_overlay_pass`, `run_post` composite and `set_full_viewport` target
+  `still_target` at `W×H`), rewrites the fixed descriptors (RTV 3..7, DSV 0/2, SRV 66..72), and
+  uses back-buffer 0's command allocator/list + scene CB slot while the GPU is idle
+  (`wait_gpu_idle` first). On exit it restores the saved fields and recreates the live depth and
+  scene views, releases all temporary resources (no cross-call cache), records
+  `still_count++` / `last_still_ms`, and (with `VX_LOG=1`) logs
+  `still: WxH, N opaque, M translucent, K overlay verts, J image verts -> bytes in ms`.
+- `VX_STATS_FLAG_STILL = 0x100` (`Stats.still`) is set after the first successful still.
+- The still uses only back-buffer 0's UI vertex ring slots 0 and 1 and waits for its own fence
+  before returning, so the next live frame (which executes after the still on the same queue)
+  cannot race on the mapped ring.
+- All temporary resources are released at the end of each call, so repeated stills recreate the
+  targets (a few ms of allocation); there is no target cache yet.
+
 ## C ABI (`vx_gpu.h`)
 
 All handles are opaque `u64` (0 invalid). Strings are UTF-8 NUL-terminated; `vx_last_error()`
@@ -469,7 +538,8 @@ Blood `extern service` pass `(ptr, size_t count)`; fixed-size pointer params use
 | `u64 vx_text_measure(u64 h, const char *text, f32 size_px, u32 weight)` | Returns `round(width*64) | round(height*64) << 32` (width and ascent+descent line height in 1/64 px). |
 | `bool vx_set_mouse_capture(u64 h, bool on)` | Enables/disables relative mouse mode (cursor hidden/clipped/recentered; movement accumulates into `vx_mouse_delta`). Focus loss releases capture. |
 | `bool vx_mouse_delta(u64 h, f32 *out2)` | Reads and clears the accumulated relative mouse delta `(dx, dy)` in pixels. |
-| `bool vx_stats(u64 h, VxStats *out)` | Adapter in use, size, frame count, device-removed count, present mode, flags (incl. `VX_STATS_FLAG_UI = 0x20`, `VX_STATS_FLAG_WORLD_BLEND = 0x10` for either translucent PSO, `VX_STATS_FLAG_POST = 0x40`, `VX_STATS_FLAG_BLOOM = 0x80`), last frame CPU ms. |
+| `u64 vx_still_render(u64 h, u64 tex_id, u32 width, u32 height, const VxSceneParams *params, const VxStillDraw *opaque, size_t opaque_count, const VxStillDraw *translucent, size_t translucent_count, const VxUiVertex *overlay, size_t overlay_count, const VxUiVertex *image_quads, size_t image_quad_count, u32 image_w, u32 image_h, const u8 *image_rgba, size_t image_rgba_len, u8 *out_rgba, size_t out_capacity)` | Synchronous offscreen still: one complete `width × height` frame (shadow → HDR scene + depth → scene copy → sorted translucent water/glass → post → sRGB target → atlas overlay → logo image) on temporary targets, read back as tightly packed RGBA8 (top-to-bottom). 1..8192 per side; returns bytes written (`W*H*4`) or 0 (error). Between frames only. See "Offscreen still renderer" above. |
+| `bool vx_stats(u64 h, VxStats *out)` | Adapter in use, size, frame count, device-removed count, present mode, flags (incl. `VX_STATS_FLAG_UI = 0x20`, `VX_STATS_FLAG_WORLD_BLEND = 0x10` for either translucent PSO, `VX_STATS_FLAG_POST = 0x40`, `VX_STATS_FLAG_BLOOM = 0x80`, `VX_STATS_FLAG_STILL = 0x100` after a successful still), last frame CPU ms. |
 | `void vx_app_destroy(u64 h)` | Waits GPU idle (unless device removed), destroys window, releases every resource (meshes, texture arrays, depth, heaps, pipelines). Idempotent. |
 | `const char *vx_last_error(void)` | Static last-error string. |
 
@@ -481,6 +551,7 @@ Blood `extern service` pass `(ptr, size_t count)`; fixed-size pointer params use
 | `VxEvent` (32 B, align 4) | `kind`, `flags`, `a`, `b`, `x`, `y`, `w`, `h`. Kinds: `CLOSE=1`, `RESIZE=2`, `KEY_DOWN=3`, `KEY_UP=4`, `MOUSE_MOVE=5`, `MOUSE_DOWN=6`, `MOUSE_UP=7`, `FOCUS=8`, `MOUSE_WHEEL=9`. Key flags bit 0 = repeat. Mouse button `a`: 1 left, 2 right, 3 middle. |
 | `VxStats` (160 B, align 4) | `adapter_name[128]`, `width`, `height`, `frame_count`, `device_removed_count`, `present_mode` (0 vsync, 1 tearing), `flags` (bit 0 `VX_STATS_FLAG_GRADIENT`, bit 1 `VX_STATS_FLAG_WORLD`, bit 2 `VX_STATS_FLAG_SKY`, bit 3 `VX_STATS_FLAG_SHADOWS`, bit 4 `VX_STATS_FLAG_WORLD_BLEND` = water/glass or fallback translucent PSO active, bit 5 `VX_STATS_FLAG_UI`, bit 6 `VX_STATS_FLAG_POST` = HDR scene + post active, bit 7 `VX_STATS_FLAG_BLOOM`), `last_frame_cpu_ms: f32`, `last_frame_gpu_ms: f32` (reserved 0). |
 | `VxUiVertex` (20 B, align 4) | `x, y: f32` @0, `u, v: f32` @8, `rgba: u32` @16 (R low byte, A high byte; RGB sRGB-encoded, A linear). See the UI section above. |
+| `VxStillDraw` (72 B, align 8) | `mesh_id: u64` @0, `model: f32[16]` @8 (column-major 4×4 model matrix, same as `vx_draw_mesh`). One mesh draw in a still's opaque / translucent list. |
 | `VxWorldVertex` (32 B, align 4) | `pos: f32[3]` @0, `normal: i8[3]` @12, `flags: u8` @15, `uv: f32[2]` @16, `layer: u32` @24, `tint: u32` @28. See the vertex format table above. |
 | `VxSceneParams` (288 B, align 4) | `view_proj[16]` @0, `camera_pos[3]` @64, `sun_dir[3]` @76, `sun_color[3]` @88, `sky_zenith[3]` @100, `sky_horizon[3]` @112, `ground_color[3]` @124, `fog_color[3]` @136, `fog_start` @148, `fog_end` @152, `exposure` @156, `ambient_strength` @160, `shadow_strength` @164, `light_view_proj[16]` @168, `time_seconds` @232, `bloom_threshold` @236, `bloom_intensity` @240, `saturation` @244, `contrast` @248, `warmth` @252, `vignette` @256, `cloud_cover` @260, `cloud_speed` @264, `moon_dir[3]` @268, `moon_intensity` @280, `stars` @284. Linear HDR RGB colors; column-major matrices. |
 
@@ -576,6 +647,15 @@ pub fn App.batch_text(a: App, mut batch: UiBatch, x, y, text: str, size_px: f32,
     needs { std.mem.Arena, Vx }                                       // up to 64 glyphs / call
 pub fn App.set_mouse_capture(a: App, on: bool) -> bool needs { Vx }
 pub fn App.mouse_delta(a: App) -> (f32, f32) needs { Vx }             // reads + clears (dx, dy)
+// Stage 4: offscreen still render (one full frame -> RGBA8 bytes).
+pub struct StillDraw { mesh_id: u64, model: [f32; 16] }
+pub fn StillDraw.new(mesh: MeshId, model: [f32; 16]) -> StillDraw
+pub struct StillInput { width, height, params: SceneParams, opaque: Vec<StillDraw>,
+    translucent: Vec<StillDraw>, overlay: UiBatch, image_quads: UiBatch,
+    image_w, image_h: u32, image_rgba: Vec<u8> }
+pub fn App.still_render(a: App, tex: TexArrayId, input: StillInput) -> Result<Vec<u8>, GpuError> needs { Vx }
+pub const STATS_FLAG_STILL: u32 = 256u32
+pub const STILL_MAX_EDGE: u32 = 8192u32
 pub const UI_MAX_VERTICES: u32 = 16384u32
 pub const UI_ATLAS_DIM: u32 = 1024u32
 pub const UI_WHITE_UV: f32 = 0.00048828125f32
@@ -635,12 +715,14 @@ Types: `Adapter { index, flags, dedicated_vram, name }` with `is_integrated()`, 
 `Stats { adapter_name, width, height, frame_count, device_removed_count, present_tearing,
 gradient, world, sky, shadows, world_blend, ui, post, bloom, last_frame_cpu_ms }`;
 `MeshId { raw: u64 }`, `TexArrayId { raw: u64 }`; `WorldVertex { pos, normal, pad, uv, layer,
-tint }`; `SceneParams`; `GpuError.CreateFailed(str)` / `GpuError.UploadFailed(str)` (messages
-come from `vx_last_error()`). Constants mirror the C header (`ADAPTER_*`, `APP_*`, `EV_*`,
-`KEY_REPEAT`, `KEY_ESCAPE`, `FRAME_*`,
-`STATS_FLAG_GRADIENT/WORLD/SKY/SHADOWS/WORLD_BLEND/UI/POST/BLOOM`,
-`SHADOW_MAP_SIZE = 2048`, `TINT_WHITE`, `UI_MAX_VERTICES`, `UI_ATLAS_DIM`, `UI_WHITE_UV`,
-`TEXT_REGULAR/MEDIUM/SEMIBOLD`, `MOUSE_LEFT/RIGHT/MIDDLE`, `TEXT_CALL_MAX_GLYPHS`).
+tint }`; `SceneParams`; `StillDraw`, `StillInput`; `GpuError.CreateFailed(str)` /
+`GpuError.UploadFailed(str)` / `GpuError.StillFailed(str)` (messages come from
+`vx_last_error()`). `Stats` also carries `still: bool`. Constants mirror the C header
+(`ADAPTER_*`, `APP_*`, `EV_*`, `KEY_REPEAT`, `KEY_ESCAPE`, `FRAME_*`,
+`STATS_FLAG_GRADIENT/WORLD/SKY/SHADOWS/WORLD_BLEND/UI/POST/BLOOM/STILL`,
+`SHADOW_MAP_SIZE = 2048`, `STILL_MAX_EDGE = 8192`, `TINT_WHITE`, `UI_MAX_VERTICES`,
+`UI_ATLAS_DIM`, `UI_WHITE_UV`, `TEXT_REGULAR/MEDIUM/SEMIBOLD`, `MOUSE_LEFT/RIGHT/MIDDLE`,
+`TEXT_CALL_MAX_GLYPHS`).
 
 `app` (`app/app.blood`) is the demo exe: `voxel [--demo mesh|gradient] [--adapter N] [--w N]
 [--h N] [--frames N] [--tearing] [--help]`. It prints the adapter list, opens "Voxel", polls
@@ -777,8 +859,10 @@ blend PSO fallback; sky → clear color behind the world; shadow → sun unshado
   beyond the repeat flag.
 - **2D UI gaps:** one 1024×1024 RGBA8 atlas per app (no growth/eviction; when full, new glyphs
   are skipped), one texture and one PSO for all UI, **no scissor/clipping per quad** (callers
-  must keep geometry on screen; text is truncated by the 64-glyph per-call cap), no rotation or
-  gradients, rounded corners are CPU triangle fans (6 segments per corner, no analytic AA), no
+  must keep geometry on screen; `App.batch_text` emits at most 64 glyphs per call), no rotation
+  or gradients (still logo images are drawn through the same UI PSO with a temporary sRGB
+  texture in SRV slot 73, not embedded in the atlas), rounded corners are CPU triangle fans
+  (6 segments per corner, no analytic AA), no
   kerning and no complex-script shaping / bidi (per-code-point face selection with Geist →
   Segoe UI → Segoe UI Symbol fallback; BMP only), physical pixels only (no DPI scaling of the
   UI itself; `UI scale` is 1:1 pixels), the UI batch is capped at 16,384 vertices per draw, and
@@ -791,5 +875,8 @@ blend PSO fallback; sky → clear color behind the world; shadow → sun unshado
 - **Adapter classification:** integrated detection is heuristic (VRAM/shared-memory comparison)
   because `DXGI_ADAPTER_DESC1` has no UMA flag; verify on other Optimus/hybrid machines.
 - **Presentation format/HDR:** fixed `B8G8R8A8_UNORM` + `_SRGB` RTV; the scene renders to an
-  offscreen RGBA16F target but presentation is 8-bit sRGB (no HDR10/scRGB output, no screenshot
-  readback, no still/progressive accumulation or EXR export).
+  offscreen RGBA16F target but presentation is 8-bit sRGB (no HDR10/scRGB output). Offscreen
+  stills (`vx_still_render`) read back one 8-bit sRGB RGBA frame with the same post chain; there
+  is no progressive/accumulated supersampling, no transparent background, no EXR/16-bit output,
+  no live-window screenshot/readback path into the UI atlas, and temporary still targets are
+  recreated and released per call (no cache).

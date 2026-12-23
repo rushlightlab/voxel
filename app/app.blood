@@ -141,6 +141,8 @@ priv fn usage() -> str {
     s.push("usage: voxel [--world <folder>] [--jar <path>] [--radius N] [--demo mesh|gradient]\n")
     s.push("             [--adapter N] [--w N] [--h N] [--frames N] [--tearing] [--help]\n")
     s.push("             [--theme dark|light] [--aspect 16:9|1:1] [--preset ID] [--elev DEG]\n")
+    s.push("             [--render <out.png>] [--size WxH] [--template clean|gallery|cinema]\n")
+    s.push("             [--credits \"TITLE | BY AUTHOR\"] [--logo <path>] [--mark \"text\"] [--out <dir>]\n")
     s.push("  --world DIR   render a Minecraft Java world around the player/spawn instead of the demo\n")
     s.push("  --jar PATH    client jar with blockstates/models/textures (default: auto-detect)\n")
     s.push("  --radius N    chunk radius around the pivot in world mode (default: 4, max: 8)\n")
@@ -154,6 +156,15 @@ priv fn usage() -> str {
     s.push("  --aspect A    16:9 (default full frame) or 1:1 (square gallery frame guide)\n")
     s.push("  --preset ID   initial Quick look: golden_hour, clean_daylight, blue_hour, starry_night\n")
     s.push("  --elev DEG    initial orbit camera elevation in degrees, -5..85 (default: 38)\n")
+    s.push("  --render PATH CLI render mode (world mode): render one still PNG after warm-up, save it\n")
+    s.push("                to PATH, print 'still saved: <path> (WxH, N ms)' and exit 0\n")
+    s.push("  --size WxH    still target size (default: 3840x2160 for 16:9, 2048x2048 for 1:1)\n")
+    s.push("  --template T  still frame: clean (full bleed), gallery (1:1 card), cinema (2.39:1 bars);\n")
+    s.push("                default follows --aspect (16:9 -> clean, 1:1 -> gallery)\n")
+    s.push("  --credits S   credits text drawn bottom-left in stills (gallery defaults to 'credits')\n")
+    s.push("  --logo PATH   logo image (PNG) drawn bottom-right in stills\n")
+    s.push("  --mark S      mark text drawn bottom-right when no --logo is given\n")
+    s.push("  --out DIR     in-app still output directory (default: %USERPROFILE%\\Pictures\\Voxel)\n")
     return s
 }
 
@@ -625,6 +636,61 @@ priv fn build_props_mesh() -> (Vec<gpu.WorldVertex>, Vec<u32>) {
     return (verts, idx)
 }
 
+/// Writes a still PNG to `path`, creating its parent directory when needed. Returns the path.
+priv fn save_still_png(path: str, png: Vec<u8>) -> Result<str, str> needs { std.sys.Fs } {
+    let dir = path_dir(path)
+    if dir.len() > 0u64 {
+        std.sys.Fs.make_dir_all(dir) catch {
+            std.sys.IoError { .. } => { return .Err("could not create folder ${dir}") },
+        }
+    }
+    std.sys.Fs.write(path, png) catch {
+        std.sys.IoError { .. } => { return .Err("could not write ${path}") },
+    }
+    .Ok(path.clone())
+}
+
+/// Renders one complete offscreen still of the current world view (no editor chrome): same
+/// camera orbit / look / time as the live frame, view_proj recomputed for the still target
+/// aspect with the vertical FOV kept (so 1:1 is the centered crop of the 16:9 view). Returns
+/// PNG file bytes.
+priv fn render_current_still(
+    app: gpu.App, tex_id: gpu.TexArrayId, width: u32, height: u32, q: QuickState, world_pivot: [f32; 3],
+    radius: i64, elapsed_s: f32, mesh_ids: [gpu.MeshId], mesh_origins: [[f32; 3]],
+    trans_mesh_ids: [gpu.MeshId], trans_origins: [[f32; 3]], template: StillTemplate, credits: str,
+    mark: str, has_logo: bool, logo_w: u32, logo_h: u32, logo_rgba: [u8],
+) -> Result<Vec<u8>, str> needs { std.mem.Arena, gpu.Vx } {
+    let eye: [f32; 3] = orbit_eye(world_pivot, q.azimuth, q.elevation_deg, q.distance)
+    let target: [f32; 3] = world_pivot
+    let fov_y: f32 = 45.0f32 * (std.f32.PI / 180.0f32)
+    let view_proj = still_view_proj(eye, target, fov_y, 0.1f32, 500.0f32, width, height)
+    let rig = q.current_rig()
+    let rad_f: f32 = radius.to_f32()
+    let rad_blocks: f32 = if rad_f > 0.0f32 { rad_f * 16.0f32 } else { 32.0f32 }
+    let half_ext: f32 = rad_blocks * 1.25f32
+    let light_center: [f32; 3] = [world_pivot[0u64], world_pivot[1u64] + 4.0f32, world_pivot[2u64]]
+    let light_vp = light_view_proj(rig.sun_dir, light_center, half_ext)
+    let params = rig_to_params(rig, view_proj, eye, light_vp, rad_blocks, elapsed_s)
+    let opaque: Vec<gpu.StillDraw> = Vec.with_capacity<gpu.StillDraw>(mesh_ids.len())
+    let i: u64 = 0u64
+    while i < mesh_ids.len() {
+        let o = mesh_origins[i]
+        opaque.push(gpu.StillDraw.new(mesh_ids[i], mat4_translate(o[0u64], o[1u64], o[2u64])))
+        i += 1u64
+    }
+    let trans: Vec<gpu.StillDraw> = Vec.with_capacity<gpu.StillDraw>(trans_mesh_ids.len())
+    let ti: u64 = 0u64
+    while ti < trans_mesh_ids.len() {
+        let o = trans_origins[ti]
+        trans.push(gpu.StillDraw.new(trans_mesh_ids[ti], mat4_translate(o[0u64], o[1u64], o[2u64])))
+        ti += 1u64
+    }
+    render_still_png(
+        app, tex_id, width, height, move params, move opaque, move trans, template, credits, mark, has_logo,
+        logo_w, logo_h, logo_rgba,
+    )
+}
+
 priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.mem.Arena, std.tasks.Tasks, gpu.Vx } {
     let args = std.os.args()
     let demo: str = "mesh"
@@ -643,6 +709,19 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     let preset_arg: str = ""
     let has_preset_arg: bool = false
     let elev_deg: f32 = 38.0f32
+    let render_arg: str = ""
+    let has_render_arg: bool = false
+    let still_w: u32 = 0u32
+    let still_h: u32 = 0u32
+    let has_size_arg: bool = false
+    let template_arg: StillTemplate = StillTemplate.Clean
+    let has_template_arg: bool = false
+    let credits_arg: str = ""
+    let logo_arg: str = ""
+    let has_logo_arg: bool = false
+    let mark_arg: str = ""
+    let out_dir_arg: str = ""
+    let has_out_arg: bool = false
     let ai: u64 = 0u64
     while ai < args.len() {
         let a: str = args[ai]
@@ -753,6 +832,49 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 return 2u8
             }
             ai += 1u64
+        } else if a == "--render" && ai + 1u64 < args.len() {
+            render_arg = args[ai + 1u64].clone()
+            has_render_arg = true
+            ai += 1u64
+        } else if a == "--size" && ai + 1u64 < args.len() {
+            match parse_size_arg(args[ai + 1u64]) {
+                .Some(wh) => {
+                    still_w = wh.0
+                    still_h = wh.1
+                    has_size_arg = true
+                }
+                .None => {
+                    let _ = write_out("error: --size expects WxH with W,H in 1..8192 (e.g. 3840x2160)\n")
+                    return 2u8
+                }
+            }
+            ai += 1u64
+        } else if a == "--template" && ai + 1u64 < args.len() {
+            match resolve_template_arg(args[ai + 1u64]) {
+                .Some(v) => {
+                    template_arg = v
+                    has_template_arg = true
+                }
+                .None => {
+                    let _ = write_out("error: --template expects 'clean', 'gallery' or 'cinema'\n")
+                    return 2u8
+                }
+            }
+            ai += 1u64
+        } else if a == "--credits" && ai + 1u64 < args.len() {
+            credits_arg = args[ai + 1u64].clone()
+            ai += 1u64
+        } else if a == "--logo" && ai + 1u64 < args.len() {
+            logo_arg = args[ai + 1u64].clone()
+            has_logo_arg = true
+            ai += 1u64
+        } else if a == "--mark" && ai + 1u64 < args.len() {
+            mark_arg = args[ai + 1u64].clone()
+            ai += 1u64
+        } else if a == "--out" && ai + 1u64 < args.len() {
+            out_dir_arg = args[ai + 1u64].clone()
+            has_out_arg = true
+            ai += 1u64
         } else if a == "--tearing" {
             tearing = true
         } else {
@@ -765,6 +887,24 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         }
         ai += 1u64
     }
+    if has_render_arg && !world_mode {
+        let _ = write_out("error: --render requires --world <folder>\n")
+        return 2u8
+    }
+    // Still watermark/logo inputs: decode the logo once (PNG etc. via pkg/image).
+    let logo: LogoImage = empty_logo()
+    if has_logo_arg {
+        let loaded = load_logo(logo_arg)
+        match loaded {
+            .Ok(img) => { logo = img },
+            .Err(m) => {
+                let _ = err_line(m)
+                return 2u8
+            },
+        }
+    }
+    let has_logo: bool = logo.w > 0u32
+    let out_dir: str = if has_out_arg { out_dir_arg.clone() } else { default_out_dir() }
     let is_mesh: bool = demo == "mesh"
 
     // 1. Adapter list.
@@ -797,6 +937,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             let detail: str = match e {
                 .CreateFailed(m) => m,
                 .UploadFailed(m) => m,
+                .StillFailed(m) => m,
             }
             let msg: str = "error: could not create the window/GPU device: "
             msg.push(detail)
@@ -1013,7 +1154,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         let t_tex = std.sys.Clock.now()
         tex_id = app.texarray_create(mesh.TEX_SIZE, mesh.TEX_SIZE, world_layers, table.textures.rgba.view_of()) catch {
             e => {
-                let detail: str = match e { .CreateFailed(m) => m, .UploadFailed(m) => m }
+                let detail: str = match e { .CreateFailed(m) => m, .UploadFailed(m) => m, .StillFailed(m) => m }
                 let _ = err_line("texture array upload failed: ${detail}")
                 cleanup_meshes(app, mesh_ids, trans_mesh_ids, tex_id)
                 app.destroy()
@@ -1051,7 +1192,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 let t_up0 = std.sys.Clock.now()
                 let id = app.mesh_upload(mb.vertices.view_of(), mb.indices.view_of()) catch {
                     e => {
-                        let detail: str = match e { .CreateFailed(m) => m, .UploadFailed(m) => m }
+                        let detail: str = match e { .CreateFailed(m) => m, .UploadFailed(m) => m, .StillFailed(m) => m }
                         let _ = err_line("chunk mesh upload failed: ${detail}")
                         cleanup_meshes(app, mesh_ids, trans_mesh_ids, tex_id)
                         app.destroy()
@@ -1071,7 +1212,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                     mb.translucent_vertices.view_of(), mb.translucent_indices.view_of(),
                 ) catch {
                     e => {
-                        let detail: str = match e { .CreateFailed(m) => m, .UploadFailed(m) => m }
+                        let detail: str = match e { .CreateFailed(m) => m, .UploadFailed(m) => m, .StillFailed(m) => m }
                         let _ = err_line("chunk translucent mesh upload failed: ${detail}")
                         cleanup_meshes(app, mesh_ids, trans_mesh_ids, tex_id)
                         app.destroy()
@@ -1130,6 +1271,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 let detail: str = match e {
                     .CreateFailed(m) => m,
                     .UploadFailed(m) => m,
+                    .StillFailed(m) => m,
                 }
                 let msg: str = "error: texture array upload failed: "
                 msg.push(detail)
@@ -1145,6 +1287,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 let detail: str = match e {
                     .CreateFailed(m) => m,
                     .UploadFailed(m) => m,
+                    .StillFailed(m) => m,
                 }
                 let msg: str = "error: platform mesh upload failed: "
                 msg.push(detail)
@@ -1160,6 +1303,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 let detail: str = match e {
                     .CreateFailed(m) => m,
                     .UploadFailed(m) => m,
+                    .StillFailed(m) => m,
                 }
                 let msg: str = "error: props mesh upload failed: "
                 msg.push(detail)
@@ -1191,6 +1335,10 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     let identity = mat4_identity()
     let last_frame_ns: u64 = t_start
     let fps_display: u64 = 0u64
+    // CLI render mode: let the scene/GPU warm up for a few frames, then render + save + exit.
+    let render_mode: bool = has_render_arg
+    let render_done: bool = false
+    let warmup_frames: u64 = if max_frames > 0u64 && max_frames < 3u64 { max_frames } else { 3u64 }
 
     while running {
         // Layout for hit-testing the events of this frame (recomputed before drawing below).
@@ -1201,8 +1349,13 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             let ev = events[ei]
             match ev {
                 .Close => { running = false }
-                .KeyDown { vk, .. } => {
-                    if vk == gpu.KEY_ESCAPE { running = false }
+                .KeyDown { vk, repeat } => {
+                    if vk == gpu.KEY_ESCAPE {
+                        running = false
+                    } else if world_mode && vk == KEY_F9 && !repeat {
+                        // F9 renders a still of the current view (same as the Render 4K button).
+                        q.render_requested = true
+                    }
                 }
                 .Resize { w, h } => {
                     let _ = app.resize(w, h)
@@ -1418,6 +1571,76 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         }
         frames_done += 1u64
         title_frames += 1u64
+
+        // --- Still render: Render 4K button click / F9 (in-app, toast + Pictures\Voxel) or
+        //     --render (CLI: fixed output path, then exit). Runs offscreen between frames with
+        //     the current camera/look/time; overlay = frame guide + credits + logo only.
+        let user_still: bool = world_mode && q.take_render_request()
+        let cli_still: bool = world_mode && render_mode && !render_done && frames_done >= warmup_frames
+        if user_still || cli_still {
+            let (sw, sh) = still_target_size(q.aspect, has_size_arg, still_w, still_h)
+            let tpl: StillTemplate = if has_template_arg { template_arg } else { still_template_for(q.aspect) }
+            let t_still0 = std.sys.Clock.now()
+            let png_result = render_current_still(
+                app, tex_id, sw, sh, q, world_pivot, radius, elapsed_s, mesh_ids.view_of(),
+                mesh_origins.view_of(), trans_mesh_ids.view_of(), trans_origins.view_of(), tpl,
+                credits_arg, mark_arg, has_logo, logo.w, logo.h, logo.rgba.view_of(),
+            )
+            let png_bytes: Vec<u8> = match png_result {
+                .Ok(b) => b,
+                .Err(m) => {
+                    let msg: str = "error: still: ${m}\n"
+                    let _ = write_out(msg)
+                    if cli_still {
+                        fail_msg = "still render failed"
+                        exit_code = 5u8
+                        render_done = true
+                        running = false
+                    } else {
+                        q.show_toast("Still failed", false, 3.0f32)
+                    }
+                    Vec.new<u8>()
+                },
+            }
+            if png_bytes.len() > 0u64 {
+                let still_ms: u64 = (std.sys.Clock.now() - t_still0) / 1_000_000u64
+                let dst: str = ""
+                if cli_still {
+                    dst = render_arg.clone()
+                } else {
+                    let stamp = wall_stamp()
+                    let preset_slug: str = if q.time_mode_custom { "custom" } else { q.look_id }
+                    let sname = StillName.new(world_name, preset_slug, stamp)
+                    dst = unique_output_path(out_dir, sname)
+                }
+                let saved = save_still_png(dst, png_bytes)
+                match saved {
+                    .Ok(path) => {
+                        let line: str = "still saved: ${path} (${sw}x${sh}, ${still_ms} ms)\n"
+                        let _ = write_out(line)
+                        if cli_still {
+                            render_done = true
+                            running = false
+                        } else {
+                            let toast: str = "Saved ${sw}×${sh} PNG"
+                            q.show_toast(toast, true, 3.0f32)
+                        }
+                    }
+                    .Err(m) => {
+                        let msg: str = "error: still: ${m}\n"
+                        let _ = write_out(msg)
+                        if cli_still {
+                            fail_msg = m
+                            exit_code = 5u8
+                            render_done = true
+                            running = false
+                        } else {
+                            q.show_toast("Save failed", false, 3.0f32)
+                        }
+                    },
+                }
+            }
+        }
 
         // Refresh the title bar about twice a second.
         let now2 = std.sys.Clock.now()

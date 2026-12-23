@@ -2,12 +2,15 @@
 //
 // Root constants b0: float4(screen_w, screen_h, unused, unused) in pixels.
 // t0: atlas Texture2D (R8G8B8A8_UNORM): white RGB + coverage in A; texel (0,0) is opaque white
-//     (used by solid-fill quads, uv = center of texel (0,0)).
+//     (used by solid-fill quads, uv = center of texel (0,0)). The same PSO also draws a still's
+//     logo image: the caller binds a R8G8B8A8_UNORM_SRGB texture (full 0..1 UV) in t0 instead,
+//     so t.rgb is the linear-decoded image color (white everywhere in the glyph/fill atlas, so
+//     ordinary UI draws are unchanged).
 // s0: static linear clamp sampler.
 // Vertex: POSITION f32x2 (pixels, origin top-left, +y down), TEXCOORD0 f32x2 (atlas uv),
 //         COLOR0 RGBA8 UNORM (sRGB-encoded RGB bytes, linear alpha).
-// The PS decodes the vertex RGB to linear, multiplies by atlas alpha, and outputs premultiplied
-// alpha so the blend state is ONE / INV_SRC_ALPHA (no double gamma: RTV is sRGB).
+// The PS decodes the vertex RGB to linear, multiplies by the sampled RGB and alpha, and outputs
+// premultiplied alpha so the blend state is ONE / INV_SRC_ALPHA (no double gamma: RTV is sRGB).
 cbuffer UiConstants : register(b0) {
     float4 screen;
 };
@@ -47,7 +50,7 @@ float3 srgb_to_linear(float3 c) {
 
 float4 ui2d_ps(UiVSOut i) : SV_TARGET {
     float4 t = ui_atlas.Sample(ui_sampler, i.uv);
-    float3 rgb = srgb_to_linear(saturate(i.color.rgb));
+    float3 rgb = srgb_to_linear(saturate(i.color.rgb)) * t.rgb;
     float a = saturate(i.color.a) * t.a;
     return float4(rgb * a, a);
 }
