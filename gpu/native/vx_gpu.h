@@ -57,6 +57,7 @@ extern "C" {
 #define VX_STATS_FLAG_BLOOM 0x80u // bloom bright/blur/down passes are active (with POST)
 #define VX_STATS_FLAG_STILL 0x100u // offscreen still renderer is available and has rendered a frame
 #define VX_STATS_FLAG_DXR 0x200u   // DXR 1.1 path tracing is available (raytracing tier >= 1.1, not disabled)
+#define VX_STATS_FLAG_FX 0x400u    // 3D FX emitter PSO (HDR additive particles) is active (lazily created)
 
 // DXR path-traced stills: max accumulated samples per pixel and max bounces accepted in VxSceneParams.
 #define VX_PT_MAX_SAMPLES 512u
@@ -343,6 +344,39 @@ typedef struct VxLight {
 
 #define VX_MAX_LIGHTS 64u
 
+// 3D FX emitter for vx_set_fx_emitters (80 bytes, align 4). One emitter is one procedural
+// billboard particle system drawn by vx_fx_draw into the HDR scene pass (DrawInstanced(6, count)):
+//   kind 0 = Sparks: rising gravity-arced spark streaks (speed, gravity, lifetime, wander =
+//            turbulence, twinkle = flicker, streak = velocity stretch; colour ramps white-hot ->
+//            colour -> ember over each particle's life).
+//   kind 1 = Orbs: slow drifting glowing points (spread = orbit radius, speed = drift speed,
+//            wander = wander amount, twinkle = blink; lifetime/gravity/streak unused).
+//   spread = spawn / orbit radius in blocks, size = particle half-size in world blocks, color =
+//   linear RGB, intensity = HDR multiplier (pre-exposure, so bloom/DOF/star pick it up), seed =
+//   per-emitter random phase. Particles are depth-tested (LESS) with depth write off and additive
+//   ONE/ONE blending.
+typedef struct VxFxEmitter {
+    uint32_t kind;
+    uint32_t count;
+    float pos[3];
+    float spread;
+    float size;
+    float speed;
+    float gravity;
+    float lifetime;
+    float wander;
+    float twinkle;
+    float color[3];
+    float intensity;
+    float seed;
+    float streak;
+    float pad[2];
+} VxFxEmitter;
+
+#define VX_MAX_FX_EMITTERS 16u
+#define VX_FX_MAX_PARTICLES 4096u
+#define VX_FX_MAX_PER_EMITTER 1024u
+
 // Mesh table / texture-array table limits (per app).
 #define VX_MAX_MESHES 4096u
 #define VX_MAX_TEXARRAYS 64u
@@ -465,6 +499,21 @@ bool vx_scene_end(uint64_t handle);
 /// vx_scene_begin. Returns false on an invalid handle, count > 64 or NULL lights with count>0.
 bool vx_set_lights(uint64_t handle, const VxLight *lights, uint32_t count);
 
+/// Replaces the pending 3D FX emitter list (up to VX_MAX_FX_EMITTERS = 16 emitters, each 80 B;
+/// total particles capped at VX_FX_MAX_PARTICLES = 4096, per-emitter count clamped to
+/// 1..VX_FX_MAX_PER_EMITTER). Emitters with count 0 are skipped; the list persists across frames
+/// and vx_still_render calls and is consumed by vx_fx_draw. Only the CPU-side list is stored
+/// here (no GPU work). Returns false on an invalid handle, count > 16 or NULL with count > 0.
+bool vx_set_fx_emitters(uint64_t handle, const VxFxEmitter *emitters, uint32_t count);
+
+/// Draws the pending FX emitters into the currently open HDR scene pass: procedural HDR
+/// billboards, depth test LESS against the scene depth (depth write off), additive ONE/ONE blend,
+/// drawn after opaque/translucent meshes and before vx_scene_end so bloom, DOF and the finishing
+/// lens effects pick them up. Must be called between vx_scene_begin and vx_scene_end. Creates the
+/// FX PSO lazily on first use; with no pending emitters it is a no-op returning true (no PSO, no
+/// draw call). Returns false on a bad handle, outside a scene, or PSO creation failure.
+bool vx_fx_draw(uint64_t handle, float time_seconds);
+
 /// Frame end: starts the (empty) render pass if nothing was drawn this frame, transitions the
 /// back buffer RENDER_TARGET -> PRESENT, closes the command list, executes it, signals the
 /// fence, and presents (vsync or tearing). Returns the packed VX_FRAME_* result (0 if no frame
@@ -545,6 +594,9 @@ bool vx_mouse_delta(uint64_t handle, float *out_dx_dy);
 ///      + D32_FLOAT depth (uploaded texture array `tex_id`, meshes, and shadow map are reused);
 ///   3. translucent pass: `translucent` meshes sorted back-to-front by the shim (world-space
 ///      mesh-center distance to `params->camera_pos`) and drawn with the water/glass PSO;
+///   3b. FX emitter pass: the pending vx_set_fx_emitters list drawn by vx_fx_draw at
+///      `params->time_seconds` (HDR additive particles, depth tested; skipped when empty and by
+///      the DXR path-traced branch);
 ///   4. the same post chain as the live frame (bloom 1/2 + 1/4, ACES, grade, vignette) onto a
 ///      temporary B8G8R8A8_UNORM_SRGB target;
 ///   5. optional overlay `overlay` (atlas-sampled UI vertices: frame guide, glyphs) and optional

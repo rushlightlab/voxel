@@ -60,6 +60,18 @@ pub const STATS_FLAG_BLOOM: u32 = 128u32
 pub const STATS_FLAG_STILL: u32 = 256u32
 /// DXR 1.1 path tracing is available (raytracing tier >= 1.1, not disabled via VX_NO_DXR).
 pub const STATS_FLAG_DXR: u32 = 512u32
+/// 3D FX emitter PSO (HDR additive particles) is active; created lazily on the first
+/// `App.draw_fx` with pending emitters.
+pub const STATS_FLAG_FX: u32 = 1024u32
+
+/// 3D FX emitter limits (mirror vx_gpu.h): max emitters per `App.set_fx_emitters`, total
+/// particle budget across all emitters, and the per-emitter particle clamp.
+pub const MAX_FX_EMITTERS: u32 = 16u32
+pub const MAX_FX_PARTICLES: u32 = 4096u32
+pub const FX_MAX_PER_EMITTER: u32 = 1024u32
+/// `FxEmitter.kind` values: sparks (gravity-arced streaks) and orbs (drifting glowing points).
+pub const FX_KIND_SPARKS: u32 = 0u32
+pub const FX_KIND_ORBS: u32 = 1u32
 
 /// Path-traced still limits (VxSceneParams.pt_samples / pt_bounces).
 pub const PT_MAX_SAMPLES: u32 = 512u32
@@ -210,6 +222,8 @@ pub struct Stats {
     pub still: bool,
     /// True when DXR 1.1 path-traced stills are available (`STATS_FLAG_DXR`).
     pub dxr: bool,
+    /// True once the 3D FX emitter PSO has been created (`STATS_FLAG_FX`).
+    pub fx: bool,
     /// D3D12 raytracing tier reported by the device (0 unavailable, 10 = 1.0, 11 = 1.1).
     pub dxr_tier: u32,
     pub last_frame_cpu_ms: f32,
@@ -229,6 +243,53 @@ pub struct Light {
 
 pub fn Light.new(pos: [f32; 3], radius: f32, color: [f32; 3], intensity: f32) -> Light {
     Light { pos: pos, radius: radius, color: color, intensity: intensity }
+}
+
+/// One 3D FX emitter particle system for `App.set_fx_emitters` (80 bytes native). `kind` =
+/// FX_KIND_SPARKS (0) or FX_KIND_ORBS (1); `count` particles; `pos` world origin; `spread`
+/// spawn / orbit radius; `size` particle half-size in world blocks; `speed` launch / drift
+/// speed; `gravity` spark vertical acceleration; `lifetime` spark lifetime seconds; `wander`
+/// turbulence / wander 0..1; `twinkle` flicker / blink 0..1; `color` linear RGB; `intensity`
+/// HDR multiplier; `seed` per-emitter phase; `streak` spark velocity stretch 0..1. Drawn into
+/// the HDR scene with depth test LESS / depth write off and additive ONE/ONE blending so
+/// bloom, DOF bokeh and the finishing lens effects pick the particles up.
+@derive(Eq, Show)
+pub struct FxEmitter {
+    pub kind: u32
+    pub count: u32
+    pub pos: [f32; 3]
+    pub spread: f32
+    pub size: f32
+    pub speed: f32
+    pub gravity: f32
+    pub lifetime: f32
+    pub wander: f32
+    pub twinkle: f32
+    pub color: [f32; 3]
+    pub intensity: f32
+    pub seed: f32
+    pub streak: f32
+}
+
+/// All-zero / empty FX emitter (count 0 = draws nothing).
+pub fn FxEmitter.none() -> FxEmitter {
+    FxEmitter {
+        kind: 0u32, count: 0u32, pos: [0.0f32; 3], spread: 0.0f32, size: 0.0f32, speed: 0.0f32,
+        gravity: 0.0f32, lifetime: 1.0f32, wander: 0.0f32, twinkle: 0.0f32, color: [0.0f32; 3],
+        intensity: 0.0f32, seed: 0.0f32, streak: 0.0f32,
+    }
+}
+
+/// Constructs an `FxEmitter` with explicit fields (see the struct docs for ranges).
+pub fn FxEmitter.new(
+    kind: u32, count: u32, pos: [f32; 3], spread: f32, size: f32, speed: f32, gravity: f32,
+    lifetime: f32, wander: f32, twinkle: f32, color: [f32; 3], intensity: f32, seed: f32, streak: f32,
+) -> FxEmitter {
+    FxEmitter {
+        kind: kind, count: count, pos: pos, spread: spread, size: size, speed: speed, gravity: gravity,
+        lifetime: lifetime, wander: wander, twinkle: twinkle, color: color, intensity: intensity,
+        seed: seed, streak: streak,
+    }
 }
 
 /// One 2D UI vertex (20 bytes): pixel position (origin top-left, +y down), atlas uv, packed
@@ -1012,6 +1073,8 @@ pub enum GpuError {
     LightFailed(str),
     /// A custom `.vxshader` card registration or LUT upload was rejected (bad slot/size/DXIL).
     StyleFailed(str),
+    /// `App.set_fx_emitters` was rejected (invalid handle or more than `MAX_FX_EMITTERS`).
+    FxFailed(str),
 }
 
 /// One mesh draw in an offscreen still: an uploaded mesh id plus its column-major 4x4 model
@@ -1387,6 +1450,57 @@ pub fn App.set_lights(a: App, lights: [Light]) -> Result<(), GpuError> needs { V
     .Ok(())
 }
 
+/// All-zero native FX emitter record (count 0 = draws nothing).
+priv fn fx_raw_none() -> FxEmitterRaw {
+    FxEmitterRaw {
+        kind: 0u32, count: 0u32, pos: [0.0f32; 3], spread: 0.0f32, size: 0.0f32, speed: 0.0f32,
+        gravity: 0.0f32, lifetime: 1.0f32, wander: 0.0f32, twinkle: 0.0f32, color: [0.0f32; 3],
+        intensity: 0.0f32, seed: 0.0f32, streak: 0.0f32, pad: [0.0f32; 2],
+    }
+}
+
+/// Uploads the pending 3D FX emitter list (up to `MAX_FX_EMITTERS` = 16 emitters; beyond 16 are
+/// rejected). Total particles are capped at `MAX_FX_PARTICLES` (4096) and each emitter's count
+/// is clamped to 1..`FX_MAX_PER_EMITTER`; emitters with count 0 are skipped. The CPU-side list
+/// replaces any previous one and persists across frames and `App.still_render` calls (the raster
+/// still path draws it at `SceneParams.time_seconds`; DXR path-traced stills ignore emitters).
+/// Only the CPU list is stored here — no GPU work until `App.draw_fx`. Requires `gpu.Vx`.
+pub fn App.set_fx_emitters(a: App, emitters: [FxEmitter]) -> Result<(), GpuError> needs { Vx } {
+    let n: u64 = emitters.len()
+    if n > MAX_FX_EMITTERS.to_u64() {
+        return .Err(GpuError.FxFailed("too many FX emitters"))
+    }
+    let raw: [FxEmitterRaw; 16] = [
+        fx_raw_none(), fx_raw_none(), fx_raw_none(), fx_raw_none(),
+        fx_raw_none(), fx_raw_none(), fx_raw_none(), fx_raw_none(),
+        fx_raw_none(), fx_raw_none(), fx_raw_none(), fx_raw_none(),
+        fx_raw_none(), fx_raw_none(), fx_raw_none(), fx_raw_none(),
+    ]
+    let i: u64 = 0u64
+    while i < n {
+        let e = emitters[i]
+        raw[i] = FxEmitterRaw {
+            kind: e.kind, count: e.count, pos: e.pos, spread: e.spread, size: e.size, speed: e.speed,
+            gravity: e.gravity, lifetime: e.lifetime, wander: e.wander, twinkle: e.twinkle,
+            color: e.color, intensity: e.intensity, seed: e.seed, streak: e.streak, pad: [0.0f32; 2],
+        }
+        i += 1u64
+    }
+    if !Vx.set_fx_emitters(a.handle, raw) {
+        return .Err(GpuError.FxFailed(last_error_msg()))
+    }
+    .Ok(())
+}
+
+/// Draws the pending FX emitters into the currently open HDR scene pass: procedural HDR
+/// billboards, depth test LESS against the scene depth (depth write off), additive ONE/ONE
+/// blending. Call after the opaque/translucent mesh draws and before `App.end_scene`. Creates
+/// the FX PSO lazily on first use; with no pending emitters it is a no-op returning true (no PSO,
+/// no draw call). Returns false on an invalid handle or outside a scene (`gpu.last_error()`).
+pub fn App.draw_fx(a: App, time_seconds: f32) -> bool needs { Vx } {
+    Vx.fx_draw(a.handle, time_seconds)
+}
+
 // ---------------------------------------------------------------------------
 // 2D UI batch, DirectWrite text, relative mouse capture
 // ---------------------------------------------------------------------------
@@ -1481,7 +1595,7 @@ pub fn App.stats(a: App) -> Stats needs { Vx } {
             adapter_name: "", width: 0u32, height: 0u32, frame_count: 0u32,
             device_removed_count: 0u32, present_tearing: false, gradient: false, world: false,
             sky: false, shadows: false, world_blend: false, ui: false, post: false, bloom: false,
-            still: false, dxr: false, dxr_tier: 0u32, last_frame_cpu_ms: 0.0f32,
+            still: false, dxr: false, fx: false, dxr_tier: 0u32, last_frame_cpu_ms: 0.0f32,
         }
     }
     Stats {
@@ -1501,6 +1615,7 @@ pub fn App.stats(a: App) -> Stats needs { Vx } {
         bloom: (raw.flags & STATS_FLAG_BLOOM) != 0u32,
         still: (raw.flags & STATS_FLAG_STILL) != 0u32,
         dxr: (raw.flags & STATS_FLAG_DXR) != 0u32,
+        fx: (raw.flags & STATS_FLAG_FX) != 0u32,
         dxr_tier: raw.dxr_tier,
         last_frame_cpu_ms: raw.last_frame_cpu_ms,
     }

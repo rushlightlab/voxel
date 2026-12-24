@@ -1,0 +1,996 @@
+/// `app.fx`: 3D FX emitter layers (sparks & floating orbs/fireflies) — pure model, presets,
+/// clamping, CLI parser, pick placement, settings round-trip and the pipeline into
+/// `gpu.FxEmitter` for `App.set_fx_emitters` / `App.draw_fx`.
+///
+/// Emitters are world-space procedural HDR particles drawn into the HDR scene pass (fx.hlsl):
+/// depth-tested against the world, additive, pre-exposure (so bloom, DOF bokeh and the finishing
+/// lens effects pick them up). Everything here is pure and unit-tested in `app_tests.blood`;
+/// Studio drawing/click handling lives in `studio.blood`, the live loop in `app.blood`.
+namespace app
+
+// ---------------------------------------------------------------------------
+// Limits, ranges and presets
+// ---------------------------------------------------------------------------
+
+/// Max emitters kept in a scene (mirrors gpu.MAX_FX_EMITTERS).
+pub const FX_MAX_EMITTERS: u64 = 16u64
+/// Total particle budget across all emitters (mirrors gpu.MAX_FX_PARTICLES).
+pub const FX_MAX_PARTICLES: u32 = 4096u32
+/// Emitter list rows shown at once in Studio → Finishing → FX emitters.
+pub const FX_LIST_VISIBLE: u64 = 8u64
+
+pub const FX_RADIUS_MIN: f32 = 0.2f32
+pub const FX_RADIUS_MAX: f32 = 8.0f32
+pub const FX_COUNT_MIN: u32 = 8u32
+pub const FX_COUNT_MAX: u32 = 512u32
+pub const FX_SIZE_MIN: f32 = 0.05f32
+pub const FX_SIZE_MAX: f32 = 1.5f32
+pub const FX_SPEED_MIN: f32 = 0.0f32
+pub const FX_SPEED_MAX: f32 = 10.0f32
+pub const FX_GRAVITY_MIN: f32 = -10.0f32
+pub const FX_GRAVITY_MAX: f32 = 4.0f32
+pub const FX_LIFETIME_MIN: f32 = 0.3f32
+pub const FX_LIFETIME_MAX: f32 = 8.0f32
+pub const FX_WANDER_MIN: f32 = 0.0f32
+pub const FX_WANDER_MAX: f32 = 1.0f32
+pub const FX_TWINKLE_MIN: f32 = 0.0f32
+pub const FX_TWINKLE_MAX: f32 = 1.0f32
+pub const FX_STREAK_MIN: f32 = 0.0f32
+pub const FX_STREAK_MAX: f32 = 1.0f32
+pub const FX_INTENSITY_MIN: f32 = 0.5f32
+pub const FX_INTENSITY_MAX: f32 = 20.0f32
+/// World position clamp for emitter origins (avoids non-finite transforms).
+pub const FX_POS_XZ_LIMIT: f32 = 30000000.0f32
+pub const FX_POS_Y_MIN: f32 = -4096.0f32
+pub const FX_POS_Y_MAX: f32 = 8192.0f32
+
+/// Emitter family. `Sparks` = gravity-arced streaks rising from the origin; `Orbs` = slow
+/// drifting glowing points that blur into bokeh discs under DOF.
+@derive(Eq, Show, Copy)
+pub enum FxKind {
+    Sparks,
+    Orbs,
+}
+
+pub fn fx_kind_id(k: FxKind) -> u32 {
+    if k is .Sparks { 0u32 } else { 1u32 }
+}
+
+pub fn fx_kind_title(k: FxKind) -> str {
+    if k is .Sparks { "Sparks" } else { "Orbs" }
+}
+
+/// One emitter preset. `radius` is the spark spawn sphere radius / orb distribution + wander
+/// radius (blocks); `size` particle half-size (blocks); `speed` spark launch speed or orb drift
+/// speed; `gravity` spark vertical acceleration (blocks/s²); `lifetime` spark lifetime (s);
+/// `wander` spark turbulence / orb wander amount 0..1; `twinkle` flicker / blink 0..1; `streak`
+/// spark velocity stretch 0..1; `color` linear RGB; `intensity` HDR multiplier; `color_preset`
+/// index into the Studio colour table (-1 = custom, not in the cycle).
+@derive(Eq, Show)
+pub struct FxPreset {
+    pub id: str
+    pub name: str
+    pub kind: FxKind
+    pub radius: f32
+    pub count: u32
+    pub size: f32
+    pub speed: f32
+    pub gravity: f32
+    pub lifetime: f32
+    pub wander: f32
+    pub twinkle: f32
+    pub streak: f32
+    pub color: [f32; 3]
+    pub intensity: f32
+    pub color_preset: i64
+}
+
+/// Colour cycle choices for the selected emitter (Studio → Finishing → FX emitters → Colour).
+pub const FX_COLOR_COUNT: u64 = 8u64
+pub const FX_COLOR_NAMES: [str; 8] = [
+    "Warm embers", "White-hot", "Orange", "Gold", "Teal magic", "Violet", "Cyan", "Pink",
+];
+pub const FX_COLOR_RGB: [[f32; 3]; 8] = [
+    [1.0f32, 0.55f32, 0.16f32],
+    [1.0f32, 0.94f32, 0.82f32],
+    [1.0f32, 0.36f32, 0.07f32],
+    [1.0f32, 0.74f32, 0.32f32],
+    [0.38f32, 0.92f32, 1.0f32],
+    [0.68f32, 0.45f32, 1.0f32],
+    [0.32f32, 0.86f32, 1.0f32],
+    [1.0f32, 0.52f32, 0.82f32],
+];
+
+pub fn fx_color_count() -> u64 { FX_COLOR_COUNT }
+
+pub fn fx_color_title(i: i64) -> str {
+    if i < 0i64 || i.to_u64() >= fx_color_count() { return "Custom" }
+    FX_COLOR_NAMES[i.to_u64()]
+}
+
+pub fn fx_color_rgb(i: u64) -> [f32; 3] {
+    FX_COLOR_RGB[i % fx_color_count()]
+}
+
+/// Index of the colour-table entry matching `rgb` (within 0.015 per channel), else -1.
+pub fn fx_color_index_of(rgb: [f32; 3]) -> i64 {
+    let i: u64 = 0u64
+    while i < FX_COLOR_COUNT {
+        let c = FX_COLOR_RGB[i]
+        let dr: f32 = rgb[0u64] - c[0u64]
+        let dg: f32 = rgb[1u64] - c[1u64]
+        let db: f32 = rgb[2u64] - c[2u64]
+        if dr > -0.015f32 && dr < 0.015f32 && dg > -0.015f32 && dg < 0.015f32 && db > -0.015f32 && db < 0.015f32 {
+            return i.to_i64()
+        }
+        i += 1u64
+    }
+    -1i64
+}
+
+/// The 7 built-in presets, in Studio cycle order: Sparks first (Ember burst, Campfire sparks,
+/// Magic sparkle, Welding spray), then Orbs (Fireflies, Floating orbs, Fairy dust).
+pub const FX_PRESET_COUNT: u64 = 7u64;
+pub const FX_PRESETS: [FxPreset; 7] = [
+    FxPreset {
+        id: "ember_burst", name: "Ember burst", kind: .Sparks,
+        radius: 0.40f32, count: 96u32, size: 0.065f32, speed: 3.4f32, gravity: -3.2f32, lifetime: 1.5f32,
+        wander: 0.12f32, twinkle: 0.35f32, streak: 0.55f32,
+        color: [1.0f32, 0.55f32, 0.16f32], intensity: 6.0f32, color_preset: 0i64,
+    },
+    FxPreset {
+        id: "campfire_sparks", name: "Campfire sparks", kind: .Sparks,
+        radius: 0.50f32, count: 140u32, size: 0.055f32, speed: 2.8f32, gravity: -2.0f32, lifetime: 2.2f32,
+        wander: 0.16f32, twinkle: 0.50f32, streak: 0.35f32,
+        color: [1.0f32, 0.36f32, 0.07f32], intensity: 5.0f32, color_preset: 2i64,
+    },
+    FxPreset {
+        id: "magic_sparkle", name: "Magic sparkle", kind: .Sparks,
+        radius: 1.60f32, count: 120u32, size: 0.070f32, speed: 1.5f32, gravity: -0.35f32, lifetime: 2.6f32,
+        wander: 0.30f32, twinkle: 0.85f32, streak: 0.10f32,
+        color: [0.38f32, 0.92f32, 1.0f32], intensity: 7.0f32, color_preset: 4i64,
+    },
+    FxPreset {
+        id: "welding_spray", name: "Welding spray", kind: .Sparks,
+        radius: 0.20f32, count: 110u32, size: 0.050f32, speed: 7.0f32, gravity: -7.0f32, lifetime: 1.0f32,
+        wander: 0.05f32, twinkle: 0.15f32, streak: 0.90f32,
+        color: [1.0f32, 0.94f32, 0.82f32], intensity: 8.0f32, color_preset: 1i64,
+    },
+    FxPreset {
+        id: "fireflies", name: "Fireflies", kind: .Orbs,
+        radius: 5.0f32, count: 40u32, size: 0.11f32, speed: 0.55f32, gravity: 0.0f32, lifetime: 1.0f32,
+        wander: 0.85f32, twinkle: 0.90f32, streak: 0.0f32,
+        color: [0.82f32, 1.0f32, 0.36f32], intensity: 6.0f32, color_preset: -1i64,
+    },
+    FxPreset {
+        id: "floating_orbs", name: "Floating orbs", kind: .Orbs,
+        radius: 6.0f32, count: 28u32, size: 0.30f32, speed: 0.35f32, gravity: 0.0f32, lifetime: 1.0f32,
+        wander: 0.70f32, twinkle: 0.35f32, streak: 0.0f32,
+        color: [1.0f32, 0.74f32, 0.32f32], intensity: 5.0f32, color_preset: 3i64,
+    },
+    FxPreset {
+        id: "fairy_dust", name: "Fairy dust", kind: .Orbs,
+        radius: 3.5f32, count: 90u32, size: 0.085f32, speed: 0.75f32, gravity: 0.0f32, lifetime: 1.0f32,
+        wander: 0.90f32, twinkle: 0.80f32, streak: 0.0f32,
+        color: [1.0f32, 0.52f32, 0.82f32], intensity: 6.5f32, color_preset: 7i64,
+    },
+];
+
+pub fn fx_preset_count() -> u64 { FX_PRESET_COUNT }
+
+/// Preset index `idx` (wraps around the 7 presets).
+pub fn fx_preset_at(idx: u64) -> FxPreset {
+    FX_PRESETS[idx % fx_preset_count()].clone()
+}
+
+/// Resolves a preset id or display name (case-insensitive, trimmed; a few short aliases like
+/// "campfire", "magic", "orbs", "fairy") to its preset index 0..6, else -1.
+pub fn fx_preset_index_of(text: str) -> i64 {
+    let low = std.text.lower(std.text.trim(text))
+    if low.len() == 0u64 { return -1i64 }
+    let i: u64 = 0u64
+    while i < FX_PRESET_COUNT {
+        if low == FX_PRESETS[i].id || low == std.text.lower(FX_PRESETS[i].name) { return i.to_i64() }
+        i += 1u64
+    }
+    if low == "campfire" { return 1i64 }
+    if low == "ember" || low == "embers" { return 0i64 }
+    if low == "magic" || low == "sparkle" { return 2i64 }
+    if low == "welding" { return 3i64 }
+    if low == "firefly" { return 4i64 }
+    if low == "orbs" || low == "orb" { return 5i64 }
+    if low == "fairy" { return 6i64 }
+    -1i64
+}
+
+/// Preset index by id (exact id, no aliases), else -1.
+pub fn fx_preset_index_by_id(id: str) -> i64 {
+    let i: u64 = 0u64
+    while i < FX_PRESET_COUNT {
+        if id == FX_PRESETS[i].id { return i.to_i64() }
+        i += 1u64
+    }
+    -1i64
+}
+
+/// Display name of preset `id` ("Ember burst", …); "Emitter" when unknown.
+pub fn fx_preset_name_of(id: str) -> str {
+    let pi: i64 = fx_preset_index_by_id(id)
+    if pi >= 0i64 { return FX_PRESETS[pi.to_u64()].name }
+    "Emitter"
+}
+
+/// First preset of `kind` (Sparks → Ember burst, Orbs → Fireflies).
+pub fn fx_default_preset_id(kind: FxKind) -> str {
+    if kind is .Orbs { "fireflies" } else { "ember_burst" }
+}
+
+/// Cycles to the next / previous preset within the same kind (Sparks: Ember burst → Campfire
+/// sparks → Magic sparkle → Welding spray → Ember burst; Orbs: Fireflies → Floating orbs →
+/// Fairy dust → Fireflies).
+pub fn fx_preset_cycle_id(kind: FxKind, cur_id: str, prev: bool) -> str {
+    let ids: [str; 4] = ["ember_burst", "campfire_sparks", "magic_sparkle", "welding_spray"]
+    let oids: [str; 3] = ["fireflies", "floating_orbs", "fairy_dust"]
+    if kind is .Orbs {
+        let at: u64 = 0u64
+        let i: u64 = 0u64
+        while i < 3u64 {
+            if cur_id == oids[i] { at = i }
+            i += 1u64
+        }
+        let n: u64 = if prev { (at + 2u64) % 3u64 } else { (at + 1u64) % 3u64 }
+        return oids[n].clone()
+    }
+    let at: u64 = 0u64
+    let i: u64 = 0u64
+    while i < 4u64 {
+        if cur_id == ids[i] { at = i }
+        i += 1u64
+    }
+    let n: u64 = if prev { (at + 3u64) % 4u64 } else { (at + 1u64) % 4u64 }
+    ids[n].clone()
+}
+
+/// Resolves a CLI kind token ("sparks" / "spark" / "orbs" / "orb") to 0 / 1, else -1.
+pub fn fx_kind_token_id(tok: str) -> i32 {
+    let low = std.text.lower(std.text.trim(tok))
+    if low == "sparks" || low == "spark" { return 0i32 }
+    if low == "orbs" || low == "orb" { return 1i32 }
+    -1i32
+}
+
+// ---------------------------------------------------------------------------
+// Emitter instance + clamping + GPU mapping
+// ---------------------------------------------------------------------------
+
+/// One placed emitter in the scene: kind + preset id + world position + absolute parameter
+/// overrides (seeded from the preset, editable in Studio and clamped by `fx_clamp_inst`).
+@derive(Eq, Show)
+pub struct FxEmitterInst {
+    pub kind: FxKind
+    pub preset_id: str
+    pub pos: [f32; 3]
+    pub radius: f32
+    pub count: u32
+    pub size: f32
+    pub speed: f32
+    pub gravity: f32
+    pub lifetime: f32
+    pub wander: f32
+    pub twinkle: f32
+    pub streak: f32
+    pub color: [f32; 3]
+    pub intensity: f32
+    /// Colour cycle index 0..7, or -1 for a custom (preset) colour not in the table.
+    pub color_preset: i64
+}
+
+pub fn fx_clamp_f(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { return lo }
+    if v > hi { return hi }
+    v
+}
+
+pub fn fx_clamp_pos(p: [f32; 3]) -> [f32; 3] {
+    [
+        fx_clamp_f(p[0u64], -FX_POS_XZ_LIMIT, FX_POS_XZ_LIMIT),
+        fx_clamp_f(p[1u64], FX_POS_Y_MIN, FX_POS_Y_MAX),
+        fx_clamp_f(p[2u64], -FX_POS_XZ_LIMIT, FX_POS_XZ_LIMIT),
+    ]
+}
+
+/// Clamps every field of `inst` into its UI range and normalizes the colour/preset indices.
+pub fn fx_clamp_inst(inst: FxEmitterInst) -> FxEmitterInst {
+    let out = inst.clone()
+    out.pos = fx_clamp_pos(inst.pos)
+    out.radius = fx_clamp_f(inst.radius, FX_RADIUS_MIN, FX_RADIUS_MAX)
+    if inst.count < FX_COUNT_MIN {
+        out.count = FX_COUNT_MIN
+    } else if inst.count > FX_COUNT_MAX {
+        out.count = FX_COUNT_MAX
+    }
+    out.size = fx_clamp_f(inst.size, FX_SIZE_MIN, FX_SIZE_MAX)
+    out.speed = fx_clamp_f(inst.speed, FX_SPEED_MIN, FX_SPEED_MAX)
+    out.gravity = fx_clamp_f(inst.gravity, FX_GRAVITY_MIN, FX_GRAVITY_MAX)
+    out.lifetime = fx_clamp_f(inst.lifetime, FX_LIFETIME_MIN, FX_LIFETIME_MAX)
+    out.wander = fx_clamp_f(inst.wander, FX_WANDER_MIN, FX_WANDER_MAX)
+    out.twinkle = fx_clamp_f(inst.twinkle, FX_TWINKLE_MIN, FX_TWINKLE_MAX)
+    out.streak = fx_clamp_f(inst.streak, FX_STREAK_MIN, FX_STREAK_MAX)
+    out.intensity = fx_clamp_f(inst.intensity, FX_INTENSITY_MIN, FX_INTENSITY_MAX)
+    out.color = [
+        fx_clamp_f(inst.color[0u64], 0.0f32, 1.0f32),
+        fx_clamp_f(inst.color[1u64], 0.0f32, 1.0f32),
+        fx_clamp_f(inst.color[2u64], 0.0f32, 1.0f32),
+    ]
+    if out.color_preset < -1i64 || out.color_preset >= FX_COLOR_COUNT.to_i64() {
+        out.color_preset = fx_color_index_of(out.color)
+    }
+    out
+}
+
+/// Builds an emitter instance at `pos` from preset `p` (all fields seeded from the preset), then
+/// clamps it.
+pub fn fx_inst_from_preset(p: FxPreset, pos: [f32; 3]) -> FxEmitterInst {
+    fx_clamp_inst(FxEmitterInst {
+        kind: p.kind, preset_id: p.id.clone(), pos: pos, radius: p.radius, count: p.count, size: p.size,
+        speed: p.speed, gravity: p.gravity, lifetime: p.lifetime, wander: p.wander, twinkle: p.twinkle,
+        streak: p.streak, color: p.color, intensity: p.intensity, color_preset: p.color_preset,
+    })
+}
+
+/// Re-applies preset `preset_id`'s parameters and colour to `inst` while keeping its position.
+pub fn fx_inst_with_preset(inst: FxEmitterInst, preset_id: str) -> FxEmitterInst {
+    let pi: i64 = fx_preset_index_by_id(preset_id)
+    if pi < 0i64 { return inst.clone() }
+    let out = fx_inst_from_preset(fx_preset_at(pi.to_u64()), inst.pos)
+    out
+}
+
+/// Maps an emitter instance to its GPU record (`gpu.FxEmitter`) for `App.set_fx_emitters`.
+/// `index` seeds the particle phases (seed = 1 + index * 7.31) so emitters never animate in
+/// lockstep; the particle count is clamped to 8..512 (the 4096 total budget is enforced by
+/// `fx_fill_gpu`). Orbs emit gravity 0, lifetime 1 and streak 0 (unused by the orb path).
+pub fn fx_to_gpu(inst: FxEmitterInst, index: u64) -> gpu.FxEmitter {
+    let c = fx_clamp_inst(inst)
+    let n: u32 = c.count
+    if n < FX_COUNT_MIN { n = FX_COUNT_MIN }
+    if n > FX_COUNT_MAX { n = FX_COUNT_MAX }
+    let kind: u32 = fx_kind_id(c.kind)
+    let sparks: bool = c.kind is .Sparks
+    gpu.FxEmitter {
+        kind: kind,
+        count: n,
+        pos: c.pos,
+        spread: c.radius,
+        size: c.size,
+        speed: c.speed,
+        gravity: if sparks { c.gravity } else { 0.0f32 },
+        lifetime: if sparks { c.lifetime } else { 1.0f32 },
+        wander: c.wander,
+        twinkle: c.twinkle,
+        color: c.color,
+        intensity: c.intensity,
+        seed: 1.0f32 + index.to_f32() * 7.31f32,
+        streak: if sparks { c.streak } else { 0.0f32 },
+    }
+}
+
+/// Total particle count of a list (after per-emitter clamping).
+pub fn fx_total_particles(insts: [FxEmitterInst]) -> u32 {
+    let total: u32 = 0u32
+    let i: u64 = 0u64
+    while i < insts.len() {
+        let c = fx_clamp_inst(insts[i])
+        total += c.count
+        i += 1u64
+    }
+    total
+}
+
+/// Fills the 16-slot stack array passed to `App.set_fx_emitters` from `q.fx_emitters`:
+/// unused slots become `gpu.FxEmitter.none()` (count 0), and the cumulative count respects the
+/// 4096-particle budget (an emitter that would overflow is trimmed to the remaining budget;
+/// later emitters become empty once the budget is spent). Returns the number of live
+/// (non-empty) emitters. Allocation-free; called once per frame only while emitters exist.
+pub fn fx_fill_gpu(q: QuickState, mut out: [gpu.FxEmitter; 16]) -> u64 {
+    let i: u64 = 0u64
+    while i < 16u64 {
+        out[i] = gpu.FxEmitter.none()
+        i += 1u64
+    }
+    let n: u64 = q.fx_emitters.len()
+    let lim: u64 = if n > FX_MAX_EMITTERS { FX_MAX_EMITTERS } else { n }
+    let budget: u32 = FX_MAX_PARTICLES
+    let live: u64 = 0u64
+    let k: u64 = 0u64
+    while k < lim && budget > 0u32 {
+        let g = fx_to_gpu(q.fx_emitters.view_of()[k], k)
+        let cnt: u32 = g.count
+        let fit: u32 = if cnt > budget { budget } else { cnt }
+        g.count = fit
+        out[k] = g
+        budget -= fit
+        live += 1u64
+        k += 1u64
+    }
+    live
+}
+
+/// Placement helper: current focus point — Orbit/Iso pivot, or for Fly the position 6 blocks
+/// ahead of the camera along its look direction. Clamped to the world position range.
+pub fn fx_focus_pos(q: QuickState) -> [f32; 3] {
+    if q.camera_mode is .Fly {
+        let f = fly_forward(q.fly_yaw, q.fly_pitch)
+        return fx_clamp_pos([
+            q.fly_pos[0u64] + f[0u64] * 6.0f32,
+            q.fly_pos[1u64] + f[1u64] * 6.0f32,
+            q.fly_pos[2u64] + f[2u64] * 6.0f32,
+        ])
+    }
+    fx_clamp_pos([q.pivot[0u64], q.pivot[1u64], q.pivot[2u64]])
+}
+
+/// Placement helper: emitter position from a picked block (block centre + 0.5 on every axis),
+/// clamped to the world position range.
+pub fn fx_pick_position(hx: i32, hy: i32, hz: i32) -> [f32; 3] {
+    fx_clamp_pos([hx.to_f32() + 0.5f32, hy.to_f32() + 0.5f32, hz.to_f32() + 0.5f32])
+}
+
+// ---------------------------------------------------------------------------
+// List editing + cached labels (QuickState helpers)
+// ---------------------------------------------------------------------------
+
+/// Row label for an emitter: "<Preset name> · x,y,z" (truncated integer block coordinates).
+pub fn fx_emitter_label(inst: FxEmitterInst) -> str {
+    let nm = fx_preset_name_of(inst.preset_id)
+    let ix: i32 = inst.pos[0u64].to_i32()
+    let iy: i32 = inst.pos[1u64].to_i32()
+    let iz: i32 = inst.pos[2u64].to_i32()
+    "${nm} · ${ix},${iy},${iz}"
+}
+
+/// Rebuilds the cached strings (emitter list labels, info row, pick hint). Called only when the
+/// emitter list or a displayed field changes — never per frame.
+pub fn fx_refresh(mut q: QuickState) {
+    let labels: Vec<str> = Vec.with_capacity<str>(q.fx_emitters.len())
+    let i: u64 = 0u64
+    while i < q.fx_emitters.len() {
+        let e = q.fx_emitters.view_of()[i]
+        labels.push(fx_emitter_label(e))
+        i += 1u64
+    }
+    q.fx_labels = labels
+    let particles: u32 = fx_total_particles(q.fx_emitters.view_of())
+    let n: u64 = q.fx_emitters.len()
+    let es: str = if n == 1u64 { "emitter" } else { "emitters" }
+    q.fx_info_label = "${n} ${es} · ${particles} particles (max 16 / 4096)"
+    let sel: i64 = fx_active(q)
+    if q.fx_place_armed {
+        q.fx_pick_label = "Click a block in the viewport (Esc cancels)"
+    } else if sel >= 0i64 {
+        let e = q.fx_emitters.view_of()[sel.to_u64()]
+        let nm = fx_preset_name_of(e.preset_id)
+        let ix: i32 = e.pos[0u64].to_i32()
+        let iy: i32 = e.pos[1u64].to_i32()
+        let iz: i32 = e.pos[2u64].to_i32()
+        q.fx_pick_label = "${nm} at (${ix}, ${iy}, ${iz})"
+    } else {
+        q.fx_pick_label = "—"
+    }
+}
+
+/// Index of the selected emitter, or -1 when the selection is empty / stale.
+pub fn fx_active(q: QuickState) -> i64 {
+    if q.fx_sel < 0i64 || q.fx_sel.to_u64() >= q.fx_emitters.len() { return -1i64 }
+    q.fx_sel
+}
+
+/// Adds an emitter from preset `preset_id` at `pos` (clamped). Selects it, refreshes the cached
+/// labels and bumps `settings_rev`. Returns the new index, or -1 when the 16-emitter cap is hit
+/// (a toast is shown and the caller gets -1).
+pub fn fx_add(mut q: QuickState, preset_id: str, pos: [f32; 3]) -> i64 {
+    if q.fx_emitters.len() >= FX_MAX_EMITTERS {
+        q.show_toast("Emitter limit reached (16) — delete one first", false, 2.5f32)
+        return -1i64
+    }
+    let pi: i64 = fx_preset_index_by_id(preset_id)
+    let fb: u64 = fx_preset_index_of(fx_default_preset_id(.Sparks)).to_u64()
+    let p = fx_preset_at(if pi >= 0i64 { pi.to_u64() } else { fb })
+    q.fx_emitters.push(fx_inst_from_preset(p, fx_clamp_pos(pos)))
+    let idx: i64 = q.fx_emitters.len().to_i64() - 1i64
+    q.fx_sel = idx
+    fx_refresh(mut q)
+    q.settings_rev += 1u64
+    idx
+}
+
+/// Adds an emitter at the current camera focus point (see `fx_focus_pos`).
+pub fn fx_add_at_focus(mut q: QuickState, preset_id: str) -> i64 {
+    let pos = fx_focus_pos(q)
+    fx_add(mut q, preset_id, pos)
+}
+
+/// Stores a (clamped) emitter at index `idx`; refreshes labels and bumps `settings_rev`.
+pub fn fx_store(mut q: QuickState, idx: i64, inst: FxEmitterInst) {
+    if idx < 0i64 || idx.to_u64() >= q.fx_emitters.len() { return }
+    let n = q.fx_emitters.len()
+    let mv = q.fx_emitters.slice_mut(0u64, n)
+    mv[idx.to_u64()] = fx_clamp_inst(inst)
+    fx_refresh(mut q)
+    q.settings_rev += 1u64
+}
+
+/// Deletes emitter `idx`, keeping the selection consistent (prefers the same slot, clamped).
+pub fn fx_delete(mut q: QuickState, idx: i64) {
+    if idx < 0i64 || idx.to_u64() >= q.fx_emitters.len() { return }
+    let di: u64 = idx.to_u64()
+    let out: Vec<FxEmitterInst> = Vec.with_capacity<FxEmitterInst>(q.fx_emitters.len() - 1u64)
+    let i: u64 = 0u64
+    while i < q.fx_emitters.len() {
+        if i != di { out.push(q.fx_emitters.view_of()[i].clone()) }
+        i += 1u64
+    }
+    q.fx_emitters = out
+    let left: u64 = q.fx_emitters.len()
+    if left == 0u64 {
+        q.fx_sel = -1i64
+        q.fx_place_armed = false
+        q.fx_pick_pending = false
+    } else if q.fx_sel == idx {
+        if di >= left { q.fx_sel = left.to_i64() - 1i64 }
+    } else if q.fx_sel > idx {
+        q.fx_sel -= 1i64
+    }
+    fx_refresh(mut q)
+    q.settings_rev += 1u64
+}
+
+/// Selects emitter `idx` (-1 clears the selection and any armed placement).
+pub fn fx_select(mut q: QuickState, idx: i64) {
+    if idx < -1i64 { return }
+    if idx >= 0i64 && idx.to_u64() >= q.fx_emitters.len() { return }
+    q.fx_sel = idx
+    if idx < 0i64 {
+        q.fx_place_armed = false
+        q.fx_pick_pending = false
+    }
+    fx_refresh(mut q)
+}
+
+/// Removes every emitter and clears selection / placement state.
+pub fn fx_clear(mut q: QuickState) {
+    let had: bool = q.fx_emitters.len() > 0u64
+    q.fx_emitters.clear()
+    q.fx_sel = -1i64
+    q.fx_place_armed = false
+    q.fx_pick_pending = false
+    fx_refresh(mut q)
+    if had { q.settings_rev += 1u64 }
+}
+
+/// Cycles the selected emitter's preset within its kind (applies the preset's parameters and
+/// colour to the selected emitter, keeping its position).
+pub fn fx_cycle_preset(mut q: QuickState, prev: bool) {
+    let sel: i64 = fx_active(q)
+    if sel < 0i64 { return }
+    let e = q.fx_emitters.view_of()[sel.to_u64()]
+    let nid = fx_preset_cycle_id(e.kind, e.preset_id, prev)
+    fx_store(mut q, sel, fx_inst_with_preset(e, nid))
+}
+
+/// Cycles the selected emitter's colour through the 8-entry colour table (next / previous).
+pub fn fx_cycle_color(mut q: QuickState, prev: bool) {
+    let sel: i64 = fx_active(q)
+    if sel < 0i64 { return }
+    let e = q.fx_emitters.view_of()[sel.to_u64()].clone()
+    let cc: u64 = fx_color_count()
+    let cur: u64 = if e.color_preset >= 0i64 { e.color_preset.to_u64() % cc } else { 0u64 }
+    let next: u64 = if prev { (cur + cc - 1u64) % cc } else { (cur + 1u64) % cc }
+    e.color_preset = next.to_i64()
+    e.color = fx_color_rgb(next)
+    fx_store(mut q, sel, e)
+}
+
+/// Arms / toggles the "Place in viewport" pick mode: the next left click in the world canvas
+/// moves the selected emitter to the clicked block (block centre + 0.5); Esc cancels.
+pub fn fx_arm_place(mut q: QuickState) {
+    let sel: i64 = fx_active(q)
+    if sel < 0i64 {
+        q.show_toast("Select an emitter first", false, 2.2f32)
+        return
+    }
+    if q.fx_place_armed {
+        q.fx_place_armed = false
+        q.fx_pick_pending = false
+        fx_refresh(mut q)
+        q.show_toast("Placement cancelled", true, 1.6f32)
+        return
+    }
+    q.fx_place_armed = true
+    q.fx_pick_pending = false
+    fx_refresh(mut q)
+    q.show_toast("Place in viewport: click a block (Esc cancels)", true, 3.0f32)
+}
+
+/// Applies a pending viewport pick: casts the camera ray through `(q.fx_pick_mx, q.fx_pick_my)`
+/// from the active camera mode, raycasts the loaded voxels and moves the selected emitter to the
+/// hit block centre + 0.5. On a miss the emitter stays put, placement stays armed and a toast
+/// asks for another click. Returns true when the emitter moved (disarms placement).
+pub fn apply_fx_pick(
+    mut q: QuickState, set: mesh.ChunkSet, registry: mcdata.BlockStateRegistry, w: f32, h: f32,
+) -> bool {
+    if !q.fx_place_armed { return false }
+    let sel: i64 = fx_active(q)
+    if sel < 0i64 {
+        q.fx_place_armed = false
+        fx_refresh(mut q)
+        return false
+    }
+    let (origin, dir) = camera_pick_ray(
+        q.camera_mode, q.pivot, q.azimuth, q.elevation_deg, q.distance, q.fly_pos, q.fly_yaw,
+        q.fly_pitch, q.iso_size, q.fov_deg, w, h, q.fx_pick_mx, q.fx_pick_my,
+    )
+    let hit = match raycast_blocks(set, registry, origin, dir, 512.0f32) {
+        .Some(hv) => hv,
+        .None => {
+            q.show_toast("No block under the cursor — try again (Esc cancels)", false, 2.5f32)
+            return false
+        },
+    }
+    let e = q.fx_emitters.view_of()[sel.to_u64()].clone()
+    e.pos = fx_pick_position(hit.x, hit.y, hit.z)
+    q.fx_place_armed = false
+    q.fx_pick_pending = false
+    fx_store(mut q, sel, e)
+    let nm = fx_preset_name_of(e.preset_id)
+    q.show_toast("Placed ${nm} at (${hit.x}, ${hit.y}, ${hit.z})", true, 2.5f32)
+    true
+}
+
+// ---------------------------------------------------------------------------
+// Studio slider bridge (Fx emitters section; slider ranges live in studio.blood)
+// ---------------------------------------------------------------------------
+
+/// Value of FX-emitter slider `id` for the selected emitter (0 when none is selected).
+pub fn fx_slider_value(q: QuickState, id: u32) -> f32 {
+    let sel: i64 = fx_active(q)
+    if sel < 0i64 { return 0.0f32 }
+    let e = fx_emitters_at(q, sel)
+    if id == CID_T_FX_RADIUS { return e.radius }
+    if id == CID_T_FX_COUNT { return e.count.to_f32() }
+    if id == CID_T_FX_SIZE { return e.size }
+    if id == CID_T_FX_SPEED { return e.speed }
+    if id == CID_T_FX_GRAVITY { return e.gravity }
+    if id == CID_T_FX_LIFETIME { return e.lifetime }
+    if id == CID_T_FX_INTENSITY { return e.intensity }
+    if id == CID_T_FX_TWINKLE { return e.twinkle }
+    0.0f32
+}
+
+priv fn fx_emitters_at(q: QuickState, idx: i64) -> FxEmitterInst {
+    q.fx_emitters.view_of()[idx.to_u64()].clone()
+}
+
+/// Writes FX-emitter slider `id` on the selected emitter (rounded / clamped), refreshing the
+/// cached labels and bumping `settings_rev`.
+pub fn fx_slider_set(mut q: QuickState, id: u32, v: f32) {
+    let sel: i64 = fx_active(q)
+    if sel < 0i64 { return }
+    let e = q.fx_emitters.view_of()[sel.to_u64()].clone()
+    if id == CID_T_FX_RADIUS { e.radius = v }
+    else if id == CID_T_FX_COUNT { e.count = round_dec(fx_clamp_f(v, FX_COUNT_MIN.to_f32(), FX_COUNT_MAX.to_f32()), 0u8).to_u32() }
+    else if id == CID_T_FX_SIZE { e.size = v }
+    else if id == CID_T_FX_SPEED { e.speed = v }
+    else if id == CID_T_FX_GRAVITY { e.gravity = v }
+    else if id == CID_T_FX_LIFETIME { e.lifetime = v }
+    else if id == CID_T_FX_INTENSITY { e.intensity = v }
+    else if id == CID_T_FX_TWINKLE { e.twinkle = v }
+    else { return }
+    fx_store(mut q, sel, e)
+}
+
+/// Double-click reset for FX-emitter slider `id`: restores the selected preset's default value.
+pub fn fx_slider_reset(mut q: QuickState, id: u32) {
+    let sel: i64 = fx_active(q)
+    if sel < 0i64 { return }
+    let e = q.fx_emitters.view_of()[sel.to_u64()].clone()
+    let pi: i64 = fx_preset_index_by_id(e.preset_id)
+    let p = FX_PRESETS[(if pi >= 0i64 { pi.to_u64() } else if e.kind is .Orbs { 4u64 } else { 0u64 })].clone()
+    let v: f32 = if id == CID_T_FX_RADIUS { p.radius }
+        else if id == CID_T_FX_COUNT { p.count.to_f32() }
+        else if id == CID_T_FX_SIZE { p.size }
+        else if id == CID_T_FX_SPEED { p.speed }
+        else if id == CID_T_FX_GRAVITY { p.gravity }
+        else if id == CID_T_FX_LIFETIME { p.lifetime }
+        else if id == CID_T_FX_INTENSITY { p.intensity }
+        else if id == CID_T_FX_TWINKLE { p.twinkle }
+        else { return }
+    fx_slider_set(mut q, id, v)
+}
+
+// ---------------------------------------------------------------------------
+// CLI parser: --fx-emitter SPEC
+// ---------------------------------------------------------------------------
+
+/// Parses one `--fx-emitter` SPEC:
+///   KIND:PRESET,X,Y,Z[,COUNT[,SIZE[,SPEED]]]   e.g. "sparks:campfire,499,72,899,120"
+///   PRESET,X,Y,Z[,COUNT[,SIZE[,SPEED]]]         e.g. "fireflies,500,71,900"
+///   KIND,X,Y,Z[,...]                            e.g. "sparks,500,70,900" (default preset)
+/// KIND = sparks|orbs (or spark|orb); PRESET = preset id or display name (ember_burst / "Ember
+/// burst", campfire / "Campfire sparks", magic_sparkle / magic, welding_spray / welding,
+/// fireflies, floating_orbs / orbs, fairy_dust / fairy). COUNT 8..512, SIZE 0.05..1.5, SPEED
+/// 0..10; positions are clamped by the emitter clamp (x/z ±30,000,000, y -4096..8192). Returns
+/// `.Err(message)` for exit-code-2 CLI errors.
+pub fn parse_fx_emitter_arg(text: str) -> Result<FxEmitterInst, str> {
+    let t = std.text.trim(text)
+    if t.len() == 0u64 {
+        return .Err("--fx-emitter expects KIND|PRESET,X,Y,Z[,COUNT[,SIZE[,SPEED]]]")
+    }
+    // First comma separates the head (kind / preset) from the numeric fields.
+    let b: [u8] = t
+    let comma: i64 = -1i64
+    let i: u64 = 0u64
+    while i < b.len {
+        if b[i] == 44u8 {
+            comma = i.to_i64()
+            break
+        }
+        i += 1u64
+    }
+    if comma <= 0i64 {
+        return .Err("--fx-emitter expects KIND|PRESET,X,Y,Z[,COUNT[,SIZE[,SPEED]]] (e.g. fireflies,500,71,900)")
+    }
+    let head: str = t[0u64..comma.to_u64()]
+    let rest: str = t[comma.to_u64() + 1u64..b.len]
+    // Head: optional "kind:preset", plain preset, or plain kind.
+    let kind_req: i32 = -1i32
+    let preset_part: str = head
+    let hb: [u8] = head
+    let colon: i64 = -1i64
+    let ci: u64 = 0u64
+    while ci < hb.len {
+        if hb[ci] == 58u8 {
+            colon = ci.to_i64()
+            break
+        }
+        ci += 1u64
+    }
+    if colon >= 0i64 {
+        let ktok: str = head[0u64..colon.to_u64()]
+        kind_req = fx_kind_token_id(ktok)
+        if kind_req < 0i32 {
+            return .Err("--fx-emitter: unknown kind '${ktok}' (expected sparks|orbs)")
+        }
+        preset_part = head[colon.to_u64() + 1u64..hb.len]
+    } else if fx_kind_token_id(head) >= 0i32 {
+        kind_req = fx_kind_token_id(head)
+        preset_part = ""
+    }
+    let pidx: i64 = -1i64
+    if preset_part.len() > 0u64 {
+        pidx = fx_preset_index_of(preset_part)
+        if pidx < 0i64 {
+            return .Err("--fx-emitter: unknown preset '${preset_part}'")
+        }
+        let pk = FX_PRESETS[pidx.to_u64()].kind
+        if kind_req >= 0i32 && fx_kind_id(pk).to_i32() != kind_req {
+            let kt: str = fx_kind_title(if kind_req == 0i32 { .Sparks } else { .Orbs })
+            return .Err("--fx-emitter: preset '${FX_PRESETS[pidx.to_u64()].id}' is not a ${kt} emitter")
+        }
+    } else {
+        if kind_req < 0i32 {
+            return .Err("--fx-emitter: unknown kind or preset '${head}'")
+        }
+        let dk: FxKind = if kind_req == 1i32 { .Orbs } else { .Sparks }
+        pidx = fx_preset_index_of(fx_default_preset_id(dk))
+    }
+    // Numeric fields: x,y,z[,count[,size[,speed]]].
+    let vals: [f32; 8] = [0.0f32; 8]
+    let nf: i64 = fx_parse_number_fields(rest, mut vals)
+    if nf < 3i64 {
+        return .Err("--fx-emitter: expected X,Y,Z[,COUNT[,SIZE[,SPEED]]] after the preset")
+    }
+    let p = FX_PRESETS[pidx.to_u64()].clone()
+    let inst = fx_inst_from_preset(p, [vals[0u64], vals[1u64], vals[2u64]])
+    if nf >= 4i64 {
+        let cf: f32 = vals[3u64]
+        if cf < FX_COUNT_MIN.to_f32() - 0.001f32 || cf > FX_COUNT_MAX.to_f32() + 0.001f32 {
+            return .Err("--fx-emitter: count must be 8..512")
+        }
+        inst.count = round_dec(cf, 0u8).to_u32()
+    }
+    if nf >= 5i64 {
+        let sf: f32 = vals[4u64]
+        if sf < FX_SIZE_MIN || sf > FX_SIZE_MAX {
+            return .Err("--fx-emitter: size must be 0.05..1.5")
+        }
+        inst.size = sf
+    }
+    if nf >= 6i64 {
+        let vf: f32 = vals[5u64]
+        if vf < FX_SPEED_MIN || vf > FX_SPEED_MAX {
+            return .Err("--fx-emitter: speed must be 0..10")
+        }
+        inst.speed = vf
+    }
+    if nf > 6i64 {
+        return .Err("--fx-emitter: too many fields (max X,Y,Z,COUNT,SIZE,SPEED)")
+    }
+    // Reject non-finite values smuggled through overflow.
+    if inst.pos[1u64] < FX_POS_Y_MIN - 1.0e6f32 || inst.pos[1u64] > FX_POS_Y_MAX + 1.0e6f32 {
+        return .Err("--fx-emitter: position out of range")
+    }
+    .Ok(fx_clamp_inst(inst))
+}
+
+/// Splits `rest` on commas and parses each field as a signed float into `out` (max 8); returns
+/// the field count, or -1 on a malformed number / too many fields.
+priv fn fx_parse_number_fields(rest: str, mut out: [f32; 8]) -> i64 {
+    let b: [u8] = rest
+    let n: u64 = 0u64
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i <= b.len {
+        if i == b.len || b[i] == 44u8 {
+            if n >= 8u64 { return -1i64 }
+            let tok: str = rest[start..i]
+            match tl_parse_f32(tok) {
+                .Some(v) => { out[n] = v },
+                .None => { return -1i64 },
+            }
+            n += 1u64
+            start = i + 1u64
+        }
+        i += 1u64
+    }
+    n.to_i64()
+}
+
+// ---------------------------------------------------------------------------
+// Settings persistence helpers
+// ---------------------------------------------------------------------------
+
+/// Settings.json record of one emitter (flat scalar fields; std.json friendly). Missing / zero
+/// fields are healed from the preset by `fx_inst_from_save`.
+@derive(std.Json, std.Eq, std.Show)
+pub struct FxEmitterSave {
+    pub kind: str = "",
+    pub preset: str = "",
+    pub px: f32 = 0.0f32,
+    pub py: f32 = 0.0f32,
+    pub pz: f32 = 0.0f32,
+    pub radius: f32 = 0.0f32,
+    pub count: u32 = 0u32,
+    pub size: f32 = 0.0f32,
+    pub speed: f32 = 0.0f32,
+    pub gravity: f32 = 0.0f32,
+    pub lifetime: f32 = 0.0f32,
+    pub wander: f32 = 0.0f32,
+    pub twinkle: f32 = 0.0f32,
+    pub streak: f32 = 0.0f32,
+    pub color_r: f32 = 0.0f32,
+    pub color_g: f32 = 0.0f32,
+    pub color_b: f32 = 0.0f32,
+    pub intensity: f32 = 0.0f32,
+    pub color_preset: i32 = -1i32,
+}
+
+/// Snapshot of one emitter for settings.json.
+pub fn fx_save_from_inst(inst: FxEmitterInst) -> FxEmitterSave {
+    let c = fx_clamp_inst(inst)
+    FxEmitterSave {
+        kind: if c.kind is .Orbs { "orbs" } else { "sparks" }.clone(),
+        preset: c.preset_id.clone(),
+        px: c.pos[0u64], py: c.pos[1u64], pz: c.pos[2u64],
+        radius: c.radius, count: c.count, size: c.size, speed: c.speed, gravity: c.gravity,
+        lifetime: c.lifetime, wander: c.wander, twinkle: c.twinkle, streak: c.streak,
+        color_r: c.color[0u64], color_g: c.color[1u64], color_b: c.color[2u64],
+        intensity: c.intensity, color_preset: c.color_preset.to_i32(),
+    }
+}
+
+/// Restores one emitter from settings.json: resolves the preset (id or display name, matching
+/// the kind when given), heals missing/zero parameter fields with the preset defaults, then
+/// clamps everything.
+pub fn fx_inst_from_save(s: FxEmitterSave) -> FxEmitterInst {
+    let kind: FxKind = .Sparks
+    if fx_kind_token_id(s.kind) == 1i32 { kind = .Orbs }
+    let pi: i64 = fx_preset_index_of(s.preset)
+    if pi >= 0i64 && fx_kind_id(FX_PRESETS[pi.to_u64()].kind) != fx_kind_id(kind) {
+        pi = -1i64
+    }
+    if pi < 0i64 {
+        pi = if kind is .Orbs { 4i64 } else { 0i64 }
+    }
+    let p = FX_PRESETS[pi.to_u64()].clone()
+    let out = fx_inst_from_preset(p, [s.px, s.py, s.pz])
+    if s.radius > 0.0f32 { out.radius = s.radius }
+    if s.count > 0u32 { out.count = s.count }
+    if s.size > 0.0f32 { out.size = s.size }
+    // speed/gravity/lifetime/wander/twinkle/streak: 0 can be a legitimate explicit value only
+    // for speed (0 = stationary); the others heal to the preset default when left at 0.
+    if s.speed > 0.0f32 { out.speed = s.speed }
+    if s.gravity < -0.0001f32 || s.gravity > 0.0001f32 { out.gravity = s.gravity }
+    if s.lifetime > 0.0f32 { out.lifetime = s.lifetime }
+    if s.wander > 0.0f32 { out.wander = s.wander }
+    if s.twinkle > 0.0f32 { out.twinkle = s.twinkle }
+    if s.streak > 0.0f32 { out.streak = s.streak }
+    if s.color_r > 0.0f32 || s.color_g > 0.0f32 || s.color_b > 0.0f32 {
+        out.color = [s.color_r, s.color_g, s.color_b]
+    }
+    if s.intensity > 0.0f32 { out.intensity = s.intensity }
+    out.color_preset = if s.color_preset >= -1i32 && s.color_preset.to_i64() < FX_COLOR_COUNT.to_i64() {
+        s.color_preset.to_i64()
+    } else {
+        fx_color_index_of(out.color)
+    }
+    fx_clamp_inst(out)
+}
+
+/// Normalizes a decoded settings emitter list: restores each record (preset defaults for zero
+/// fields + clamp), caps the list at 16 emitters and the total particles at 4096 (counts of
+/// later emitters are trimmed to fit).
+pub fn fx_normalize_saves(list: [FxEmitterSave]) -> Vec<FxEmitterSave> {
+    let out: Vec<FxEmitterSave> = Vec.with_capacity<FxEmitterSave>(if list.len() > FX_MAX_EMITTERS { FX_MAX_EMITTERS } else { list.len() })
+    let budget: u32 = FX_MAX_PARTICLES
+    let i: u64 = 0u64
+    while i < list.len() && out.len() < FX_MAX_EMITTERS && budget > 0u32 {
+        let inst = fx_inst_from_save(list[i].clone())
+        let sv = fx_save_from_inst(inst)
+        if sv.count > budget { sv.count = budget }
+        if sv.count < FX_COUNT_MIN { break }
+        budget -= sv.count
+        out.push(sv)
+        i += 1u64
+    }
+    out
+}
+
+/// Snapshot of `q.fx_emitters` for settings.json (called only when settings are saved).
+pub fn fx_saves_from_q(q: QuickState) -> Vec<FxEmitterSave> {
+    let out: Vec<FxEmitterSave> = Vec.with_capacity<FxEmitterSave>(q.fx_emitters.len())
+    let i: u64 = 0u64
+    while i < q.fx_emitters.len() && i < FX_MAX_EMITTERS {
+        out.push(fx_save_from_inst(q.fx_emitters.view_of()[i].clone()))
+        i += 1u64
+    }
+    out
+}
+
+/// Replaces `q.fx_emitters` with the normalized settings list (empty list clears), resets the
+/// selection to the first emitter and refreshes labels. Does not bump `settings_rev`.
+pub fn fx_load_saves(mut q: QuickState, list: [FxEmitterSave]) {
+    let norm = fx_normalize_saves(list)
+    q.fx_emitters.clear()
+    let i: u64 = 0u64
+    while i < norm.len() {
+        q.fx_emitters.push(fx_inst_from_save(norm[i].clone()))
+        i += 1u64
+    }
+    q.fx_sel = if q.fx_emitters.len() > 0u64 { 0i64 } else { -1i64 }
+    q.fx_place_armed = false
+    q.fx_pick_pending = false
+    fx_refresh(mut q)
+}
+
+/// Replaces `q.fx_emitters` with a CLI list (clamped, up to 16 emitters), selects the first.
+pub fn fx_set_list(mut q: QuickState, list: [FxEmitterInst]) {
+    q.fx_emitters.clear()
+    let budget: u32 = FX_MAX_PARTICLES
+    let i: u64 = 0u64
+    while i < list.len() && q.fx_emitters.len() < FX_MAX_EMITTERS && budget > 0u32 {
+        let c = fx_clamp_inst(list[i])
+        let cnt: u32 = c.count
+        if cnt > budget { cnt = budget }
+        if cnt < FX_COUNT_MIN { break }
+        let e = c.clone()
+        e.count = cnt
+        q.fx_emitters.push(e)
+        budget -= cnt
+        i += 1u64
+    }
+    q.fx_sel = if q.fx_emitters.len() > 0u64 { 0i64 } else { -1i64 }
+    q.fx_place_armed = false
+    q.fx_pick_pending = false
+    fx_refresh(mut q)
+}

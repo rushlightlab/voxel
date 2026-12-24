@@ -70,6 +70,7 @@ pub const SEC_FIN_FILTER: u32 = 30u32;
 pub const SEC_FIN_ACTIVE: u32 = 31u32;
 pub const SEC_FIN_LUT: u32 = 33u32;
 pub const SEC_FIN_GRADE: u32 = 34u32;
+pub const SEC_FIN_FX: u32 = 35u32;
 pub const SEC_OV_FRAME: u32 = 40u32;
 pub const SEC_OV_BRAND: u32 = 41u32;
 pub const SEC_REN_SIZE: u32 = 50u32;
@@ -156,6 +157,17 @@ pub const CID_T_SPLIT_BALANCE: u32 = 249u32;
 pub const CID_T_SPLIT_STRENGTH: u32 = 250u32;
 pub const CID_T_SHARPEN: u32 = 251u32;
 pub const CID_T_CLARITY: u32 = 252u32;
+// 3D FX emitter sliders (Finishing → FX emitters → selected emitter): radius, count, size,
+// speed, gravity, lifetime, intensity, twinkle. IDs 1001..1008 map to the free fmt-cache slots
+// 105..112 (id % 128) of the 128-slot cache.
+pub const CID_T_FX_RADIUS: u32 = 1001u32;
+pub const CID_T_FX_COUNT: u32 = 1002u32;
+pub const CID_T_FX_SIZE: u32 = 1003u32;
+pub const CID_T_FX_SPEED: u32 = 1004u32;
+pub const CID_T_FX_GRAVITY: u32 = 1005u32;
+pub const CID_T_FX_LIFETIME: u32 = 1006u32;
+pub const CID_T_FX_INTENSITY: u32 = 1007u32;
+pub const CID_T_FX_TWINKLE: u32 = 1008u32;
 // Cycles.
 pub const CID_C_FILTER: u32 = 41u32;
 pub const CID_C_PARTICLES: u32 = 42u32;
@@ -184,6 +196,9 @@ pub const CID_C_STYLE_OUTLINE: u32 = 261u32;
 pub const CID_C_LUT: u32 = 262u32;
 pub const CID_C_SPLIT_SHADOW: u32 = 263u32;
 pub const CID_C_SPLIT_HIGHLIGHT: u32 = 264u32;
+// Finishing → FX emitters cycles: selected emitter preset (within its kind) and colour table.
+pub const CID_C_FX_PRESET: u32 = 270u32;
+pub const CID_C_FX_COLOR: u32 = 271u32;
 // Toggles.
 pub const CID_G_DOF: u32 = 50u32;
 pub const CID_G_TRANSPARENT: u32 = 51u32;
@@ -242,6 +257,15 @@ pub const CID_B_ANIM_RENDER: u32 = 219u32;
 // Finishing → LUT "Reload LUTs" (re-scans the .cube folder). Drained by the app loop.
 pub const CID_B_STYLE_RELOAD: u32 = 231u32;
 pub const CID_B_LUT_RELOAD: u32 = 232u32;
+// Finishing → FX emitters buttons: add presets at the focus (arg 0: Ember burst / + Sparks,
+// 1: Fireflies, 2: Floating orbs, 3: Magic sparkle), "Place in viewport", "Clear emitters", and
+// the per-row select / delete buttons (row i at CID_B_FX_ROW0+i, delete at CID_B_FX_DEL0+i,
+// arg = emitter index 0..FX_LIST_VISIBLE-1).
+pub const CID_B_FX_ADD0: u32 = 340u32; // +0..3
+pub const CID_B_FX_PLACE: u32 = 344u32;
+pub const CID_B_FX_CLEAR: u32 = 345u32;
+pub const CID_B_FX_ROW0: u32 = 346u32; // +0..7
+pub const CID_B_FX_DEL0: u32 = 354u32; // +0..7
 
 // Info row ids (RK_INFO / RK_INFO2).
 pub const I_WORLD_TITLE: u32 = 1u32;
@@ -288,6 +312,9 @@ pub const I_RECENT_WORLDS: u32 = 44u32;
 pub const I_CUSTOM_INFO: u32 = 45u32;
 pub const I_CUSTOM_ERROR: u32 = 46u32;
 pub const I_LUT_INFO: u32 = 47u32;
+pub const I_FX_INFO: u32 = 48u32;
+pub const I_FX_PICK: u32 = 49u32;
+pub const I_FX_TIP: u32 = 50u32;
 // Rig-info row ids (Finishing → Active effects; RK_RIGINFO).
 pub const R_STYLE: u32 = 10u32;
 pub const R_FILTER: u32 = 1u32;
@@ -711,6 +738,7 @@ pub fn QuickState.to_settings(q: QuickState) -> AppSettings {
         clarity: q.clarity,
         last_world: q.last_world.clone(),
         recent_worlds: q.recent_worlds.clone(),
+        fx_emitters: fx_saves_from_q(q),
     }
 }
 
@@ -780,7 +808,20 @@ pub fn studio_slider_label(id: u32) -> str {
     if id == CID_T_SPLIT_STRENGTH { return "Split strength" }
     if id == CID_T_SHARPEN { return "Sharpen" }
     if id == CID_T_CLARITY { return "Clarity" }
+    if id == CID_T_FX_RADIUS { return "Radius" }
+    if id == CID_T_FX_COUNT { return "Count" }
+    if id == CID_T_FX_SIZE { return "Size" }
+    if id == CID_T_FX_SPEED { return "Speed" }
+    if id == CID_T_FX_GRAVITY { return "Gravity" }
+    if id == CID_T_FX_LIFETIME { return "Lifetime" }
+    if id == CID_T_FX_INTENSITY { return "Intensity" }
+    if id == CID_T_FX_TWINKLE { return "Twinkle" }
     "Value"
+}
+
+/// True for the eight FX-emitter slider ids (Finishing → FX emitters → selected emitter).
+pub fn fx_slider_id(id: u32) -> bool {
+    id >= CID_T_FX_RADIUS && id <= CID_T_FX_TWINKLE
 }
 
 /// Which custom-card param a slider id addresses (0..3), or -1 for any other slider.
@@ -911,6 +952,14 @@ pub fn studio_slider_min(id: u32) -> f32 {
         return 0.0f32
     }
     if id == CID_T_SPLIT_BALANCE { return 0.2f32 }
+    if id == CID_T_FX_RADIUS { return FX_RADIUS_MIN }
+    if id == CID_T_FX_COUNT { return FX_COUNT_MIN.to_f32() }
+    if id == CID_T_FX_SIZE { return FX_SIZE_MIN }
+    if id == CID_T_FX_SPEED { return FX_SPEED_MIN }
+    if id == CID_T_FX_GRAVITY { return FX_GRAVITY_MIN }
+    if id == CID_T_FX_LIFETIME { return FX_LIFETIME_MIN }
+    if id == CID_T_FX_INTENSITY { return FX_INTENSITY_MIN }
+    if id == CID_T_FX_TWINKLE { return FX_TWINKLE_MIN }
     0.0f32
 }
 
@@ -964,6 +1013,14 @@ pub fn studio_slider_max(id: u32) -> f32 {
         return 1.0f32
     }
     if id == CID_T_SPLIT_BALANCE { return 0.8f32 }
+    if id == CID_T_FX_RADIUS { return FX_RADIUS_MAX }
+    if id == CID_T_FX_COUNT { return FX_COUNT_MAX.to_f32() }
+    if id == CID_T_FX_SIZE { return FX_SIZE_MAX }
+    if id == CID_T_FX_SPEED { return FX_SPEED_MAX }
+    if id == CID_T_FX_GRAVITY { return FX_GRAVITY_MAX }
+    if id == CID_T_FX_LIFETIME { return FX_LIFETIME_MAX }
+    if id == CID_T_FX_INTENSITY { return FX_INTENSITY_MAX }
+    if id == CID_T_FX_TWINKLE { return FX_TWINKLE_MAX }
     1.0f32
 }
 
@@ -971,10 +1028,11 @@ pub fn studio_slider_dec(id: u32) -> u8 {
     if id == CID_T_LIGHT { return 0u8 }
     if id == CID_T_FOV || id == CID_T_ELEV || id == CID_T_AZIMUTH || id == CID_T_ISO_SIZE || id == CID_T_FLY_SPEED
         || id == CID_T_FLY_YAW || id == CID_T_FLY_PITCH || id == CID_T_DOF_FOCUS || id == CID_T_DOF_MAX_BLUR
-        || id == CID_T_CLOUD_ALT || id == CID_T_CLOUD_THICK || clip_slider_id(id) || id == CID_T_PATH_DURATION {
+        || id == CID_T_CLOUD_ALT || id == CID_T_CLOUD_THICK || clip_slider_id(id) || id == CID_T_PATH_DURATION
+        || id == CID_T_FX_COUNT {
         return 0u8
     }
-    if id == CID_T_PATH_PLAYHEAD { return 1u8 }
+    if id == CID_T_PATH_PLAYHEAD || id == CID_T_FX_INTENSITY { return 1u8 }
     2u8
 }
 
@@ -993,7 +1051,8 @@ pub fn studio_slider_suffix(id: u32) -> str {
     }
     if id == CID_T_MAT_RADIUS { return " b" }
     if clip_slider_id(id) { return " b" }
-    if id == CID_T_PATH_DURATION || id == CID_T_PATH_PLAYHEAD { return " s" }
+    if id == CID_T_PATH_DURATION || id == CID_T_PATH_PLAYHEAD || id == CID_T_FX_LIFETIME { return " s" }
+    if id == CID_T_FX_INTENSITY { return "×" }
     ""
 }
 
@@ -1033,6 +1092,7 @@ pub fn studio_slider_value(q: QuickState, id: u32) -> f32 {
     if id == CID_T_SPLIT_STRENGTH { return style_clamp01(q.split_strength) }
     if id == CID_T_SHARPEN { return style_clamp01(q.sharpen) }
     if id == CID_T_CLARITY { return style_clamp01(q.clarity) }
+    if fx_slider_id(id) { return fx_slider_value(q, id) }
     if id == CID_T_DOF_FOCUS {
         if q.tweaks.has_dof_focus { return clamp_f(q.tweaks.dof_focus, studio_slider_min(id), studio_slider_max(id)) }
         return clamp_f(camera_focus_dist(q.camera_mode, q.distance), studio_slider_min(id), studio_slider_max(id))
@@ -1124,6 +1184,7 @@ pub fn studio_slider_set(mut q: QuickState, id: u32, v: f32) {
     if id == CID_T_SPLIT_STRENGTH { q.split_strength = val; q.settings_rev += 1u64; return }
     if id == CID_T_SHARPEN { q.sharpen = val; q.settings_rev += 1u64; return }
     if id == CID_T_CLARITY { q.clarity = val; q.settings_rev += 1u64; return }
+    if fx_slider_id(id) { fx_slider_set(mut q, id, val); return }
     if id == CID_T_LIGHT {
         q.time_hours = clamp_time_hours(val)
         q.time_mode_custom = true
@@ -1201,6 +1262,7 @@ pub fn studio_slider_reset(mut q: QuickState, id: u32) {
         q.time_hours = q.preset_time_hours
         return
     }
+    if fx_slider_id(id) { fx_slider_reset(mut q, id); return }
     if id == CID_T_FOV { q.fov_deg = CAM_FOV_Y_DEG; return }
     if id == CID_T_ELEV { q.elevation_deg = 38.0f32; return }
     if id == CID_T_AZIMUTH { q.azimuth = 0.72f32; return }
@@ -1380,6 +1442,8 @@ pub fn studio_cycle_label(id: u32) -> str {
     if id == CID_C_LUT { return "LUT" }
     if id == CID_C_SPLIT_SHADOW { return "Shadow tint" }
     if id == CID_C_SPLIT_HIGHLIGHT { return "Highlight tint" }
+    if id == CID_C_FX_PRESET { return "Preset" }
+    if id == CID_C_FX_COLOR { return "Colour" }
     "Cycle"
 }
 
@@ -1424,6 +1488,16 @@ pub fn studio_cycle_value(q: QuickState, id: u32) -> str {
     if id == CID_C_LUT { return lut_cycle_title(q.lut_files.view_of(), q.lut_idx) }
     if id == CID_C_SPLIT_SHADOW { return split_shadow_title(q.split_shadow) }
     if id == CID_C_SPLIT_HIGHLIGHT { return split_highlight_title(q.split_highlight) }
+    if id == CID_C_FX_PRESET {
+        let sel: i64 = fx_active(q)
+        if sel < 0i64 { return "—" }
+        return fx_preset_name_of(q.fx_emitters.view_of()[sel.to_u64()].preset_id)
+    }
+    if id == CID_C_FX_COLOR {
+        let sel: i64 = fx_active(q)
+        if sel < 0i64 { return "—" }
+        return fx_color_title(q.fx_emitters.view_of()[sel.to_u64()].color_preset)
+    }
     ""
 }
 
@@ -1468,6 +1542,7 @@ pub fn studio_cycle_active(q: QuickState, id: u32) -> bool {
     if id == CID_C_LUT { return q.lut_idx != 0u64 }
     if id == CID_C_SPLIT_SHADOW { return q.split_shadow != 0u64 }
     if id == CID_C_SPLIT_HIGHLIGHT { return q.split_highlight != 0u64 }
+    if id == CID_C_FX_PRESET || id == CID_C_FX_COLOR { return fx_active(q) >= 0i64 }
     false
 }
 
@@ -1547,6 +1622,10 @@ pub fn studio_cycle_step(mut q: QuickState, id: u32, prev: bool) {
         q.highlight_tint = split_highlight_rgb(ni)
         if ni != 0u64 && q.split_strength < 0.05f32 { q.split_strength = split_strength_default() }
         q.settings_rev += 1u64
+    } else if id == CID_C_FX_PRESET {
+        fx_cycle_preset(mut q, prev)
+    } else if id == CID_C_FX_COLOR {
+        fx_cycle_color(mut q, prev)
     }
 }
 
@@ -1594,6 +1673,14 @@ pub fn studio_button_label(id: u32, arg: u32) -> str {
     if id == CID_B_ANIM_RENDER { return "Render animation" }
     if id == CID_B_STYLE_RELOAD { return "Reload custom cards" }
     if id == CID_B_LUT_RELOAD { return "Reload LUTs" }
+    if id == CID_B_FX_ADD0 { return "+ Sparks" }
+    if id == CID_B_FX_ADD0 + 1u32 { return "+ Fireflies" }
+    if id == CID_B_FX_ADD0 + 2u32 { return "+ Orbs" }
+    if id == CID_B_FX_ADD0 + 3u32 { return "+ Magic" }
+    if id == CID_B_FX_PLACE { return "Place in viewport" }
+    if id == CID_B_FX_CLEAR { return "Clear emitters" }
+    if id >= CID_B_FX_ROW0 && id < CID_B_FX_ROW0 + FX_LIST_VISIBLE.to_u32() { return "Emitter" }
+    if id >= CID_B_FX_DEL0 && id < CID_B_FX_DEL0 + FX_LIST_VISIBLE.to_u32() { return "×" }
     "Button"
 }
 
@@ -1617,6 +1704,8 @@ pub fn studio_button_active(q: QuickState, id: u32, arg: u32) -> bool {
     }
     if id == CID_B_PATH_PLAY { return q.path_playing }
     if id == CID_B_ANIM_RENDER { return q.anim_active }
+    if id >= CID_B_FX_ROW0 && id < CID_B_FX_ROW0 + FX_LIST_VISIBLE.to_u32() { return q.fx_sel == arg.to_i64() }
+    if id == CID_B_FX_PLACE { return q.fx_place_armed }
     false
 }
 
@@ -1727,6 +1816,26 @@ pub fn studio_control_click(
     if id == CID_B_ANIM_RENDER { q.anim_requested = true; return }
     if id == CID_B_STYLE_RELOAD { q.custom_reload_requested = true; return }
     if id == CID_B_LUT_RELOAD { q.lut_reload_requested = true; return }
+    if id >= CID_B_FX_ADD0 && id < CID_B_FX_ADD0 + 4u32 {
+        // Place a new emitter at the current focus: Ember burst / Fireflies / Floating orbs /
+        // Magic sparkle.
+        let pid: str = if id == CID_B_FX_ADD0 { "ember_burst" }
+            else if id == CID_B_FX_ADD0 + 1u32 { "fireflies" }
+            else if id == CID_B_FX_ADD0 + 2u32 { "floating_orbs" }
+            else { "magic_sparkle" }
+        let _ = fx_add_at_focus(mut q, pid)
+        return
+    }
+    if id >= CID_B_FX_ROW0 && id < CID_B_FX_ROW0 + FX_LIST_VISIBLE.to_u32() {
+        fx_select(mut q, arg.to_i64())
+        return
+    }
+    if id >= CID_B_FX_DEL0 && id < CID_B_FX_DEL0 + FX_LIST_VISIBLE.to_u32() {
+        fx_delete(mut q, arg.to_i64())
+        return
+    }
+    if id == CID_B_FX_PLACE { fx_arm_place(mut q); return }
+    if id == CID_B_FX_CLEAR { fx_clear(mut q); return }
     if id == CID_G_PATH_PREVIEW { q.path_preview_toggle(); return }
     if id == CID_G_CLIP {
         q.clip_enabled = !q.clip_enabled
@@ -1748,7 +1857,8 @@ pub fn studio_control_click(
         || id == CID_C_PT_BOUNCES || id == CID_C_MAT_CLASS || id == CID_C_MAT_TEX || id == CID_C_MAT_COLOR
         || id == CID_C_CLIP_SHAPE || id == CID_C_PATH_EASE || id == CID_C_ANIM_FPS
         || id == CID_C_STYLE_CARD || id == CID_C_STYLE_OUTLINE || id == CID_C_LUT
-        || id == CID_C_SPLIT_SHADOW || id == CID_C_SPLIT_HIGHLIGHT {
+        || id == CID_C_SPLIT_SHADOW || id == CID_C_SPLIT_HIGHLIGHT
+        || id == CID_C_FX_PRESET || id == CID_C_FX_COLOR {
         studio_cycle_step(mut q, id, prev)
     }
 }
@@ -1775,7 +1885,7 @@ pub fn round_dec(v: f32, decimals: u8) -> f32 {
 /// Slot-cached number text ("1.05", "128 b", "63°"): returns the cached string while the
 /// rounded value is unchanged, otherwise rebuilds that one string.
 pub fn fmt_cached(mut q: QuickState, slot: u32, value: f32, decimals: u8, suffix: str) -> str {
-    let s: u64 = slot.to_u64() % 64u64
+    let s: u64 = slot.to_u64() % 128u64
     let r: f32 = round_dec(value, decimals)
     if q.fmt_key[s] == r && q.fmt_txt[s].len() > 0u64 { return q.fmt_txt[s].clone() }
     let out: str = ""
@@ -1995,6 +2105,9 @@ pub fn studio_info_label(id: u32) -> str {
     if id == I_CUSTOM_INFO { return "Custom cards" }
     if id == I_CUSTOM_ERROR { return "Shader error" }
     if id == I_LUT_INFO { return "LUT files" }
+    if id == I_FX_INFO { return "FX emitters" }
+    if id == I_FX_PICK { return "Place" }
+    if id == I_FX_TIP { return "Showing" }
     "Info"
 }
 
@@ -2068,6 +2181,13 @@ pub fn studio_info_value(q: QuickState, info: StudioInfo, id: u32) -> str {
     if id == I_CUSTOM_INFO { return non_empty(q.custom_info_txt) }
     if id == I_CUSTOM_ERROR { return non_empty(q.custom_error_txt) }
     if id == I_LUT_INFO { return non_empty(q.lut_info_txt) }
+    if id == I_FX_INFO { return non_empty(q.fx_info_label) }
+    if id == I_FX_PICK { return non_empty(q.fx_pick_label) }
+    if id == I_FX_TIP {
+        let n: u64 = q.fx_emitters.len()
+        if n <= FX_LIST_VISIBLE { return "1–${FX_LIST_VISIBLE} of ${n}" }
+        return "first ${FX_LIST_VISIBLE} of ${n} — delete some to edit the rest"
+    }
     "—"
 }
 
@@ -2181,6 +2301,7 @@ pub fn studio_section_label(sec: u32) -> str {
     if sec == SEC_FIN_FILTER { return "Camera filter & FX" }
     if sec == SEC_FIN_ACTIVE { return "Active effects" }
     if sec == SEC_FIN_LUT { return "LUT" }
+    if sec == SEC_FIN_FX { return "FX emitters" }
     if sec == SEC_FIN_GRADE { return "Split toning & detail" }
     if sec == SEC_OV_FRAME { return "Frame" }
     if sec == SEC_OV_BRAND { return "Branding" }
@@ -2492,6 +2613,54 @@ pub fn studio_build_rows(q: QuickState, panel: Rect, view: Rect) -> StudioRows {
             rb_row(mut rb, RK_BUTTON, CID_B_LUT_RELOAD, 0u32, STUDIO_BTN_H + 2.0f32)
             rb.y += 4.0f32
             rb_row(mut rb, RK_INFO, I_LUT_INFO, 0u32, STUDIO_INFO_H)
+            rb.y += 6.0f32
+        }
+        // 3D FX emitters: add buttons at the focus, emitter list (up to 8 visible rows with
+        // select + delete), then the selected emitter's editor (place in viewport, preset /
+        // colour cycles and parameter sliders) + Clear emitters.
+        rb_section(mut rb, SEC_FIN_FX)
+        if section_open(q, SEC_FIN_FX) {
+            rb_row(mut rb, RK_INFO2, I_FX_INFO, 0u32, STUDIO_INFO2_H)
+            rb_grid(mut rb, RK_BUTTON, CID_B_FX_ADD0, 0u32, 4u64, 2u64, 26.0f32, 6.0f32)
+            rb.y += 8.0f32
+            let fxn: u64 = q.fx_emitters.len()
+            if fxn > 0u64 {
+                let vis_n: u64 = if fxn > FX_LIST_VISIBLE { FX_LIST_VISIBLE } else { fxn }
+                let fi: u64 = 0u64
+                while fi < vis_n {
+                    let ry: f32 = rb.y
+                    rb_push(mut rb, RK_BUTTON, CID_B_FX_ROW0 + fi.to_u32(), fi.to_u32(), rb.x, ry, rb.w - 30.0f32, 26.0f32)
+                    rb_push(mut rb, RK_BUTTON, CID_B_FX_DEL0 + fi.to_u32(), fi.to_u32(), rb.x + rb.w - 26.0f32, ry, 26.0f32, 26.0f32)
+                    rb.y = ry + 28.0f32
+                    fi += 1u64
+                }
+                if fxn > FX_LIST_VISIBLE {
+                    rb_row(mut rb, RK_INFO, I_FX_TIP, 0u32, STUDIO_INFO_H)
+                }
+                rb.y += 6.0f32
+            }
+            let fx_sel: i64 = fx_active(q)
+            if fx_sel >= 0i64 {
+                rb_row(mut rb, RK_INFO, I_FX_PICK, 0u32, STUDIO_INFO_H)
+                rb_row(mut rb, RK_BUTTON, CID_B_FX_PLACE, 0u32, STUDIO_BTN_H + 2.0f32)
+                rb.y += 6.0f32
+                rb_row(mut rb, RK_CYCLE, CID_C_FX_PRESET, 0u32, STUDIO_ROW_H)
+                rb_row(mut rb, RK_CYCLE, CID_C_FX_COLOR, 0u32, STUDIO_ROW_H)
+                rb_row(mut rb, RK_SLIDER, CID_T_FX_RADIUS, 0u32, STUDIO_ROW_H)
+                rb_row(mut rb, RK_SLIDER, CID_T_FX_COUNT, 0u32, STUDIO_ROW_H)
+                rb_row(mut rb, RK_SLIDER, CID_T_FX_SIZE, 0u32, STUDIO_ROW_H)
+                rb_row(mut rb, RK_SLIDER, CID_T_FX_SPEED, 0u32, STUDIO_ROW_H)
+                if q.fx_emitters.view_of()[fx_sel.to_u64()].kind is .Sparks {
+                    rb_row(mut rb, RK_SLIDER, CID_T_FX_GRAVITY, 0u32, STUDIO_ROW_H)
+                    rb_row(mut rb, RK_SLIDER, CID_T_FX_LIFETIME, 0u32, STUDIO_ROW_H)
+                }
+                rb_row(mut rb, RK_SLIDER, CID_T_FX_INTENSITY, 0u32, STUDIO_ROW_H)
+                rb_row(mut rb, RK_SLIDER, CID_T_FX_TWINKLE, 0u32, STUDIO_ROW_H)
+                rb.y += 6.0f32
+            }
+            if fxn > 0u64 {
+                rb_row(mut rb, RK_BUTTON, CID_B_FX_CLEAR, 0u32, STUDIO_BTN_H + 2.0f32)
+            }
             rb.y += 6.0f32
         }
         rb_section(mut rb, SEC_FIN_GRADE)
@@ -2906,6 +3075,11 @@ priv fn draw_studio_row(
             // Recent-world rows show the cached display name (pre-shortened, no per-frame build).
             let si: u64 = r.arg.to_u64()
             if si < q.recent_labels.len() && q.recent_labels[si].len() > 0u64 { lbl = q.recent_labels[si].clone() }
+        }
+        if r.id >= CID_B_FX_ROW0 && r.id < CID_B_FX_ROW0 + FX_LIST_VISIBLE.to_u32() {
+            // FX emitter rows show the cached "<Preset> · x,y,z" label (rebuilt on edits only).
+            let si: u64 = r.arg.to_u64()
+            if si < q.fx_labels.len() && q.fx_labels[si].len() > 0u64 { lbl = q.fx_labels[si].clone() }
         }
         panel_button(
             app, th, mut b, r.rect, lbl, false, hov, pressed,

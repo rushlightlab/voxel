@@ -42,6 +42,9 @@ namespace app
 ///   last_world    world root path of the most recent successful load ("" = none; reopened on
 ///                 start unless --home / --world / --demo is given)
 ///   recent_worlds recent world root paths, most recent first (deduped case-insensitively, max 8)
+///   fx_emitters   3D FX emitter layers (sparks / orbs) placed in the scene: kind, preset, world
+///                 position and parameter overrides; restored on start, normalized/clamped to
+///                 16 emitters and the 4096-particle budget (fx_normalize_saves)
 @derive(std.Json, std.Eq, std.Show)
 pub struct AppSettings {
     pub theme: str = "system",
@@ -83,6 +86,7 @@ pub struct AppSettings {
     pub clarity: f32 = 0.0f32,
     pub last_world: str = "",
     pub recent_worlds: Vec<str> = [],
+    pub fx_emitters: Vec<FxEmitterSave> = [],
 }
 
 /// Max recent worlds kept in settings.json (most recent first).
@@ -268,6 +272,7 @@ pub fn normalize_settings(s: AppSettings) -> AppSettings {
         clarity: s.clarity,
         last_world: s.last_world.clone(),
         recent_worlds: s.recent_worlds.clone(),
+        fx_emitters: s.fx_emitters.clone(),
     }
     out.theme = normalize_appearance(s.theme).clone()
     // Recent worlds: trim trailing separators, dedupe case-insensitively, cap at 8. last_world is
@@ -351,6 +356,9 @@ pub fn normalize_settings(s: AppSettings) -> AppSettings {
     out.split_balance = if s.split_balance < 0.2f32 { 0.2f32 } else if s.split_balance > 0.8f32 { 0.8f32 } else { s.split_balance }
     out.sharpen = style_clamp01(s.sharpen)
     out.clarity = style_clamp01(s.clarity)
+    // 3D FX emitters: restore preset defaults for missing/zero fields, clamp ranges, cap at 16
+    // emitters and the 4096-particle budget.
+    out.fx_emitters = fx_normalize_saves(s.fx_emitters.view_of())
     out
 }
 

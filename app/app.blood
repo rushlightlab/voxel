@@ -336,6 +336,14 @@ priv fn usage() -> str {
     s.push("                off. Rules are evaluated in order (later rules win); connected scopes flood-fill\n")
     s.push("                the seed's block state at load; bad syntax exits 2. Saved rules live in\n")
     s.push("                %LOCALAPPDATA%\\Voxel\\materials.json (skipped with --no-settings).\n")
+    s.push("  --fx-emitter SPEC  3D FX emitter layer (repeatable, up to 16; world mode; persists in\n")
+    s.push("                settings.json): KIND:PRESET,X,Y,Z[,COUNT[,SIZE[,SPEED]]] e.g.\n")
+    s.push("                \"fireflies,500,71,900\" or \"sparks:campfire,499,72,899,120\"; presets\n")
+    s.push("                ember_burst, campfire_sparks, magic_sparkle, welding_spray, fireflies,\n")
+    s.push("                floating_orbs, fairy_dust (or kind sparks|orbs); COUNT 8..512, SIZE\n")
+    s.push("                0.05..1.5, SPEED 0..10; bad syntax exits 2; drawn into live frames and\n")
+    s.push("                raster stills (HDR, depth-tested, bloom/DOF aware; DXR PT stills skip them)\n")
+    s.push("  --no-fx-emitters  ignore FX emitters saved in settings.json (CLI --fx-emitter still applies)\n")
     s.push("  --clip SPEC   diorama clip region (world mode): cylinder,R or box,HW,HD (blocks, 1..512);\n")
     s.push("                only blocks inside are meshed/scanned, so the build floats as a cut-out\n")
     s.push("                island with hard cut walls; centered on the pivot unless --clip-center\n")
@@ -2241,7 +2249,7 @@ priv fn build_region_resources(
     match app.texarray_create(mesh.TEX_SIZE, mesh.TEX_SIZE, rs.layers, rs.table.textures.rgba.view_of()) {
         .Ok(t) => { rs.tex_id = t },
         .Err(e) => {
-            let detail: str = match e { .CreateFailed(m) => m, .UploadFailed(m) => m, .StillFailed(m) => m, .LightFailed(m) => m, .StyleFailed(m) => m }
+            let detail: str = match e { .CreateFailed(m) => m, .UploadFailed(m) => m, .StillFailed(m) => m, .LightFailed(m) => m, .StyleFailed(m) => m, .FxFailed(m) => m }
             return .Err("texture array upload failed: ${detail}")
         },
     }
@@ -2285,7 +2293,7 @@ priv fn build_region_resources(
                     rs.indices += mb.indices.len()
                 },
                 .Err(e) => {
-                    let detail: str = match e { .CreateFailed(m) => m, .UploadFailed(m) => m, .StillFailed(m) => m, .LightFailed(m) => m, .StyleFailed(m) => m }
+                    let detail: str = match e { .CreateFailed(m) => m, .UploadFailed(m) => m, .StillFailed(m) => m, .LightFailed(m) => m, .StyleFailed(m) => m, .FxFailed(m) => m }
                     cleanup_meshes(app, rs.mesh_ids, rs.trans_mesh_ids, rs.tex_id)
                     rs.tex_id = gpu.TexArrayId { raw: 0u64 }
                     return .Err("chunk mesh upload failed: ${detail}")
@@ -2303,7 +2311,7 @@ priv fn build_region_resources(
                     rs.trans_verts += mb.translucent_vertices.len()
                 },
                 .Err(e) => {
-                    let detail: str = match e { .CreateFailed(m) => m, .UploadFailed(m) => m, .StillFailed(m) => m, .LightFailed(m) => m, .StyleFailed(m) => m }
+                    let detail: str = match e { .CreateFailed(m) => m, .UploadFailed(m) => m, .StillFailed(m) => m, .LightFailed(m) => m, .StyleFailed(m) => m, .FxFailed(m) => m }
                     cleanup_meshes(app, rs.mesh_ids, rs.trans_mesh_ids, rs.tex_id)
                     rs.tex_id = gpu.TexArrayId { raw: 0u64 }
                     return .Err("chunk translucent mesh upload failed: ${detail}")
@@ -2629,6 +2637,7 @@ priv fn gpu_err_detail(e: gpu.GpuError) -> str {
         .StillFailed(m) => m.clone(),
         .LightFailed(m) => m.clone(),
         .StyleFailed(m) => m.clone(),
+        .FxFailed(m) => m.clone(),
     }
 }
 
@@ -3313,6 +3322,11 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     let has_clarity_arg: bool = false
     let cli_mat_rules: Vec<MaterialRule> = Vec.new<MaterialRule>()
     let has_mat_arg: bool = false
+    // 3D FX emitter layers (--fx-emitter SPEC, repeatable up to 16; --no-fx-emitters skips
+    // settings emitters).
+    let cli_fx_emitters: Vec<FxEmitterInst> = Vec.new<FxEmitterInst>()
+    let has_fx_emitter_arg: bool = false
+    let no_fx_emitters_arg: bool = false
     // Diorama clip region flags (world mode): --clip, --clip-y, --clip-center, --no-clip.
     let clip_arg: ClipArg = ClipArg {
         shape: CLIP_DEFAULT_SHAPE, radius: CLIP_DEFAULT_RADIUS, half_w: CLIP_DEFAULT_HALF_W,
@@ -3950,6 +3964,27 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 },
             }
             ai += 1u64
+        } else if a == "--fx-emitter" && ai + 1u64 < args.len() {
+            match parse_fx_emitter_arg(args[ai + 1u64]) {
+                .Ok(fx) => {
+                    if cli_fx_emitters.len() >= FX_MAX_EMITTERS {
+                        let _ = write_out("error: --fx-emitter: too many emitters (max 16)\n")
+                        return 2u8
+                    }
+                    cli_fx_emitters.push(fx)
+                    has_fx_emitter_arg = true
+                },
+                .Err(m) => {
+                    let _ = err_line(m)
+                    return 2u8
+                },
+            }
+            ai += 1u64
+        } else if a == "--no-fx-emitters" {
+            no_fx_emitters_arg = true
+        } else if a == "--fx-emitter" {
+            let _ = write_out("error: --fx-emitter requires a SPEC argument (e.g. fireflies,500,71,900)\n")
+            return 2u8
         } else if a == "--clip" && ai + 1u64 < args.len() {
             match parse_clip_arg(args[ai + 1u64]) {
                 .Some(ca) => {
@@ -4203,6 +4238,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 .CreateFailed(m) => m,
                 .UploadFailed(m) => m,
                 .StillFailed(m) => m, .LightFailed(m) => m, .StyleFailed(m) => m,
+                .FxFailed(m) => m,
             }
             let msg: str = "error: could not create the window/GPU device: "
             msg.push(detail)
@@ -4558,6 +4594,19 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         q.mat_rules.push(r)
         ri1 += 1u64
     }
+    // 3D FX emitter layers: explicit --fx-emitter specs win over settings.json fx_emitters;
+    // --no-fx-emitters / --no-settings skip the saved list (CLI specs still apply).
+    if has_fx_emitter_arg {
+        fx_set_list(mut q, cli_fx_emitters.view_of())
+        let fm: str = "fx emitters: ${q.fx_emitters.len()} from --fx-emitter\n"
+        let _ = write_out(fm)
+    } else if !no_settings && !no_fx_emitters_arg {
+        fx_load_saves(mut q, loaded_settings.fx_emitters.view_of())
+        if q.fx_emitters.len() > 0u64 {
+            let fm: str = "fx emitters: ${q.fx_emitters.len()} from settings\n"
+            let _ = write_out(fm)
+        }
+    }
 
     // --- Custom .vxshader effect cards + 3D LUT (M23) ---
     // Drop-in folders default to %LOCALAPPDATA%\Voxel\shaders and \luts; --shader-dir /
@@ -4842,6 +4891,15 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     let draws: Vec<DrawItem> = Vec.with_capacity<DrawItem>(rs.trans_mesh_ids.len())
     let light_picks: Vec<LightPick> = Vec.with_capacity<LightPick>(rs.light_cands.len())
     let frame_lights: Vec<gpu.Light> = Vec.with_capacity<gpu.Light>(LIGHT_UPLOAD_MAX)
+    // 3D FX emitters: hoisted 16-slot stack array (gpu.FxEmitter values, no heap) + whether the
+    // GPU pending list currently holds emitters (cleared once when the last emitter is deleted).
+    let fx_live: bool = false
+    let fx_scratch: [gpu.FxEmitter; 16] = [
+        gpu.FxEmitter.none(), gpu.FxEmitter.none(), gpu.FxEmitter.none(), gpu.FxEmitter.none(),
+        gpu.FxEmitter.none(), gpu.FxEmitter.none(), gpu.FxEmitter.none(), gpu.FxEmitter.none(),
+        gpu.FxEmitter.none(), gpu.FxEmitter.none(), gpu.FxEmitter.none(), gpu.FxEmitter.none(),
+        gpu.FxEmitter.none(), gpu.FxEmitter.none(), gpu.FxEmitter.none(), gpu.FxEmitter.none(),
+    ]
     let status_left: str = ""
     // Home screen state + footer "Assets: ..." line (built once; hidden when not on home).
     let hs: HomeState = HomeState.new()
@@ -5159,6 +5217,12 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 q.mat_pick_pending = false
                 let _ = apply_material_pick(mut q, rs.set, rs.registry, cur_w.to_f32(), cur_h.to_f32())
             }
+            // FX emitter placement: the pending viewport left click moves the selected emitter
+            // to the clicked block centre + 0.5 (Esc / the Place button cancel).
+            if q.fx_pick_pending {
+                q.fx_pick_pending = false
+                let _ = apply_fx_pick(mut q, rs.set, rs.registry, cur_w.to_f32(), cur_h.to_f32())
+            }
             // Materials rules changed (Studio edit, toggle, delete, pick capture): re-bake the
             // table + overrides, re-scan lights/water, re-mesh and re-upload (no chunk decode),
             // then persist materials.json. Camera/look/time state is untouched.
@@ -5339,6 +5403,16 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 frame_lights.clear()
             }
             let _ = app.set_lights(frame_lights)
+            // 3D FX emitters: upload the pending list only while emitters exist (or once to clear
+            // it when the last one was deleted) — zero emitters cost no FFI/GPU work at all.
+            if q.fx_emitters.len() > 0u64 {
+                let _ = fx_fill_gpu(q, mut fx_scratch)
+                let _ = app.set_fx_emitters(fx_scratch)
+                fx_live = true
+            } else if fx_live {
+                let _ = app.set_fx_emitters(fx_scratch)
+                fx_live = false
+            }
             // Pass 2: main pass = sky (fullscreen, depth off) -> world meshes.
             let params = apply_particle_override(
                 apply_world_params(
@@ -5403,6 +5477,16 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                     break
                 }
                 di += 1u64
+            }
+            // FX emitter pass: HDR additive particles after the translucent draws, before the
+            // scene ends (bloom/DOF/lenses see them; depth test keeps world occlusion). Runs only
+            // when emitters are live; stills draw the pending list themselves at the still clock.
+            if draw_ok && fx_live {
+                if !app.draw_fx(elapsed_s) {
+                    fail_msg = gpu.last_error()
+                    exit_code = 3u8
+                    draw_ok = false
+                }
             }
             let _ = app.end_scene()
             if !draw_ok { break }

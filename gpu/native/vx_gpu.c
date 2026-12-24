@@ -10,6 +10,7 @@
 #include "shadow_dxil.inc"
 #include "ui2d_dxil.inc"
 #include "water_dxil.inc"
+#include "fx_dxil.inc"
 #include "post_dxil.inc"
 #include "pathtrace_dxil.inc"
 #include "pathtrace_resolve_dxil.inc"
@@ -123,6 +124,10 @@ _Static_assert(offsetof(VxSceneParams, clarity) == 628u, "VxSceneParams.clarity 
 _Static_assert(sizeof(VxSceneParams) == 656u, "VxSceneParams ABI size");
 _Static_assert(sizeof(VxLight) == 32u, "VxLight ABI size");
 _Static_assert(VX_MAX_LIGHTS * sizeof(VxLight) == VX_LIGHT_CB_BYTES, "light buffer holds VX_MAX_LIGHTS");
+_Static_assert(sizeof(VxFxEmitter) == 80u, "VxFxEmitter ABI size");
+_Static_assert(offsetof(VxFxEmitter, spread) == 20u, "VxFxEmitter.spread offset");
+_Static_assert(offsetof(VxFxEmitter, color) == 48u, "VxFxEmitter.color offset");
+_Static_assert(offsetof(VxFxEmitter, seed) == 64u, "VxFxEmitter.seed offset");
 _Static_assert(VX_SWAPCHAIN_BUFFERS == 3u, "RTV slots 3..7 assume 3 swapchain buffers");
 _Static_assert(VX_RTV_HDR_SLOT == VX_SWAPCHAIN_BUFFERS, "hdr RTV slot follows swapchain RTVs");
 _Static_assert(sizeof(VxUiVertex) == VX_UI_VERTEX_BYTES, "VxUiVertex ABI size");
@@ -848,6 +853,115 @@ static bool create_water_pipeline(VxApp *a) {
         COM_RELEASE(a->water_root_sig);
         return false;
     }
+    return true;
+}
+
+// 3D FX emitter PSO: procedural HDR particle billboards (fx.hlsl) drawn into the RGBA16F HDR
+// scene target after opaque/translucent meshes. Root signature: one b0 root-constant block of
+// VX_FX_CONST_DWORDS (52) dwords = emitter params + camera basis/aspect/height + time + view_proj.
+// No input layout (SV_VertexID quad + SV_InstanceID particle), no SRVs/samplers. Blend ONE/ONE
+// (additive HDR), depth test LESS with depth write off (compatible with both the writable depth
+// state after opaque draws and the read-only DEPTH_READ DSV after translucent water draws).
+static bool create_fx_pipeline(VxApp *a) {
+    D3D12_ROOT_PARAMETER params[1];
+    memset(params, 0, sizeof(params));
+    params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    params[0].Constants.ShaderRegister = 0u;
+    params[0].Constants.RegisterSpace = 0u;
+    params[0].Constants.Num32BitValues = VX_FX_CONST_DWORDS;
+    params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+
+    D3D12_ROOT_SIGNATURE_DESC rsd;
+    memset(&rsd, 0, sizeof(rsd));
+    rsd.NumParameters = 1u;
+    rsd.pParameters = params;
+    rsd.NumStaticSamplers = 0u;
+    rsd.pStaticSamplers = NULL;
+    rsd.Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
+
+    ID3DBlob *sig = NULL;
+    ID3DBlob *err = NULL;
+    HRESULT hr = D3D12SerializeRootSignature(&rsd, D3D_ROOT_SIGNATURE_VERSION_1_0, &sig, &err);
+    if (FAILED(hr) || !sig) {
+        vx_log("fx root signature serialize failed (0x%08lX): %s", (unsigned long)hr,
+               (err && ID3D10Blob_GetBufferPointer(err)) ? (const char *)ID3D10Blob_GetBufferPointer(err) : "");
+        COM_RELEASE(err);
+        return false;
+    }
+    COM_RELEASE(err);
+    hr = ID3D12Device_CreateRootSignature(a->device, 0u, ID3D10Blob_GetBufferPointer(sig),
+                                          ID3D10Blob_GetBufferSize(sig), &IID_ID3D12RootSignature,
+                                          (void **)&a->fx_root_sig);
+    COM_RELEASE(sig);
+    if (FAILED(hr) || !a->fx_root_sig) {
+        vx_log("fx CreateRootSignature failed (0x%08lX)", (unsigned long)hr);
+        COM_RELEASE(a->fx_root_sig);
+        return false;
+    }
+
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC d;
+    memset(&d, 0, sizeof(d));
+    d.pRootSignature = a->fx_root_sig;
+    d.VS.pShaderBytecode = vx_dxil_fx_vs;
+    d.VS.BytecodeLength = sizeof(vx_dxil_fx_vs);
+    d.PS.pShaderBytecode = vx_dxil_fx_ps;
+    d.PS.BytecodeLength = sizeof(vx_dxil_fx_ps);
+    d.InputLayout.pInputElementDescs = NULL;
+    d.InputLayout.NumElements = 0u;
+    d.BlendState.AlphaToCoverageEnable = FALSE;
+    d.BlendState.IndependentBlendEnable = FALSE;
+    d.BlendState.RenderTarget[0].BlendEnable = TRUE;
+    d.BlendState.RenderTarget[0].LogicOpEnable = FALSE;
+    d.BlendState.RenderTarget[0].SrcBlend = D3D12_BLEND_ONE;
+    d.BlendState.RenderTarget[0].DestBlend = D3D12_BLEND_ONE;
+    d.BlendState.RenderTarget[0].BlendOp = D3D12_BLEND_OP_ADD;
+    d.BlendState.RenderTarget[0].SrcBlendAlpha = D3D12_BLEND_ONE;
+    d.BlendState.RenderTarget[0].DestBlendAlpha = D3D12_BLEND_ONE;
+    d.BlendState.RenderTarget[0].BlendOpAlpha = D3D12_BLEND_OP_ADD;
+    d.BlendState.RenderTarget[0].LogicOp = D3D12_LOGIC_OP_NOOP;
+    d.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+    d.SampleMask = UINT_MAX;
+    d.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+    d.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+    d.RasterizerState.FrontCounterClockwise = TRUE;
+    d.RasterizerState.DepthClipEnable = TRUE;
+    d.RasterizerState.MultisampleEnable = FALSE;
+    d.RasterizerState.AntialiasedLineEnable = FALSE;
+    d.DepthStencilState.DepthEnable = TRUE;
+    d.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+    d.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS;
+    d.DepthStencilState.StencilEnable = FALSE;
+    d.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    d.NumRenderTargets = 1u;
+    d.RTVFormats[0] = DXGI_FORMAT_R16G16B16A16_FLOAT; // linear HDR scene target
+    d.DSVFormat = DXGI_FORMAT_D32_FLOAT;
+    d.SampleDesc.Count = 1u;
+    d.SampleDesc.Quality = 0u;
+
+    hr = ID3D12Device_CreateGraphicsPipelineState(a->device, &d, &IID_ID3D12PipelineState, (void **)&a->fx_pso);
+    if (FAILED(hr) || !a->fx_pso) {
+        vx_log("fx CreateGraphicsPipelineState failed (0x%08lX)", (unsigned long)hr);
+        COM_RELEASE(a->fx_pso);
+        COM_RELEASE(a->fx_root_sig);
+        return false;
+    }
+    return true;
+}
+
+static bool ensure_fx_pipeline(VxApp *a) {
+    if (!a) return false;
+    if (a->fx_pso && a->fx_root_sig) {
+        a->has_fx = true;
+        return true;
+    }
+    if (a->fx_tried) return false;
+    a->fx_tried = true;
+    if (!create_fx_pipeline(a)) {
+        a->has_fx = false;
+        vx_set_error("vx_fx_draw: FX emitter pipeline unavailable");
+        return false;
+    }
+    a->has_fx = true;
     return true;
 }
 
@@ -2580,6 +2694,13 @@ static bool init_gpu(VxApp *a, int32_t adapter_index, uint32_t flags) {
     // Per-frame local light buffer (64 lights x 32 B per back buffer, mapped UPLOAD heap).
     a->pending_light_count = 0u;
     memset(a->pending_lights, 0, sizeof(a->pending_lights));
+    // 3D FX emitters: CPU-side pending list only (no GPU buffer; lazily created PSO on first draw).
+    a->pending_fx_count = 0u;
+    memset(a->pending_fx, 0, sizeof(a->pending_fx));
+    a->has_fx = false;
+    a->fx_tried = false;
+    a->fx_pso = NULL;
+    a->fx_root_sig = NULL;
     a->lights_cb = create_buffer_resource(a->device, D3D12_HEAP_TYPE_UPLOAD,
                                           D3D12_RESOURCE_STATE_GENERIC_READ,
                                           (uint64_t)VX_LIGHT_CB_SLOTS * VX_LIGHT_CB_BYTES);
@@ -3544,6 +3665,8 @@ static void release_app(VxApp *a) {
     COM_RELEASE(a->world_root_sig);
     COM_RELEASE(a->water_pso);
     COM_RELEASE(a->water_root_sig);
+    COM_RELEASE(a->fx_pso);
+    COM_RELEASE(a->fx_root_sig);
     COM_RELEASE(a->post_bright_pso);
     COM_RELEASE(a->post_down_pso);
     COM_RELEASE(a->post_blur_pso);
@@ -4621,6 +4744,44 @@ static void pack_scene_state(VxApp *a, const VxSceneParams *params, bool shadow_
     a->scene_cam[19] = 0.0f;
     a->scene_cb_va = cb_va;
     a->scene_lights_va = lights_va;
+    // Camera basis for fx.hlsl billboards: the upper 3x3 of inverse(view_proj) = V^-1 * P^-1
+    // has columns along world-space camera right / up / backward for perspective and ortho
+    // projections, so right = normalize(col0), up = normalize(col1), forward = up x right.
+    {
+        float rx = g.inv_view_proj[0], ry = g.inv_view_proj[1], rz = g.inv_view_proj[2];
+        float ux = g.inv_view_proj[4], uy = g.inv_view_proj[5], uz = g.inv_view_proj[6];
+        float rl = sqrtf(rx * rx + ry * ry + rz * rz);
+        float ul = sqrtf(ux * ux + uy * uy + uz * uz);
+        if (rl > 1e-6f) {
+            rx /= rl; ry /= rl; rz /= rl;
+        } else {
+            rx = 1.0f; ry = 0.0f; rz = 0.0f;
+        }
+        if (ul > 1e-6f) {
+            ux /= ul; uy /= ul; uz /= ul;
+        } else {
+            ux = 0.0f; uy = 1.0f; uz = 0.0f;
+        }
+        // forward = cross(up, right)
+        float fx = uy * rz - uz * ry;
+        float fy = uz * rx - ux * rz;
+        float fz = ux * ry - uy * rx;
+        float fl = sqrtf(fx * fx + fy * fy + fz * fz);
+        if (fl > 1e-6f) {
+            fx /= fl; fy /= fl; fz /= fl;
+        } else {
+            fx = 0.0f; fy = 0.0f; fz = -1.0f;
+        }
+        a->scene_cam_right[0] = rx;
+        a->scene_cam_right[1] = ry;
+        a->scene_cam_right[2] = rz;
+        a->scene_cam_up[0] = ux;
+        a->scene_cam_up[1] = uy;
+        a->scene_cam_up[2] = uz;
+        a->scene_cam_fwd[0] = fx;
+        a->scene_cam_fwd[1] = fy;
+        a->scene_cam_fwd[2] = fz;
+    }
     a->scene_exposure = params->exposure;
     a->scene_bloom[0] = bloom_threshold;
     a->scene_bloom[1] = bloom_intensity;
@@ -4794,6 +4955,112 @@ bool vx_set_lights(uint64_t handle, const VxLight *lights, uint32_t count) {
     }
     a->pending_light_count = count;
     if (count > 0u) memcpy(a->pending_lights, lights, (size_t)count * sizeof(VxLight));
+    return true;
+}
+
+bool vx_set_fx_emitters(uint64_t handle, const VxFxEmitter *emitters, uint32_t count) {
+    g_last_error[0] = '\0';
+    VxApp *a = app_from_handle(handle);
+    if (!a) {
+        vx_set_error("vx_set_fx_emitters: invalid app handle");
+        return false;
+    }
+    if (count > VX_MAX_FX_EMITTERS) {
+        vx_set_error("vx_set_fx_emitters: count %u exceeds VX_MAX_FX_EMITTERS (%u)", count,
+                     VX_MAX_FX_EMITTERS);
+        return false;
+    }
+    if (count > 0u && !emitters) {
+        vx_set_error("vx_set_fx_emitters: null emitters pointer");
+        return false;
+    }
+    // Sanitize into the pending list: kind rounded to 0..1, count-0 emitters dropped, per-emitter
+    // count clamped to VX_FX_MAX_PER_EMITTER and the running total capped at VX_FX_MAX_PARTICLES.
+    uint32_t out_n = 0u;
+    uint32_t total = 0u;
+    for (uint32_t i = 0u; i < count && out_n < VX_MAX_FX_EMITTERS; i++) {
+        VxFxEmitter e = emitters[i];
+        if (e.kind > 1u) e.kind = 0u;
+        if (e.count == 0u) continue;
+        if (e.count > VX_FX_MAX_PER_EMITTER) e.count = VX_FX_MAX_PER_EMITTER;
+        uint32_t rem = VX_FX_MAX_PARTICLES - total;
+        if (rem == 0u) break;
+        if (e.count > rem) e.count = rem;
+        total += e.count;
+        a->pending_fx[out_n++] = e;
+    }
+    a->pending_fx_count = out_n;
+    return true;
+}
+
+bool vx_fx_draw(uint64_t handle, float time_seconds) {
+    g_last_error[0] = '\0';
+    VxApp *a = app_from_handle(handle);
+    if (!a || !a->in_frame || !a->cmd) {
+        vx_set_error("vx_fx_draw: no frame is open");
+        return false;
+    }
+    if (!a->scene_active || !a->scene_pass_started || a->post_done) {
+        vx_set_error("vx_fx_draw: call between vx_scene_begin and vx_scene_end");
+        return false;
+    }
+    // No emitters: no PSO, no state change, no draw call.
+    if (a->pending_fx_count == 0u) return true;
+    if (!ensure_fx_pipeline(a)) return false;
+    if (!(time_seconds > -1.0e9f && time_seconds < 1.0e9f)) time_seconds = 0.0f;
+
+    ID3D12GraphicsCommandList *cmd = a->cmd;
+    ID3D12GraphicsCommandList_SetPipelineState(cmd, a->fx_pso);
+    ID3D12GraphicsCommandList_SetGraphicsRootSignature(cmd, a->fx_root_sig);
+    ID3D12GraphicsCommandList_IASetPrimitiveTopology(cmd, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+
+    float aspect = a->height > 0u ? (float)a->width / (float)a->height : 1.0f;
+    float vp_h = (float)(a->height > 0u ? a->height : 1u);
+    for (uint32_t i = 0u; i < a->pending_fx_count; i++) {
+        const VxFxEmitter *e = &a->pending_fx[i];
+        float c[VX_FX_CONST_DWORDS];
+        memset(c, 0, sizeof(c));
+        c[0] = e->pos[0];
+        c[1] = e->pos[1];
+        c[2] = e->pos[2];
+        c[3] = e->spread;
+        c[4] = e->color[0];
+        c[5] = e->color[1];
+        c[6] = e->color[2];
+        c[7] = e->intensity;
+        c[8] = (float)e->kind;
+        c[9] = e->seed;
+        c[10] = e->speed;
+        c[11] = e->gravity;
+        c[12] = e->lifetime;
+        c[13] = e->size;
+        c[14] = e->spread;
+        c[15] = e->wander;
+        c[16] = e->twinkle;
+        c[17] = e->streak;
+        c[18] = 0.0f;
+        c[19] = time_seconds;
+        c[20] = a->scene_cam_right[0];
+        c[21] = a->scene_cam_right[1];
+        c[22] = a->scene_cam_right[2];
+        c[23] = aspect;
+        c[24] = a->scene_cam_up[0];
+        c[25] = a->scene_cam_up[1];
+        c[26] = a->scene_cam_up[2];
+        c[27] = vp_h;
+        c[28] = a->scene_cam[16];
+        c[29] = a->scene_cam[17];
+        c[30] = a->scene_cam[18];
+        c[31] = 0.0f;
+        c[32] = a->scene_cam_fwd[0];
+        c[33] = a->scene_cam_fwd[1];
+        c[34] = a->scene_cam_fwd[2];
+        c[35] = 0.0f;
+        memcpy(&c[36], a->scene_cam, 16u * sizeof(float));
+        ID3D12GraphicsCommandList_SetGraphicsRoot32BitConstants(cmd, 0u, VX_FX_CONST_DWORDS, c, 0u);
+        ID3D12GraphicsCommandList_DrawInstanced(cmd, 6u, e->count, 0u, 0u);
+    }
+    a->frame_drew = true;
     return true;
 }
 
@@ -6227,6 +6494,11 @@ uint64_t vx_still_render(uint64_t handle, uint64_t tex_id, uint32_t width, uint3
                     free(order);
                 }
                 }
+                // 3b. 3D FX emitters (pending vx_set_fx_emitters list): HDR additive particles into
+                //     the same still scene pass at the still's deterministic clock (params->time_seconds).
+                if (ok && a->pending_fx_count > 0u) {
+                    if (!vx_fx_draw(handle, params->time_seconds)) ok = false;
+                }
                 // 4. Post chain -> temporary sRGB target (overlay pass left open on it).
                 if (ok && !vx_scene_end(handle)) ok = false;
             }
@@ -6465,7 +6737,8 @@ bool vx_stats(uint64_t handle, VxStats *out) {
                  (a->has_sky ? VX_STATS_FLAG_SKY : 0u) | (a->has_shadow ? VX_STATS_FLAG_SHADOWS : 0u) |
                  (blend_on ? VX_STATS_FLAG_WORLD_BLEND : 0u) | (a->has_ui ? VX_STATS_FLAG_UI : 0u) |
                  (a->has_post ? VX_STATS_FLAG_POST : 0u) | (a->has_bloom ? VX_STATS_FLAG_BLOOM : 0u) |
-                 (a->still_count > 0u ? VX_STATS_FLAG_STILL : 0u) | (a->dxr_ok ? VX_STATS_FLAG_DXR : 0u);
+                 (a->still_count > 0u ? VX_STATS_FLAG_STILL : 0u) | (a->dxr_ok ? VX_STATS_FLAG_DXR : 0u) |
+                 (a->has_fx ? VX_STATS_FLAG_FX : 0u);
     out->dxr_tier = a->dxr_tier;
     out->last_frame_cpu_ms = (float)a->last_frame_cpu_ms;
     out->last_frame_gpu_ms = 0.0f;

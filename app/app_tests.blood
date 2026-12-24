@@ -7303,3 +7303,559 @@ test "LUT + split tone + sharpen/clarity: cycles, sliders, rig stamping, setting
     assert near(q.split_strength, split_strength_default()) && near(q.split_balance, 0.5f32) && near(q.sharpen, 0.0f32) && near(q.clarity, 0.0f32)
     assert q.shadow_tint == [0.5f32, 0.5f32, 0.5f32] && q.highlight_tint == [0.5f32, 0.5f32, 0.5f32]
 }
+
+test "m25 fx presets: 7 presets, kinds, ranges, colours and cycle order" {
+    assert fx_preset_count() == 7u64
+    assert fx_kind_id(.Sparks) == 0u32 && fx_kind_id(.Orbs) == 1u32
+    assert fx_kind_title(.Sparks) == "Sparks" && fx_kind_title(.Orbs) == "Orbs"
+    assert fx_kind_token_id("sparks") == 0i32 && fx_kind_token_id("ORB") == 1i32 && fx_kind_token_id("nope") == -1i32
+    assert fx_color_count() == 8u64
+    assert fx_color_title(0i64) == "Warm embers" && fx_color_title(7i64) == "Pink" && fx_color_title(-1i64) == "Custom"
+    let i: u64 = 0u64
+    while i < fx_preset_count() {
+        let p = fx_preset_at(i)
+        let j: u64 = i + 1u64
+        while j < fx_preset_count() {
+            assert p.id != fx_preset_at(j).id && p.name != fx_preset_at(j).name
+            j += 1u64
+        }
+        if i < 4u64 { assert p.kind is .Sparks } else { assert p.kind is .Orbs }
+        assert p.radius >= FX_RADIUS_MIN && p.radius <= FX_RADIUS_MAX
+        assert p.count >= FX_COUNT_MIN && p.count <= FX_COUNT_MAX
+        assert p.size >= FX_SIZE_MIN && p.size <= FX_SIZE_MAX
+        assert p.speed >= FX_SPEED_MIN && p.speed <= FX_SPEED_MAX
+        assert p.gravity >= FX_GRAVITY_MIN && p.gravity <= FX_GRAVITY_MAX
+        assert p.lifetime >= FX_LIFETIME_MIN && p.lifetime <= FX_LIFETIME_MAX
+        assert p.wander >= 0.0f32 && p.wander <= 1.0f32
+        assert p.twinkle >= 0.0f32 && p.twinkle <= 1.0f32
+        assert p.streak >= 0.0f32 && p.streak <= 1.0f32
+        assert p.intensity >= FX_INTENSITY_MIN && p.intensity <= FX_INTENSITY_MAX
+        assert p.color[0u64] >= 0.0f32 && p.color[0u64] <= 1.0f32
+        assert p.color[1u64] >= 0.0f32 && p.color[1u64] <= 1.0f32
+        assert p.color[2u64] >= 0.0f32 && p.color[2u64] <= 1.0f32
+        if p.color_preset >= 0i64 { assert fx_color_index_of(p.color) == p.color_preset }
+        assert fx_preset_index_by_id(p.id) == i.to_i64()
+        assert fx_preset_index_of(p.id) == i.to_i64()
+        assert fx_preset_index_of(p.name) == i.to_i64()
+        i += 1u64
+    }
+    // Preset table order: Sparks (Ember burst, Campfire sparks, Magic sparkle, Welding spray),
+    // then Orbs (Fireflies, Floating orbs, Fairy dust); index wraps.
+    assert fx_preset_at(0u64).name == "Ember burst" && fx_preset_at(1u64).name == "Campfire sparks"
+    assert fx_preset_at(2u64).name == "Magic sparkle" && fx_preset_at(3u64).name == "Welding spray"
+    assert fx_preset_at(4u64).name == "Fireflies" && fx_preset_at(5u64).name == "Floating orbs"
+    assert fx_preset_at(6u64).name == "Fairy dust" && fx_preset_at(7u64).id == "ember_burst"
+    // Aliases + case-insensitive lookup; unknown names -> -1.
+    assert fx_preset_index_of("  CAMPFIRE ") == 1i64 && fx_preset_index_of("magic") == 2i64
+    assert fx_preset_index_of("orbs") == 5i64 && fx_preset_index_of("fairy") == 6i64
+    assert fx_preset_index_of("welding") == 3i64 && fx_preset_index_of("firefly") == 4i64
+    assert fx_preset_index_of("ember") == 0i64
+    assert fx_preset_index_of("nonsense") == -1i64 && fx_preset_index_of("") == -1i64
+    // Colour table: each entry maps back to its own index; unknown colours -> -1 (Custom).
+    let ci: u64 = 0u64
+    while ci < fx_color_count() {
+        assert fx_color_rgb(ci) == FX_COLOR_RGB[ci]
+        assert fx_color_index_of(fx_color_rgb(ci)) == ci.to_i64()
+        ci += 1u64
+    }
+    assert fx_color_index_of([0.2f32, 0.3f32, 0.4f32]) == -1i64
+    // Preset cycles stay inside the kind and wrap both ways.
+    assert fx_preset_cycle_id(.Sparks, "ember_burst", false) == "campfire_sparks"
+    assert fx_preset_cycle_id(.Sparks, "campfire_sparks", false) == "magic_sparkle"
+    assert fx_preset_cycle_id(.Sparks, "magic_sparkle", false) == "welding_spray"
+    assert fx_preset_cycle_id(.Sparks, "welding_spray", false) == "ember_burst"
+    assert fx_preset_cycle_id(.Sparks, "ember_burst", true) == "welding_spray"
+    assert fx_preset_cycle_id(.Orbs, "fireflies", false) == "floating_orbs"
+    assert fx_preset_cycle_id(.Orbs, "floating_orbs", false) == "fairy_dust"
+    assert fx_preset_cycle_id(.Orbs, "fairy_dust", false) == "fireflies"
+    assert fx_preset_cycle_id(.Orbs, "fireflies", true) == "fairy_dust"
+    assert fx_default_preset_id(.Sparks) == "ember_burst" && fx_default_preset_id(.Orbs) == "fireflies"
+    assert fx_preset_name_of("fairy_dust") == "Fairy dust" && fx_preset_name_of("bogus") == "Emitter"
+}
+
+test "m25 fx clamping, GPU mapping, particle budget and fill" {
+    let p = fx_preset_at(0u64)
+    let e = fx_inst_from_preset(p, [1.0f32, 2.0f32, 3.0f32])
+    assert e.kind is .Sparks && e.preset_id == "ember_burst" && e.count == 96u32 && e.color_preset == 0i64
+    // Out-of-range fields clamp to the documented ranges.
+    let bad = e.clone()
+    bad.pos = [-99999999.0f32, 999999.0f32, 99999999.0f32]
+    bad.radius = 99.0f32
+    bad.count = 5000u32
+    bad.size = 9.0f32
+    bad.speed = 99.0f32
+    bad.gravity = -99.0f32
+    bad.lifetime = 0.01f32
+    bad.wander = 5.0f32
+    bad.twinkle = -2.0f32
+    bad.streak = 9.0f32
+    bad.intensity = 99.0f32
+    bad.color = [2.0f32, -1.0f32, 0.5f32]
+    bad.color_preset = 99i64
+    let c = fx_clamp_inst(bad)
+    assert c.pos[0u64] == -FX_POS_XZ_LIMIT && c.pos[1u64] == FX_POS_Y_MAX && c.pos[2u64] == FX_POS_XZ_LIMIT
+    assert c.radius == FX_RADIUS_MAX && c.count == FX_COUNT_MAX && c.size == FX_SIZE_MAX
+    assert c.speed == FX_SPEED_MAX && c.gravity == FX_GRAVITY_MIN && c.lifetime == FX_LIFETIME_MIN
+    assert c.wander == 1.0f32 && c.twinkle == 0.0f32 && c.streak == 1.0f32 && c.intensity == FX_INTENSITY_MAX
+    assert c.color == [1.0f32, 0.0f32, 0.5f32]
+    assert c.color_preset == -1i64
+    let low = e.clone()
+    low.radius = 0.0f32
+    low.count = 1u32
+    low.size = 0.001f32
+    low.intensity = 0.01f32
+    low.speed = -3.0f32
+    let cl = fx_clamp_inst(low)
+    assert cl.radius == FX_RADIUS_MIN && cl.count == FX_COUNT_MIN && cl.size == FX_SIZE_MIN
+    assert cl.intensity == FX_INTENSITY_MIN && cl.speed == FX_SPEED_MIN
+    // GPU mapping: sparks pass every parameter through, seed from the emitter index.
+    let g = fx_to_gpu(e, 0u64)
+    assert g.kind == gpu.FX_KIND_SPARKS && g.count == 96u32 && g.pos == [1.0f32, 2.0f32, 3.0f32]
+    assert near(g.spread, p.radius) && near(g.size, p.size) && near(g.speed, p.speed)
+    assert near(g.gravity, p.gravity) && near(g.lifetime, p.lifetime) && near(g.wander, p.wander)
+    assert near(g.twinkle, p.twinkle) && near(g.streak, p.streak) && near(g.intensity, p.intensity)
+    assert g.color == p.color && near(g.seed, 1.0f32)
+    let g2 = fx_to_gpu(e, 3u64)
+    assert near(g2.seed, 1.0f32 + 3.0f32 * 7.31f32) && g2.seed != g.seed
+    // Orbs: gravity 0, lifetime 1, streak 0; spread = orbit radius.
+    let orb = fx_inst_from_preset(fx_preset_at(5u64), [0.0f32, 0.0f32, 0.0f32])
+    let go = fx_to_gpu(orb, 1u64)
+    assert go.kind == gpu.FX_KIND_ORBS && near(go.gravity, 0.0f32) && near(go.lifetime, 1.0f32)
+    assert near(go.streak, 0.0f32) && near(go.spread, 6.0f32) && go.count == 28u32
+    // Budget-aware mapping: count is trimmed to the remaining budget; 0 budget = empty emitter.
+    // Empty QuickState: fx_fill_gpu fills 16 empty records (0 live), no allocations.
+    let q = QuickState.new()
+    assert q.fx_emitters.len() == 0u64 && q.fx_sel == -1i64 && !q.fx_place_armed
+    assert q.fx_info_label == "0 emitters · 0 particles (max 16 / 4096)" && q.fx_pick_label == "—"
+    let arr: [gpu.FxEmitter; 16] = [
+        gpu.FxEmitter.none(), gpu.FxEmitter.none(), gpu.FxEmitter.none(), gpu.FxEmitter.none(),
+        gpu.FxEmitter.none(), gpu.FxEmitter.none(), gpu.FxEmitter.none(), gpu.FxEmitter.none(),
+        gpu.FxEmitter.none(), gpu.FxEmitter.none(), gpu.FxEmitter.none(), gpu.FxEmitter.none(),
+        gpu.FxEmitter.none(), gpu.FxEmitter.none(), gpu.FxEmitter.none(), gpu.FxEmitter.none(),
+    ]
+    assert fx_fill_gpu(q, mut arr) == 0u64 && arr[0u64].count == 0u32
+    // Budget: 7 x 500 + 512 = 4012 leaves 84 of the 4096 particles for the 9th emitter, whose
+    // 96-particle count is trimmed to 84; a 10th emitter gets an empty record and is not live.
+    let bi: u64 = 0u64
+    while bi < 10u64 {
+        let idx = fx_add(mut q, "ember_burst", [bi.to_f32(), 64.0f32, 0.0f32])
+        let em = q.fx_emitters.view_of()[idx.to_u64()].clone()
+        if bi < 7u64 { em.count = 500u32 } else if bi == 7u64 { em.count = 512u32 } else { em.count = 96u32 }
+        fx_store(mut q, idx, em)
+        bi += 1u64
+    }
+    assert q.fx_emitters.len() == 10u64 && fx_total_particles(q.fx_emitters.view_of()) == 4204u32
+    let live: u64 = fx_fill_gpu(q, mut arr)
+    assert live == 9u64 && arr[0u64].count == 500u32 && arr[7u64].count == 512u32 && arr[8u64].count == 84u32
+    assert arr[9u64].count == 0u32
+}
+
+test "m25 fx CLI parser: --fx-emitter SPEC valid and invalid cases" {
+    match parse_fx_emitter_arg("fireflies,500,71,900") {
+        .Ok(e) => {
+            assert e.kind is .Orbs && e.preset_id == "fireflies" && e.pos == [500.0f32, 71.0f32, 900.0f32]
+            assert e.count == 40u32 && e.color_preset == -1i64
+        },
+        .Err(_) => assert false,
+    }
+    match parse_fx_emitter_arg("sparks:campfire,499,72,899,120") {
+        .Ok(e) => {
+            assert e.kind is .Sparks && e.preset_id == "campfire_sparks"
+            assert e.pos == [499.0f32, 72.0f32, 899.0f32] && e.count == 120u32
+            assert near(e.size, fx_preset_at(1u64).size) && near(e.speed, fx_preset_at(1u64).speed)
+        },
+        .Err(_) => assert false,
+    }
+    // Kind alone picks the default preset for the kind.
+    match parse_fx_emitter_arg("sparks,500,70,900") {
+        .Ok(e) => { assert e.kind is .Sparks && e.preset_id == "ember_burst" },
+        .Err(_) => assert false,
+    }
+    match parse_fx_emitter_arg("orbs,500,70,900") {
+        .Ok(e) => { assert e.kind is .Orbs && e.preset_id == "fireflies" },
+        .Err(_) => assert false,
+    }
+    // Preset id or display name without kind prefix; optional count / size / speed overrides.
+    match parse_fx_emitter_arg("Welding spray,10,20,30,110,0.06,7") {
+        .Ok(e) => {
+            assert e.kind is .Sparks && e.preset_id == "welding_spray"
+            assert e.count == 110u32 && near(e.size, 0.06f32) && near(e.speed, 7.0f32)
+        },
+        .Err(_) => assert false,
+    }
+    match parse_fx_emitter_arg("  magic,5,6,7 ") {
+        .Ok(e) => { assert e.kind is .Sparks && e.preset_id == "magic_sparkle" && e.pos == [5.0f32, 6.0f32, 7.0f32] },
+        .Err(_) => assert false,
+    }
+    // Positions clamp into the world position range.
+    match parse_fx_emitter_arg("sparks:campfire,99999999,70,-99999999") {
+        .Ok(e) => { assert e.pos[0u64] == FX_POS_XZ_LIMIT && e.pos[2u64] == -FX_POS_XZ_LIMIT },
+        .Err(_) => assert false,
+    }
+    // Invalid specs -> Err (CLI exits 2).
+    assert parse_fx_emitter_arg("").is_err()
+    assert parse_fx_emitter_arg("fireflies").is_err()
+    assert parse_fx_emitter_arg("sparks:fireflies,1,2,3").is_err()
+    assert parse_fx_emitter_arg("nope,1,2,3").is_err()
+    assert parse_fx_emitter_arg("sparks:nope,1,2,3").is_err()
+    assert parse_fx_emitter_arg("bogus:campfire,1,2,3").is_err()
+    assert parse_fx_emitter_arg("sparks:campfire,1,2").is_err()
+    assert parse_fx_emitter_arg("sparks:campfire,1,2,3,4").is_err()
+    assert parse_fx_emitter_arg("sparks:campfire,1,2,3,999").is_err()
+    assert parse_fx_emitter_arg("sparks:campfire,1,2,3,120,0.01").is_err()
+    assert parse_fx_emitter_arg("sparks:campfire,1,2,3,120,0.1,99").is_err()
+    assert parse_fx_emitter_arg("sparks:campfire,a,2,3").is_err()
+    assert parse_fx_emitter_arg("sparks:campfire,1,2,3,120,0.1,3,9").is_err()
+}
+
+test "m25 fx list editing, Studio FX emitters section, rows, cycles and sliders" {
+    let presets = scene.builtin_presets()
+    let q = QuickState.new()
+    q.set_studio_tab(3u64)
+    q.pivot = [10.5f32, 64.5f32, 20.5f32]
+    let panel = Rect.new(48.0f32, 48.0f32, 320.0f32, 660.0f32)
+    let view = Rect.new(49.0f32, 88.0f32, 318.0f32, 600.0f32)
+    // Empty state: section + info + four add buttons; no emitter rows or editor sliders.
+    let rows0 = studio_build_rows(q, panel, view)
+    let has_sec: bool = false
+    let has_info: bool = false
+    let add_mask: u32 = 0u32
+    let has_slider0: bool = false
+    let ri: u64 = 0u64
+    while ri < rows0.n {
+        let r = rows0.items[ri]
+        if r.kind == RK_SECTION && r.id == SEC_FIN_FX { has_sec = studio_section_label(SEC_FIN_FX) == "FX emitters" }
+        if r.kind == RK_INFO2 && r.id == I_FX_INFO {
+            has_info = std.text.contains(studio_info_value(q, StudioInfo.new(), I_FX_INFO), "0 emitters · 0 particles")
+        }
+        if r.kind == RK_BUTTON && r.id >= CID_B_FX_ADD0 && r.id < CID_B_FX_ADD0 + 4u32 { add_mask |= (1u32 << (r.id - CID_B_FX_ADD0)) }
+        if r.kind == RK_SLIDER && fx_slider_id(r.id) { has_slider0 = true }
+        ri += 1u64
+    }
+    assert has_sec && has_info && add_mask == 15u32 && !has_slider0
+    assert rows0.n < STUDIO_MAX_ROWS
+    assert studio_button_label(CID_B_FX_ADD0, 0u32) == "+ Sparks"
+    assert studio_button_label(CID_B_FX_ADD0 + 1u32, 0u32) == "+ Fireflies"
+    assert studio_button_label(CID_B_FX_ADD0 + 2u32, 0u32) == "+ Orbs"
+    assert studio_button_label(CID_B_FX_ADD0 + 3u32, 0u32) == "+ Magic"
+    assert studio_button_label(CID_B_FX_PLACE, 0u32) == "Place in viewport"
+    assert studio_button_label(CID_B_FX_CLEAR, 0u32) == "Clear emitters"
+    assert studio_info_label(I_FX_INFO) == "FX emitters" && studio_info_label(I_FX_PICK) == "Place"
+    assert studio_slider_label(CID_T_FX_RADIUS) == "Radius" && studio_slider_label(CID_T_FX_COUNT) == "Count"
+    assert studio_slider_label(CID_T_FX_SIZE) == "Size" && studio_slider_label(CID_T_FX_SPEED) == "Speed"
+    assert studio_slider_label(CID_T_FX_GRAVITY) == "Gravity" && studio_slider_label(CID_T_FX_LIFETIME) == "Lifetime"
+    assert studio_slider_label(CID_T_FX_INTENSITY) == "Intensity" && studio_slider_label(CID_T_FX_TWINKLE) == "Twinkle"
+    assert near(studio_slider_min(CID_T_FX_RADIUS), 0.2f32) && near(studio_slider_max(CID_T_FX_RADIUS), 8.0f32)
+    assert near(studio_slider_min(CID_T_FX_COUNT), 8.0f32) && near(studio_slider_max(CID_T_FX_COUNT), 512.0f32)
+    assert near(studio_slider_min(CID_T_FX_GRAVITY), -10.0f32) && near(studio_slider_max(CID_T_FX_GRAVITY), 4.0f32)
+    assert near(studio_slider_min(CID_T_FX_INTENSITY), 0.5f32) && near(studio_slider_max(CID_T_FX_INTENSITY), 20.0f32)
+    // "+ Sparks" adds Ember burst at the focus (orbit pivot), selects it and refreshes labels.
+    let rev0: u64 = q.settings_rev
+    studio_control_click(mut q, CID_B_FX_ADD0, 0u32, false, presets.view_of())
+    assert q.fx_emitters.len() == 1u64 && q.fx_sel == 0i64 && q.settings_rev > rev0
+    assert q.fx_emitters.view_of()[0u64].preset_id == "ember_burst"
+    assert q.fx_emitters.view_of()[0u64].pos == [10.5f32, 64.5f32, 20.5f32]
+    assert q.fx_labels.view_of()[0u64] == "Ember burst · 10,64,20"
+    assert q.fx_info_label == "1 emitter · 96 particles (max 16 / 4096)"
+    assert q.fx_pick_label == "Ember burst at (10, 64, 20)"
+    assert studio_cycle_value(q, CID_C_FX_PRESET) == "Ember burst" && studio_cycle_active(q, CID_C_FX_PRESET)
+    assert studio_cycle_value(q, CID_C_FX_COLOR) == "Warm embers"
+    // Selected sparks emitter: rows include select/delete row buttons, preset/colour cycles and
+    // all eight sliders (sparks include Gravity + Lifetime).
+    let rows1 = studio_build_rows(q, panel, view)
+    let row_sel: bool = false
+    let row_del: bool = false
+    let has_preset_c: bool = false
+    let has_color_c: bool = false
+    let sl_mask: u32 = 0u32
+    let rj: u64 = 0u64
+    while rj < rows1.n {
+        let r = rows1.items[rj]
+        if r.kind == RK_BUTTON && r.id == CID_B_FX_ROW0 && r.arg == 0u32 { row_sel = studio_button_active(q, r.id, r.arg) }
+        if r.kind == RK_BUTTON && r.id == CID_B_FX_DEL0 && r.arg == 0u32 { row_del = studio_button_label(r.id, r.arg) == "×" }
+        if r.kind == RK_CYCLE && r.id == CID_C_FX_PRESET { has_preset_c = studio_cycle_label(r.id) == "Preset" }
+        if r.kind == RK_CYCLE && r.id == CID_C_FX_COLOR { has_color_c = studio_cycle_label(r.id) == "Colour" }
+        if r.kind == RK_SLIDER && fx_slider_id(r.id) { sl_mask |= (1u32 << (r.id - CID_T_FX_RADIUS)) }
+        rj += 1u64
+    }
+    assert row_sel && row_del && has_preset_c && has_color_c && sl_mask == 255u32
+    assert rows1.n < STUDIO_MAX_ROWS
+    // Preset cycle (sparks): Ember burst -> Campfire sparks -> ... -> Welding spray -> Ember burst.
+    studio_control_click(mut q, CID_C_FX_PRESET, 0u32, false, presets.view_of())
+    assert q.fx_emitters.view_of()[0u64].preset_id == "campfire_sparks"
+    assert q.fx_labels.view_of()[0u64] == "Campfire sparks · 10,64,20"
+    assert near(q.fx_emitters.view_of()[0u64].count.to_f32(), 140.0f32)
+    studio_control_click(mut q, CID_C_FX_PRESET, 0u32, true, presets.view_of())
+    assert q.fx_emitters.view_of()[0u64].preset_id == "ember_burst"
+    // Colour cycle: Warm embers (0) -> White-hot (1) -> ... and back; colour rgb follows.
+    studio_control_click(mut q, CID_C_FX_COLOR, 0u32, false, presets.view_of())
+    assert studio_cycle_value(q, CID_C_FX_COLOR) == "White-hot"
+    assert q.fx_emitters.view_of()[0u64].color == FX_COLOR_RGB[1u64]
+    studio_control_click(mut q, CID_C_FX_COLOR, 0u32, true, presets.view_of())
+    assert studio_cycle_value(q, CID_C_FX_COLOR) == "Warm embers" && q.fx_emitters.view_of()[0u64].color_preset == 0i64
+    // Sliders: read preset values, clamp on set, round Count, double-click resets to the preset.
+    assert near(studio_slider_value(q, CID_T_FX_RADIUS), 0.40f32)
+    assert near(studio_slider_value(q, CID_T_FX_COUNT), 96.0f32)
+    studio_slider_set(mut q, CID_T_FX_RADIUS, 2.5f32)
+    assert near(q.fx_emitters.view_of()[0u64].radius, 2.5f32) && near(studio_slider_value(q, CID_T_FX_RADIUS), 2.5f32)
+    studio_slider_set(mut q, CID_T_FX_RADIUS, 99.0f32)
+    assert near(q.fx_emitters.view_of()[0u64].radius, 8.0f32)
+    studio_slider_reset(mut q, CID_T_FX_RADIUS)
+    assert near(q.fx_emitters.view_of()[0u64].radius, 0.40f32)
+    studio_slider_set(mut q, CID_T_FX_COUNT, 250.4f32)
+    assert q.fx_emitters.view_of()[0u64].count == 250u32 && std.text.contains(q.fx_info_label, "250 particles")
+    studio_slider_set(mut q, CID_T_FX_GRAVITY, -99.0f32)
+    assert near(q.fx_emitters.view_of()[0u64].gravity, -10.0f32)
+    studio_slider_reset(mut q, CID_T_FX_GRAVITY)
+    assert near(q.fx_emitters.view_of()[0u64].gravity, -3.2f32)
+    studio_slider_set(mut q, CID_T_FX_INTENSITY, 18.0f32)
+    assert near(q.fx_emitters.view_of()[0u64].intensity, 18.0f32)
+    assert studio_slider_text(mut q, CID_T_FX_INTENSITY) == "18.0×"
+    studio_slider_reset(mut q, CID_T_FX_INTENSITY)
+    assert near(q.fx_emitters.view_of()[0u64].intensity, 6.0f32)
+    studio_slider_set(mut q, CID_T_FX_TWINKLE, 0.9f32)
+    assert near(studio_slider_value(q, CID_T_FX_TWINKLE), 0.9f32)
+    studio_slider_set(mut q, CID_T_FX_LIFETIME, 4.0f32)
+    assert near(q.fx_emitters.view_of()[0u64].lifetime, 4.0f32)
+    studio_slider_set(mut q, CID_T_FX_SIZE, 0.5f32)
+    assert near(q.fx_emitters.view_of()[0u64].size, 0.5f32)
+    studio_slider_set(mut q, CID_T_FX_SPEED, 6.0f32)
+    assert near(q.fx_emitters.view_of()[0u64].speed, 6.0f32)
+    // Place in viewport: arms (hint label + active button), second click cancels.
+    studio_control_click(mut q, CID_B_FX_PLACE, 0u32, false, presets.view_of())
+    assert q.fx_place_armed && studio_button_active(q, CID_B_FX_PLACE, 0u32)
+    assert q.fx_pick_label == "Click a block in the viewport (Esc cancels)"
+    studio_control_click(mut q, CID_B_FX_PLACE, 0u32, false, presets.view_of())
+    assert !q.fx_place_armed && !studio_button_active(q, CID_B_FX_PLACE, 0u32)
+    assert q.fx_pick_label == "Ember burst at (10, 64, 20)"
+    // "+ Fireflies" adds an orbs emitter at the focus, selected; orbs hide Gravity + Lifetime.
+    studio_control_click(mut q, CID_B_FX_ADD0 + 1u32, 0u32, false, presets.view_of())
+    assert q.fx_emitters.len() == 2u64 && q.fx_sel == 1i64
+    assert q.fx_emitters.view_of()[1u64].kind is .Orbs && q.fx_labels.view_of()[1u64] == "Fireflies · 10,64,20"
+    assert q.fx_info_label == "2 emitters · 290 particles (max 16 / 4096)"
+    assert studio_cycle_value(q, CID_C_FX_PRESET) == "Fireflies"
+    studio_control_click(mut q, CID_C_FX_PRESET, 0u32, false, presets.view_of())
+    assert q.fx_emitters.view_of()[1u64].preset_id == "floating_orbs" && studio_cycle_value(q, CID_C_FX_PRESET) == "Floating orbs"
+    let rows2 = studio_build_rows(q, panel, view)
+    let orb_mask: u32 = 0u32
+    let rk: u64 = 0u64
+    while rk < rows2.n {
+        let r = rows2.items[rk]
+        if r.kind == RK_SLIDER && fx_slider_id(r.id) { orb_mask |= (1u32 << (r.id - CID_T_FX_RADIUS)) }
+        rk += 1u64
+    }
+    // radius, count, size, speed, intensity, twinkle (bits 0,1,2,3,6,7) — no gravity/lifetime.
+    assert orb_mask == 207u32
+    // Select the first row, then delete row 1 -> selection stays on the surviving emitter.
+    studio_control_click(mut q, CID_B_FX_ROW0, 0u32, false, presets.view_of())
+    assert q.fx_sel == 0i64 && studio_button_active(q, CID_B_FX_ROW0, 0u32) && !studio_button_active(q, CID_B_FX_ROW0, 1u32)
+    studio_control_click(mut q, CID_B_FX_DEL0 + 1u32, 1u32, false, presets.view_of())
+    assert q.fx_emitters.len() == 1u64 && q.fx_sel == 0i64 && q.fx_emitters.view_of()[0u64].kind is .Sparks
+    // 16-emitter cap: adding past 16 returns -1 and shows a toast; the row list shows the first 8
+    // with the "Showing" info row and stays under the Studio row cap.
+    let ai: u64 = 0u64
+    while ai < 15u64 {
+        assert fx_add_at_focus(mut q, "fireflies") >= 0i64
+        ai += 1u64
+    }
+    assert q.fx_emitters.len() == 16u64 && q.fx_sel == 15i64
+    let before: u64 = q.fx_emitters.len()
+    assert fx_add_at_focus(mut q, "fireflies") == -1i64 && q.fx_emitters.len() == before
+    assert std.text.contains(q.toast_text, "limit")
+    assert q.fx_labels.len() == 16u64
+    let rows3 = studio_build_rows(q, panel, view)
+    let fx_rows: u64 = 0u64
+    let has_tip: bool = false
+    let max_del_id: u32 = 0u32
+    let rr: u64 = 0u64
+    while rr < rows3.n {
+        let r = rows3.items[rr]
+        if r.kind == RK_BUTTON && r.id >= CID_B_FX_ROW0 && r.id < CID_B_FX_ROW0 + 8u32 { fx_rows += 1u64 }
+        if r.kind == RK_BUTTON && r.id >= CID_B_FX_DEL0 { if r.id > max_del_id { max_del_id = r.id } }
+        if r.kind == RK_INFO && r.id == I_FX_TIP { has_tip = std.text.contains(studio_info_value(q, StudioInfo.new(), I_FX_TIP), "first 8 of 16") }
+        rr += 1u64
+    }
+    assert fx_rows == 8u64 && has_tip && max_del_id == CID_B_FX_DEL0 + 7u32
+    assert rows3.n < STUDIO_MAX_ROWS
+    // Clear emitters empties the list and resets selection / info.
+    studio_control_click(mut q, CID_B_FX_CLEAR, 0u32, false, presets.view_of())
+    assert q.fx_emitters.len() == 0u64 && q.fx_sel == -1i64
+    assert q.fx_info_label == "0 emitters · 0 particles (max 16 / 4096)" && q.fx_pick_label == "—"
+    // + Orbs / + Magic add Floating orbs / Magic sparkle at the focus.
+    q.pivot = [500.0f32, 70.0f32, 900.0f32]
+    studio_control_click(mut q, CID_B_FX_ADD0 + 2u32, 0u32, false, presets.view_of())
+    assert q.fx_emitters.view_of()[0u64].preset_id == "floating_orbs" && q.fx_emitters.view_of()[0u64].pos == [500.0f32, 70.0f32, 900.0f32]
+    studio_control_click(mut q, CID_B_FX_ADD0 + 3u32, 0u32, false, presets.view_of())
+    assert q.fx_emitters.view_of()[1u64].preset_id == "magic_sparkle" && q.fx_sel == 1i64
+    // Arm place with no selection shows a toast and stays disarmed.
+    fx_clear(mut q)
+    fx_arm_place(mut q)
+    assert !q.fx_place_armed && std.text.contains(q.toast_text, "Select an emitter")
+    // Fly focus = fly position + 6 blocks along the look direction, clamped.
+    q.camera_mode = CameraMode.Fly
+    q.fly_pos = [100.0f32, 80.0f32, 200.0f32]
+    q.fly_yaw = 0.5f32
+    q.fly_pitch = -0.2f32
+    let fp = fx_focus_pos(q)
+    let fw = fly_forward(0.5f32, -0.2f32)
+    assert near_tol(fp[0u64], 100.0f32 + fw[0u64] * 6.0f32, 0.001f32)
+    assert near_tol(fp[1u64], 80.0f32 + fw[1u64] * 6.0f32, 0.001f32)
+    assert near_tol(fp[2u64], 200.0f32 + fw[2u64] * 6.0f32, 0.001f32)
+    let fidx = fx_add_at_focus(mut q, "ember_burst")
+    assert fidx == 0i64 && near_tol(q.fx_emitters.view_of()[0u64].pos[0u64], fp[0u64], 0.001f32)
+    assert q.fx_sel == 0i64
+}
+
+test "m25 fx pick placement, settings persistence and normalization" {
+    // Pick position = block centre + 0.5, clamped to the world position range.
+    assert fx_pick_position(5, 64, -3) == [5.5f32, 64.5f32, -2.5f32]
+    let big = fx_pick_position(90000000, -90000000, 90000000)
+    assert big[0u64] == FX_POS_XZ_LIMIT && big[1u64] == FX_POS_Y_MIN && big[2u64] == FX_POS_XZ_LIMIT
+    // Synthetic chunk (0,0) section y=0 filled solid with stone: a centre-screen pick from the
+    // orbit camera must move the selected emitter onto the first solid block along the ray.
+    let registry = mcdata.BlockStateRegistry.new()
+    let stone_id = registry.intern("minecraft:stone", Vec.new<mcdata.Property>())
+    let air_id = registry.intern("minecraft:air", Vec.new<mcdata.Property>())
+    let cells: Vec<u32> = Vec.filled(4096u64, stone_id)
+    let sec = mesh.SectionData {
+        y: 0i32, uniform: false, uniform_state: air_id, cells: cells,
+        biome_palette: Vec.new<str>(), biome_uniform: true, biome_cells: Vec.new<u16>(),
+    }
+    let set = mesh.ChunkSet.new()
+    set.insert(mesh.ChunkData { cx: 0i32, cz: 0i32, sections: [sec] })
+    let q = QuickState.new()
+    q.pivot = [0.5f32, 8.5f32, 0.5f32]
+    q.azimuth = 0.72f32
+    q.elevation_deg = 38.0f32
+    q.distance = 40.0f32
+    q.fov_deg = 45.0f32
+    let idx = fx_add(mut q, "ember_burst", [-5.0f32, 9.0f32, -5.0f32])
+    assert idx == 0i64
+    let (origin, dir) = camera_pick_ray(
+        q.camera_mode, q.pivot, q.azimuth, q.elevation_deg, q.distance, q.fly_pos, q.fly_yaw,
+        q.fly_pitch, q.iso_size, q.fov_deg, 1280.0f32, 720.0f32, 640.0f32, 360.0f32,
+    )
+    let hit = match raycast_blocks(set, registry, origin, dir, 512.0f32) {
+        .Some(hv) => hv,
+        .None => { assert false; MatPickHit { x: 0i32, y: 0i32, z: 0i32, state_id: 0u32 } },
+    }
+    // Not armed -> no-op.
+    q.fx_pick_mx = 640.0f32
+    q.fx_pick_my = 360.0f32
+    assert !apply_fx_pick(mut q, set, registry, 1280.0f32, 720.0f32)
+    fx_arm_place(mut q)
+    assert q.fx_place_armed
+    assert apply_fx_pick(mut q, set, registry, 1280.0f32, 720.0f32)
+    assert !q.fx_place_armed && !q.fx_pick_pending
+    let placed = q.fx_emitters.view_of()[0u64].pos
+    let want = fx_pick_position(hit.x, hit.y, hit.z)
+    assert placed == want
+    assert placed[0u64] >= 0.5f32 && placed[0u64] <= 15.5f32 && placed[2u64] >= 0.5f32 && placed[2u64] <= 15.5f32
+    assert placed[1u64] >= 0.5f32 && placed[1u64] <= 15.5f32
+    assert std.text.contains(q.toast_text, "Placed Ember burst")
+    assert std.text.contains(q.fx_pick_label, "Ember burst at (")
+    // Miss: empty chunk set keeps the emitter in place, stays armed and asks for another click.
+    let empty_set = mesh.ChunkSet.new()
+    let pos_before = placed
+    fx_arm_place(mut q)
+    assert apply_fx_pick(mut q, empty_set, registry, 1280.0f32, 720.0f32) == false
+    assert q.fx_place_armed && q.fx_emitters.view_of()[0u64].pos == pos_before
+    assert std.text.contains(q.toast_text, "No block under the cursor")
+    fx_arm_place(mut q) // second arm click cancels
+    assert !q.fx_place_armed
+
+    // Settings round-trip: emitter list survives settings.json encode/decode and fx_load_saves.
+    let qs = QuickState.new()
+    qs.pivot = [0.0f32, 0.0f32, 0.0f32]
+    let a0 = fx_add(mut qs, "bogus_preset", [1.0f32, 2.0f32, 3.0f32])
+    assert a0 == 0i64 && qs.fx_emitters.view_of()[0u64].preset_id == "ember_burst" // unknown -> fallback Ember burst
+    fx_delete(mut qs, 0)
+    let s0 = fx_add(mut qs, "welding_spray", [10.5f32, 65.5f32, 20.5f32])
+    let w = qs.fx_emitters.view_of()[0u64].clone()
+    w.radius = 1.25f32
+    w.count = 77u32
+    w.size = 0.09f32
+    w.speed = 8.5f32
+    w.gravity = -6.0f32
+    w.lifetime = 1.4f32
+    w.wander = 0.2f32
+    w.twinkle = 0.3f32
+    w.streak = 0.8f32
+    w.color = FX_COLOR_RGB[6u64]
+    w.color_preset = 6i64
+    w.intensity = 9.5f32
+    fx_store(mut qs, s0, w)
+    let s1 = fx_add(mut qs, "fairy_dust", [500.0f32, 71.0f32, 900.0f32])
+    let f = qs.fx_emitters.view_of()[1u64].clone()
+    f.count = 33u32
+    f.color_preset = 7i64
+    f.color = FX_COLOR_RGB[7u64]
+    fx_store(mut qs, s1, f)
+    let snap = qs.to_settings()
+    assert snap.fx_emitters.len() == 2u64 && snap.fx_emitters[0u64].preset == "welding_spray"
+    assert snap.fx_emitters[1u64].kind == "orbs" && snap.fx_emitters[1u64].color_preset == 7i32
+    let rt = decode_app_settings(encode_app_settings(snap))
+    assert rt.fx_emitters.len() == 2u64
+    let q2 = QuickState.new()
+    fx_load_saves(mut q2, rt.fx_emitters.view_of())
+    assert q2.fx_emitters.len() == 2u64 && q2.fx_sel == 0i64
+    let r0 = q2.fx_emitters.view_of()[0u64]
+    assert r0.kind is .Sparks && r0.preset_id == "welding_spray" && r0.pos == [10.5f32, 65.5f32, 20.5f32]
+    assert near(r0.radius, 1.25f32) && r0.count == 77u32 && near(r0.size, 0.09f32) && near(r0.speed, 8.5f32)
+    assert near(r0.gravity, -6.0f32) && near(r0.lifetime, 1.4f32) && near(r0.wander, 0.2f32)
+    assert near(r0.twinkle, 0.3f32) && near(r0.streak, 0.8f32) && r0.color == FX_COLOR_RGB[6u64]
+    assert r0.color_preset == 6i64 && near(r0.intensity, 9.5f32)
+    let r1 = q2.fx_emitters.view_of()[1u64]
+    assert r1.kind is .Orbs && r1.preset_id == "fairy_dust" && r1.pos == [500.0f32, 71.0f32, 900.0f32]
+    assert r1.count == 33u32 && r1.color_preset == 7i64 && r1.color == FX_COLOR_RGB[7u64]
+    assert q2.fx_labels.view_of()[0u64] == "Welding spray · 10,65,20"
+    assert q2.fx_labels.view_of()[1u64] == "Fairy dust · 500,71,900"
+    // Old settings files (no fx_emitters key) decode to an empty list.
+    let old = decode_app_settings("{\"theme\":\"dark\"}")
+    assert old.fx_emitters.len() == 0u64
+    // Corrupt field type -> defaults (empty list).
+    assert decode_app_settings("{\"fx_emitters\":\"oops\"}") == AppSettings {}
+    // Partial save heals missing/zero fields from the preset.
+    let h = fx_inst_from_save(FxEmitterSave {})
+    assert h.kind is .Sparks && h.preset_id == "ember_burst" && h.count == 96u32 && near(h.radius, 0.40f32)
+    let ho = fx_inst_from_save(FxEmitterSave { kind: "orbs" })
+    assert ho.kind is .Orbs && ho.preset_id == "fireflies" && ho.count == 40u32
+    // Kind/preset mismatch falls back to the kind's default preset (still orbs).
+    let hm = fx_inst_from_save(FxEmitterSave { kind: "orbs", preset: "ember_burst" })
+    assert hm.kind is .Orbs && hm.preset_id == "fireflies"
+    // Display-name presets also decode.
+    let hn = fx_inst_from_save(FxEmitterSave { kind: "sparks", preset: "Magic sparkle", count: 250u32, radius: 50.0f32 })
+    assert hn.preset_id == "magic_sparkle" && hn.count == 250u32 && near(hn.radius, FX_RADIUS_MAX)
+    // Normalization caps at 16 emitters and the 4096-particle budget (9 x 512 -> 8 kept).
+    let many: Vec<FxEmitterSave> = Vec.new<FxEmitterSave>()
+    let k: u64 = 0u64
+    while k < 20u64 {
+        let inst = fx_inst_from_preset(fx_preset_at(0u64), [k.to_f32(), 1.0f32, 2.0f32])
+        many.push(fx_save_from_inst(inst))
+        k += 1u64
+    }
+    let norm = fx_normalize_saves(many.view_of())
+    assert norm.len() == 16u64 && norm[15u64].px == 15.0f32
+    let fat: Vec<FxEmitterSave> = Vec.new<FxEmitterSave>()
+    let k2: u64 = 0u64
+    while k2 < 10u64 {
+        let inst = fx_inst_from_preset(fx_preset_at(0u64), [0.0f32, 0.0f32, 0.0f32])
+        inst.count = 512u32
+        fat.push(fx_save_from_inst(inst))
+        k2 += 1u64
+    }
+    let fnorm = fx_normalize_saves(fat.view_of())
+    assert fnorm.len() == 8u64
+    let tot: u32 = 0u32
+    let ki: u64 = 0u64
+    while ki < fnorm.len() {
+        tot += fnorm[ki].count
+        ki += 1u64
+    }
+    assert tot == 4096u32
+    // Settings normalization itself applies the same caps.
+    let app_s = AppSettings { fx_emitters: many }
+    assert normalize_settings(app_s).fx_emitters.len() == 16u64
+    let app_bad = decode_app_settings(encode_app_settings(AppSettings { fx_emitters: fat }))
+    assert app_bad.fx_emitters.len() == 8u64
+}

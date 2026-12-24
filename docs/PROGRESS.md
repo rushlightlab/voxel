@@ -219,8 +219,35 @@ is left uncommitted:
       `m11-star-filter.png`, `m11-light-leak.png`, `m11-fx-all.png`, `m11-ui-fx.png`; 134 tests green, lint 0,
       memory flat over 20 s idle with FX live. Still open: lens dirt, overlay-image layers, 3D spark/orb
       emitters, per-layer stack UI (visibility/strength/reorder/delete), stylised effect cards.
+- [x] **3D FX emitter layers** (2026-12-23, M25): world-space HDR sparks + floating orbs/fireflies —
+      `gpu/shaders/fx.hlsl` → `fx_dxil.inc`, lazy PSO (procedural `SV_VertexID` quads, 52-dword `b0` root
+      constants = emitter + camera basis derived from `inv_view_proj` + time + view_proj; additive ONE/ONE,
+      depth test LESS / write off, RGBA16F scene pass before `run_post` so bloom/DOF bokeh/star filter pick
+      them up); `VxFxEmitter` (80 B) + `vx_set_fx_emitters` (16 emitters / 4096 particles, CPU pending list,
+      persists across frames/stills) + `vx_fx_draw(handle, time_seconds)` (`VX_STATS_FLAG_FX` = 0x400; no-op,
+      no PSO, no draw call when empty); `gpu.FxEmitter` + `App.set_fx_emitters`/`App.draw_fx`; sparks =
+      closed-form ballistic arcs (fixed drag 0.5, gravity, turbulence, shrink, white-hot → colour → ember
+      ramp, twinkle, velocity-aligned streak quads), orbs = wander drift + breathe + squared-sine blink; live
+      loop draws after translucent meshes before `end_scene`, raster stills draw the pending list at
+      `params->time_seconds` (F9 / Render / CLI `--render` / batch / animation frames all include emitters),
+      DXR PT stills skip emitters. `app/fx.blood` (pure): 7 presets (Ember burst, Campfire sparks, Magic
+      sparkle, Welding spray, Fireflies, Floating orbs, Fairy dust), 8-colour cycle (Warm embers, White-hot,
+      Orange, Gold, Teal magic, Violet, Cyan, Pink), `FxEmitterInst` + clamps, `fx_to_gpu`/`fx_fill_gpu`
+      4096-particle budget, `parse_fx_emitter_arg`, settings `fx_emitters` round-trip/normalization; CLI
+      `--fx-emitter SPEC` (repeatable, `kind:preset,x,y,z[,count[,size[,speed]]]`, bad → exit 2) +
+      `--no-fx-emitters`; Studio → Finishing → `FX emitters` (info row, + Sparks / + Fireflies / + Orbs /
+      + Magic at focus, up to 8 list rows with select/×, Place in viewport pick [Esc cancels] + hint,
+      Preset/Colour cycles, Radius..Twinkle sliders, Clear emitters; 128-slot fmt cache, cached labels, no
+      per-frame allocations). 236 tests green (5 new), check ok, lint 0; `--frames 60` exit 0; debug layer 0
+      errors; no-emitter still byte-identical; 20 s idle flat 418.6 MB with 6 emitters / 1000 particles
+      (spread 0.1 MB); 1000-particle headless fps 140.7–149.9 vs 149.3–150.5 without; captures
+      `m25-fx-embers.png`, `m25-fx-fireflies.png`, `m25-fx-orbs.png`, `m25-fx-magic.png`,
+      `m25-fx-welding.png`, `m25-fx-sheet.png`, `m25-ui-fx-emitters.png`; scripted UI test (add 3 → place →
+      F9 → WM_CLOSE) exit 0. Still open: raster only (no PT emitters), no collision / light-list
+      contribution / cone-box-line shapes / viewport gizmo / drag control.
 - [ ] **Finishing stack UI**: layers list (visibility, strength, reorder, delete), camera-filter cards with hover
-      preview, lens dirt, spark/orb FX emitters placed by gizmo, overlay-image layers.
+      preview, lens dirt, overlay-image layers (3D spark/orb emitters landed above; their gizmo shapes are
+      still open).
 - [x] **Recipes** (2026-12-23): 7 one-click bundles (`diorama_card`, `cinematic_vista`, `close_up_portrait`,
       `night_hub_poster`, `snow_postcard`, `ocean_view`, `vertical_story`) wired to the Quick recipe chip,
       Studio → Look → Recipes grid and `--recipe ID` — each sets look/filter/FX/aspect/template/camera/FOV/time

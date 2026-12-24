@@ -25,7 +25,10 @@ sharpen/clarity in the composite (M23), a
 per-back-buffer 2048 B local
 light buffer for up to 64 world-space coloured point lights (root CBV `b3` in the world and
 water PSOs), and the 2D UI batch PSO (pixel-space quads + atlas, premultiplied alpha, depth
-off). World, sky and water shaders render linear HDR; the post pass owns exposure, bloom, god
+off), and a **3D FX emitter particle PSO** (`fx.hlsl`: procedural HDR spark streaks + floating
+orb/firefly billboards drawn into the HDR scene pass with additive ONE/ONE blending, depth test
+LESS + depth write off; up to 16 emitters / 4096 particles from `vx_set_fx_emitters` +
+`vx_fx_draw`, so bloom, DOF bokeh and the finishing lens effects pick them up). World, sky and water shaders render linear HDR; the post pass owns exposure, bloom, god
 rays, ACES and grading; the 2D UI draws on top of the graded swapchain image. Emissive vertex
 flags add HDR surface emission, foliage flags add backlit translucency, and local lights add
 coloured diffuse pools (+ water glints). It also owns a synchronous **offscreen
@@ -49,7 +52,7 @@ window). No runtime shader compilation and no `d3dcompiler` DLL.
 | `gpu/native/vx_gpu.h` | Public flat C ABI (structs, flags, functions). Hand-written; keep in sync with `gpu/abi.blood`. |
 | `gpu/native/vx_internal.h` | Shared `VxApp` state (including `VxSceneGpu`, mesh/texarray tables, shadow map + sky state, per-frame scene CB, scene depth + HDR scene/copy/bloom targets, SRV/RTV/DSV slot maps, upload objects) and Win32/D3D12 includes (not public). |
 | `gpu/native/vx_win32.c` | Window class, Per-Monitor-V2 DPI awareness, WndProc → event ring, message pump, `SetWindowTextW`, relative mouse capture (hide/clip/recenter + accumulated deltas), `WM_DROPFILES` first-path queue (`DragAcceptFiles`), `vx_open_folder_dialog` (modal `IFileOpenDialog`, `FOS_PICKFOLDERS \| FOS_FORCEFILESYSTEM \| FOS_PATHMUSTEXIST \| FOS_NOCHANGEDIR`, STA COM init/uninit balanced, owner = app hwnd, UTF-8 path out safely truncated; env hook `VOXEL_TEST_WORLD_PICK`), `vx_system_light_theme` (`RegGetValueW` on `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\AppsUseLightTheme`: 1 light / 0 dark / -1 unknown), `vx_take_dropped_path`. |
-| `gpu/native/vx_gpu.c` | DXGI adapter enumeration, D3D12 device/queue, swapchain/RTVs, scene depth (writable + read-only DSV + SRV), HDR scene/copy/bloom targets, shadow map, scene constants CB, gradient/sky/shadow/world/water/post/UI root signatures + PSOs, UI atlas/vertex ring, SRV heap, upload path, mesh/texture-array tables, frame loop (HDR scene pass → copy → translucent → post → overlay UI), and the synchronous offscreen still renderer (`vx_still_render`). |
+| `gpu/native/vx_gpu.c` | DXGI adapter enumeration, D3D12 device/queue, swapchain/RTVs, scene depth (writable + read-only DSV + SRV), HDR scene/copy/bloom targets, shadow map, scene constants CB, gradient/sky/shadow/world/water/fx (lazy)/post/UI root signatures + PSOs, UI atlas/vertex ring, SRV heap, upload path, mesh/texture-array tables, frame loop (HDR scene pass → copy → translucent → post → overlay UI), and the synchronous offscreen still renderer (`vx_still_render`). |
 | `gpu/native/vx_text.c` | DirectWrite text engine: 3 weights of Geist + Segoe UI / Segoe UI Symbol fallbacks, single-line shaper/measurer, grayscale glyph rasterizer with 4 horizontal subpixel bins, 1024×1024 RGBA8 shelf atlas + dirty-row tracking. |
 | `gpu/native/vx_dwrite.h` | Pure-C23 DirectWrite COM vtable declarations + IIDs (needed because the SDK `dwrite*.h` headers are C++-only). |
 | `gpu/native/first_light_dxil.inc` | Checked-in DXIL byte arrays (`vx_dxil_first_light_vs`, `vx_dxil_first_light_ps`). |
@@ -58,6 +61,7 @@ window). No runtime shader compilation and no `d3dcompiler` DLL.
 | `gpu/native/shadow_dxil.inc` | Checked-in DXIL byte array (`vx_dxil_shadow_vs`; no pixel shader). |
 | `gpu/native/ui2d_dxil.inc` | Checked-in DXIL byte arrays (`vx_dxil_ui2d_vs`, `vx_dxil_ui2d_ps`) for the 2D UI batch PSO. |
 | `gpu/native/water_dxil.inc` | Checked-in DXIL byte arrays (`vx_dxil_water_vs`, `vx_dxil_water_ps`) for the water/glass translucent PSO. |
+| `gpu/native/fx_dxil.inc` | Checked-in DXIL byte arrays (`vx_dxil_fx_vs`, `vx_dxil_fx_ps`) for the 3D FX emitter particle PSO. |
 | `gpu/native/post_dxil.inc` | Checked-in DXIL byte arrays (`vx_dxil_post_vs`, `vx_dxil_custom_vs`, `vx_dxil_bright_ps`, `vx_dxil_down_ps`, `vx_dxil_blur_ps`, `vx_dxil_godray_ps`, `vx_dxil_composite_ps`, `vx_dxil_fxaa_ps`, `vx_dxil_style_ps`) for the HDR post chain, stylised effect-card pass and custom-card fullscreen VS. |
 | `gpu/native/pathtrace_dxil.inc` | Checked-in DXIL library byte array (`vx_dxil_pathtrace_lib`, `dxc -T lib_6_3`) for the DXR path tracer: exports RayGen/Miss/ClosestHit/AnyHit. |
 | `gpu/native/pathtrace_resolve_dxil.inc` | Checked-in DXIL byte arrays (`vx_dxil_resolve_vs`, `vx_dxil_resolve_ps`) for the accumulation/denoise resolve pass. |
@@ -66,16 +70,17 @@ window). No runtime shader compilation and no `d3dcompiler` DLL.
 | `gpu/shaders/world.hlsl` | World mesh shader: camera `b0` + model/tint `b1` root constants, `b2` scene-constants CBV, `b3` local-light CBV (64 lights), `t0` Texture2DArray SRV, `t1` shadow map SRV, `s0` trilinear + `s1` comparison sampler; `TEXFLAGS0` AO/cutout/translucent/emissive/leaf flags, sRGB tint decode, `clip(alpha - 0.5)` on cutout vertices, emissive surface emission, 64-light coloured diffuse loop, backlit foliage translucency + ambient floor, distance fog, linear HDR output (no exposure/tonemap). |
 | `gpu/shaders/sky.hlsl` | Procedural sky: fullscreen triangle, `b0` scene-constants CBV; horizon→zenith gradient, sun-side warm scatter, sun halo + disc, below-horizon haze blend, moon disc + glow, two-tier hash starfield with twinkle, and a **ray-marched volumetric cloud slab** (3D value-noise fbm density shaped by cover/height, wind drift `time * cloud_speed`, 20 jittered steps, 3 sun-transmittance taps per sample with Beer-Lambert + powder + ambient + silver lining, front-to-back transmittance; fast path for cover ≤ 0.01 / thickness ≤ 1); linear HDR output. |
 | `gpu/shaders/water.hlsl` | Translucent water/glass shader: `WATER` flag selects animated ripple normals, fresnel sky reflection, shadowed sun glint/specular, screen-space refraction of `scene_copy` + depth-reconstructed Beer-Lambert absorption, plus coloured local-light specular glints/diffuse lift from the `b3` light buffer; other translucents use fresnel reflection + tinted/frosted transmission. Linear HDR output. |
+| `gpu/shaders/fx.hlsl` | 3D FX emitter particle shader: procedural quads from `SV_VertexID` (0..5) + `SV_InstanceID` (particle), `b0` root constants (52 dwords: emitter pos/spread, colour/intensity, kind/seed/speed/gravity, lifetime/size/spread/wander, twinkle/streak/time, camera right/aspect/up/height/pos/fwd, view_proj). Kind 0 sparks: closed-form ballistic arcs with air drag, turbulence, shrink, white-hot → colour → ember ramp, twinkle flicker, velocity-aligned streak quad projected to the camera plane; kind 1 orbs: slow wander drift + bob + breathe + squared-sine blink; PS radial falloff (tight spark core / broad orb disc + hot centre), additive premultiplied HDR `colour * alpha` with alpha 0 (coverage untouched). |
 | `gpu/shaders/post.hlsl` | HDR post chain: bright-pass + half downsample, separable gaussian blur, quarter downsample/blur, quarter-res god-ray pass (`godray_ps`: 28-tap radial march from each pixel toward the sun's screen position through the selective quarter bright source, decay + radial falloff, zero when sun below horizon/behind camera), composite (DOF/tilt-shift scatter blur, procedural camera-volume atmosphere particles after DOF and pre-exposure via `particles_at`: snow flakes + big soft bokeh discs, dust motes/sparkles, embers; finishing HDR FX via `lens_flare_at` [warm core glow, chromatic halo ring, 6-ray burst, cool anamorphic streak, ghost disc chain along the sun→centre axis, 5-tap depth occlusion at the sun pixel] and `star_filter_at` [soft half-bloom base + 6-point streaks from selective HDR highlight taps along 0/60/120°]; halation-tinted bloom add, god-ray add, exposure, ACES, contrast, lift/gamma, saturation/mono, warmth/tint; display-space `light_leak_at` [3 edge-anchored fbm-warped colour blobs, screen-weighted add] after vignette; animated grain) to the swapchain sRGB RTV. `style_ps` (M19 stylised effect cards) reads the graded LDR intermediate as raw sRGB bytes (UNORM SRV) with pixel `Load()` taps, applies one card in encoded space (g_style = kind/amount/param/param2, g_style_rgb = ink colour) and decodes to linear for the sRGB target: 0 none, 1 cel/toon (3–6 luma bands preserving hue + 3×3 Sobel ink outline), 2 pixelate (4–48 px blocks), 3 posterize (2–16 levels/channel), 4 halftone (45° round dots, 4–24 px cell, ink+paper), 5 dither (4×4 ordered Bayer, 2–8 levels/channel), 6 CRT (barrel curvature + black border, 3 px scanlines, tri-phosphor mask, compose 0.6 px shift, vignette), 7 RGB split (radial 2–16 px channel offset), 8 sketch/crosshatch (pencil Sobel edges + paper tone + 45° hatching). Output goes to the styled LDR target (RTV 11) when FXAA is on, else straight to the swapchain/still sRGB RTV. |
 | `gpu/shaders/shadow.hlsl` | Depth-only shadow caster VS (`b0` light view-proj + `b1` model root constants); position-only input. |
 | `gpu/shaders/ui2d.hlsl` | 2D UI shader: pixel→NDC VS (`b0` = screen size), texture sample + exact sRGB→linear vertex-color decode, multiplies the sampled RGB (white in the glyph/fill atlas; linear logo color when bound to a still's sRGB image texture) and outputs premultiplied alpha. |
 | `gpu/shaders/pathtrace.hlsl` | DXR 1.1 path-tracing library (`lib_6_3`): RayGen, Miss (analytic sky + volumetric cloud slab march + horizon mist march), AnyHit (cutout alpha + shadow pass-through for translucents), ClosestHit (sun/local NEE, GGX, emissive, leaf translucency, water/glass dielectric approximation, cosine hemisphere bounce, primary-hit guide writes), PtScene/PtLights cbuffers and root SRV/UAV bindings (accumulation + guide0/guide1). |
 | `gpu/shaders/pt_denoise.hlsl` | À-trous edge-avoiding wavelet denoiser (`cs_6_0`, `pt_denoise_cs`): 5×5 B3-spline kernel with normal/depth/albedo/coverage edge-stopping weights, 5 passes at steps 1/2/4/8/16 ping-ponging RGBA32F buffers; sky/miss pixels filter only with steps ≤ 4. |
 | `gpu/shaders/pathtrace_resolve.hlsl` | Resolve pass: fullscreen VS/PS reading either the summed accumulation buffer / sample count or the denoised buffer (`r0.w` flag, `t1` root SRV) into the still RGBA16F target (post chain then grades it). |
-| `gpu/shaders/build.ps1` | Recompiles all HLSL files with `dxc` and regenerates `first_light_dxil.inc`, `world_dxil.inc`, `sky_dxil.inc`, `shadow_dxil.inc`, `ui2d_dxil.inc`, `water_dxil.inc`, `post_dxil.inc`, `pathtrace_resolve_dxil.inc`, `pt_denoise_dxil.inc`, `pathtrace_dxil.inc`. |
+| `gpu/shaders/build.ps1` | Recompiles all HLSL files with `dxc` and regenerates `first_light_dxil.inc`, `world_dxil.inc`, `sky_dxil.inc`, `shadow_dxil.inc`, `ui2d_dxil.inc`, `water_dxil.inc`, `fx_dxil.inc`, `post_dxil.inc`, `pathtrace_resolve_dxil.inc`, `pt_denoise_dxil.inc`, `pathtrace_dxil.inc`. |
 | `gpu/package.blood` | FFI manifest: `symbols: ["vx_*"]`, Windows C sources/flags/libs (incl. `dwrite`), dependency on official `abi`. |
-| `gpu/abi.blood` | `@repr(C)` raw records (`AdapterRaw`, `EventRaw`, `StatsRaw` 164 B, `WorldVertex`, `SceneParamsRaw` 656 B, `UiVertexRaw`, `LightRaw` 32 B) and `pub extern service Vx` (incl. `style_register_custom`, `style_clear_custom`, `set_lut`, `clear_lut`). |
-| `gpu/gpu.blood` | Safe Blood API: adapters, `App.create` / `create_with_flags`, events, frame loop, gradient draw, mesh/texture upload, shadow + scene draws, `App.open_folder_dialog` / `App.take_dropped_path` / `system_light_theme`, `App.register_custom_style` / `clear_custom_styles` / `set_lut` / `clear_lut`, `SceneParams` (incl. HDR post/cloud slab altitude/thickness/cover/speed, particle kind/amount/size/speed/bokeh, finishing FX `lens_flare`/`leak`/`leak_phase`/`star_filter`, moon/star, backdrop/mist, camera-filter, DOF/tilt-shift, stylised effect-card fields `style_kind`/`style_amount`/`style_param`/`style_param2`/`style_rgb`, custom-card `style_param3`/`style_param4`/`style_custom_slot`, LUT `lut_strength` and grade tail `split_strength`/`split_balance`/`shadow_tint`/`highlight_tint`/`sharpen`/`clarity`) + presets (`golden_hour`, `noon`, `overcast`), `BACKDROP_*` / `PARTICLE_*` / `STYLE_*` / `SPLIT_NEUTRAL` / `CUSTOM_STYLE_MAX_SLOTS` / `LUT_MIN_SIZE` / `LUT_MAX_SIZE` / `STUDIO_WHITE_RGB` / `LEAK_PHASE_DEFAULT` constants, 2D UI batch (`UiVertex`, `UiBatch`, `App.ui_draw`, `App.text_size`, `App.batch_text`), relative mouse capture, stats, destroy. |
+| `gpu/abi.blood` | `@repr(C)` raw records (`AdapterRaw`, `EventRaw`, `StatsRaw` 164 B, `WorldVertex`, `SceneParamsRaw` 656 B, `UiVertexRaw`, `LightRaw` 32 B, `FxEmitterRaw` 80 B) and `pub extern service Vx` (incl. `style_register_custom`, `style_clear_custom`, `set_lut`, `clear_lut`, `set_fx_emitters`, `fx_draw`). |
+| `gpu/gpu.blood` | Safe Blood API: adapters, `App.create` / `create_with_flags`, events, frame loop, gradient draw, mesh/texture upload, shadow + scene draws, `App.open_folder_dialog` / `App.take_dropped_path` / `system_light_theme`, `App.register_custom_style` / `clear_custom_styles` / `set_lut` / `clear_lut`, `FxEmitter` + `App.set_fx_emitters` / `App.draw_fx` (3D FX emitters, `MAX_FX_EMITTERS`/`MAX_FX_PARTICLES`/`STATS_FLAG_FX`), `SceneParams` (incl. HDR post/cloud slab altitude/thickness/cover/speed, particle kind/amount/size/speed/bokeh, finishing FX `lens_flare`/`leak`/`leak_phase`/`star_filter`, moon/star, backdrop/mist, camera-filter, DOF/tilt-shift, stylised effect-card fields `style_kind`/`style_amount`/`style_param`/`style_param2`/`style_rgb`, custom-card `style_param3`/`style_param4`/`style_custom_slot`, LUT `lut_strength` and grade tail `split_strength`/`split_balance`/`shadow_tint`/`highlight_tint`/`sharpen`/`clarity`) + presets (`golden_hour`, `noon`, `overcast`), `BACKDROP_*` / `PARTICLE_*` / `STYLE_*` / `SPLIT_NEUTRAL` / `CUSTOM_STYLE_MAX_SLOTS` / `LUT_MIN_SIZE` / `LUT_MAX_SIZE` / `STUDIO_WHITE_RGB` / `LEAK_PHASE_DEFAULT` constants, 2D UI batch (`UiVertex`, `UiBatch`, `App.ui_draw`, `App.text_size`, `App.batch_text`), relative mouse capture, stats, destroy. |
 
 `gpu/package.blood` compiles `native/vx_win32.c` + `native/vx_gpu.c` + `native/vx_text.c` with
 Clang (`-std=c23`) and links `d3d12 dxgi dxguid dwmapi user32 gdi32 dwrite shell32 ole32 oleaut32 advapi32 uuid`
@@ -516,6 +521,93 @@ sun).
 - The mesher marks water blocks (names containing `water`) with `VERTEX_WATER`; all translucent
   blocks still carry `VERTEX_TRANSLUCENT`.
 
+## 3D FX emitter PSO (`fx.hlsl`)
+
+World-space HDR particle layers: **Sparks** (rising gravity-arced ember/welding streaks) and
+**Orbs** (slow drifting glowing points / fireflies / bokeh discs) placed by the app and drawn
+into the open HDR scene pass, before `vx_scene_end` / `run_post`.
+
+- **Root signature:** one parameter — `b0` root constants of `VX_FX_CONST_DWORDS` = 52 dwords
+  (`VX_FX_CONST_DWORDS` in `vx_internal.h`), no SRVs, no samplers, no CBVs:
+  ```
+   0..3   pos.xyz + radius (spark spawn sphere radius / orb orbit radius)
+   4..7   colour.rgb (linear) + intensity (HDR multiplier, pre-exposure)
+   8..11  kind (0 sparks, 1 orbs), seed, speed, gravity
+  12..15  lifetime, size (world half-size), spread, wander
+  16..19  twinkle, streak, turbulence (reserved 0), time_seconds
+  20..23  camera right.xyz, aspect (width / height)
+  24..27  camera up.xyz, viewport height px
+  28..31  camera position.xyz, reserved
+  32..35  camera forward.xyz, reserved
+  36..51  view_proj (column-major 4x4, D3D clip z in [0,1])
+  ```
+  The camera basis is derived once per scene in `pack_scene_state` from the upper 3×3 of
+  `inv_view_proj` (`right = normalize(col0)`, `up = normalize(col1)`, `forward = up × right`,
+  fallback (1,0,0)/(0,1,0)/(0,0,-1)), so it works for perspective and orthographic cameras alike.
+- **PSO (`create_fx_pipeline`, created lazily by the first `vx_fx_draw` that has pending
+  emitters):** no input layout, `fx_vs`/`fx_ps`, topology triangle list, render target
+  `R16G16B16A16_FLOAT` (HDR scene), DSV `D32_FLOAT`, **blend enabled ONE/ONE** for colour and
+  alpha (additive; the PS writes alpha 0 so the transparent-backdrop coverage alpha is
+  untouched), **depth test LESS, depth write off**, cull none, `DepthClipEnable`. It therefore
+  works both right after opaque draws (writable depth in `DEPTH_WRITE`, DSV slot 0) and after
+  translucent water draws (`ensure_scene_copy` flipped depth to
+  `DEPTH_READ | PIXEL_SHADER_RESOURCE`, read-only DSV slot 2) without touching render targets or
+  barriers.
+- **Geometry / motion:** no vertex or index buffers. Each emitter is one
+  `DrawInstanced(6, count)`; `SV_VertexID` 0..5 forms the quad, `SV_InstanceID` is the particle
+  index. Motion is closed-form and deterministic from `time_seconds` + `fx_hash11` of the
+  particle index / emitter seed (no CPU simulation state, so stills at a given clock and live
+  frames agree):
+  - *Sparks:* `a = frac(time / lifetime + h0)`, `age = a * lifetime`; spawn inside the spread
+    sphere (`spread * cbrt(h3)`), initial velocity along a random sphere direction biased upward
+    (`normalize(rdir + (0, 0.85, 0))`) scaled by `speed * (0.45 + 0.55 h4)`; closed-form motion
+    with fixed air drag `k = 0.5` (`d = (1-e^-k age)/k`, gravity term `(age - d)/k`) plus a small
+    sinusoidal turbulence wobble scaled by `wander * 0.45 * age`; size shrinks `1 - 0.55 a`;
+    colour ramp white-hot `(1, 0.95, 0.85)` at `a < 0.18` → emitter colour → `colour * 0.35`
+    ember at `a → 1`; alpha `smoothstep(0, 0.05, a) * (1 - smoothstep(0.70, 1, a))`; twinkle
+    flicker `1 - twinkle * 0.55 * (0.5 + 0.5 sin(time * (17 + 13 h1) + idx * 3.7 + seed))`.
+    Streak: the velocity projected into the camera plane (`dot(vel, cam_right/up)`) gives the
+    quad's long axis; half-length `clamp(|v2| * streak * 0.16, size, size * 6)`, half-width
+    `size * lerp(0.85, 0.5, streak)`; round sprite when `streak <= 0.02` or velocity is tiny.
+  - *Orbs:* static random distribution in the orbit sphere (`spread * (0.25 + 0.75 cbrt(h3))`)
+    plus a 3-axis two-harmonic wander drift scaled by `spread * wander * 0.30` and `speed`;
+    size breathes ±15%; blink `lerp(1, 0.30 + 0.70 * pulse, twinkle)` where
+    `pulse = (0.5 + 0.5 sin(time * (1.4 + 2.2 h1) + h3 * 6.28))²`; gravity/lifetime/streak are
+    unused (the app maps them to 0 / 1 / 0).
+  - *Projection:* centre and the two billboard axes are transformed through `g_view_proj`; the
+    NDC offsets of the quad corners are clamped to ±8, then expanded so the quad's half-extent
+    is at least 1.4 px in both NDC axes (tiny/distant particles never vanish between pixels);
+    behind-camera centres emit a degenerate vertex outside clip space.
+- **Pixel shader:** `d = length(uv)`; discards `d >= 1`; `edge = 1 - d`. Sparks: tight falloff
+  `edge^2.4 + 0.55 edge^6`; orbs: broad soft disc `(edge (0.55 + 0.45 edge))^1.35 * 1.15 + 0.35 edge^5`
+  so out-of-focus orbs read as bokeh when DOF blurs the HDR scene. Output `float4(colour * alpha * fall, 0)`.
+- **API (`vx_set_fx_emitters` / `vx_fx_draw`):**
+  - `VxFxEmitter` (80 B, align 4): `kind u32`, `count u32`, `pos f32[3]`, `spread`, `size`,
+    `speed`, `gravity`, `lifetime`, `wander`, `twinkle`, `color f32[3]`, `intensity`, `seed`,
+    `streak`, `pad[2]`. `VX_MAX_FX_EMITTERS = 16`, `VX_FX_MAX_PARTICLES = 4096`,
+    `VX_FX_MAX_PER_EMITTER = 1024`.
+  - `vx_set_fx_emitters(handle, emitters, count)` copies the CPU-side pending list (sanitizing:
+    kind 0..1, count-0 emitters dropped, per-emitter count clamped to 1024, running total capped
+    at 4096; count > 16 or NULL with count > 0 returns false). No GPU work; the list persists
+    across frames and `vx_still_render` calls. `vx_fx_draw` with no pending emitters is a no-op
+    returning true (no PSO creation, no draw call, no state change).
+  - `vx_fx_draw(handle, time_seconds)` must be called between `vx_scene_begin` and
+    `vx_scene_end` (after the opaque / translucent draws). With pending emitters it lazily
+    creates the root signature + PSO (`VX_STATS_FLAG_FX = 0x400` / `Stats.fx`), binds them, sets
+    the 52 root constants per emitter (time comes from the argument — the live loop passes the
+    elapsed clock, stills pass `params->time_seconds`) and issues `DrawInstanced(6, count)` per
+    emitter. Returns false on a bad handle, outside a scene, or PSO creation failure.
+- **Placement in the frame:** after `draw_mesh_blend`* and before `vx_scene_end` in the live
+  loop, and in `vx_still_render`'s raster branch after the sorted translucent draws at
+  `params->time_seconds` (step 3b below). Because particles land in the HDR scene target before
+  the post chain, bloom, DOF, tilt-shift, clarity/sharpen, lens flare, star filter, exposure and
+  ACES all treat them like any other HDR scene content; the depth test occludes them behind
+  world geometry. **DXR path-traced stills skip the FX emitter pass** (no emitter geometry in
+  the ray-tracing BLAS/TLAS).
+- **Cost when unused:** zero. `vx_set_fx_emitters` only copies a CPU list, the PSO is created on
+  the first draw with emitters, and with an empty list `vx_fx_draw` returns before any state
+  change.
+
 ## HDR post chain (`post.hlsl`)
 
 - Root signature: `b0` root constants 12 dwords (`p0 = threshold, intensity, saturation,
@@ -820,8 +912,9 @@ Order within a world frame:
 `frame_begin` → `shadow_begin` → `shadow_draw_mesh`* (opaque + cutout casters; app skips
 translucent meshes so water does not self-shadow) → `shadow_end` → `begin_scene` (HDR clear →
 sky → bind world) → `draw_mesh`* (opaque + cutout) → *(first blend draw: copy + read-only
-depth)* → `draw_mesh_blend`* (translucent, back-to-front) → `end_scene` (post → swapchain) →
-`ui_draw` (UI on the swapchain RTV) → `frame_end`.
+depth)* → `draw_mesh_blend`* (translucent, back-to-front) → `fx_draw` (optional; pending FX emitters,
+HDR additive particles) → `end_scene` (post → swapchain) → `ui_draw` (UI on the swapchain RTV) →
+`frame_end`.
 
 Supported frame shapes:
 
@@ -931,13 +1024,19 @@ Pass chain (identical to the live world frame, on temporary resources sized `W×
    the shim sorts the `translucent` draws back-to-front by the world-space distance from
    `params->camera_pos` to each mesh's transformed local AABB center (local center recorded at
    `vx_mesh_upload`) and draws them with `vx_draw_mesh_blend` (water/glass PSO).
+3b. **FX emitters** — when `vx_set_fx_emitters` left a non-empty pending list, `vx_fx_draw`
+   draws the same HDR additive particles as the live loop into the still scene pass at
+   `params->time_seconds` (deterministic `--clock` stills, in-app F9 stills, batch, animation
+   frames). The PSO is created lazily on the first still that uses emitters; no emitters = no
+   draw. DXR path-traced stills ignore emitters (documented gap).
 4. **Post chain** — `vx_scene_end` runs the same 6 bloom draws + god-ray pass (temporary
    quarter-res god-ray target, RTV 9 / SRV 74) + composite (1/2 and 1/4 res, DOF/tilt-shift,
    bloom/halation, god rays, exposure, ACES, contrast/lift/gamma/saturation/mono/warmth/tint/
    vignette/grain; the temporary still depth is bound at SRV slot 67 for DOF) onto a temporary
    `B8G8R8A8_UNORM` target with an `_SRGB` RTV (slot `VX_RTV_STILL_SLOT = 8`). The still uses the
    app's pending local light list (set with `vx_set_lights`) through the same per-frame light
-   buffer slot 0 and `params.emissive_gain` / `leaf_translucency` / `godray_*` tail fields.
+   buffer slot 0, `params.emissive_gain` / `leaf_translucency` / `godray_*` tail fields, and the
+   pending FX emitter list (step 3b).
 5. **Overlay** — if `overlay_count > 0`: upload dirty text atlas rows (`vx_text_take_dirty`, same
    as `vx_ui_draw`) and draw `overlay` with the UI PSO sampling the glyph/fill atlas (slot 65,
    ring slot 0). If `image_quad_count > 0`: the logo `image_rgba` (`image_w × image_h` straight
@@ -965,7 +1064,8 @@ over pure sky are not visible after compositing.
 
 **DXR path-traced stills (params->pt_samples >= 1):** when DXR 1.1 is available (->dxr_ok),
 the still runs the path tracer instead of steps 1–4 and then rejoins the same tail. After the
-PT resolution writes linear HDR into the temporary HDR target (RTV 3), un_post applies the
+PT resolution writes linear HDR into the temporary HDR target (RTV 3), 
+un_post applies the
 unchanged post chain and overlay/readback follow exactly as above. The log line becomes
 still: WxH, pathtrace N spp B bounces, K opaque -> bytes in ms. The raster path is untouched
 and remains the default; on DXR-less devices / VX_NO_DXR=1 the shim logs a fallback note and
@@ -1234,6 +1334,8 @@ Blood `extern service` pass `(ptr, size_t count)`; fixed-size pointer params use
 | `bool vx_set_lut(u64 h, const u8 *rgba, size_t rgba_len, u32 size)` | Uploads a 3D LUT strip: `size` N in 2..64, `rgba_len == N^3*4` RGBA8 in `.cube` order (r fastest; row = b*N + g, column = r), display-referred output values 0..255. Creates an `N x N*N` `R8G8B8A8_UNORM` texture, copies via the upload command list (fence wait), rebinds SRV slot 77 (post `t5`) and releases the old LUT. On failure the previous LUT stays bound. Between frames. Wrapped by `App.set_lut(rgba, size)`. |
 | `bool vx_clear_lut(u64 h)` | Restores the 1x1 white dummy LUT at SRV 77 (the composite LUT branch then no-ops). Wrapped by `App.clear_lut()`. |
 | `bool vx_set_lights(u64 h, const VxLight *lights, u32 count)` | Replaces the world-space coloured local light list (0..`VX_MAX_LIGHTS` = 64, each 32 B: `pos[3]`, `radius`, `color[3]`, `intensity`). Stored on the app; persists across frames and `vx_still_render`; copied into the per-back-buffer 2048 B light slot at `vx_scene_begin` (`params.light_count > 0` caps the active count). False for invalid handle, count > 64, or NULL with count > 0. |
+| `bool vx_set_fx_emitters(u64 h, const VxFxEmitter *emitters, u32 count)` | Replaces the pending 3D FX emitter list (0..`VX_MAX_FX_EMITTERS` = 16, each 80 B). Sanitized copy on the app: kind → 0..1, count-0 emitters dropped, per-emitter count clamped to 1..`VX_FX_MAX_PER_EMITTER` (1024), running total capped at `VX_FX_MAX_PARTICLES` (4096). No GPU work; persists across frames and `vx_still_render`. False for an invalid handle, count > 16, or NULL with count > 0. |
+| `bool vx_fx_draw(u64 h, f32 time_seconds)` | Draws the pending FX emitters into the open HDR scene pass: lazily creates the FX root signature/PSO, binds `b0` 52 root constants per emitter (camera right/up/forward from `inv_view_proj`, aspect from `w/h`, viewport height from `h`, the given `time_seconds`, and the scene view-proj) and issues `DrawInstanced(6, count)` (additive ONE/ONE, depth LESS / write off). Must be between `vx_scene_begin` and `vx_scene_end`. No pending emitters = no-op returning true (no PSO, no draw call). False on a bad handle, outside a scene, or PSO creation failure. |
 | `u64 vx_mesh_upload(u64 h, const VxWorldVertex *verts, size_t vertex_count, const u32 *indices, size_t index_count)` | Copies into DEFAULT-heap VB/IB via UPLOAD-heap staging + fence wait (VB left in `VERTEX_AND_CONSTANT_BUFFER`, IB in `INDEX_BUFFER`). `vertex_count > 0`, `index_count > 0` and a multiple of 3, every index `< vertex_count`. Must be called between frames. Returns a non-zero id (slot in low 16 bits, 16-bit generation above) or 0 (error set). Table capacity: `VX_MAX_MESHES = 4096`. |
 | `bool vx_mesh_destroy(u64 h, u64 mesh_id)` | Waits GPU idle, releases VB/IB, invalidates the id (generation bump on next reuse). Between frames only. |
 | `u64 vx_texarray_create(u64 h, u32 width, u32 height, u32 layers, const u8 *rgba, size_t rgba_len)` | Creates the sRGB `Texture2DArray` + CPU mip chain + SRV (see above). `1 <= width,height <= 16384`, `1 <= layers <= 2048`, `rgba_len == width*height*4*layers`. Between frames only. Returns a non-zero id or 0. Table capacity: `VX_MAX_TEXARRAYS = 64` (also the SRV slot index). |
@@ -1259,12 +1361,13 @@ Blood `extern service` pass `(ptr, size_t count)`; fixed-size pointer params use
 |---|---|
 | `VxAdapterInfo` (144 B, align 8) | `index: u32`, `flags: u32`, `dedicated_vram: u64`, `name: [u8; 128]` at offset 16. Flags: `INTEGRATED=1`, `SOFTWARE=2`, `DEFAULT=4`. Integrated is inferred from `DedicatedVideoMemory <= 1 GiB && SharedSystemMemory > DedicatedVideoMemory`; software covers `DXGI_ADAPTER_FLAG_SOFTWARE` and vendor `0x1414` device `0x008C`. |
 | `VxEvent` (32 B, align 4) | `kind`, `flags`, `a`, `b`, `x`, `y`, `w`, `h`. Kinds: `CLOSE=1`, `RESIZE=2`, `KEY_DOWN=3`, `KEY_UP=4`, `MOUSE_MOVE=5`, `MOUSE_DOWN=6`, `MOUSE_UP=7`, `FOCUS=8`, `MOUSE_WHEEL=9`. Key flags bit 0 = repeat. Mouse button `a`: 1 left, 2 right, 3 middle. |
-| `VxStats` (164 B, align 4) | `adapter_name[128]`, `width`, `height`, `frame_count`, `device_removed_count`, `present_mode` (0 vsync, 1 tearing), `flags` (bit 0 `VX_STATS_FLAG_GRADIENT`, bit 1 `VX_STATS_FLAG_WORLD`, bit 2 `VX_STATS_FLAG_SKY`, bit 3 `VX_STATS_FLAG_SHADOWS`, bit 4 `VX_STATS_FLAG_WORLD_BLEND` = water/glass or fallback translucent PSO active, bit 5 `VX_STATS_FLAG_UI`, bit 6 `VX_STATS_FLAG_POST` = HDR scene + post active, bit 7 `VX_STATS_FLAG_BLOOM`, bit 8 `VX_STATS_FLAG_STILL`, bit 9 `VX_STATS_FLAG_DXR` = DXR 1.1 path tracing available), `dxr_tier: u32` (D3D12_RAYTRACING_TIER: 0/10/11/12), `last_frame_cpu_ms: f32`, `last_frame_gpu_ms: f32` (reserved 0). |
+| `VxStats` (164 B, align 4) | `adapter_name[128]`, `width`, `height`, `frame_count`, `device_removed_count`, `present_mode` (0 vsync, 1 tearing), `flags` (bit 0 `VX_STATS_FLAG_GRADIENT`, bit 1 `VX_STATS_FLAG_WORLD`, bit 2 `VX_STATS_FLAG_SKY`, bit 3 `VX_STATS_FLAG_SHADOWS`, bit 4 `VX_STATS_FLAG_WORLD_BLEND` = water/glass or fallback translucent PSO active, bit 5 `VX_STATS_FLAG_UI`, bit 6 `VX_STATS_FLAG_POST` = HDR scene + post active, bit 7 `VX_STATS_FLAG_BLOOM`, bit 8 `VX_STATS_FLAG_STILL`, bit 9 `VX_STATS_FLAG_DXR` = DXR 1.1 path tracing available, bit 10 `VX_STATS_FLAG_FX` = FX emitter PSO created), `dxr_tier: u32` (D3D12_RAYTRACING_TIER: 0/10/11/12), `last_frame_cpu_ms: f32`, `last_frame_gpu_ms: f32` (reserved 0). |
 | `VxUiVertex` (20 B, align 4) | `x, y: f32` @0, `u, v: f32` @8, `rgba: u32` @16 (R low byte, A high byte; RGB sRGB-encoded, A linear). See the UI section above. |
 | `VxStillDraw` (72 B, align 8) | `mesh_id: u64` @0, `model: f32[16]` @8 (column-major 4×4 model matrix, same as `vx_draw_mesh`). One mesh draw in a still's opaque / translucent list. |
 | `VxWorldVertex` (32 B, align 4) | `pos: f32[3]` @0, `normal: i8[3]` @12, `flags: u8` @15, `uv: f32[2]` @16, `layer: u32` @24, `tint: u32` @28. See the vertex format table above. |
 | `VxSceneParams` (656 B, align 4) | `view_proj[16]` @0, `camera_pos[3]` @64, `sun_dir[3]` @76, `sun_color[3]` @88, `sky_zenith[3]` @100, `sky_horizon[3]` @112, `ground_color[3]` @124, `fog_color[3]` @136, `fog_start` @148, `fog_end` @152, `exposure` @156, `ambient_strength` @160, `shadow_strength` @164, `light_view_proj[16]` @168, `time_seconds` @232, `bloom_threshold` @236, `bloom_intensity` @240, `saturation` @244, `contrast` @248, `warmth` @252, `vignette` @256, `cloud_cover` @260, `cloud_speed` @264, `moon_dir[3]` @268, `moon_intensity` @280, `stars` @284, `backdrop_kind` @288, `backdrop_a[3]` @292, `backdrop_b[3]` @304, `mist_color[3]` @316, `mist_density` @328, `mist_base_y` @332, `mist_falloff` @336, `mono` @340, `lift` @344, `gamma` @348, `tint_rgb[3]` @352, `halation` @364, `grain` @368, `dof_enabled` @372, `dof_focus` @376, `dof_aperture` @380, `dof_max_blur` @384, `tilt_shift` @388, `pad[2]` @392, `light_count` @400, `emissive_gain` @404, `leaf_translucency` @408, `godray_intensity` @412, `godray_decay` @416, `pad2[3]` @420, `micro_pbr` @432, `water_wave` @436, `water_reflection` @440, `caustics` @444, `foam` @448, `water_level` @452, `fxaa` @456, `pad3` @460, `cloud_altitude` @464, `cloud_thickness` @468, `particle_kind` @472, `particle_amount` @476, `particle_size` @480, `particle_speed` @484, `particle_bokeh` @488, `pad4` @492, `lens_flare` @496, `leak` @500, `leak_phase` @504, `star_filter` @508, `pt_samples` @512 (0 = raster, 1..512 = DXR path traced), `pt_bounces` @516 (1..4), `style_kind` @520 (0 none, 1 cel .. 8 sketch), `style_amount` @524, `style_param` @528, `style_param2` @532, `style_rgb[3]` @536 (ink colour, display sRGB 0..1), `pad5[3]` @548, `pt_denoise` @560 (1 = à-trous denoise on, 0 off), `pad6[3]` @564, `style_param3` @576, `style_param4` @580, `style_custom_slot` @584 (custom `.vxshader` slot + 1, 0 = none), `lut_strength` @588, `split_strength` @592, `split_balance` @596, `shadow_tint[3]` @600, `highlight_tint[3]` @612, `sharpen` @624, `clarity` @628, `pad7[2]` @632, `pad8[4]` @640. Linear HDR RGB colors (except `style_rgb`, `shadow_tint`, `highlight_tint`); column-major matrices. |
 | `VxLight` (32 B, align 4) | `pos[3]` @0, `radius` @12, `color[3]` @16, `intensity` @28. World-space point light for `vx_set_lights` (block center, influence radius in blocks, linear RGB, HDR diffuse multiplier). |
+| `VxFxEmitter` (80 B, align 4) | `kind u32` @0 (0 sparks, 1 orbs), `count u32` @4, `pos f32[3]` @8, `spread` @20, `size` @24, `speed` @28, `gravity` @32, `lifetime` @36, `wander` @40, `twinkle` @44, `color f32[3]` @48, `intensity` @60, `seed` @64, `streak` @68, `pad f32[2]` @72. One 3D FX emitter particle system for `vx_set_fx_emitters`. |
 
 ### Native behavior
 
@@ -1289,7 +1392,8 @@ Blood `extern service` pass `(ptr, size_t count)`; fixed-size pointer params use
   destroys wait for GPU idle. Mesh ids and texture-array ids carry a 16-bit generation so stale
   ids are rejected after destroy.
 - **Pipelines:** gradient, world (opaque + blend fallback), water/glass, sky, shadow, post
-  (bright/down/blur/godray/composite/fxaa/style), and 2D UI PSOs are created at startup (plus the shadow map,
+  (bright/down/blur/godray/composite/fxaa/style), and 2D UI PSOs are created at startup
+  (the FX emitter PSO is created lazily by the first `vx_fx_draw` with pending emitters) (plus the shadow map,
   scene depth + DSVs/SRV, HDR scene/copy/bloom + ldr_color/ldr_styled targets, the 1x1 dummy LUT at
   SRV 77, mapped 3×768 B scene constant buffer (688 B struct);
   custom `.vxshader` PSOs (`custom_pso[0..15]` + `custom_root_sig`) and the real LUT are created
@@ -1349,6 +1453,20 @@ pub fn App.end_scene(a: App) -> bool needs { Vx }
 pub struct Light { pos: [f32; 3], radius: f32, color: [f32; 3], intensity: f32 }   // 32 B
 pub fn Light.new(pos: [f32; 3], radius: f32, color: [f32; 3], intensity: f32) -> Light
 pub fn App.set_lights(a: App, lights: Vec<Light>) -> Result<(), GpuError> needs { Vx }
+// 3D FX emitters: procedural HDR particles drawn into the open scene pass (depth tested, additive).
+@derive(Eq, Show)
+pub struct FxEmitter {                      // 72 B Blood view of the 80 B native VxFxEmitter
+    kind: u32, count: u32,                  // FX_KIND_SPARKS = 0 / FX_KIND_ORBS = 1
+    pos: [f32; 3], spread: f32, size: f32, speed: f32, gravity: f32, lifetime: f32,
+    wander: f32, twinkle: f32, color: [f32; 3], intensity: f32, seed: f32, streak: f32,
+}
+pub fn FxEmitter.none() -> FxEmitter                                       // count 0 = empty
+pub fn FxEmitter.new(kind, count, pos, spread, size, speed, gravity, lifetime, wander, twinkle,
+                     color, intensity, seed, streak) -> FxEmitter
+pub fn App.set_fx_emitters(a: App, emitters: [FxEmitter]) -> Result<(), GpuError> needs { Vx }
+pub fn App.draw_fx(a: App, time_seconds: f32) -> bool needs { Vx }        // between begin/end_scene
+// Public constants: MAX_FX_EMITTERS = 16, MAX_FX_PARTICLES = 4096, FX_MAX_PER_EMITTER = 1024,
+// FX_KIND_SPARKS = 0, FX_KIND_ORBS = 1, STATS_FLAG_FX = 1024 (Stats.fx); GpuError.FxFailed(str).
 
 // Stage 3: 2D UI batch, DirectWrite text, relative mouse capture.
 @derive(Eq, Show, Copy)
@@ -1529,7 +1647,7 @@ average fps, adapter, size, demo mode, layer/mesh info, present mode, last CPU f
 
 The shaders are compiled offline; runtime compiles 0 shaders and loads no `d3dcompiler` DLL.
 To change `first_light.hlsl`, `world.hlsl`, `sky.hlsl`, `shadow.hlsl`, `ui2d.hlsl`,
-`water.hlsl`, `post.hlsl`, `pathtrace.hlsl` (lib_6_3), `pt_denoise.hlsl` (cs_6_0), or
+`water.hlsl`, `fx.hlsl`, `post.hlsl`, `pathtrace.hlsl` (lib_6_3), `pt_denoise.hlsl` (cs_6_0), or
 `pathtrace_resolve.hlsl`:
 
 ```powershell
@@ -1539,12 +1657,12 @@ pwsh -File gpu/shaders/build.ps1
 
 The script finds `dxc.exe` via `DXC`, `PATH`, or `%ProgramFiles(x86)%\Windows Kits\10\bin\*\x64`,
 compiles `first_light_vs`/`first_light_ps`, `world_vs`/`world_ps`, `sky_vs`/`sky_ps`,
-`shadow_vs`, `ui2d_vs`/`ui2d_ps`, `water_vs`/`water_ps`, `post_vs`/`bright_ps`/`down_ps`/
+`shadow_vs`, `ui2d_vs`/`ui2d_ps`, `water_vs`/`water_ps`, `fx_vs`/`fx_ps`, `post_vs`/`bright_ps`/`down_ps`/
 `blur_ps`/`composite_ps`/`fxaa_ps` (`vs_6_0`/`ps_6_0`), `resolve_vs`/`resolve_ps`,
 `pt_denoise_cs` (`cs_6_0`), and the raytracing library `pathtrace.hlsl` (`lib_6_3` → one blob
 exporting RayGen/Miss/ClosestHit/AnyHit) with `-O3 -WX -Qstrip_debug -Qstrip_reflect`, verifies
 each DXBC container header, and rewrites `gpu/native/first_light_dxil.inc`, `world_dxil.inc`,
-`sky_dxil.inc`, `shadow_dxil.inc`, `ui2d_dxil.inc`, `water_dxil.inc`, `post_dxil.inc`,
+`sky_dxil.inc`, `shadow_dxil.inc`, `ui2d_dxil.inc`, `water_dxil.inc`, `fx_dxil.inc`, `post_dxil.inc`,
 `pathtrace_resolve_dxil.inc`, `pt_denoise_dxil.inc`, and `pathtrace_dxil.inc` (LF line endings,
 source SHA-256 in the manifest comment).
 If a pipeline fails at startup the shim logs it (with `VX_LOG=1`) and degrades gracefully:
@@ -1554,6 +1672,14 @@ blend PSO fallback; sky → clear color behind the world; shadow → sun unshado
 
 ## Known gaps / next steps
 
+- **3D FX emitters (M25 state):** raster only — DXR path-traced stills ignore the pending
+  emitter list (no particle geometry in the BLAS/TLAS, no emissive contribution to PT lighting);
+  particles do not collide with blocks or write depth (sparks fall through terrain), do not
+  feed the local-light list, are not lit or fogged, have no directional cone / box / line
+  shapes or gizmo, and have no per-emitter drag control (fixed spark drag 0.5; wander drives
+  turbulence for sparks and drift radius for orbs). Streaks are camera-facing elongated quads
+  (not true motion-blur trails) and additive particles over a Transparent backdrop stay
+  coverage-alpha 0 (visible over world/glass but not after compositing on pure alpha-0 sky).
 - **DXR path-traced stills (M21 state):** stills only (live viewport stays raster); denoiser is a
   5-pass à-trous filter (no OIDN/ML, no temporal reuse; residual low-spp grain in heavy indirect
   areas); per-mesh BLAS cached + TLAS rebuilt per still (unified geometry cache ~130 MB at radius

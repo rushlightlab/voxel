@@ -15,6 +15,7 @@ the render loop, and from M5 the **Quick mode** UI shell over the live world. `m
 | `clip.blood` | Diorama clip region model (M17, pure/tested): `ClipShape` constants (`CLIP_SHAPE_CYLINDER`/`CLIP_SHAPE_BOX`), `ClipRegion` (`enabled`, `shape`, `cx`, `cz`, `radius`, `half_w`, `half_d`, `bottom_y`, `top_y`), `ClipBounds`, `ClipArg`, `clip_active`, `clip_contains` (block cell = centre `+0.5`), `clip_chunk_maybe_intersects`, `clip_bounds`, `clip_from_pivot` (Y = `[floor(pivot.y)+bottom_off, floor(pivot.y)+top_off]`), `clip_region_make`, `clip_same`, `clip_to_mesh` (→ `mesh.MeshClip`), `clip_describe`/`clip_fmt`, `resolve_clip_shape_arg`, settings normalizers and CLI parsers (`parse_clip_arg`, `parse_clip_y_arg`, `parse_clip_center_arg`). Default framing: cylinder r=26, −14/+34. |
 | `studio.blood` | Studio workspace shell + live overrides + panel widgets: `LookTweaks` (per-field `has_*` flags + absolute values, Exposure as a multiplier; `apply_tweaks`, `tweak_count`, `tweaks_any`), tab/section/control-id constants, `SIZE_PRESETS` (8: 1080p → 8K incl. 1024/2048/4096 squares + 2160×3840 vertical), `studio_build_rows` (fixed-size stack array of `StudioRow`s with screen rects + `vis` clip flag from the shared scroll offset — same list drives hit-testing and drawing; Look → Recipes grid `CID_B_RECIPE0..6`, World → Find a shot list `CID_B_SHOT0..4` + `CID_B_SHOT_NEXT`), `QuickState` Studio helpers (`set_studio`, `set_studio_tab`, `toggle_section`, `reset_tweaks`, `dof_on`, `focus_dist`, `effective_template`, `cycle_template`, `set_size_preset`, `size_preset_active`, `target_label`, `home_goto`, `reset_camera`, `reset_all_settings`, `to_settings`), slider specs/value mapping/clamping/reset (`studio_slider_*`, `slider_track_rect`), cycle/toggle/button logic (`studio_control_click` incl. recipes + shots, `studio_cycle_step` incl. prev/next aspect, `particle_kind_title`), slot-cached number formatting (`fmt_cached`, `studio_slider_text`, `studio_rig_text` — no per-frame string building), `StudioInfo`/`StudioStrings` read-only info strings, path/format helpers (`path_basename`, `brief_text`, `format_block_pos`, `round_dec`, `wrap_deg_180`), widgets (`panel_slider`, `panel_toggle`, `panel_cycle`, `panel_button`, `section_header`, `info_row`, `info_wide`, `studio_dot`), `draw_studio` + rail/row drawing, and interaction (`studio_on_mouse_down`, `studio_on_mouse_drag`, `studio_on_wheel`, `studio_scroll_clamped`, `studio_wheel_scroll`). |
 | `settings.blood` | App-level `settings.json` (`%LOCALAPPDATA%\Voxel\settings.json`): `AppSettings` (`@derive(std.Json)`: `theme` system/dark/light, `studio_on`, `look`, `filter`, `fx_layer`, `aspect`, `template` ("" = follow aspect), `still_w`/`still_h` (0 = default), `out_dir` override, `samples` 1..32, `format` png/jpg/webp, `quality` 1..100, `transparent`, `renderer`/`pt_samples`/`pt_bounces`/`pt_denoise`, clip fields, style fields, `last_world` (most recent world root, "" = none), `recent_worlds` (Vec<str>, most recent first, deduped case-insensitively, max 8)), `normalize_settings`, `normalize_appearance`, `resolve_theme_name(appearance, system_light)` (System follows Windows `AppsUseLightTheme`: 1 → light, 0/-1 → dark; explicit dark/light override), `appearance_summary(appearance, system_light)` ("Light (System)" / "Dark (System)" / "Light" / "Dark"), pure recent-worlds helpers (`path_trim_trailing`, `path_eq_ci`, `recent_worlds_add`, `normalize_recent_worlds`, `recent_leaf_name`, `RECENT_WORLDS_MAX` = 8), startup precedence (`StartContext`, `choose_start_mode`, `START_HOME`/`START_WORLD`/`START_DEMO_MESH`/`START_DEMO_GRADIENT`), `encode_app_settings`, `decode_app_settings` (corrupt / wrong-typed JSON → defaults), `app_data_dir`, `settings_file_path`, `load_app_settings`, `save_app_settings`. |
+| `fx.blood` | 3D FX emitter layers (M25, pure/tested): `FxKind` (Sparks / Orbs), 7 `FxPreset`s (`FX_PRESETS`: Ember burst, Campfire sparks, Magic sparkle, Welding spray, Fireflies, Floating orbs, Fairy dust; `fx_preset_at`, `fx_preset_index_of` ids/names/aliases, `fx_preset_cycle_id` within kind), 8-entry colour table (`FX_COLOR_NAMES`/`FX_COLOR_RGB`, `fx_color_title`/`fx_color_rgb`/`fx_color_index_of`), `FxEmitterInst` + range clamps (`fx_clamp_inst`, `fx_clamp_pos`), GPU mapping (`fx_to_gpu`, `fx_fill_gpu` 16-slot stack array with the 4096-particle budget), placement (`fx_focus_pos`, `fx_pick_position`, `fx_arm_place`, `apply_fx_pick`), list editing + cached labels (`fx_add`, `fx_add_at_focus`, `fx_store`, `fx_delete`, `fx_select`, `fx_clear`, `fx_cycle_preset`, `fx_cycle_color`, `fx_refresh`, `fx_active`), Studio slider bridge (`fx_slider_value`/`_set`/`_reset`), CLI parser `parse_fx_emitter_arg` (`--fx-emitter`), settings records (`FxEmitterSave`, `fx_save_from_inst`, `fx_inst_from_save`, `fx_normalize_saves`, `fx_saves_from_q`, `fx_load_saves`, `fx_set_list`). |
 | `home.blood` | Home / empty-state screen (M22): `HomeState` (hover + inline error line, `set_error`/`clear_error` cache a pre-shortened display string), `HomeAction` (None / OpenFolder / OpenDemo / OpenRecent), `HomeLayout` + `home_layout(w, h, has_error, recent_n)` (centered 560 px card: mark/title/subtitle/hint, Open folder… + Try the demo scene buttons, error line, up to 5 recent rows, assets/version footer), `home_on_event` (hover, left clicks on the buttons / recent rows, Enter = open folder), `draw_home` (scrim + themed card drawn with the UI batch), and the QuickState recent-world helpers `set_recents` / `record_recent` / `remove_recent` (cached `recent_worlds` / `recent_labels` / `recent_short`, `last_world`, `settings_rev`). |
 | `materials.blood` | Material overrides (M15): `MaterialRule` (selector, `ScopeKind` World/Single/Box/Connected + positions, `MaterialClass` Auto/Water/Glass/Ice/Emissive/Metal/Foliage/Snow/Stone, texture layer, tint multiplier, emissive light colour/power/intensity/radius), `normalize_material_rule` / `normalize_material_rules`, `materials.json` codec (`encode_material_rules`, `decode_material_rules`, `material_file_path`, `load_material_rules`, `save_material_rules` — corrupt/missing → `[]`), `rule_matches_name` / `rule_scope_contains` / `rule_matches_block` (ordered rules, later wins per aspect), `extra_material_textures`, `compile_material_overrides` (`mesh.MatOverrides` bound to the table), `flood_connected` / `flood_connected_info` / `resolve_connected_rule` / `resolve_material_rules` (6-neighbour same-state fill, cap 100k, sorted positions), `material_light_for` / `rule_light_scan_flags` (light intensity/radius/colour, class Emissive on non-emissive blocks, Water/Glass/Ice/Snow/Stone switch emitters off), `rule_kind_touched` / `material_kind_for` (water/metal scan class overrides), `scan_state_counts` (block-name inventory sorted by count, preformatted labels), `raycast_blocks` (voxel DDA) + `apply_material_pick`, `parse_material_rule_arg` (`--mat` syntax), Studio editor state helpers on `QuickState` (`set_material_context`, `mat_select_state`, `mat_select_rule`, `mat_ensure_rule`, `mat_cycle_class`/`_texture`/`_color`, `mat_toggle_emissive`, `mat_choose_scope_world`, `mat_arm_pick`, `mat_slider_value`/`_set`/`_reset`, `mat_toggle_rule`, `mat_delete_rule`, `mat_clear_rules`, `refresh_material_view`, `mat_rule_summary`, `mat_pick_hint`). See "Material overrides (M15)". |
 | `theme.blood` | Design tokens from `docs/ui-drafts.md` ("Colors — dark and light themes"): `Theme.dark()` / `Theme.light()` / `theme_for(name)`, RGBA8 packing helpers (`rgba`, `rgb`, `with_alpha`), `clamp01`, `lerpf`. |
@@ -3097,3 +3098,195 @@ untouched.
   blocks (red nether bricks, bone block, end stone bricks, magma, frosted ice, beetroots,
   nether wart block), which likewise land in `missed` unless a 1.12.2 jar with textures is
   installed.
+
+## 3D FX emitter layers (M25, 2026-12-23)
+
+World-space HDR particles — the painted sparks and floating lights, made real. Emitters are
+placed in the world, rendered into the HDR RGBA16F scene pass by the native FX PSO
+(`gpu/shaders/fx.hlsl`, depth-tested against the world, additive, pre-exposure), so bloom, DOF
+(soft bokeh discs on out-of-focus orbs), tilt-shift, the lens flare / star filter and ACES pick
+them up; world geometry occludes them via the scene depth buffer.
+
+### Model (`app/fx.blood`, pure, tested)
+
+- **Kinds:** `FxKind.Sparks` (gravity-arced rising ember/welding streaks) and `FxKind.Orbs`
+  (slow drifting glowing points — fireflies/orbs/fairy dust).
+- **Presets (`FX_PRESETS`, 7; `fx_preset_count() == 7`):**
+
+  | Preset | Kind | Radius | Count | Size | Speed | Gravity | Lifetime | Wander | Twinkle | Streak | Colour | Intensity |
+  |---|---|---|---|---|---|---|---|---|---|---|---|---|
+  | Ember burst | Sparks | 0.40 | 96 | 0.065 | 3.4 | -3.2 | 1.5 | 0.12 | 0.35 | 0.55 | Warm embers | 6.0 |
+  | Campfire sparks | Sparks | 0.50 | 140 | 0.055 | 2.8 | -2.0 | 2.2 | 0.16 | 0.50 | 0.35 | Orange | 5.0 |
+  | Magic sparkle | Sparks | 1.60 | 120 | 0.070 | 1.5 | -0.35 | 2.6 | 0.30 | 0.85 | 0.10 | Teal magic | 7.0 |
+  | Welding spray | Sparks | 0.20 | 110 | 0.050 | 7.0 | -7.0 | 1.0 | 0.05 | 0.15 | 0.90 | White-hot | 8.0 |
+  | Fireflies | Orbs | 5.0 | 40 | 0.11 | 0.55 | 0 | 1.0 | 0.85 | 0.90 | 0 | Custom [0.82,1.0,0.36] | 6.0 |
+  | Floating orbs | Orbs | 6.0 | 28 | 0.30 | 0.35 | 0 | 1.0 | 0.70 | 0.35 | 0 | Gold | 5.0 |
+  | Fairy dust | Orbs | 3.5 | 90 | 0.085 | 0.75 | 0 | 1.0 | 0.90 | 0.80 | 0 | Pink | 6.5 |
+
+  Radius = spark spawn sphere / orb orbit radius (blocks), size = particle world half-size,
+  speed = spark launch speed / orb drift speed, gravity = spark vertical acceleration
+  (blocks/s², negative falls), wander = spark turbulence / orb wander amount, twinkle = spark
+  flicker / orb blink, streak = spark velocity-stretch amount, intensity = HDR multiplier.
+  `fx_preset_index_of` accepts ids, display names and short aliases (`campfire`, `magic`,
+  `welding`, `firefly`, `orbs`, `fairy`, `ember`); `fx_preset_cycle_id` cycles within the kind
+  (Sparks: Ember burst → Campfire sparks → Magic sparkle → Welding spray → Ember burst; Orbs:
+  Fireflies → Floating orbs → Fairy dust → Fireflies) in both directions.
+- **Colour cycle (8):** Warm embers, White-hot, Orange, Gold, Teal magic, Violet, Cyan, Pink
+  (`FX_COLOR_NAMES`/`FX_COLOR_RGB`; Fireflies start on "Custom" because its yellow-green is not
+  in the table).
+- **Ranges (`fx_clamp_inst`):** radius 0.2..8, count 8..512, size 0.05..1.5, speed 0..10,
+  gravity -10..4, lifetime 0.3..8, wander 0..1, twinkle 0..1, streak 0..1, intensity 0.5..20,
+  colour channels 0..1, position x/z ±30,000,000 and y -4096..8192. `fx_to_gpu` maps an instance
+  to `gpu.FxEmitter` (seed = 1 + index * 7.31; orbs send gravity 0, lifetime 1, streak 0);
+  `fx_fill_gpu` fills the hoisted 16-slot stack array used by `App.set_fx_emitters`, zeroing
+  unused slots and trimming counts to the 4096-particle budget (allocation-free).
+- **List state on `QuickState`:** `fx_emitters: Vec<FxEmitterInst>` (max 16), `fx_sel: i64`
+  (-1 = none), `fx_place_armed`, `fx_pick_pending`, `fx_pick_mx`/`fx_pick_my`, cached
+  `fx_labels` ("<Preset> · x,y,z"), `fx_info_label` ("N emitters · M particles (max 16 / 4096)")
+  and `fx_pick_label` (rebuilt only by `fx_refresh` on edits — never per frame).
+- **Placement helpers:** `fx_focus_pos(q)` = Orbit/Iso pivot, or Fly position + 6 blocks along
+  the look direction; `fx_pick_position(hit)` = block centre + 0.5 on every axis (clamped);
+  `apply_fx_pick` casts `camera_pick_ray` through the stored mouse position, `raycast_blocks`
+  over the loaded chunks and moves the selected emitter to the hit block (a miss keeps the
+  emitter, stays armed and toasts "No block under the cursor — try again (Esc cancels)").
+
+### Native pipeline (`gpu/native/vx_gpu.c`, `gpu/shaders/fx.hlsl`)
+
+- PSO created lazily on the first `vx_fx_draw` with pending emitters: one `b0` root-constant
+  block (52 dwords = emitter params + camera basis/aspect/height/time + `view_proj`), no input
+  layout (procedural quad from `SV_VertexID` 0..5, particle = `SV_InstanceID`,
+  `DrawInstanced(6, count)`), RGBA16F HDR target, additive ONE/ONE blend, depth test LESS with
+  depth write off (works with the writable DSV after opaque draws and the read-only
+  `DEPTH_READ` DSV after translucent water draws). `vx_fx_draw(handle, time_seconds)` draws
+  after the translucent meshes and before `vx_scene_end`; with no pending emitters it is a no-op
+  (no PSO, no draw call, no state change). `VX_STATS_FLAG_FX = 0x400` / `gpu.Stats.fx` reports
+  the PSO once created. See `gpu/README.md` ("3D FX emitter PSO") for the shader math.
+- Motion is closed-form and deterministic from `time_seconds` + a hash of the particle index and
+  emitter seed: sparks arc with fixed air drag 0.5, turbulence, shrink, a white-hot → colour →
+  ember ramp, twinkle flicker and velocity-aligned streak quads; orbs drift with 3-axis wander,
+  breathe ±15% and blink with a squared-sine pulse. The PS outputs additive
+  `colour * alpha * radial_falloff` with alpha 0 (scene coverage alpha untouched).
+- **Live loop (`app.blood`):** while `q.fx_emitters` is non-empty each frame `fx_fill_gpu`
+  fills a hoisted `[gpu.FxEmitter; 16]` stack array, `app.set_fx_emitters(...)` uploads it
+  (CPU list copy only) and after the translucent `draw_mesh_blend` loop `app.draw_fx(elapsed_s)`
+  issues the particle draws before `end_scene`. When the last emitter is deleted the pending
+  list is cleared once; with zero emitters no FFI call, PSO or draw happens.
+- **Stills / still paths:** `vx_still_render` draws the pending emitter list itself at
+  `params->time_seconds` right after the sorted translucent draws (raster branch, step 3b), so
+  F9 / Render 4K / CLI `--render` / batch / in-app animation frames (which route through the
+  shared still pipeline) all include emitters; deterministic `--clock` stills place particles
+  deterministically. **DXR path-traced stills skip the FX pass** (documented gap).
+
+### Studio UI (Finishing tab → `FX emitters`)
+
+Section placed after `LUT` (before `Split toning & detail`), with rows built in the fixed
+`StudioRows` table (capped 128; worst case ~82 rows on the Finishing tab):
+
+- **Info row (2-line):** "FX emitters" / "N emitters · M particles (max 16 / 4096)".
+- **Add buttons (2×2):** `+ Sparks` (Ember burst), `+ Fireflies`, `+ Orbs` (Floating orbs),
+  `+ Magic` (Magic sparkle) — each adds the emitter at the current focus (`fx_add_at_focus`),
+  selects it and bumps `settings_rev`; adding past 16 shows a toast and is ignored.
+- **Emitter list:** up to 8 visible rows; each row is a select button showing the cached label
+  ("Ember burst · 499,68,899", active highlight while selected) plus a `×` delete button. With
+  more than 8 emitters an info row reads "Showing: first 8 of N — delete some to edit the rest".
+- **Selected emitter editor:** info row `Place` ("<Preset> at (x, y, z)" or the armed hint),
+  `Place in viewport` button (arms/toggles placement; active accent while armed), `Preset`
+  cycle (within the emitter's kind, re-applies the preset's parameters and colour but keeps the
+  position), `Colour` cycle (8-entry table), then sliders `Radius`, `Count`, `Size`, `Speed`,
+  `Gravity`, `Lifetime` (sparks only), `Intensity`, `Twinkle` (orbs hide Gravity and Lifetime).
+  Sliders clamp on set, round Count to whole particles and double-click reset to the selected
+  preset's default. `Clear emitters` (shown when the list is non-empty) removes all emitters.
+- **Place flow:** click `Place in viewport` (toast "Place in viewport: click a block (Esc
+  cancels)"; hint row shows the same text), then left-click a block in the world viewport — the
+  next frame drains `fx_pick_pending` through `apply_fx_pick` (voxel DDA pick ray through the
+  stored click position), moves the selected emitter to the clicked block centre + 0.5, disarms
+  and toasts "Placed <Preset> at (x, y, z)". `Esc` or clicking `Place in viewport` again
+  cancels.
+- **Rendering:** all labels are cached on `QuickState` (`fx_labels`, `fx_info_label`,
+  `fx_pick_label`, `fx_info_label` etc. refreshed by `fx_refresh` only on edits); the FX slider
+  ids (1001..1008) use the extended 128-slot `fmt_cached` table (no per-frame string building,
+  no per-frame allocations).
+
+### CLI (`app.blood` / `parse_fx_emitter_arg`)
+
+- `--fx-emitter SPEC` repeatable (up to 16; more exits 2). SPEC:
+  `KIND:PRESET,X,Y,Z[,COUNT[,SIZE[,SPEED]]]` — e.g. `--fx-emitter "fireflies,500,71,900"`,
+  `--fx-emitter "sparks:campfire,499,72,899,120"`, `--fx-emitter "sparks,500,70,900"` (kind
+  alone picks Ember burst / Fireflies), preset id or display name / alias alone
+  (`"Fairy dust,500,71,900"`, `"magic,500,70,900"`). COUNT 8..512, SIZE 0.05..1.5, SPEED 0..10;
+  positions clamp to the world position range; unknown kind/preset, kind/preset mismatch
+  (`sparks:fireflies`), bad numbers or out-of-range overrides print an error and exit 2.
+- `--no-fx-emitters` ignores emitters saved in settings.json (explicit `--fx-emitter` specs
+  still apply). Explicit `--fx-emitter` specs override the saved list entirely. The startup log
+  prints `fx emitters: N from --fx-emitter` / `fx emitters: N from settings`.
+- `--no-settings` skips loading/saving the emitter list like all other persisted settings.
+
+### Settings (`settings.json`)
+
+`AppSettings.fx_emitters: Vec<FxEmitterSave>` (flat scalar record: kind "sparks"/"orbs",
+preset id, px/py/pz, radius, count, size, speed, gravity, lifetime, wander, twinkle, streak,
+color_r/g/b, intensity, color_preset). `QuickState.to_settings()` snapshots the list; startup
+restores it through `normalize_settings` → `fx_normalize_saves` (heals missing/zero fields from
+the preset, clamps ranges, caps at 16 emitters and the 4096-particle budget) → `fx_load_saves`
+(first emitter selected). Old files without the key decode to an empty list; corrupt field
+types fall back to defaults. Saves happen on `settings_rev` changes (any FX edit bumps it) and
+on exit; `--no-settings` disables persistence.
+
+### Verification (CardyCraft "Christmas Island" 1.20.1, radius 5 unless noted, RTX 3060 Laptop)
+
+- **Tests:** 236 workspace tests green (5 new `m25 fx ...` tests: presets/kinds/ranges/colours/
+  cycles; clamping + `fx_to_gpu` mapping + 4096 budget + `fx_fill_gpu`; `--fx-emitter` parser
+  valid/invalid; list editing + Studio FX section rows/buttons/cycles/sliders/pick arming/fly
+  focus; pick placement over a synthetic solid chunk + miss path + settings round-trip,
+  corruption healing, 16-emitter / 4096-particle normalization). `blood check gpu app` ok,
+  `blood lint gpu app` 0 findings, `blood build app -o target/voxel.exe --release` ok.
+- **Smoke:** `--frames 60 --headless` with 5 emitters exit 0 (134.8 fps vs 141.6 fps without);
+  `--frames 120` with 6 emitters / 1000 particles `avg 140.7-149.9 fps` vs `149.3-150.5 fps`
+  without (CPU frame ~0.6-0.8 ms). `VX_D3D12_DEBUG=1 --frames 20` with sparks + orbs: 20
+  pre-existing ClearRenderTargetView warnings, **0 errors**; no new messages from the FX PSO or
+  depth state. No-emitter still `m25-fx-orbs`-style baseline PNG SHA-256 matches the pre-change
+  build byte-for-byte (311f87e5…). DXR PT still (`--renderer pathtrace --pt-samples 4`) with an
+  emitter set exits 0 (emitters skipped). 3-frame animation (`--anim --path-keys --fps 6
+  --fx-emitter ...`) exits 0 and every frame shows the sparks.
+- **Memory:** 20 s idle window with 6 emitters / 1000 particles live (sparks + orbs, blue hour,
+  radius 4): private bytes 418.7 → 418.6 MB flat (spread 0.1 MB), WM_CLOSE exit 0, no leftover
+  `voxel.exe` processes.
+- **Scripted UI test (`target/m25-ui-test.ps1`):** Studio → Finishing → `+ Sparks`, `+ Orbs`,
+  `+ Fireflies` → `Place in viewport` → viewport click at (820, 560) moves Fireflies to
+  (506, 67, 897) (toast "Placed Fireflies at (506, 67, 897)", row label updates) → F9 still
+  saved with emitters → WM_CLOSE exit 0. Captured `captures\m25-ui-fx-emitters.png`.
+- **CLI/persistence smoke:** with a temp `LOCALAPPDATA`, `--fx-emitter` saved 2 emitters to
+  settings.json; next run logged `fx emitters: 2 from settings`; `--no-fx-emitters` skipped
+  them; `--fx-emitter ... --no-fx-emitters` applied only the CLI one; bad specs exit 2.
+
+### Captures (`captures\`)
+
+- `m25-fx-embers.png` — blue hour, fly close-up of the garden compound: Campfire sparks +
+  Ember burst rising as warm streaks with white-hot heads, bloom halo, occluded behind the
+  snow pad/arch by the depth test.
+- `m25-fx-fireflies.png` — starry night, fly close-up: Fireflies (54 particles, size 0.13,
+  radius 5) drifting over the garden as glowing yellow-green points with star-filter glints.
+- `m25-fx-orbs.png` — pastel_dream (default DOF + tilt-shift), mid-distance fly view: Floating
+  orbs (36, size 0.38) blurred into soft golden bokeh discs around the pastel build.
+- `m25-fx-magic.png` — blue hour, fly close-up: Fairy dust (pink orbs) + Magic sparkle (cool
+  sparkles) over the garden with bloom + star filter.
+- `m25-fx-welding.png` — blue hour, fly close-up: Welding spray (140 fast white-hot streaks)
+  fanning out with bright star-filter rays.
+- `m25-fx-sheet.png` — 2×2 contact sheet of embers / fireflies / orbs / magic (1280×780,
+  640×360 tiles + labels).
+- `m25-ui-fx-emitters.png` — live Studio → Finishing → FX emitters: 3 emitters listed (Ember
+  burst, Floating orbs, Fireflies placed at 506,67,897), selected-emitter editor, emitters live
+  in the viewport.
+
+### Known gaps
+
+- Raster only: DXR path-traced stills ignore the pending emitter list (no particle geometry or
+  emissive contribution in PT).
+- No collision/depth write (sparks fall through blocks), no local-light list contribution from
+  high-power particles (P2), no lighting/fog on particles, no directional cone / box / line
+  emitter shapes or viewport gizmos (placement is click-to-place on a block), no drag control
+  (fixed spark drag 0.5), no per-emitter streak slider (preset-driven), streaks are elongated
+  camera-facing quads rather than motion-blur trails.
+- Up to 8 emitter rows are visible in Studio (16 max; beyond 8 needs deletes to edit).
+- Emitters persist in `settings.json` (not per-scene `.voxel` shots); recipes and looks do not
+  touch the emitter list; over a Transparent backdrop additive particles keep coverage alpha 0.

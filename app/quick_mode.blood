@@ -3070,8 +3070,26 @@ pub struct QuickState {
     pub last_click_id: u32,
     pub last_click_ms: u64,
     /// Formatted-value cache for Studio sliders/info (slot-keyed; rebuilt only on change).
-    pub fmt_key: [f32; 64],
-    pub fmt_txt: [str; 64],
+    pub fmt_key: [f32; 128],
+    pub fmt_txt: [str; 128],
+    // --- 3D FX emitters (app/fx.blood): placed sparks/orbs, selection + viewport placement ---
+    /// Placed emitters (up to FX_MAX_EMITTERS = 16, clamped total 4096 particles), preset ids
+    /// with per-emitter parameter overrides. Uploaded to the GPU each frame while non-empty.
+    pub fx_emitters: Vec<FxEmitterInst>,
+    /// Selected emitter index (-1 = none).
+    pub fx_sel: i64,
+    /// True while "Place in viewport" is armed: the next left click on the world canvas moves
+    /// the selected emitter to the clicked block (Esc cancels).
+    pub fx_place_armed: bool,
+    /// Set by the canvas left click while armed; drained by the app loop (casts the pick ray).
+    pub fx_pick_pending: bool,
+    pub fx_pick_mx: f32,
+    pub fx_pick_my: f32,
+    /// Cached display strings (rebuilt by `fx_refresh` on edits only, never per frame):
+    /// per-emitter row labels ("<Preset> · x,y,z"), the info row value and the pick hint.
+    pub fx_labels: Vec<str>,
+    pub fx_info_label: str,
+    pub fx_pick_label: str,
     // --- Materials tab (app/materials.blood): rules, region inventory, editor + pick state ---
     pub mat_rules: Vec<MaterialRule>,
     pub mat_states: Vec<MatStateCount>,
@@ -3257,8 +3275,17 @@ pub fn QuickState.new() -> QuickState {
         anim_video_ok: false,
         last_click_id: 0u32,
         last_click_ms: 0u64,
-        fmt_key: [0.0f32; 64],
-        fmt_txt: ["", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", ""],
+        fmt_key: [0.0f32; 128],
+        fmt_txt: ["", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", ""],
+        fx_emitters: Vec.new<FxEmitterInst>(),
+        fx_sel: -1i64,
+        fx_place_armed: false,
+        fx_pick_pending: false,
+        fx_pick_mx: 0.0f32,
+        fx_pick_my: 0.0f32,
+        fx_labels: Vec.new<str>(),
+        fx_info_label: "0 emitters · 0 particles (max 16 / 4096)",
+        fx_pick_label: "—",
         mat_rules: Vec.new<MaterialRule>(),
         mat_states: Vec.new<MatStateCount>(),
         mat_state_idx: 0u64,
@@ -3816,6 +3843,12 @@ pub fn QuickState.on_event(
                     q.mat_pick_pending = false
                     q.show_toast("Pick cancelled", true, 1.8f32)
                 }
+                if q.fx_place_armed {
+                    q.fx_place_armed = false
+                    q.fx_pick_pending = false
+                    fx_refresh(mut q)
+                    q.show_toast("Placement cancelled", true, 1.8f32)
+                }
                 if q.orbit_drag {
                     q.orbit_drag = false
                     let _ = app.set_mouse_capture(false)
@@ -3930,6 +3963,12 @@ pub fn QuickState.on_event(
                     q.mat_pick_pending = true
                     q.mat_pick_mx = q.mouse_x
                     q.mat_pick_my = q.mouse_y
+                } else if q.fx_place_armed && hit(lo.canvas, q.mouse_x, q.mouse_y) {
+                    // FX emitter placement: the next viewport left click moves the selected
+                    // emitter to the hit block (app loop casts the pick ray; Esc cancels).
+                    q.fx_pick_pending = true
+                    q.fx_pick_mx = q.mouse_x
+                    q.fx_pick_my = q.mouse_y
                 }
             }
         }

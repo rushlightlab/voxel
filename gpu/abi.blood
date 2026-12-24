@@ -185,6 +185,32 @@ pub struct LightRaw {
     pub intensity: f32
 }
 
+/// `VxFxEmitter`: 80 bytes, align 4 — one 3D FX emitter particle system for `vx_set_fx_emitters`
+/// / `App.set_fx_emitters`. `kind` 0 = Sparks, 1 = Orbs; `count` particles (total capped at
+/// 4096); `pos` world origin; `spread` spawn / orbit radius; `size` particle half-size in
+/// blocks; `speed` launch / drift speed; `gravity` spark vertical acceleration; `lifetime`
+/// spark lifetime in seconds; `wander` turbulence / wander 0..1; `twinkle` flicker / blink
+/// 0..1; `color` linear RGB; `intensity` HDR multiplier; `seed` phase; `streak` spark stretch
+/// 0..1; `pad` reserved (0).
+@repr(C) @derive(Eq, Show, abi.C)
+pub struct FxEmitterRaw {
+    pub kind: u32
+    pub count: u32
+    pub pos: [f32; 3]
+    pub spread: f32
+    pub size: f32
+    pub speed: f32
+    pub gravity: f32
+    pub lifetime: f32
+    pub wander: f32
+    pub twinkle: f32
+    pub color: [f32; 3]
+    pub intensity: f32
+    pub seed: f32
+    pub streak: f32
+    pub pad: [f32; 2]
+}
+
 /// `VxUiVertex`: 20 bytes, align 4, matching the UI PSO input layout byte-for-byte.
 /// `x`/`y` at 0 (pixels, origin top-left, +y down); `u`/`v` at 8 (UI atlas uv); `rgba` at 16
 /// (R bits 0..7, G 8..15, B 16..23, A 24..31; RGB sRGB-encoded, A linear coverage).
@@ -236,6 +262,10 @@ pub extern service Vx {
     fn scene_end(handle: u64) -> bool = "vx_scene_end"
     // World-space coloured local lights (up to 64; persists across frames and stills).
     fn set_lights(handle: u64, lights: [LightRaw]) -> bool = "vx_set_lights"
+    // 3D FX emitters (up to 16 emitters / 4096 particles; pending list persists across frames
+    // and stills) and the HDR additive particle draw into the open scene pass.
+    fn set_fx_emitters(handle: u64, emitters: [FxEmitterRaw]) -> bool = "vx_set_fx_emitters"
+    fn fx_draw(handle: u64, time_seconds: f32) -> bool = "vx_fx_draw"
     // 2D UI batch + text + relative mouse input.
     fn ui_draw(handle: u64, vertices: [UiVertexRaw]) -> bool = "vx_ui_draw"
     fn text_emit(handle: u64, x: f32, y: f32, text: std.ffi.CStr, size_px: f32, weight: u32, rgba: u32, @ptr mut out: [UiVertexRaw], cap: u32) -> u32 = "vx_text_emit"

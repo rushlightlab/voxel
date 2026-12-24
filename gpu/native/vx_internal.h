@@ -86,6 +86,7 @@
 #define VX_SCENE_CB_SLOTS VX_SWAPCHAIN_BUFFERS
 #define VX_LIGHT_CB_BYTES 2048u    // per-frame local light buffer: 64 x VxLight (32 B each)
 #define VX_LIGHT_CB_SLOTS VX_SWAPCHAIN_BUFFERS
+#define VX_FX_CONST_DWORDS 52u     // fx PSO b0 root constants: emitter + camera basis + view_proj
 #define VX_PT_CB_BYTES 512u        // per-sample path-trace constant slot (VxPtGpu is 352 B, 256-aligned)
 #define VX_PT_CB_SLOTS 512u        // == VX_PT_MAX_SAMPLES
 #define VX_PT_HEAP_SLOTS 2u        // PT descriptor heap: 0 = texture array SRV (t3), 1 = TLAS SRV (t4)
@@ -286,6 +287,13 @@ typedef struct VxApp {
     ID3D12PipelineState *water_pso;
     bool has_water;
 
+    // --- 3D FX emitter particles (own root sig: b0 root constants 52 dwords, single PSO: RGBA16F
+    //     HDR target, D32 test LESS / write off, additive ONE/ONE; created lazily by vx_fx_draw) ---
+    ID3D12RootSignature *fx_root_sig;
+    ID3D12PipelineState *fx_pso;
+    bool has_fx;
+    bool fx_tried;
+
     // --- HDR post chain (fullscreen passes: bright -> blur -> down -> composite -> sRGB RTV) ---
     ID3D12RootSignature *post_root_sig;
     ID3D12PipelineState *post_bright_pso;    // RGBA16F bloom target
@@ -325,6 +333,11 @@ typedef struct VxApp {
     uint8_t *lights_cb_mapped;
     VxLight pending_lights[VX_MAX_LIGHTS];
     uint32_t pending_light_count;
+
+    // --- 3D FX emitter particles: CPU-side pending list (persists across frames/stills; consumed
+    //     by vx_fx_draw, and by vx_still_render for the raster path) ---
+    VxFxEmitter pending_fx[VX_MAX_FX_EMITTERS];
+    uint32_t pending_fx_count;
 
     // --- 2D UI pipeline: pixel-space quads + glyph/fill atlas, premultiplied alpha, depth off ---
     ID3D12RootSignature *ui_root_sig;
@@ -399,6 +412,10 @@ typedef struct VxApp {
     float scene_cam[VX_WORLD_CAMERA_DWORDS]; // view_proj[16] + camera xyz
     D3D12_GPU_VIRTUAL_ADDRESS scene_cb_va;
     D3D12_GPU_VIRTUAL_ADDRESS scene_lights_va;
+    // Camera basis derived from inv_view_proj at scene begin (fx.hlsl billboards).
+    float scene_cam_right[3];
+    float scene_cam_up[3];
+    float scene_cam_fwd[3];
     uint32_t scene_tex_slot;
     float scene_exposure;
     float scene_bloom[4]; // post p0: threshold, intensity, saturation, contrast
