@@ -330,6 +330,10 @@ pub struct ScanStats {
     pub any_section: bool = false,
     pub min_section_y: i32 = 0i32,
     pub max_section_y: i32 = 0i32,
+    /// Chunks decoded through the pre-1.13 numeric (Blocks/Data/Add) section path.
+    pub legacy_chunks: u64 = 0u64,
+    /// Block cells whose legacy id had no flattening entry (placeholder `minecraft:legacy_<id>`).
+    pub legacy_unflattened: u64 = 0u64,
 }
 
 pub fn bump_count(mut m: Map<str, u64>, name: str, add: u64) {
@@ -441,8 +445,122 @@ priv fn scan_biomes(map: Map<str, nbt.Value>, mut biomes: Map<str, u64>) {
     }
 }
 
+priv fn note_section_y(mut stats: ScanStats, y: i32) {
+    if !stats.any_section {
+        stats.any_section = true
+        stats.min_section_y = y
+        stats.max_section_y = y
+    } else {
+        if y < stats.min_section_y { stats.min_section_y = y }
+        if y > stats.max_section_y { stats.max_section_y = y }
+    }
+}
+
+/// Counts blocks from one decoded `RawSection` (uniform or dense cells), clamps out-of-range
+/// palette indices to 0, bumps biome palette presence and flags unflattened legacy placeholders.
+priv fn count_decoded_section(
+    sec: view RawSection,
+    mut blocks: Map<str, u64>,
+    mut biomes: Map<str, u64>,
+    mut stats: ScanStats,
+) {
+    let n = sec.palette.len()
+    if n == 0u64 {
+        return
+    }
+    let bp = sec.biome_palette.view_of()
+    let bi: u64 = 0u64
+    while bi < bp.len() {
+        bump_count(mut biomes, bp[bi], 1u64)
+        bi += 1u64
+    }
+    let counts: Vec<u64> = Vec.with_capacity<u64>(n)
+    let k: u64 = 0u64
+    while k < n {
+        counts.push(0u64)
+        k += 1u64
+    }
+    if sec.uniform {
+        let ui = sec.uniform_index.to_u64()
+        if ui < n {
+            counts[ui] = SECTION_CELLS
+        } else {
+            counts[0u64] = SECTION_CELLS
+        }
+    } else {
+        for c in sec.cells {
+            let ci = c.to_u64()
+            if ci < n {
+                counts[ci] += 1u64
+            } else {
+                counts[0u64] += 1u64
+            }
+        }
+    }
+    let nonempty = false
+    let j: u64 = 0u64
+    while j < n {
+        let c = counts[j]
+        if c > 0u64 {
+            let nm: str = sec.palette.view_of()[j].name.clone()
+            bump_count(mut blocks, nm, c)
+            if is_legacy_fallback(nm) {
+                stats.legacy_unflattened += c
+            }
+            if !is_air(nm) {
+                nonempty = true
+            }
+        }
+        j += 1u64
+    }
+    if nonempty {
+        stats.nonempty_sections += 1u64
+    }
+}
+
+priv fn scan_pre_chunk(
+    root: nbt.Root,
+    mut blocks: Map<str, u64>,
+    mut biomes: Map<str, u64>,
+    mut stats: ScanStats,
+) {
+    let .Some(lv) = root.get("Level") else {
+        return
+    }
+    let .Some(sv) = lv.compound_get("Sections") else {
+        return
+    }
+    if sv is .List(sections) {
+        // Section count and Y range follow every listed section, even skipped/empty ones.
+        for sec in sections.items {
+            stats.sections += 1u64
+            if sec is .Compound(map) {
+                let y = map_i64(map, "Y", 0i64).to_i32()
+                note_section_y(mut stats, y)
+            }
+        }
+    }
+    let decoded = decode_pre_sections(root)
+    for ds in decoded {
+        count_decoded_section(ds, mut blocks, mut biomes, mut stats)
+    }
+}
+
+priv fn scan_entity_ids(list: nbt.List, mut block_entities: Map<str, u64>) {
+    for be in list.items {
+        if be is .Compound(bem) {
+            if bem.get_view("id") is .Some(id) {
+                let id_str = id.as_str() ?? ""
+                bump_count(mut block_entities, id_str, 1u64)
+            }
+        }
+    }
+}
+
 /// Counts blocks (true volume, unpacking section palettes), biome palette presence, block-entity
-/// ids and DataVersion distribution from one decoded chunk root.
+/// ids and DataVersion distribution from one decoded chunk root. Handles 1.18+ root `sections[]`
+/// directly and pre-1.18 `Level.Sections[]` through the shared section decoders (so 1.13-1.17
+/// paletted and 1.8-1.12.2 legacy chunks report modern block names/counts).
 pub fn scan_chunk_root(
     root: nbt.Root,
     mut blocks: Map<str, u64>,
@@ -454,38 +572,33 @@ pub fn scan_chunk_root(
     stats.chunks += 1u64
     let dv = sub_i64(root.value, "DataVersion", 0i64).to_i32()
     bump_i32(mut versions, dv, 1u64)
-    let .Some(sections_v) = root.get("sections") else {
-        return
+    if chunk_layout(root) is .LegacyNumeric {
+        stats.legacy_chunks += 1u64
     }
-    if sections_v is .List(sections) {
-        for sec in sections.items {
-            stats.sections += 1u64
-            if sec is .Compound(map) {
-                let y = map_i64(map, "Y", 0i64).to_i32()
-                if !stats.any_section {
-                    stats.any_section = true
-                    stats.min_section_y = y
-                    stats.max_section_y = y
-                } else {
-                    if y < stats.min_section_y { stats.min_section_y = y }
-                    if y > stats.max_section_y { stats.max_section_y = y }
+    if root.get("sections") is .Some(sections_v) {
+        if sections_v is .List(sections) {
+            for sec in sections.items {
+                stats.sections += 1u64
+                if sec is .Compound(map) {
+                    let y = map_i64(map, "Y", 0i64).to_i32()
+                    note_section_y(mut stats, y)
+                    scan_block_states(map, mut blocks, mut stats)
+                    scan_biomes(map, mut biomes)
                 }
-                scan_block_states(map, mut blocks, mut stats)
-                scan_biomes(map, mut biomes)
             }
         }
+    } else {
+        scan_pre_chunk(root, mut blocks, mut biomes, mut stats)
     }
-    let .Some(be_v) = root.get("block_entities") else {
-        return
+    if root.get("block_entities") is .Some(be_v) {
+        if be_v is .List(be_list) {
+            scan_entity_ids(be_list, mut block_entities)
+        }
     }
-    if be_v is .List(be_list) {
-        for be in be_list.items {
-            if be is .Compound(bem) {
-                let .Some(id) = bem.get_view("id") else {
-                    continue
-                }
-                let id_str = id.as_str() ?? ""
-                bump_count(mut block_entities, id_str, 1u64)
+    if root.get("Level") is .Some(lv) {
+        if lv.compound_get("TileEntities") is .Some(te_v) {
+            if te_v is .List(te_list) {
+                scan_entity_ids(te_list, mut block_entities)
             }
         }
     }

@@ -393,3 +393,811 @@ test "decode_sections decodes biome palettes (uniform, 1-bit, 2-bit, missing)" {
     assert s3.biome_palette.len() == 0u64
     assert s3.biome_cells.len() == 0u64
 }
+
+// ---------------------------------------------------------------------------
+// Builders for pre-1.18 synthetic chunks (1.13-1.17 paletted, 1.8-1.12 legacy)
+// ---------------------------------------------------------------------------
+
+priv fn sec_named_byte_array(mut out: Vec<u8>, name: str, bytes: [u8]) {
+    sec_u8(mut out, nbt.TAG_BYTE_ARRAY)
+    sec_str(mut out, name)
+    sec_u32(mut out, bytes.len().to_u32())
+    out.push_bytes(bytes)
+}
+
+priv fn sec_named_int_array(mut out: Vec<u8>, name: str, values: [i32]) {
+    sec_u8(mut out, nbt.TAG_INT_ARRAY)
+    sec_str(mut out, name)
+    sec_u32(mut out, values.len().to_u32())
+    let i: u64 = 0u64
+    while i < values.len() {
+        sec_u32(mut out, values[i].to_u32())
+        i += 1u64
+    }
+}
+
+priv fn sec_long_array_from(mut out: Vec<u8>, name: str, values: Vec<u64>) {
+    sec_u8(mut out, nbt.TAG_LONG_ARRAY)
+    sec_str(mut out, name)
+    sec_u32(mut out, values.len().to_u32())
+    for v in values {
+        sec_u64(mut out, v)
+    }
+}
+
+/// Packs cell values LSB-first as one continuous bit stream across long boundaries
+/// (1.13-1.15.2 BlockStates).
+priv fn pack_spanning(values: [u16], bits: u64, total_cells: u64) -> Vec<u64> {
+    let nlongs: u64 = (total_cells * bits + 63u64) / 64u64
+    let out: Vec<u64> = Vec.filled(nlongs, 0u64)
+    let i: u64 = 0u64
+    while i < values.len() {
+        let v = values[i].to_u64()
+        let bit_pos = i * bits
+        let wi = bit_pos / 64u64
+        let off = bit_pos % 64u64
+        out[wi] = out[wi] | (v << off)
+        if off + bits > 64u64 {
+            out[wi + 1u64] = out[wi + 1u64] | (v >> (64u64 - off))
+        }
+        i += 1u64
+    }
+    out
+}
+
+/// Packs cell values into independent 64-bit longs, `floor(64 / bits)` per long (1.16+ BlockStates).
+priv fn pack_nonspanning(values: [u16], bits: u64, total_cells: u64) -> Vec<u64> {
+    let per: u64 = 64u64 / bits
+    let nlongs: u64 = (total_cells + per - 1u64) / per
+    let out: Vec<u64> = Vec.filled(nlongs, 0u64)
+    let i: u64 = 0u64
+    while i < values.len() {
+        let v = values[i].to_u64()
+        let li = i / per
+        let shift = (i % per) * bits
+        out[li] = out[li] | (v << shift)
+        i += 1u64
+    }
+    out
+}
+
+priv fn set_nibble(mut bytes: Vec<u8>, idx: u64, val: u8) {
+    let at = idx >> 1u64
+    let v = val & 15u8
+    let cur = bytes[at]
+    if (idx & 1u64) == 0u64 {
+        bytes[at] = (cur & 240u8) | v
+    } else {
+        bytes[at] = (cur & 15u8) | (v << 4u8)
+    }
+}
+
+priv fn write_legacy_section(
+    mut out: Vec<u8>,
+    y: i32,
+    y_as_byte: bool,
+    blocks: [u8],
+    data: [u8],
+    add: [u8],
+) {
+    if y_as_byte {
+        sec_named_byte(mut out, "Y", y.to_i8())
+    } else {
+        sec_named_int(mut out, "Y", y)
+    }
+    sec_named_byte_array(mut out, "Blocks", blocks)
+    if data.len() > 0u64 {
+        sec_named_byte_array(mut out, "Data", data)
+    }
+    if add.len() > 0u64 {
+        sec_named_byte_array(mut out, "Add", add)
+    }
+    sec_end(mut out)
+}
+
+/// 1.15.2 (DataVersion 2230) chunk: Y=0 has a 17-entry Palette with spanning 5-bit BlockStates
+/// (property sorting + boundary-crossing cells + one out-of-range index); Y=1 is a uniform
+/// single-palette section carrying junk BlockStates that must be ignored. Level.Biomes is a
+/// 256-entry int column array with one desert column at x=4, z=0.
+priv fn paletted_spanning_chunk_nbt() -> Vec<u8> {
+    let b: Vec<u8> = []
+    sec_compound(mut b, "")
+    sec_named_int(mut b, "DataVersion", 2230i32)
+    sec_compound(mut b, "Level")
+
+    let biomes: Vec<i32> = Vec.filled(256u64, 1i32)
+    biomes[4u64] = 2i32
+    sec_named_int_array(mut b, "Biomes", biomes.view_of())
+
+    sec_list(mut b, "Sections", nbt.TAG_COMPOUND, 2u32)
+
+    // Y=0: 17-entry palette, 5-bit spanning packing.
+    sec_named_byte(mut b, "Y", 0i8)
+    sec_list(mut b, "Palette", nbt.TAG_COMPOUND, 17u32)
+    sec_palette_props(mut b, "minecraft:oak_stairs")
+    let pi: u64 = 1u64
+    while pi < 17u64 {
+        sec_palette_simple(mut b, index_name(pi))
+        pi += 1u64
+    }
+    let vals: Vec<u16> = Vec.filled(4096u64, 0u16)
+    vals[0u64] = 5u16
+    vals[11u64] = 31u16
+    vals[12u64] = 13u16
+    vals[13u64] = 16u16
+    vals[4095u64] = 7u16
+    let longs = pack_spanning(vals.view_of(), 5u64, 4096u64)
+    sec_long_array_from(mut b, "BlockStates", longs)
+    sec_end(mut b)
+
+    // Y=1: uniform stone; BlockStates present but must be ignored.
+    sec_named_int(mut b, "Y", 1i32)
+    sec_list(mut b, "Palette", nbt.TAG_COMPOUND, 1u32)
+    sec_palette_simple(mut b, "minecraft:stone")
+    let junk: [u64; 1] = [0xDEAD_BEEF_1234_5678u64]
+    sec_long_array(mut b, "BlockStates", 1u32, junk)
+    sec_end(mut b)
+
+    sec_end(mut b)
+    sec_end(mut b)
+    b
+}
+
+/// 1.17 (DataVersion 2730) chunk: Y=0 has a 17-entry palette with non-spanning 5-bit BlockStates;
+/// Y=1 is a uniform section without BlockStates. Level.Biomes is a 1024-entry 4x4x4 int array
+/// with one desert quart cell in section Y=1.
+priv fn paletted_nonspanning_chunk_nbt() -> Vec<u8> {
+    let b: Vec<u8> = []
+    sec_compound(mut b, "")
+    sec_named_int(mut b, "DataVersion", 2730i32)
+    sec_compound(mut b, "Level")
+
+    let biomes: Vec<i32> = Vec.filled(1024u64, 1i32)
+    biomes[64u64] = 2i32
+    sec_named_int_array(mut b, "Biomes", biomes.view_of())
+
+    sec_list(mut b, "Sections", nbt.TAG_COMPOUND, 2u32)
+
+    sec_named_int(mut b, "Y", 0i32)
+    sec_list(mut b, "Palette", nbt.TAG_COMPOUND, 17u32)
+    sec_palette_simple(mut b, "minecraft:stone")
+    let pi: u64 = 1u64
+    while pi < 17u64 {
+        sec_palette_simple(mut b, index_name(pi))
+        pi += 1u64
+    }
+    let vals: Vec<u16> = Vec.filled(4096u64, 0u16)
+    vals[0u64] = 16u16
+    vals[11u64] = 15u16
+    vals[12u64] = 13u16
+    vals[13u64] = 14u16
+    vals[23u64] = 16u16
+    vals[24u64] = 2u16
+    vals[4095u64] = 7u16
+    let longs = pack_nonspanning(vals.view_of(), 5u64, 4096u64)
+    sec_long_array_from(mut b, "BlockStates", longs)
+    sec_end(mut b)
+
+    sec_named_int(mut b, "Y", 1i32)
+    sec_list(mut b, "Palette", nbt.TAG_COMPOUND, 1u32)
+    sec_palette_simple(mut b, "minecraft:dirt")
+    sec_end(mut b)
+
+    sec_end(mut b)
+    sec_end(mut b)
+    b
+}
+
+/// 1.15.2 chunk with malformed/short data: missing BlockStates, one-long spanning truncation
+/// with an out-of-range index, plus sections missing Y / empty palette / no palette.
+priv fn paletted_malformed_chunk_nbt() -> Vec<u8> {
+    let b: Vec<u8> = []
+    sec_compound(mut b, "")
+    sec_named_int(mut b, "DataVersion", 2230i32)
+    sec_compound(mut b, "Level")
+    sec_list(mut b, "Sections", nbt.TAG_COMPOUND, 5u32)
+
+    // Y=0: 2-entry palette without BlockStates -> all cells index 0.
+    sec_named_byte(mut b, "Y", 0i8)
+    sec_list(mut b, "Palette", nbt.TAG_COMPOUND, 2u32)
+    sec_palette_simple(mut b, "minecraft:stone")
+    sec_palette_simple(mut b, "minecraft:air")
+    sec_end(mut b)
+
+    // Y=1: 4-bit (non-spanning-equivalent) with out-of-range index 3 in cell 0, valid 1 in cell 1.
+    sec_named_byte(mut b, "Y", 1i8)
+    sec_list(mut b, "Palette", nbt.TAG_COMPOUND, 2u32)
+    sec_palette_simple(mut b, "minecraft:stone")
+    sec_palette_simple(mut b, "minecraft:air")
+    let bad: [u64; 1] = [0x13u64]
+    sec_long_array(mut b, "BlockStates", 1u32, bad)
+    sec_end(mut b)
+
+    // Y=2: 17-entry palette, single all-ones long: cells 0..11 clamp to 0 (31 >= 17), cell 12
+    // spans into the missing next long (high bit 0) so its value is 15, cells 13.. default 0.
+    sec_named_byte(mut b, "Y", 2i8)
+    sec_list(mut b, "Palette", nbt.TAG_COMPOUND, 17u32)
+    let pi: u64 = 0u64
+    while pi < 17u64 {
+        sec_palette_simple(mut b, index_name(pi))
+        pi += 1u64
+    }
+    let ones: [u64; 1] = [0xFFFF_FFFF_FFFF_FFFFu64]
+    sec_long_array(mut b, "BlockStates", 1u32, ones)
+    sec_end(mut b)
+
+    // Section with Palette but no Y (skipped).
+    sec_list(mut b, "Palette", nbt.TAG_COMPOUND, 1u32)
+    sec_palette_simple(mut b, "minecraft:bedrock")
+    sec_end(mut b)
+
+    // Y=4: empty palette (skipped).
+    sec_named_byte(mut b, "Y", 4i8)
+    sec_list(mut b, "Palette", nbt.TAG_COMPOUND, 0u32)
+    sec_end(mut b)
+
+    sec_end(mut b)
+    sec_end(mut b)
+    b
+}
+
+/// Synthetic 1.8.9 (DataVersion 1343) chunk: one Y=0 section (all stone with 10 carved cells
+/// exercising metadata nibbles, species/colour families, stairs, logs, torch, water, podzol)
+/// and a 256-entry byte Biomes array (all taiga id 5).
+priv fn legacy_1_8_chunk_nbt() -> Vec<u8> {
+    let b: Vec<u8> = []
+    sec_compound(mut b, "")
+    sec_named_int(mut b, "DataVersion", 1343i32)
+    sec_compound(mut b, "Level")
+
+    let biomes: Vec<u8> = Vec.filled(256u64, 5u8)
+    sec_named_byte_array(mut b, "Biomes", biomes.view_of())
+
+    sec_list(mut b, "Sections", nbt.TAG_COMPOUND, 1u32)
+    let blocks: Vec<u8> = Vec.filled(4096u64, 1u8)
+    blocks[0u64] = 2u8
+    blocks[1u64] = 5u8
+    blocks[2u64] = 35u8
+    blocks[3u64] = 95u8
+    blocks[4u64] = 53u8
+    blocks[5u64] = 17u8
+    blocks[6u64] = 89u8
+    blocks[7u64] = 50u8
+    blocks[8u64] = 3u8
+    blocks[9u64] = 9u8
+    let data: Vec<u8> = Vec.filled(2048u64, 0u8)
+    set_nibble(mut data, 1u64, 1u8)
+    set_nibble(mut data, 2u64, 11u8)
+    set_nibble(mut data, 3u64, 14u8)
+    set_nibble(mut data, 5u64, 1u8)
+    set_nibble(mut data, 7u64, 4u8)
+    set_nibble(mut data, 8u64, 2u8)
+    write_legacy_section(mut b, 0i32, true, blocks.view_of(), data.view_of(), Vec.new<u8>().view_of())
+
+    sec_end(mut b)
+    sec_end(mut b)
+    b
+}
+
+/// Synthetic 1.12.2 (DataVersion 3402) chunk with sections listed unsorted: Y=1 uniform stone
+/// without Data/Add arrays; Y=0 stone with one Add high-nibble cell (id 257 -> unflattened
+/// placeholder) and one meta cell (stone meta 1 -> granite); taiga byte biomes; one chest tile
+/// entity.
+priv fn legacy_1_12_chunk_nbt() -> Vec<u8> {
+    let b: Vec<u8> = []
+    sec_compound(mut b, "")
+    sec_named_int(mut b, "DataVersion", 3402i32)
+    sec_compound(mut b, "Level")
+
+    let biomes: Vec<u8> = Vec.filled(256u64, 5u8)
+    sec_named_byte_array(mut b, "Biomes", biomes.view_of())
+
+    sec_list(mut b, "Sections", nbt.TAG_COMPOUND, 2u32)
+
+    // Y=1 listed first: uniform stone with no Data/Add.
+    let stone: Vec<u8> = Vec.filled(4096u64, 1u8)
+    write_legacy_section(mut b, 1i32, true, stone.view_of(), Vec.new<u8>().view_of(), Vec.new<u8>().view_of())
+
+    // Y=0: block 1 with Add nibble 1 at cell 0 (id 257) and meta 1 at cell 1 (granite).
+    let blocks: Vec<u8> = Vec.filled(4096u64, 1u8)
+    let data: Vec<u8> = Vec.filled(2048u64, 0u8)
+    set_nibble(mut data, 1u64, 1u8)
+    let add: Vec<u8> = Vec.filled(2048u64, 0u8)
+    set_nibble(mut add, 0u64, 1u8)
+    write_legacy_section(mut b, 0i32, true, blocks.view_of(), data.view_of(), add.view_of())
+
+    sec_list(mut b, "TileEntities", nbt.TAG_COMPOUND, 1u32)
+    sec_named_str(mut b, "id", "minecraft:chest")
+    sec_end(mut b)
+
+    sec_end(mut b)
+    sec_end(mut b)
+    b
+}
+
+/// Malformed 1.12 chunk: short Blocks (2 entries -> rest air), short Data (one byte),
+/// plus sections missing Y and missing Blocks.
+priv fn legacy_malformed_chunk_nbt() -> Vec<u8> {
+    let b: Vec<u8> = []
+    sec_compound(mut b, "")
+    sec_named_int(mut b, "DataVersion", 3402i32)
+    sec_compound(mut b, "Level")
+    sec_list(mut b, "Sections", nbt.TAG_COMPOUND, 4u32)
+
+    // Y=0: Blocks [35, 35], Data byte 0x0B -> idx0 blue_wool (meta 11), idx1 white_wool (meta 0),
+    // rest air.
+    sec_named_byte(mut b, "Y", 0i8)
+    let blocks: [u8; 2] = [35u8, 35u8]
+    sec_named_byte_array(mut b, "Blocks", blocks)
+    let data: [u8; 1] = [0x0Bu8]
+    sec_named_byte_array(mut b, "Data", data)
+    sec_end(mut b)
+
+    // Missing Y (skipped) with valid Blocks.
+    let stone: Vec<u8> = Vec.filled(4096u64, 1u8)
+    sec_named_byte_array(mut b, "Blocks", stone.view_of())
+    sec_end(mut b)
+
+    // Y=1 with no Blocks tag (skipped).
+    sec_named_byte(mut b, "Y", 1i8)
+    sec_end(mut b)
+
+    // Y=2: Blocks present but zero-length -> all air, uniform.
+    sec_named_byte(mut b, "Y", 2i8)
+    let empty: [u8; 0] = []
+    sec_named_byte_array(mut b, "Blocks", empty)
+    sec_end(mut b)
+
+    sec_end(mut b)
+    sec_end(mut b)
+    b
+}
+
+// ---------------------------------------------------------------------------
+// Pre-1.18 decoder tests
+// ---------------------------------------------------------------------------
+
+test "decode_sections decodes 1.13-1.15 spanning BlockStates across long boundaries" {
+    let root = parse_root_of(paletted_spanning_chunk_nbt())
+    let secs = decode_sections(root)
+    assert secs.len() == 2u64
+
+    let s0 = secs.view_of()[0u64]
+    assert s0.y == 0i32
+    assert !s0.uniform
+    assert s0.palette.len() == 17u64
+    let oak = s0.palette.view_of()[0u64]
+    assert oak.name == "minecraft:oak_stairs"
+    assert oak.props.len() == 3u64
+    assert oak.props.view_of()[0u64] == ("facing", "north")
+    assert oak.props.view_of()[1u64] == ("half", "top")
+    assert oak.props.view_of()[2u64] == ("waterlogged", "false")
+    assert s0.palette.view_of()[5u64].name == "test:b5"
+    assert s0.palette.view_of()[16u64].name == "test:b16"
+    assert s0.cells.len() == 4096u64
+    assert s0.cells.view_of()[0u64] == 5u16
+    assert s0.cells.view_of()[1u64] == 0u16
+    assert s0.cells.view_of()[11u64] == 0u16
+    assert s0.cells.view_of()[12u64] == 13u16
+    assert s0.cells.view_of()[13u64] == 16u16
+    assert s0.cells.view_of()[4095u64] == 7u16
+
+    // 256-column biomes: column x=4, z=0 (index 4) is desert; everything else plains.
+    assert !s0.biome_uniform
+    assert s0.biome_palette.len() == 2u64
+    assert s0.biome_palette.view_of()[0u64] == "minecraft:plains"
+    assert s0.biome_palette.view_of()[1u64] == "minecraft:desert"
+    assert s0.biome_cells.len() == 64u64
+    assert s0.biome_cells.view_of()[0u64] == 0u16
+    assert s0.biome_cells.view_of()[1u64] == 1u16
+    assert s0.biome_cells.view_of()[4u64] == 0u16
+    assert s0.biome_cells.view_of()[63u64] == 0u16
+
+    // Y=1: uniform single-entry palette, BlockStates ignored.
+    let s1 = secs.view_of()[1u64]
+    assert s1.y == 1i32
+    assert s1.uniform
+    assert s1.palette.len() == 1u64
+    assert s1.palette.view_of()[0u64].name == "minecraft:stone"
+    assert s1.cells.len() == 0u64
+    assert !s1.biome_uniform
+    assert s1.biome_cells.len() == 64u64
+    assert s1.biome_cells.view_of()[1u64] == 1u16
+}
+
+test "decode_sections decodes 1.16+ non-spanning BlockStates and 3D biomes" {
+    let root = parse_root_of(paletted_nonspanning_chunk_nbt())
+    let secs = decode_sections(root)
+    assert secs.len() == 2u64
+
+    let s0 = secs.view_of()[0u64]
+    assert s0.y == 0i32
+    assert !s0.uniform
+    assert s0.palette.len() == 17u64
+    assert s0.cells.len() == 4096u64
+    assert s0.cells.view_of()[0u64] == 16u16
+    assert s0.cells.view_of()[11u64] == 15u16
+    assert s0.cells.view_of()[12u64] == 13u16
+    assert s0.cells.view_of()[13u64] == 14u16
+    assert s0.cells.view_of()[23u64] == 16u16
+    assert s0.cells.view_of()[24u64] == 2u16
+    assert s0.cells.view_of()[4095u64] == 7u16
+    // Y=0 of the 1024-cell biome array is all plains -> uniform.
+    assert s0.biome_uniform
+    assert s0.biome_palette.len() == 1u64
+    assert s0.biome_palette.view_of()[0u64] == "minecraft:plains"
+    assert s0.biome_cells.len() == 0u64
+
+    let s1 = secs.view_of()[1u64]
+    assert s1.y == 1i32
+    assert s1.uniform
+    assert s1.palette.view_of()[0u64].name == "minecraft:dirt"
+    assert s1.cells.len() == 0u64
+    // Y=1 cell 0 is desert, the rest plains.
+    assert !s1.biome_uniform
+    assert s1.biome_palette.len() == 2u64
+    assert s1.biome_palette.view_of()[0u64] == "minecraft:desert"
+    assert s1.biome_palette.view_of()[1u64] == "minecraft:plains"
+    assert s1.biome_cells.len() == 64u64
+    assert s1.biome_cells.view_of()[0u64] == 0u16
+    assert s1.biome_cells.view_of()[1u64] == 1u16
+    assert s1.biome_cells.view_of()[63u64] == 1u16
+}
+
+test "decode_sections tolerates malformed 1.13-1.17 sections" {
+    let root = parse_root_of(paletted_malformed_chunk_nbt())
+    let secs = decode_sections(root)
+    assert secs.len() == 3u64
+
+    // Missing BlockStates -> 4096 cells of index 0.
+    let s0 = secs.view_of()[0u64]
+    assert s0.y == 0i32
+    assert s0.cells.len() == 4096u64
+    let nonzero: u64 = 0u64
+    for c in s0.cells {
+        if c != 0u16 { nonzero += 1u64 }
+    }
+    assert nonzero == 0u64
+    // Missing Biomes -> empty biome palette, uniform, no cells.
+    assert s0.biome_uniform
+    assert s0.biome_palette.len() == 0u64
+    assert s0.biome_cells.len() == 0u64
+
+    // Out-of-range palette index clamped to 0; valid neighbour preserved; short data pads 0.
+    let s1 = secs.view_of()[1u64]
+    assert s1.y == 1i32
+    assert s1.cells.len() == 4096u64
+    assert s1.cells.view_of()[0u64] == 0u16
+    assert s1.cells.view_of()[1u64] == 1u16
+    assert s1.cells.view_of()[2u64] == 0u16
+    assert s1.cells.view_of()[4095u64] == 0u16
+
+    // Spanning with a single long: cell 12 crosses into the missing word (value 15), rest 0.
+    let s2 = secs.view_of()[2u64]
+    assert s2.y == 2i32
+    assert s2.palette.len() == 17u64
+    assert s2.cells.len() == 4096u64
+    assert s2.cells.view_of()[0u64] == 0u16
+    assert s2.cells.view_of()[11u64] == 0u16
+    assert s2.cells.view_of()[12u64] == 15u16
+    assert s2.cells.view_of()[13u64] == 0u16
+    assert s2.cells.view_of()[4095u64] == 0u16
+}
+
+test "decode_pre_paletted handles roots with Level.Sections and no root sections list" {
+    let root = parse_root_of(paletted_spanning_chunk_nbt())
+    assert chunk_layout(root) is .Paletted
+    let secs = decode_pre_sections(root)
+    assert secs.len() == 2u64
+    assert secs.view_of()[0u64].y == 0i32
+    assert secs.view_of()[1u64].y == 1i32
+}
+
+test "decode_sections decodes 1.8 legacy Blocks/Data nibbles into modern states" {
+    let root = parse_root_of(legacy_1_8_chunk_nbt())
+    assert chunk_layout(root) is .LegacyNumeric
+    let secs = decode_sections(root)
+    assert secs.len() == 1u64
+    let s = secs.view_of()[0u64]
+    assert s.y == 0i32
+    assert !s.uniform
+    assert s.palette.len() == 11u64
+    assert s.cells.len() == 4096u64
+
+    assert s.palette.view_of()[0u64].name == "minecraft:grass_block"
+    assert s.palette.view_of()[0u64].props.view_of()[0u64] == ("snowy", "false")
+    assert s.palette.view_of()[1u64].name == "minecraft:spruce_planks"
+    assert s.palette.view_of()[2u64].name == "minecraft:blue_wool"
+    assert s.palette.view_of()[3u64].name == "minecraft:red_stained_glass"
+    let stairs = s.palette.view_of()[4u64]
+    assert stairs.name == "minecraft:oak_stairs"
+    assert stairs.props.len() == 4u64
+    assert stairs.props.view_of()[0u64] == ("facing", "east")
+    assert stairs.props.view_of()[1u64] == ("half", "bottom")
+    assert stairs.props.view_of()[2u64] == ("shape", "straight")
+    assert stairs.props.view_of()[3u64] == ("waterlogged", "false")
+    let log = s.palette.view_of()[5u64]
+    assert log.name == "minecraft:spruce_log"
+    assert log.props.len() == 1u64
+    assert log.props.view_of()[0u64] == ("axis", "y")
+    assert s.palette.view_of()[6u64].name == "minecraft:glowstone"
+    assert s.palette.view_of()[7u64].name == "minecraft:torch"
+    assert s.palette.view_of()[7u64].props.len() == 0u64
+    assert s.palette.view_of()[8u64].name == "minecraft:podzol"
+    let water = s.palette.view_of()[9u64]
+    assert water.name == "minecraft:water"
+    assert water.props.view_of()[0u64] == ("level", "0")
+    assert s.palette.view_of()[10u64].name == "minecraft:stone"
+
+    let i: u64 = 0u64
+    while i < 10u64 {
+        assert s.cells.view_of()[i] == i.to_u16()
+        i += 1u64
+    }
+    assert s.cells.view_of()[10u64] == 10u16
+    assert s.cells.view_of()[4095u64] == 10u16
+
+    // Byte Biomes array all taiga (id 5) -> uniform taiga.
+    assert s.biome_uniform
+    assert s.biome_palette.len() == 1u64
+    assert s.biome_palette.view_of()[0u64] == "minecraft:taiga"
+    assert s.biome_cells.len() == 0u64
+}
+
+test "decode_sections decodes 1.12 legacy Add nibble, sorts sections and handles no Data" {
+    let root = parse_root_of(legacy_1_12_chunk_nbt())
+    let secs = decode_sections(root)
+    assert secs.len() == 2u64
+    // Listed Y=1 then Y=0, output sorted ascending by Y.
+    let s0 = secs.view_of()[0u64]
+    let s1 = secs.view_of()[1u64]
+    assert s0.y == 0i32
+    assert s1.y == 1i32
+
+    assert !s0.uniform
+    assert s0.palette.len() == 3u64
+    assert s0.palette.view_of()[0u64].name == "minecraft:legacy_257"
+    assert s0.palette.view_of()[0u64].props.len() == 0u64
+    assert s0.palette.view_of()[1u64].name == "minecraft:granite"
+    assert s0.palette.view_of()[2u64].name == "minecraft:stone"
+    assert s0.cells.view_of()[0u64] == 0u16
+    assert s0.cells.view_of()[1u64] == 1u16
+    assert s0.cells.view_of()[2u64] == 2u16
+    assert s0.cells.view_of()[4095u64] == 2u16
+
+    // Y=1: uniform stone with no Data/Add arrays.
+    assert s1.uniform
+    assert s1.palette.len() == 1u64
+    assert s1.palette.view_of()[0u64].name == "minecraft:stone"
+    assert s1.cells.len() == 0u64
+    assert s1.biome_uniform
+    assert s1.biome_palette.view_of()[0u64] == "minecraft:taiga"
+}
+
+test "decode_sections tolerates malformed 1.8-1.12 sections" {
+    let root = parse_root_of(legacy_malformed_chunk_nbt())
+    let secs = decode_sections(root)
+    assert secs.len() == 2u64
+
+    let s0 = secs.view_of()[0u64]
+    assert s0.y == 0i32
+    assert !s0.uniform
+    assert s0.palette.len() == 3u64
+    assert s0.palette.view_of()[0u64].name == "minecraft:blue_wool"
+    assert s0.palette.view_of()[1u64].name == "minecraft:white_wool"
+    assert s0.palette.view_of()[2u64].name == "minecraft:air"
+    assert s0.cells.len() == 4096u64
+    assert s0.cells.view_of()[0u64] == 0u16
+    assert s0.cells.view_of()[1u64] == 1u16
+    assert s0.cells.view_of()[2u64] == 2u16
+    assert s0.cells.view_of()[4095u64] == 2u16
+
+    // Y=2 with zero-length Blocks -> uniform air.
+    let s1 = secs.view_of()[1u64]
+    assert s1.y == 2i32
+    assert s1.uniform
+    assert s1.palette.len() == 1u64
+    assert s1.palette.view_of()[0u64].name == "minecraft:air"
+    assert s1.cells.len() == 0u64
+}
+
+test "flatten_legacy covers common families and unknown ids never panic" {
+    let planks = flatten_legacy(5u16, 1u8) ?? LegacyState { name: "", props: Vec.new<(str, str)>() }
+    assert planks.name == "minecraft:spruce_planks"
+    let planks2 = flatten_legacy(5u16, 5u8) ?? LegacyState { name: "", props: Vec.new<(str, str)>() }
+    assert planks2.name == "minecraft:dark_oak_planks"
+
+    let wool = flatten_legacy(35u16, 11u8) ?? LegacyState { name: "", props: Vec.new<(str, str)>() }
+    assert wool.name == "minecraft:blue_wool"
+    let terra = flatten_legacy(159u16, 14u8) ?? LegacyState { name: "", props: Vec.new<(str, str)>() }
+    assert terra.name == "minecraft:red_terracotta"
+    let conc = flatten_legacy(251u16, 5u8) ?? LegacyState { name: "", props: Vec.new<(str, str)>() }
+    assert conc.name == "minecraft:lime_concrete"
+    let powder = flatten_legacy(252u16, 3u8) ?? LegacyState { name: "", props: Vec.new<(str, str)>() }
+    assert powder.name == "minecraft:light_blue_concrete_powder"
+    let carpet = flatten_legacy(171u16, 8u8) ?? LegacyState { name: "", props: Vec.new<(str, str)>() }
+    assert carpet.name == "minecraft:light_gray_carpet"
+
+    let log = flatten_legacy(17u16, 5u8) ?? LegacyState { name: "", props: Vec.new<(str, str)>() }
+    assert log.name == "minecraft:spruce_log"
+    assert log.props.view_of()[0u64] == ("axis", "x")
+    let log2 = flatten_legacy(162u16, 9u8) ?? LegacyState { name: "", props: Vec.new<(str, str)>() }
+    assert log2.name == "minecraft:dark_oak_log"
+    assert log2.props.view_of()[0u64] == ("axis", "z")
+
+    let leaves = flatten_legacy(18u16, 5u8) ?? LegacyState { name: "", props: Vec.new<(str, str)>() }
+    assert leaves.name == "minecraft:spruce_leaves"
+    assert leaves.props.view_of()[1u64] == ("persistent", "true")
+
+    let slab_top = flatten_legacy(44u16, 9u8) ?? LegacyState { name: "", props: Vec.new<(str, str)>() }
+    assert slab_top.name == "minecraft:sandstone_slab"
+    assert slab_top.props.view_of()[0u64] == ("type", "top")
+    let slab_double = flatten_legacy(43u16, 1u8) ?? LegacyState { name: "", props: Vec.new<(str, str)>() }
+    assert slab_double.name == "minecraft:sandstone_slab"
+    assert slab_double.props.view_of()[0u64] == ("type", "double")
+
+    let stairs = flatten_legacy(53u16, 6u8) ?? LegacyState { name: "", props: Vec.new<(str, str)>() }
+    assert stairs.name == "minecraft:oak_stairs"
+    assert stairs.props.view_of()[0u64] == ("facing", "south")
+    assert stairs.props.view_of()[1u64] == ("half", "top")
+
+    let trap = flatten_legacy(96u16, 13u8) ?? LegacyState { name: "", props: Vec.new<(str, str)>() }
+    assert trap.name == "minecraft:oak_trapdoor"
+    assert trap.props.view_of()[0u64] == ("facing", "south")
+    assert trap.props.view_of()[1u64] == ("half", "top")
+    assert trap.props.view_of()[2u64] == ("open", "true")
+
+    let furnace = flatten_legacy(61u16, 3u8) ?? LegacyState { name: "", props: Vec.new<(str, str)>() }
+    assert furnace.name == "minecraft:furnace"
+    assert furnace.props.view_of()[0u64] == ("facing", "south")
+    assert furnace.props.view_of()[1u64] == ("lit", "false")
+    let lit_furnace = flatten_legacy(62u16, 5u8) ?? LegacyState { name: "", props: Vec.new<(str, str)>() }
+    assert lit_furnace.name == "minecraft:furnace"
+    assert lit_furnace.props.view_of()[0u64] == ("facing", "east")
+    assert lit_furnace.props.view_of()[1u64] == ("lit", "true")
+
+    let torch = flatten_legacy(50u16, 2u8) ?? LegacyState { name: "", props: Vec.new<(str, str)>() }
+    assert torch.name == "minecraft:wall_torch"
+    assert torch.props.view_of()[0u64] == ("facing", "south")
+    let floor_torch = flatten_legacy(50u16, 4u8) ?? LegacyState { name: "", props: Vec.new<(str, str)>() }
+    assert floor_torch.name == "minecraft:torch"
+    let rtorch = flatten_legacy(76u16, 2u8) ?? LegacyState { name: "", props: Vec.new<(str, str)>() }
+    assert rtorch.name == "minecraft:redstone_wall_torch"
+    assert rtorch.props.view_of()[0u64] == ("facing", "south")
+    assert rtorch.props.view_of()[1u64] == ("lit", "true")
+
+    let repeater = flatten_legacy(93u16, 14u8) ?? LegacyState { name: "", props: Vec.new<(str, str)>() }
+    assert repeater.name == "minecraft:repeater"
+    assert repeater.props.view_of()[0u64] == ("delay", "4")
+    assert repeater.props.view_of()[1u64] == ("facing", "north")
+    assert repeater.props.view_of()[3u64] == ("powered", "false")
+    let comparator = flatten_legacy(149u16, 5u8) ?? LegacyState { name: "", props: Vec.new<(str, str)>() }
+    assert comparator.name == "minecraft:comparator"
+    assert comparator.props.view_of()[0u64] == ("facing", "west")
+    assert comparator.props.view_of()[1u64] == ("mode", "subtract")
+
+    let grass = flatten_legacy(2u16, 0u8) ?? LegacyState { name: "", props: Vec.new<(str, str)>() }
+    assert grass.name == "minecraft:grass_block"
+    let dandelion = flatten_legacy(37u16, 0u8) ?? LegacyState { name: "", props: Vec.new<(str, str)>() }
+    assert dandelion.name == "minecraft:dandelion"
+    let oxeye = flatten_legacy(38u16, 8u8) ?? LegacyState { name: "", props: Vec.new<(str, str)>() }
+    assert oxeye.name == "minecraft:oxeye_daisy"
+    let dirt = flatten_legacy(3u16, 2u8) ?? LegacyState { name: "", props: Vec.new<(str, str)>() }
+    assert dirt.name == "minecraft:podzol"
+    let granite = flatten_legacy(1u16, 1u8) ?? LegacyState { name: "", props: Vec.new<(str, str)>() }
+    assert granite.name == "minecraft:granite"
+
+    let frame = flatten_legacy(120u16, 5u8) ?? LegacyState { name: "", props: Vec.new<(str, str)>() }
+    assert frame.name == "minecraft:end_portal_frame"
+    assert frame.props.view_of()[0u64] == ("eye", "true")
+    assert frame.props.view_of()[1u64] == ("facing", "west")
+
+    let quartz = flatten_legacy(155u16, 3u8) ?? LegacyState { name: "", props: Vec.new<(str, str)>() }
+    assert quartz.name == "minecraft:quartz_pillar"
+    assert quartz.props.view_of()[0u64] == ("axis", "z")
+    let prism = flatten_legacy(168u16, 1u8) ?? LegacyState { name: "", props: Vec.new<(str, str)>() }
+    assert prism.name == "minecraft:prismarine_bricks"
+
+    let double_plant = flatten_legacy(175u16, 8u8) ?? LegacyState { name: "", props: Vec.new<(str, str)>() }
+    assert double_plant.name == "minecraft:sunflower"
+    assert double_plant.props.view_of()[0u64] == ("half", "upper")
+
+    let glazed = flatten_legacy(235u16, 1u8) ?? LegacyState { name: "", props: Vec.new<(str, str)>() }
+    assert glazed.name == "minecraft:white_glazed_terracotta"
+    assert glazed.props.view_of()[0u64] == ("facing", "west")
+    let shulker = flatten_legacy(227u16, 2u8) ?? LegacyState { name: "", props: Vec.new<(str, str)>() }
+    assert shulker.name == "minecraft:light_gray_shulker_box"
+    assert shulker.props.view_of()[0u64] == ("facing", "north")
+
+    let snow = flatten_legacy(78u16, 7u8) ?? LegacyState { name: "", props: Vec.new<(str, str)>() }
+    assert snow.name == "minecraft:snow"
+    assert snow.props.view_of()[0u64] == ("layers", "8")
+    let door = flatten_legacy(64u16, 0u8) ?? LegacyState { name: "", props: Vec.new<(str, str)>() }
+    assert door.name == "minecraft:oak_door"
+    assert door.props.view_of()[0u64] == ("facing", "east")
+    assert door.props.view_of()[1u64] == ("half", "lower")
+    assert door.props.view_of()[2u64] == ("hinge", "left")
+    assert door.props.view_of()[3u64] == ("open", "false")
+    let slab = flatten_legacy(205u16, 8u8) ?? LegacyState { name: "", props: Vec.new<(str, str)>() }
+    assert slab.name == "minecraft:purpur_slab"
+    assert slab.props.view_of()[0u64] == ("type", "top")
+    let path = flatten_legacy(208u16, 0u8) ?? LegacyState { name: "", props: Vec.new<(str, str)>() }
+    assert path.name == "minecraft:dirt_path"
+    let magma = flatten_legacy(213u16, 0u8) ?? LegacyState { name: "", props: Vec.new<(str, str)>() }
+    assert magma.name == "minecraft:magma_block"
+    let bone = flatten_legacy(216u16, 8u8) ?? LegacyState { name: "", props: Vec.new<(str, str)>() }
+    assert bone.name == "minecraft:bone_block"
+    assert bone.props.view_of()[0u64] == ("axis", "z")
+    let structure = flatten_legacy(255u16, 2u8) ?? LegacyState { name: "", props: Vec.new<(str, str)>() }
+    assert structure.name == "minecraft:structure_block"
+    assert structure.props.view_of()[0u64] == ("mode", "corner")
+
+    let wire = flatten_legacy(55u16, 7u8) ?? LegacyState { name: "", props: Vec.new<(str, str)>() }
+    assert wire.name == "minecraft:redstone_wire"
+    assert wire.props.view_of()[2u64] == ("power", "7")
+    let wheat = flatten_legacy(59u16, 3u8) ?? LegacyState { name: "", props: Vec.new<(str, str)>() }
+    assert wheat.name == "minecraft:wheat"
+    assert wheat.props.view_of()[0u64] == ("age", "3")
+    let lamp = flatten_legacy(124u16, 0u8) ?? LegacyState { name: "", props: Vec.new<(str, str)>() }
+    assert lamp.name == "minecraft:redstone_lamp"
+    assert lamp.props.view_of()[0u64] == ("lit", "true")
+
+    // Unknown / out-of-range ids become placeholders and never panic.
+    let unknown = flatten_legacy(254u16, 0u8) ?? LegacyState { name: "", props: Vec.new<(str, str)>() }
+    assert unknown.name == "minecraft:legacy_254"
+    assert is_legacy_fallback(unknown.name)
+    let huge = flatten_legacy(65535u16, 255u8) ?? LegacyState { name: "", props: Vec.new<(str, str)>() }
+    assert huge.name == "minecraft:legacy_65535"
+    assert huge.props.len() == 0u64
+}
+
+test "scan_chunk_root counts blocks for 1.13-1.17 and legacy chunks" {
+    // 1.15 spanning chunk.
+    let pal = parse_root_of(paletted_spanning_chunk_nbt())
+    let blocks1: Map<str, u64> = Map.new()
+    let biomes1: Map<str, u64> = Map.new()
+    let bes1: Map<str, u64> = Map.new()
+    let vers1: Map<i32, u64> = Map.new()
+    let stats1 = ScanStats {}
+    scan_chunk_root(pal, mut blocks1, mut biomes1, mut bes1, mut vers1, mut stats1)
+    assert stats1.chunks == 1u64
+    assert stats1.sections == 2u64
+    assert stats1.nonempty_sections == 2u64
+    assert stats1.any_section
+    assert stats1.min_section_y == 0i32
+    assert stats1.max_section_y == 1i32
+    assert stats1.legacy_chunks == 0u64
+    assert stats1.legacy_unflattened == 0u64
+    // Y=0: one each of test:b5/test:b13/test:b16/test:b7, rest index 0 (oak_stairs).
+    assert (blocks1.lookup("test:b5") ?? 0u64) == 1u64
+    assert (blocks1.lookup("test:b13") ?? 0u64) == 1u64
+    assert (blocks1.lookup("test:b16") ?? 0u64) == 1u64
+    assert (blocks1.lookup("test:b7") ?? 0u64) == 1u64
+    assert (blocks1.lookup("minecraft:oak_stairs") ?? 0u64) == 4092u64
+    assert (blocks1.lookup("minecraft:stone") ?? 0u64) == 4096u64
+    assert (biomes1.lookup("minecraft:plains") ?? 0u64) == 2u64
+    assert (biomes1.lookup("minecraft:desert") ?? 0u64) == 2u64
+    assert (vers1.lookup(2230i32) ?? 0u64) == 1u64
+
+    // 1.12.2 legacy chunk.
+    let leg = parse_root_of(legacy_1_12_chunk_nbt())
+    let blocks2: Map<str, u64> = Map.new()
+    let biomes2: Map<str, u64> = Map.new()
+    let bes2: Map<str, u64> = Map.new()
+    let vers2: Map<i32, u64> = Map.new()
+    let stats2 = ScanStats {}
+    scan_chunk_root(leg, mut blocks2, mut biomes2, mut bes2, mut vers2, mut stats2)
+    assert stats2.chunks == 1u64
+    assert stats2.sections == 2u64
+    assert stats2.nonempty_sections == 2u64
+    assert stats2.min_section_y == 0i32
+    assert stats2.max_section_y == 1i32
+    assert stats2.legacy_chunks == 1u64
+    assert stats2.legacy_unflattened == 1u64
+    assert (blocks2.lookup("minecraft:legacy_257") ?? 0u64) == 1u64
+    assert (blocks2.lookup("minecraft:granite") ?? 0u64) == 1u64
+    assert (blocks2.lookup("minecraft:stone") ?? 0u64) == 8190u64
+    assert (biomes2.lookup("minecraft:taiga") ?? 0u64) == 2u64
+    assert (bes2.lookup("minecraft:chest") ?? 0u64) == 1u64
+    assert (vers2.lookup(3402i32) ?? 0u64) == 1u64
+}

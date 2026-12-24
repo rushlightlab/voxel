@@ -65,7 +65,7 @@ priv fn sorted_desc(m: Map<str, u64>) -> Vec<Top> {
 
 fn emit(s: str) -> u8 needs { std.sys.Stdio } {
     std.sys.Stdio.write_out(std.bytes.of_str(s).view_of()) catch {
-        _ => return 1u8,
+        std.sys.IoError { .. } => return 1u8,
     }
     0u8
 }
@@ -91,7 +91,7 @@ fn scan_one_region(region_dir: str, file_name: str) -> RegionScan needs { std.sy
     let bytes_read: u64 = 0u64
     let path = std.path.join(region_dir, file_name)
     let raw = std.sys.Fs.read(path) catch {
-        _ => {
+        std.sys.IoError { .. } => {
             return RegionScan {
                 blocks: blocks, biomes: biomes, block_entities: block_entities, versions: versions,
                 stats: stats, failed_regions: 1u64, failed_chunks: 0u64, bytes_read: 0u64,
@@ -100,7 +100,7 @@ fn scan_one_region(region_dir: str, file_name: str) -> RegionScan needs { std.sy
     }
     bytes_read = raw.len()
     let locs = anvil.index_region_header(raw, 0i32, 0i32) catch {
-        _ => {
+        anvil.Error.Io | anvil.Error.Nbt | anvil.Error.NotAWorld | anvil.Error.AmbiguousWorld | anvil.Error.RegionTooSmall | anvil.Error.BadChunkHeader | anvil.Error.BadCompression(_) | anvil.Error.ChunkTooLarge => {
             return RegionScan {
                 blocks: blocks, biomes: biomes, block_entities: block_entities, versions: versions,
                 stats: stats, failed_regions: 1u64, failed_chunks: 0u64, bytes_read: bytes_read,
@@ -110,7 +110,7 @@ fn scan_one_region(region_dir: str, file_name: str) -> RegionScan needs { std.sy
     let cj: u64 = 0u64
     while cj < locs.len() {
         let decoded = anvil.decode_chunk(raw, locs[cj], anvil.MAX_CHUNK_NBT_BYTES) catch {
-            _ => {
+            anvil.Error.Io | anvil.Error.Nbt | anvil.Error.NotAWorld | anvil.Error.AmbiguousWorld | anvil.Error.RegionTooSmall | anvil.Error.BadChunkHeader | anvil.Error.BadCompression(_) | anvil.Error.ChunkTooLarge => {
                 failed_chunks += 1u64
                 cj += 1u64
                 continue
@@ -256,6 +256,8 @@ fn run() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, st
         stats.chunks += part.stats.chunks
         stats.sections += part.stats.sections
         stats.nonempty_sections += part.stats.nonempty_sections
+        stats.legacy_chunks += part.stats.legacy_chunks
+        stats.legacy_unflattened += part.stats.legacy_unflattened
         if part.stats.any_section {
             if !stats.any_section {
                 stats.any_section = true
@@ -293,6 +295,12 @@ fn run() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, st
         let y1 = inum(stats.max_section_y.to_i64())
         kv(mut out, "section Y range", "$y0..$y1")
     }
+    if stats.legacy_chunks > 0u64 {
+        kv(mut out, "legacy chunks (pre-1.13 numeric Blocks/Data)", num(stats.legacy_chunks))
+    }
+    if stats.legacy_unflattened > 0u64 {
+        kv(mut out, "legacy unflattened blocks (shown as minecraft:legacy_<id>)", num(stats.legacy_unflattened))
+    }
 
     line(mut out, "")
     line(mut out, "data versions")
@@ -301,7 +309,11 @@ fn run() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, st
     while vi < vkeys.len() {
         let v = vkeys[vi]
         let vc = num(versions.lookup(v) ?? 0u64)
-        kv(mut out, "DataVersion ${inum(v.to_i64())}", "$vc chunks")
+        if v == 0i32 {
+            kv(mut out, "DataVersion 0 (no DataVersion tag, pre-1.9 / legacy)", "$vc chunks")
+        } else {
+            kv(mut out, "DataVersion ${inum(v.to_i64())}", "$vc chunks")
+        }
         vi += 1u64
     }
 

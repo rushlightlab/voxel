@@ -1,8 +1,21 @@
-/// Dense 1.18+ chunk section decoding: palette entries (name + sorted properties) and 4096
-/// per-cell palette indices, matching the same bit-packing rules as the chunk scan.
+/// Chunk section decoding across Anvil format eras.
+///
+/// 1.18+ chunks use root `sections[]` with `block_states{palette,data}` and per-section
+/// `biomes{palette,data}` (Y -4..19).
+/// 1.13-1.17 chunks use `Level.Sections[]` with per-section `Palette` + `BlockStates` and
+/// `Level.Biomes`; 1.13-1.15.2 (DataVersion < 2529) pack palette indices as a continuous LSB-first
+/// bit stream that spans 64-bit long boundaries, while 1.16+ (DataVersion >= 2529) stores
+/// `floor(64 / bits)` independent entries per long.
+/// 1.8-1.12.2 chunks use `Level.Sections[]` with `Blocks` bytes, `Data` metadata nibbles and an
+/// optional `Add` high-nibble array; ids are flattened through `anvil.flatten_legacy` into modern
+/// block states (`minecraft:legacy_<id>` placeholders for unknown ids).
+///
+/// All three eras produce the same `RawSection` / `RawState` model: palette entries (name + sorted
+/// properties) and 4096 per-cell palette indices in vanilla order (`y * 256 + z * 16 + x`), with
+/// out-of-range palette indices clamped to 0 and short/missing data defaulting to index 0.
 namespace anvil
 
-/// One palette entry of a section's `block_states` palette.
+/// One palette entry of a section's block-state palette.
 @derive(Eq, Show)
 pub struct RawState {
     pub name: str,
@@ -19,6 +32,10 @@ pub struct RawState {
 /// (empty when the section has no biome data); when `biome_uniform` is true every cell uses
 /// `biome_palette[0]` (if present), otherwise `biome_cells` holds 64 palette indices with
 /// out-of-range entries clamped to 0. Packs use `bits = max(1, ceil_log2(palette_len))`.
+///
+/// Pre-1.18 biomes are derived from `Level.Biomes` (1.8-1.14: 256 column ids; 1.15-1.17: 1024
+/// 4x4x4 quart-cell ids). Column data repeats over the four quart-Y rows; 3D data is sliced per
+/// section Y. Legacy numeric biome ids are mapped to modern names (`legacy_biome_name`).
 pub struct RawSection {
     pub y: i32,
     pub uniform: bool,
@@ -35,6 +52,23 @@ pub const SECTION_CELLS: u64 = 4096u64;
 pub const SECTION_BIOME_CELLS: u64 = 64u64;
 /// A 16^3 section can reference at most 4096 distinct palette entries (12 bits).
 pub const MAX_PALETTE_ENTRIES: u64 = 4096u64;
+/// First DataVersion with non-spanning (1.16+) paletted section packing.
+pub const DV_NONSPANNING_PACKING: i32 = 2529i32;
+/// First DataVersion of the 1.13 flattening / `Palette` + `BlockStates` section format.
+pub const DV_FLATTENED: i32 = 1519i32;
+
+/// Chunk section layout era, detected from the NBT tag shape (DataVersion only breaks ties).
+@derive(Eq, Show, Copy)
+pub enum ChunkLayout {
+    /// Root `sections[]` with `block_states` (1.18+).
+    Modern,
+    /// `Level.Sections[]` with `Palette` + `BlockStates` (1.13-1.17).
+    Paletted,
+    /// `Level.Sections[]` with numeric `Blocks` (+ `Data`/`Add`) (1.8-1.12.2).
+    LegacyNumeric,
+    /// No recognizable section data.
+    Unknown,
+}
 
 /// Biome palette indices need at least 1 bit, then grow to fit the palette.
 pub fn biome_bits(palette_len: u64) -> u64 {
@@ -44,6 +78,10 @@ pub fn biome_bits(palette_len: u64) -> u64 {
     }
     bits
 }
+
+// ---------------------------------------------------------------------------
+// 1.18+ biome and section decoding
+// ---------------------------------------------------------------------------
 
 /// Reads `biomes` (palette + packed 64-cell long array) from a section compound. Returns
 /// `(uniform, palette, cells)`; missing/empty/1-entry palettes are uniform with no cells.
@@ -112,6 +150,8 @@ priv fn read_biomes(map: Map<str, nbt.Value>) -> (bool, Vec<str>, Vec<u16>) {
     (false, palette, out)
 }
 
+/// Reads a palette entry compound (`Name` string + optional `Properties` compound) into a
+/// `RawState` with properties sorted by key. Shared by 1.13-1.17 `Palette` and 1.18+ palettes.
 priv fn read_raw_state(item: nbt.Value) -> RawState {
     let name: str = ""
     let props: Vec<(str, str)> = []
@@ -223,15 +263,585 @@ priv fn decode_one_section(map: Map<str, nbt.Value>, y: i32) -> Option<RawSectio
     })
 }
 
-/// Decodes every section carrying `block_states.palette` from a chunk root (sections without
-/// block state data are skipped). Palette properties are sorted by key.
-pub fn decode_sections(root: nbt.Root) -> Vec<RawSection> {
+// ---------------------------------------------------------------------------
+// 1.13-1.17 paletted sections (Palette + BlockStates)
+// ---------------------------------------------------------------------------
+
+priv fn copy_long_array(map: Map<str, nbt.Value>, key: str) -> Vec<i64> {
+    let out: Vec<i64> = Vec.new<i64>()
+    let .Some(v) = map.get_view(key) else {
+        return out
+    }
+    if v is .LongArray(arr) {
+        let n = arr.len()
+        let i: u64 = 0u64
+        while i < n {
+            out.push(arr[i])
+            i += 1u64
+        }
+    }
+    out
+}
+
+/// Unpacks 4096 palette indices from 64-bit words.
+/// `spanning=true` (1.13-1.15.2) treats the longs as one continuous LSB-first bit stream whose
+/// entries may cross long boundaries; `spanning=false` (1.16+) reads `floor(64 / bits)`
+/// independent entries per long. Out-of-range indices clamp to 0; missing/short data pads 0.
+priv fn unpack_indices(longs: [i64], bits: u64, n: u64, spanning: bool) -> Vec<u16> {
+    let cells: Vec<u16> = Vec.with_capacity<u16>(SECTION_CELLS)
+    let mask = (1u64 << bits) - 1u64
+    if spanning {
+        let idx: u64 = 0u64
+        while idx < SECTION_CELLS {
+            let bit_pos = idx * bits
+            let word_idx = bit_pos / 64u64
+            let offset = bit_pos % 64u64
+            let raw: u64 = 0u64
+            if word_idx < longs.len() {
+                let word = longs[word_idx].to_u64()
+                raw = word >> offset
+                if offset + bits > 64u64 && word_idx + 1u64 < longs.len() {
+                    let next = longs[word_idx + 1u64].to_u64()
+                    raw |= next << (64u64 - offset)
+                }
+                raw &= mask
+            }
+            if raw < n {
+                cells.push(raw.to_u16())
+            } else {
+                cells.push(0u16)
+            }
+            idx += 1u64
+        }
+        return cells
+    }
+    let per = 64u64 / bits
+    let li: u64 = 0u64
+    while li < longs.len() && cells.len() < SECTION_CELLS {
+        let word = longs[li].to_u64()
+        let j: u64 = 0u64
+        while j < per && cells.len() < SECTION_CELLS {
+            let pi = (word >> (j * bits)) & mask
+            if pi < n {
+                cells.push(pi.to_u16())
+            } else {
+                cells.push(0u16)
+            }
+            j += 1u64
+        }
+        li += 1u64
+    }
+    if cells.len() < SECTION_CELLS {
+        cells.reserve(SECTION_CELLS - cells.len())
+        while cells.len() < SECTION_CELLS {
+            cells.push(0u16)
+        }
+    }
+    cells
+}
+
+/// Decodes a 1.13-1.17 section (`Palette` list + optional `BlockStates` long array).
+/// Palette length 1 is uniform and ignores any `BlockStates`; empty/missing palettes are skipped.
+priv fn decode_paletted_section(
+    map: Map<str, nbt.Value>,
+    y: i32,
+    spanning: bool,
+    biome_uniform: bool,
+    biome_palette: Vec<str>,
+    biome_cells: Vec<u16>,
+) -> Option<RawSection> {
+    let .Some(palette_v) = map.get_view("Palette") else {
+        return .None
+    }
+    let palette_items = match palette_v {
+        .List(list) => list,
+        _ => return .None,
+    }
+    let total = palette_items.items.len()
+    if total == 0u64 {
+        return .None
+    }
+    let n: u64 = std.num.min<u64>(total, MAX_PALETTE_ENTRIES)
+    let palette: Vec<RawState> = Vec.with_capacity<RawState>(n)
+    let pi_idx: u64 = 0u64
+    while pi_idx < n {
+        match palette_items.items.get_view(pi_idx) {
+            .Some(item) => {
+                palette.push(read_raw_state(item))
+            },
+            .None => {}
+        }
+        pi_idx += 1u64
+    }
+    if n == 1u64 {
+        return .Some(RawSection {
+            y: y, uniform: true, uniform_index: 0u16, palette: palette, cells: Vec.new<u16>(),
+            biome_uniform: biome_uniform, biome_palette: biome_palette.clone(), biome_cells: biome_cells.clone(),
+        })
+    }
+    let longs = copy_long_array(map, "BlockStates")
+    let bits = palette_bits(n)
+    let cells = unpack_indices(longs.view_of(), bits, n, spanning)
+    .Some(RawSection {
+        y: y, uniform: false, uniform_index: 0u16, palette: palette, cells: cells,
+        biome_uniform: biome_uniform, biome_palette: biome_palette.clone(), biome_cells: biome_cells.clone(),
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Legacy biome ids (numeric -> modern biome name)
+// ---------------------------------------------------------------------------
+
+/// Maps a legacy numeric biome id (1.8-1.17) to a modern biome name. Unknown ids fall back to
+/// `minecraft:plains` so biome tinting always has a sensible climate.
+pub fn legacy_biome_name(id: i64) -> str {
+    if id == 0i64 { "minecraft:ocean" }
+    else if id == 1i64 { "minecraft:plains" }
+    else if id == 2i64 { "minecraft:desert" }
+    else if id == 3i64 { "minecraft:windswept_hills" }
+    else if id == 4i64 { "minecraft:forest" }
+    else if id == 5i64 { "minecraft:taiga" }
+    else if id == 6i64 { "minecraft:swamp" }
+    else if id == 7i64 { "minecraft:river" }
+    else if id == 8i64 { "minecraft:nether_wastes" }
+    else if id == 9i64 { "minecraft:the_end" }
+    else if id == 10i64 { "minecraft:frozen_ocean" }
+    else if id == 11i64 { "minecraft:frozen_river" }
+    else if id == 12i64 || id == 13i64 { "minecraft:snowy_plains" }
+    else if id == 14i64 || id == 15i64 { "minecraft:mushroom_fields" }
+    else if id == 16i64 { "minecraft:beach" }
+    else if id == 17i64 { "minecraft:desert" }
+    else if id == 18i64 { "minecraft:forest" }
+    else if id == 19i64 { "minecraft:taiga" }
+    else if id == 20i64 { "minecraft:windswept_hills" }
+    else if id == 21i64 { "minecraft:jungle" }
+    else if id == 22i64 { "minecraft:jungle" }
+    else if id == 23i64 { "minecraft:sparse_jungle" }
+    else if id == 24i64 { "minecraft:deep_ocean" }
+    else if id == 25i64 { "minecraft:stony_shore" }
+    else if id == 26i64 { "minecraft:snowy_beach" }
+    else if id == 27i64 { "minecraft:birch_forest" }
+    else if id == 28i64 { "minecraft:birch_forest" }
+    else if id == 29i64 { "minecraft:dark_forest" }
+    else if id == 30i64 { "minecraft:snowy_taiga" }
+    else if id == 31i64 { "minecraft:snowy_taiga" }
+    else if id == 32i64 { "minecraft:dark_forest" }
+    else if id == 33i64 { "minecraft:old_growth_pine_taiga" }
+    else if id == 34i64 { "minecraft:old_growth_pine_taiga" }
+    else if id == 35i64 { "minecraft:windswept_forest" }
+    else if id == 36i64 { "minecraft:savanna" }
+    else if id == 37i64 { "minecraft:savanna_plateau" }
+    else if id == 38i64 { "minecraft:badlands" }
+    else if id == 39i64 { "minecraft:wooded_badlands" }
+    else if id == 40i64 { "minecraft:eroded_badlands" }
+    else if id == 44i64 { "minecraft:warm_ocean" }
+    else if id == 45i64 { "minecraft:lukewarm_ocean" }
+    else if id == 46i64 { "minecraft:cold_ocean" }
+    else if id == 47i64 { "minecraft:deep_lukewarm_ocean" }
+    else if id == 48i64 { "minecraft:deep_lukewarm_ocean" }
+    else if id == 49i64 { "minecraft:deep_cold_ocean" }
+    else if id == 50i64 { "minecraft:deep_frozen_ocean" }
+    else if id == 127i64 { "minecraft:the_void" }
+    else if id == 129i64 { "minecraft:sunflower_plains" }
+    else if id == 130i64 { "minecraft:desert" }
+    else if id == 131i64 { "minecraft:windswept_gravelly_hills" }
+    else if id == 132i64 { "minecraft:flower_forest" }
+    else if id == 133i64 { "minecraft:old_growth_spruce_taiga" }
+    else if id == 134i64 { "minecraft:swamp" }
+    else if id == 135i64 { "minecraft:river" }
+    else if id == 136i64 { "minecraft:nether_wastes" }
+    else if id == 137i64 { "minecraft:the_end" }
+    else if id == 138i64 { "minecraft:frozen_ocean" }
+    else if id == 139i64 { "minecraft:frozen_river" }
+    else if id == 140i64 { "minecraft:ice_spikes" }
+    else if id == 141i64 { "minecraft:snowy_plains" }
+    else if id == 142i64 || id == 143i64 { "minecraft:mushroom_fields" }
+    else if id == 144i64 { "minecraft:beach" }
+    else if id == 145i64 { "minecraft:desert" }
+    else if id == 146i64 { "minecraft:forest" }
+    else if id == 147i64 { "minecraft:taiga" }
+    else if id == 148i64 || id == 149i64 { "minecraft:windswept_hills" }
+    else if id == 150i64 || id == 151i64 { "minecraft:jungle" }
+    else if id == 152i64 { "minecraft:sparse_jungle" }
+    else if id == 153i64 { "minecraft:deep_ocean" }
+    else if id == 154i64 { "minecraft:stony_shore" }
+    else if id == 155i64 { "minecraft:snowy_beach" }
+    else if id == 156i64 || id == 157i64 { "minecraft:birch_forest" }
+    else if id == 158i64 { "minecraft:dark_forest" }
+    else if id == 159i64 || id == 160i64 { "minecraft:snowy_taiga" }
+    else if id == 161i64 { "minecraft:dark_forest" }
+    else if id == 162i64 { "minecraft:old_growth_pine_taiga" }
+    else if id == 163i64 { "minecraft:taiga" }
+    else if id == 164i64 { "minecraft:windswept_forest" }
+    else if id == 165i64 { "minecraft:savanna" }
+    else if id == 166i64 { "minecraft:savanna_plateau" }
+    else if id == 167i64 { "minecraft:badlands" }
+    else if id == 168i64 { "minecraft:wooded_badlands" }
+    else if id == 169i64 { "minecraft:eroded_badlands" }
+    else { "minecraft:plains" }
+}
+
+/// Reads `Biomes` (byte array for 1.8-1.12, int array for 1.13-1.17) from a compound into mapped
+/// modern biome names plus a count: 0 = absent/empty, 256 = 2D column grid (`z * 16 + x`),
+/// 1024 = 1.15+ 4x4x4 quart cells for the whole chunk column (`qy * 16 + qz * 4 + qx`).
+priv fn read_pre_biome_names(holder: nbt.Value) -> (Vec<str>, u64) {
+    let names: Vec<str> = Vec.new<str>()
+    let .Some(bv) = holder.compound_get("Biomes") else {
+        return (names, 0u64)
+    }
+    let ids: Vec<i64> = Vec.new<i64>()
+    if bv is .ByteArray(arr) {
+        let n = std.num.min<u64>(arr.len(), 1024u64)
+        let i: u64 = 0u64
+        while i < n {
+            ids.push(arr[i].to_i64())
+            i += 1u64
+        }
+    } else if bv is .IntArray(arr) {
+        let n = std.num.min<u64>(arr.len(), 1024u64)
+        let i: u64 = 0u64
+        while i < n {
+            ids.push(arr[i].to_i64())
+            i += 1u64
+        }
+    } else {
+        return (names, 0u64)
+    }
+    if ids.len() == 0u64 {
+        return (names, 0u64)
+    }
+    let count: u64 = if ids.len() >= 1024u64 { 1024u64 } else { 256u64 }
+    let i: u64 = 0u64
+    while i < count {
+        let id = if i < ids.len() { ids[i] } else { 1i64 }
+        names.push(legacy_biome_name(id))
+        i += 1u64
+    }
+    (names, count)
+}
+
+priv fn biome_palette_index(name: str, mut palette: Vec<str>, mut index: Map<str, u16>) -> u16 {
+    match index.lookup(name) {
+        .Some(existing) => existing,
+        .None => {
+            let pi = palette.len().to_u16()
+            palette.push(name.clone())
+            index.insert(name.clone(), pi)
+            pi
+        },
+    }
+}
+
+/// Biomes for one pre-1.18 section from a mapped `Biomes` array. Returns
+/// `(uniform, palette, cells)`; missing/empty data gives `(true, [], [])`, a single distinct
+/// biome is uniform with empty cells, otherwise 64 cells in quart order.
+priv fn pre_biome_section(y: i32, names: [str], count: u64) -> (bool, Vec<str>, Vec<u16>) {
+    let palette: Vec<str> = []
+    if count == 0u64 || names.len() == 0u64 {
+        return (true, palette, Vec.new<u16>())
+    }
+    if count == 1024u64 && (y < 0i32 || y > 15i32) {
+        return (true, palette, Vec.new<u16>())
+    }
+    let index: Map<str, u16> = Map.new()
+    let cells: Vec<u16> = Vec.with_capacity<u16>(SECTION_BIOME_CELLS)
+    let qy: i32 = 0i32
+    while qy < 4i32 {
+        let qz: i32 = 0i32
+        while qz < 4i32 {
+            let qx: i32 = 0i32
+            while qx < 4i32 {
+                let idx: i32 = if count == 1024u64 {
+                    ((y * 4i32 + qy) * 16i32 + qz * 4i32 + qx)
+                } else {
+                    qz * 64i32 + qx * 4i32
+                }
+                let nm: str = if idx >= 0i32 && idx.to_u64() < names.len() {
+                    names[idx.to_u64()]
+                } else {
+                    "minecraft:plains"
+                }
+                let pi = biome_palette_index(nm, mut palette, mut index)
+                cells.push(pi)
+                qx += 1i32
+            }
+            qz += 1i32
+        }
+        qy += 1i32
+    }
+    if palette.len() <= 1u64 {
+        return (true, palette, Vec.new<u16>())
+    }
+    (false, palette, cells)
+}
+
+// ---------------------------------------------------------------------------
+// 1.8-1.12.2 legacy numeric sections (Blocks + Data + optional Add)
+// ---------------------------------------------------------------------------
+
+/// Copies a byte array tag into an owned buffer (at most 4096 bytes). `.None` when absent or
+/// not a byte array.
+priv fn copy_byte_array(map: Map<str, nbt.Value>, key: str) -> Option<Vec<u8>> {
+    let .Some(v) = map.get_view(key) else {
+        return .None
+    }
+    let out: Vec<u8> = Vec.new<u8>()
+    if v is .ByteArray(arr) {
+        let n = std.num.min<u64>(arr.len(), SECTION_CELLS)
+        let i: u64 = 0u64
+        while i < n {
+            out.push(arr[i])
+            i += 1u64
+        }
+        return .Some(out)
+    }
+    .None
+}
+
+/// Unpacks a legacy nibble array (`Data` / `Add`) into 4096 nibble values, low nibble first
+/// (cell i -> byte i/2, low nibble when i is even, high nibble when odd). Missing or wrong-type
+/// tags and short arrays yield 0 nibbles (and an empty vector when the tag is absent).
+priv fn copy_nibbles(map: Map<str, nbt.Value>, key: str) -> Vec<u8> {
+    let out: Vec<u8> = Vec.new<u8>()
+    let .Some(v) = map.get_view(key) else {
+        return out
+    }
+    if v is .ByteArray(arr) {
+        let i: u64 = 0u64
+        while i < SECTION_CELLS {
+            let at = i >> 1u64
+            let nib: u8 = 0u8
+            if at < arr.len() {
+                let b = arr[at]
+                if (i & 1u64) == 0u64 {
+                    nib = b & 0x0Fu8
+                } else {
+                    nib = (b >> 4u8) & 0x0Fu8
+                }
+            }
+            out.push(nib)
+            i += 1u64
+        }
+    }
+    out
+}
+
+priv fn state_key(name: str, props: [(str, str)]) -> str {
+    let k: str = name.clone()
+    let i: u64 = 0u64
+    while i < props.len() {
+        let p = props[i]
+        k.push("|")
+        k.push(p.0)
+        k.push("=")
+        k.push(p.1)
+        i += 1u64
+    }
+    k
+}
+
+/// Decodes a 1.8-1.12.2 numeric section: `Blocks` bytes (missing tail pads air), `Data` nibbles
+/// (missing = all meta 0), optional `Add` high nibbles. Each cell's `(id, meta)` is flattened to
+/// a modern state and deduplicated into the palette in order of first appearance.
+priv fn decode_legacy_section(
+    map: Map<str, nbt.Value>,
+    y: i32,
+    biome_uniform: bool,
+    biome_palette: Vec<str>,
+    biome_cells: Vec<u16>,
+) -> Option<RawSection> {
+    let .Some(blocks) = copy_byte_array(map, "Blocks") else {
+        return .None
+    }
+    let meta_nibbles = copy_nibbles(map, "Data")
+    let add_nibbles = copy_nibbles(map, "Add")
+    let has_meta = meta_nibbles.len() > 0u64
+    let has_add = add_nibbles.len() > 0u64
+    let palette: Vec<RawState> = []
+    let palette_index: Map<str, u16> = Map.new()
+    let cells: Vec<u16> = Vec.with_capacity<u16>(SECTION_CELLS)
+    let i: u64 = 0u64
+    while i < SECTION_CELLS {
+        let low: u8 = if i < blocks.len() { blocks[i] } else { 0u8 }
+        let meta: u8 = if has_meta { meta_nibbles[i] } else { 0u8 }
+        let high: u8 = if has_add { add_nibbles[i] } else { 0u8 }
+        let id: u16 = low.to_u16() | (high.to_u16() << 8u16)
+        let st = match flatten_legacy(id, meta) {
+            .Some(s) => s,
+            .None => LegacyState { name: legacy_fallback_name(id), props: Vec.new<(str, str)>() },
+        }
+        let key = state_key(st.name, st.props.view_of())
+        let pi: u16 = match palette_index.lookup(key) {
+            .Some(existing) => existing,
+            .None => {
+                let idx = palette.len().to_u16()
+                palette_index.insert(key, idx)
+                palette.push(RawState { name: st.name.clone(), props: st.props })
+                idx
+            },
+        }
+        cells.push(pi)
+        i += 1u64
+    }
+    if palette.len() <= 1u64 {
+        return .Some(RawSection {
+            y: y, uniform: true, uniform_index: 0u16, palette: palette, cells: Vec.new<u16>(),
+            biome_uniform: biome_uniform, biome_palette: biome_palette.clone(), biome_cells: biome_cells.clone(),
+        })
+    }
+    .Some(RawSection {
+        y: y, uniform: false, uniform_index: 0u16, palette: palette, cells: cells,
+        biome_uniform: biome_uniform, biome_palette: biome_palette.clone(), biome_cells: biome_cells.clone(),
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Layout detection and top-level decode
+// ---------------------------------------------------------------------------
+
+/// 1.13-1.17 vs 1.8-1.12 layout for a `Level.Sections` list: 1 = paletted, 2 = legacy numeric,
+/// 3 = `block_states` inside Level (unusual), 0 = unrecognized. Tag shape wins over DataVersion.
+priv fn pre_section_kind(sections: nbt.List, dv: i32) -> u8 {
+    let has_palette = false
+    let has_blocks = false
+    let has_block_states = false
+    for item in sections.items {
+        if item is .Compound(map) {
+            if map.contains("Palette") || map.contains("BlockStates") {
+                has_palette = true
+            }
+            if map.contains("Blocks") {
+                has_blocks = true
+            }
+            if map.contains("block_states") {
+                has_block_states = true
+            }
+        }
+    }
+    if has_palette {
+        return 1u8
+    }
+    if has_block_states {
+        return 3u8
+    }
+    if has_blocks {
+        return 2u8
+    }
+    if dv > 0i32 && dv < DV_FLATTENED {
+        return 2u8
+    }
+    if dv >= DV_FLATTENED {
+        return 1u8
+    }
+    0u8
+}
+
+priv fn data_version_of(root_val: nbt.Value) -> i32 {
+    let .Some(v) = root_val.compound_get("DataVersion") else {
+        return 0i32
+    }
+    (v.as_i64() ?? 0i64).to_i32()
+}
+
+/// Detects the chunk section layout from the chunk root tag shape.
+pub fn chunk_layout(root: nbt.Root) -> ChunkLayout {
+    if root.get("sections") is .Some(_) {
+        return .Modern
+    }
+    let .Some(lv) = root.get("Level") else {
+        return .Unknown
+    }
+    let .Some(sv) = lv.compound_get("Sections") else {
+        return .Unknown
+    }
+    if sv is .List(sections) {
+        let dv = data_version_of(root.value)
+        let kind = pre_section_kind(sections, dv)
+        if kind == 1u8 {
+            return .Paletted
+        }
+        if kind == 2u8 {
+            return .LegacyNumeric
+        }
+        if kind == 3u8 {
+            return .Modern
+        }
+    }
+    .Unknown
+}
+
+/// Decodes every section of a pre-1.18 chunk root (`Level.Sections` list): 1.13-1.17
+/// `Palette`/`BlockStates` or 1.8-1.12.2 numeric `Blocks`/`Data`/`Add`. Sections without `Y` or
+/// without block data are skipped; legacy numeric sections come out sorted by Y ascending.
+pub fn decode_pre_sections(root: nbt.Root) -> Vec<RawSection> {
     let out: Vec<RawSection> = []
-    let .Some(sections_v) = root.get("sections") else {
+    let .Some(lv) = root.get("Level") else {
+        return out
+    }
+    let .Some(sections_v) = lv.compound_get("Sections") else {
         return out
     }
     let .List(sections) = sections_v else {
         return out
+    }
+    let dv = data_version_of(root.value)
+    let kind = pre_section_kind(sections, dv)
+    if kind == 0u8 {
+        return out
+    }
+    let (biome_names, biome_count) = read_pre_biome_names(lv)
+    if biome_count == 0u64 {
+        let (root_names, root_count) = read_pre_biome_names(root.value)
+        biome_names = root_names
+        biome_count = root_count
+    }
+    let spanning = dv < DV_NONSPANNING_PACKING
+    for sec in sections.items {
+        if sec is .Compound(map) {
+            let .Some(yv) = map.get_view("Y") else {
+                continue
+            }
+            let y = (yv.as_i64() ?? 0i64).to_i32()
+            let (biome_uniform, biome_palette, biome_cells) =
+                pre_biome_section(y, biome_names.view_of(), biome_count)
+            let decoded: Option<RawSection> = if kind == 1u8 {
+                decode_paletted_section(map, y, spanning, biome_uniform, biome_palette, biome_cells)
+            } else if kind == 2u8 {
+                decode_legacy_section(map, y, biome_uniform, biome_palette, biome_cells)
+            } else {
+                decode_one_section(map, y)
+            }
+            if decoded is .Some(section) {
+                out.push(section)
+            }
+        }
+    }
+    if kind == 2u8 {
+        // Legacy section lists are not guaranteed to be sorted; insertion sort by Y.
+        let a: u64 = 1u64
+        while a < out.len() {
+            let b = a
+            while b > 0u64 && out.view_of()[b - 1u64].y > out.view_of()[b].y {
+                out.swap(b - 1u64, b)
+                b -= 1u64
+            }
+            a += 1u64
+        }
+    }
+    out
+}
+
+/// Decodes every section from a chunk root, auto-detecting the format era:
+/// 1.18+ root `sections[]` (`block_states`/`biomes`), 1.13-1.17 `Level.Sections[]`
+/// (`Palette`/`BlockStates`), or 1.8-1.12.2 `Level.Sections[]` (`Blocks`/`Data`/`Add`).
+/// Sections without block-state data are skipped; palette properties are sorted by key.
+pub fn decode_sections(root: nbt.Root) -> Vec<RawSection> {
+    let out: Vec<RawSection> = []
+    let .Some(sections_v) = root.get("sections") else {
+        return decode_pre_sections(root)
+    }
+    let .List(sections) = sections_v else {
+        return decode_pre_sections(root)
     }
     for sec in sections.items {
         if sec is .Compound(map) {

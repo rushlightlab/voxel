@@ -1,0 +1,1024 @@
+/// Legacy (pre-1.13) numeric block id + 4-bit metadata -> modern block state flattening.
+///
+/// Pure data + lookup (no dependencies). Covers the common 1.8-1.12.2 terrain/build block set
+/// (roughly 200 numeric block ids / families, including the 1.9-1.12 additions up to concrete),
+/// using algorithmic rules for systematic metadata: wool/terracotta/stained glass/concrete/carpet
+/// colours, wood species, log axes, stair/door/trapdoor/button/rail orientations, slab halves,
+/// crop ages and so on.
+///
+/// Unknown ids (or ids that never existed in 1.8-1.12.2) return `.None`; the chunk decoder maps
+/// them to `minecraft:legacy_<id>` so the unresolved-block report shows them and the mesher uses
+/// its magenta fallback cube. `is_legacy_fallback` recognizes those names for scan statistics.
+///
+/// Metadata simplifications (documented gaps): leaves map the no-decay bit to `persistent` with
+/// `distance=1`; mushroom blocks approximate their face mask; vines and chorus plants cannot
+/// reproduce exact connection shapes; banners/skulls default to the white/skeleton family
+/// (their real colour/type lives in the block entity); stairs use `shape=straight`.
+namespace anvil
+
+@derive(Eq, Show)
+pub struct LegacyState {
+    pub name: str,
+    /// `(key, value)` pairs sorted by key, matching the modern section decoder's `RawState`.
+    pub props: Vec<(str, str)>,
+}
+
+/// True for the placeholder names produced for unflattened legacy ids.
+pub fn is_legacy_fallback(name: str) -> bool {
+    name.starts_with("minecraft:legacy_")
+}
+
+/// Placeholder block name for a legacy id with no flattening entry (`minecraft:legacy_<id>`).
+pub fn legacy_fallback_name(id: u16) -> str {
+    let s: str = "minecraft:legacy_"
+    s.push_u64(id.to_u64())
+    s
+}
+
+// ---------------------------------------------------------------------------
+// Small helpers
+// ---------------------------------------------------------------------------
+
+priv fn dec(v: u64) -> str {
+    let s: str = ""
+    s.push_u64(v)
+    s
+}
+
+priv fn bstr(b: bool) -> str {
+    if b { "true" } else { "false" }
+}
+
+priv fn sort_props(props: Vec<(str, str)>) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for p in props {
+        out.push((p.0.clone(), p.1.clone()))
+    }
+    out.sort_by(|a: (str, str), b: (str, str)| -> Ordering { a.0.cmp(b.0) })
+    out
+}
+
+priv fn bare(name: str) -> Option<LegacyState> {
+    .Some(LegacyState { name: name.clone(), props: Vec.new<(str, str)>() })
+}
+
+priv fn with(name: str, props: Vec<(str, str)>) -> Option<LegacyState> {
+    .Some(LegacyState { name: name.clone(), props: sort_props(props) })
+}
+
+priv fn p1(name: str, k: str, v: str) -> Option<LegacyState> {
+    let ps: Vec<(str, str)> = []
+    ps.push((k.clone(), v.clone()))
+    with(name, ps)
+}
+
+priv fn p2(name: str, a: (str, str), b: (str, str)) -> Option<LegacyState> {
+    let ps: Vec<(str, str)> = []
+    ps.push((a.0.clone(), a.1.clone()))
+    ps.push((b.0.clone(), b.1.clone()))
+    with(name, ps)
+}
+
+priv fn colour(meta: u8) -> str {
+    let m = meta & 15u8
+    if m == 0u8 { "white" }
+    else if m == 1u8 { "orange" }
+    else if m == 2u8 { "magenta" }
+    else if m == 3u8 { "light_blue" }
+    else if m == 4u8 { "yellow" }
+    else if m == 5u8 { "lime" }
+    else if m == 6u8 { "pink" }
+    else if m == 7u8 { "gray" }
+    else if m == 8u8 { "light_gray" }
+    else if m == 9u8 { "cyan" }
+    else if m == 10u8 { "purple" }
+    else if m == 11u8 { "blue" }
+    else if m == 12u8 { "brown" }
+    else if m == 13u8 { "green" }
+    else if m == 14u8 { "red" }
+    else { "black" }
+}
+
+/// 0..5 wood species, with out-of-range values falling back to oak.
+priv fn wood6(m: u8) -> str {
+    let x = m & 7u8
+    if x == 0u8 { "oak" }
+    else if x == 1u8 { "spruce" }
+    else if x == 2u8 { "birch" }
+    else if x == 3u8 { "jungle" }
+    else if x == 4u8 { "acacia" }
+    else if x == 5u8 { "dark_oak" }
+    else { "oak" }
+}
+
+/// 0..3 wood species (logs/leaves), falling back to oak.
+priv fn wood4(m: u8) -> str {
+    let x = m & 3u8
+    if x == 0u8 { "oak" }
+    else if x == 1u8 { "spruce" }
+    else if x == 2u8 { "birch" }
+    else { "jungle" }
+}
+
+/// Legacy log/log2/hay/pillar/bone axis bits: 0 = y, 4 = x, 8 = z.
+priv fn log_axis(m: u8) -> str {
+    let x = m & 12u8
+    if x == 4u8 { "x" }
+    else if x == 8u8 { "z" }
+    else { "y" }
+}
+
+/// 0 south, 1 west, 2 north, 3 east (pumpkins, beds, gates, repeaters, comparators, ...).
+priv fn horiz4(m: u8) -> str {
+    let x = m & 3u8
+    if x == 0u8 { "south" }
+    else if x == 1u8 { "west" }
+    else if x == 2u8 { "north" }
+    else { "east" }
+}
+
+/// Stairs facing: 0 east, 1 west, 2 south, 3 north.
+priv fn stairs_facing(m: u8) -> str {
+    let x = m & 3u8
+    if x == 0u8 { "east" }
+    else if x == 1u8 { "west" }
+    else if x == 2u8 { "south" }
+    else { "north" }
+}
+
+/// Door facing: 0 east, 1 south, 2 west, 3 north.
+priv fn door_facing(m: u8) -> str {
+    let x = m & 3u8
+    if x == 0u8 { "east" }
+    else if x == 1u8 { "south" }
+    else if x == 2u8 { "west" }
+    else { "north" }
+}
+
+/// Trapdoor facing: 0 north, 1 south, 2 west, 3 east.
+priv fn trapdoor_facing(m: u8) -> str {
+    let x = m & 3u8
+    if x == 0u8 { "north" }
+    else if x == 1u8 { "south" }
+    else if x == 2u8 { "west" }
+    else { "east" }
+}
+
+/// Chest/furnace horizontal facing: 2 north, 3 south, 4 west, 5 east (0/1 default south).
+priv fn chest_facing(m: u8) -> str {
+    let x = m & 7u8
+    if x == 2u8 { "north" }
+    else if x == 4u8 { "west" }
+    else if x == 5u8 { "east" }
+    else { "south" }
+}
+
+/// 0 down, 1 up, 2 north, 3 south, 4 west, 5 east (pistons, dispensers, hoppers, end rods).
+priv fn dir6(m: u8) -> str {
+    let x = m & 7u8
+    if x == 0u8 { "down" }
+    else if x == 1u8 { "up" }
+    else if x == 2u8 { "north" }
+    else if x == 3u8 { "south" }
+    else if x == 4u8 { "west" }
+    else if x == 5u8 { "east" }
+    else { "down" }
+}
+
+priv fn rail_shape_basic(m: u8) -> str {
+    if m == 0u8 { "north_south" }
+    else if m == 1u8 { "east_west" }
+    else if m == 2u8 { "ascending_east" }
+    else if m == 3u8 { "ascending_west" }
+    else if m == 4u8 { "ascending_north" }
+    else if m == 5u8 { "ascending_south" }
+    else if m == 6u8 { "south_east" }
+    else if m == 7u8 { "south_west" }
+    else if m == 8u8 { "north_west" }
+    else if m == 9u8 { "north_east" }
+    else { "north_south" }
+}
+
+priv fn rail_shape_powered(m: u8) -> str {
+    let x = m & 7u8
+    if x == 1u8 { "east_west" }
+    else if x == 2u8 { "ascending_east" }
+    else if x == 3u8 { "ascending_west" }
+    else if x == 4u8 { "ascending_north" }
+    else if x == 5u8 { "ascending_south" }
+    else { "north_south" }
+}
+
+priv fn torch_facing(m: u8) -> str {
+    if m == 0u8 { "east" }
+    else if m == 1u8 { "west" }
+    else if m == 2u8 { "south" }
+    else if m == 3u8 { "north" }
+    else { "up" }
+}
+
+// ---------------------------------------------------------------------------
+// Family builders
+// ---------------------------------------------------------------------------
+
+/// Stairs with the legacy 3-bit metadata (bits 0-1 facing, bit 2 top half).
+priv fn stairs(name: str, meta: u8) -> Option<LegacyState> {
+    let ps: Vec<(str, str)> = []
+    ps.push(("facing", stairs_facing(meta)))
+    ps.push(("half", if (meta & 4u8) != 0u8 { "top" } else { "bottom" }))
+    ps.push(("shape", "straight"))
+    ps.push(("waterlogged", "false"))
+    with(name, ps)
+}
+
+/// One of the 16-colour block families: `<colour>_<suffix>`.
+priv fn coloured(suffix: str, meta: u8) -> Option<LegacyState> {
+    let c = colour(meta)
+    let name: str = "minecraft:${c}_${suffix}"
+    bare(name)
+}
+
+/// Flat slab: variant name + legacy half bit (0x8).
+priv fn slab(name: str, meta: u8) -> Option<LegacyState> {
+    let ty: str = if (meta & 8u8) != 0u8 { "top" } else { "bottom" }
+    p2(name, ("type", ty), ("waterlogged", "false"))
+}
+
+priv fn fence(name: str) -> Option<LegacyState> {
+    let ps: Vec<(str, str)> = []
+    ps.push(("east", "false"))
+    ps.push(("north", "false"))
+    ps.push(("south", "false"))
+    ps.push(("waterlogged", "false"))
+    ps.push(("west", "false"))
+    with(name, ps)
+}
+
+/// Legacy door metadata: bits 0-1 facing, bit 2 open, bit 3 upper half, bit 0 hinge on upper.
+priv fn door(name: str, meta: u8) -> Option<LegacyState> {
+    let ps: Vec<(str, str)> = []
+    ps.push(("facing", door_facing(meta)))
+    ps.push(("half", if (meta & 8u8) != 0u8 { "upper" } else { "lower" }))
+    ps.push(("hinge", if (meta & 1u8) != 0u8 { "right" } else { "left" }))
+    ps.push(("open", bstr((meta & 4u8) != 0u8)))
+    ps.push(("powered", "false"))
+    with(name, ps)
+}
+
+/// Trapdoor/iron trapdoor: bits 0-1 facing (N/S/W/E), bit 2 open, bit 3 top half.
+priv fn trapdoor(name: str, meta: u8, powered: bool) -> Option<LegacyState> {
+    let ps: Vec<(str, str)> = []
+    ps.push(("facing", trapdoor_facing(meta)))
+    ps.push(("half", if (meta & 8u8) != 0u8 { "top" } else { "bottom" }))
+    ps.push(("open", bstr((meta & 4u8) != 0u8)))
+    ps.push(("powered", bstr(powered)))
+    ps.push(("waterlogged", "false"))
+    with(name, ps)
+}
+
+/// Wall/ceiling/floor button: bits 0-2 orientation (0 ceiling, 1-4 walls E/W/S/N, 5 floor),
+/// bit 3 powered.
+priv fn button(name: str, meta: u8) -> Option<LegacyState> {
+    let o = meta & 7u8
+    let face: str = if o == 0u8 { "ceiling" } else if o == 5u8 { "floor" } else { "wall" }
+    let facing: str = if o == 1u8 { "east" }
+        else if o == 2u8 { "west" }
+        else if o == 3u8 { "south" }
+        else if o == 4u8 { "north" }
+        else { "north" }
+    let ps: Vec<(str, str)> = []
+    ps.push(("face", face))
+    ps.push(("facing", facing))
+    ps.push(("powered", bstr((meta & 8u8) != 0u8)))
+    with(name, ps)
+}
+
+/// Lever orientation: 0/7 ceiling along x/z, 1-4 walls E/W/S/N, 5/6 floor along z/x; bit 3 powered.
+priv fn lever(meta: u8) -> Option<LegacyState> {
+    let o = meta & 7u8
+    let face: str = if o == 0u8 || o == 7u8 { "ceiling" } else if o == 5u8 || o == 6u8 { "floor" } else { "wall" }
+    let facing: str = if o == 1u8 || o == 6u8 { "east" }
+        else if o == 2u8 { "west" }
+        else if o == 3u8 || o == 5u8 { "south" }
+        else if o == 4u8 { "north" }
+        else { "north" }
+    let ps: Vec<(str, str)> = []
+    ps.push(("face", face))
+    ps.push(("facing", facing))
+    ps.push(("powered", bstr((meta & 8u8) != 0u8)))
+    with("minecraft:lever", ps)
+}
+
+/// Repeater/comparator: bits 0-1 facing (S/W/N/E), repeater bits 2-3 delay-1, comparator bit 2
+/// subtract mode.
+priv fn repeater(id: u16, meta: u8) -> Option<LegacyState> {
+    let facing = horiz4(meta)
+    let powered = id == 94u16
+    let ps: Vec<(str, str)> = []
+    ps.push(("facing", facing))
+    ps.push(("delay", dec(((meta >> 2u8) & 3u8).to_u64() + 1u64)))
+    ps.push(("locked", "false"))
+    ps.push(("powered", bstr(powered)))
+    with("minecraft:repeater", ps)
+}
+
+priv fn comparator(id: u16, meta: u8) -> Option<LegacyState> {
+    let ps: Vec<(str, str)> = []
+    ps.push(("facing", horiz4(meta)))
+    ps.push(("mode", if (meta & 4u8) != 0u8 { "subtract" } else { "compare" }))
+    ps.push(("powered", bstr(id == 150u16)))
+    with("minecraft:comparator", ps)
+}
+
+priv fn rail_powered(name: str, meta: u8) -> Option<LegacyState> {
+    p2(name, ("powered", bstr((meta & 8u8) != 0u8)), ("shape", rail_shape_powered(meta)))
+}
+
+priv fn log_state(name: str, meta: u8) -> Option<LegacyState> {
+    p1(name, "axis", log_axis(meta))
+}
+
+/// Huge mushroom block face mask approximated from metadata.
+priv fn mushroom(name: str, meta: u8) -> Option<LegacyState> {
+    let m = meta & 15u8
+    let ps: Vec<(str, str)> = []
+    if m == 14u8 || m == 15u8 {
+        ps.push(("down", "true"))
+        ps.push(("east", "true"))
+        ps.push(("north", "true"))
+        ps.push(("south", "true"))
+        ps.push(("up", "true"))
+        ps.push(("west", "true"))
+    } else {
+        ps.push(("down", bstr(m == 10u8)))
+        ps.push(("east", bstr((m & 4u8) != 0u8)))
+        ps.push(("north", bstr((m & 2u8) != 0u8)))
+        ps.push(("south", bstr((m & 8u8) != 0u8)))
+        ps.push(("up", bstr(m != 0u8 && m != 10u8)))
+        ps.push(("west", bstr((m & 1u8) != 0u8)))
+    }
+    with(name, ps)
+}
+
+// ---------------------------------------------------------------------------
+// Lookup
+// ---------------------------------------------------------------------------
+
+/// Flattens legacy `(id, meta)` into a modern block state. Never panics; unknown ids return a
+/// `minecraft:legacy_<id>` placeholder with no properties.
+pub fn flatten_legacy(id: u16, meta: u8) -> Option<LegacyState> {
+    // --- Basic terrain / ores / mineral blocks ---
+    if id == 0u16 { return bare("minecraft:air") }
+    if id == 1u16 {
+        let m = meta & 7u8
+        if m == 1u8 { return bare("minecraft:granite") }
+        if m == 2u8 { return bare("minecraft:polished_granite") }
+        if m == 3u8 { return bare("minecraft:diorite") }
+        if m == 4u8 { return bare("minecraft:polished_diorite") }
+        if m == 5u8 { return bare("minecraft:andesite") }
+        if m == 6u8 { return bare("minecraft:polished_andesite") }
+        return bare("minecraft:stone")
+    }
+    if id == 2u16 { return p1("minecraft:grass_block", "snowy", "false") }
+    if id == 3u16 {
+        let m = meta & 3u8
+        if m == 1u8 { return bare("minecraft:coarse_dirt") }
+        if m == 2u8 { return bare("minecraft:podzol") }
+        return bare("minecraft:dirt")
+    }
+    if id == 4u16 { return bare("minecraft:cobblestone") }
+    if id == 5u16 {
+        let sp = wood6(meta)
+        return bare("minecraft:${sp}_planks")
+    }
+    if id == 6u16 {
+        let sp = wood6(meta)
+        let stage = if (meta & 8u8) != 0u8 { "1" } else { "0" }
+        return p1("minecraft:${sp}_sapling", "stage", stage)
+    }
+    if id == 7u16 { return bare("minecraft:bedrock") }
+    if id == 8u16 || id == 9u16 {
+        return p1("minecraft:water", "level", dec((meta & 15u8).to_u64()))
+    }
+    if id == 10u16 || id == 11u16 {
+        return p1("minecraft:lava", "level", dec((meta & 15u8).to_u64()))
+    }
+    if id == 12u16 {
+        if (meta & 1u8) != 0u8 { return bare("minecraft:red_sand") }
+        return bare("minecraft:sand")
+    }
+    if id == 13u16 { return bare("minecraft:gravel") }
+    if id == 14u16 { return bare("minecraft:gold_ore") }
+    if id == 15u16 { return bare("minecraft:iron_ore") }
+    if id == 16u16 { return bare("minecraft:coal_ore") }
+    if id == 17u16 {
+        let sp = wood4(meta)
+        return log_state("minecraft:${sp}_log", meta)
+    }
+    if id == 18u16 {
+        let sp = wood4(meta)
+        let ps: Vec<(str, str)> = []
+        ps.push(("distance", "1"))
+        ps.push(("persistent", bstr((meta & 4u8) != 0u8)))
+        return with("minecraft:${sp}_leaves", ps)
+    }
+    if id == 19u16 {
+        if (meta & 1u8) != 0u8 { return bare("minecraft:wet_sponge") }
+        return bare("minecraft:sponge")
+    }
+    if id == 20u16 { return bare("minecraft:glass") }
+    if id == 21u16 { return bare("minecraft:lapis_ore") }
+    if id == 22u16 { return bare("minecraft:lapis_block") }
+    if id == 23u16 {
+        let ps: Vec<(str, str)> = []
+        ps.push(("facing", dir6(meta)))
+        ps.push(("triggered", "false"))
+        return with("minecraft:dispenser", ps)
+    }
+    if id == 24u16 {
+        let m = meta & 3u8
+        if m == 1u8 { return bare("minecraft:chiseled_sandstone") }
+        if m == 2u8 { return bare("minecraft:cut_sandstone") }
+        return bare("minecraft:sandstone")
+    }
+    if id == 25u16 {
+        let ps: Vec<(str, str)> = []
+        ps.push(("instrument", "harp"))
+        ps.push(("note", "0"))
+        ps.push(("powered", "false"))
+        return with("minecraft:note_block", ps)
+    }
+    if id == 26u16 {
+        let ps: Vec<(str, str)> = []
+        ps.push(("facing", horiz4(meta)))
+        ps.push(("occupied", bstr((meta & 4u8) != 0u8)))
+        ps.push(("part", if (meta & 8u8) != 0u8 { "head" } else { "foot" }))
+        return with("minecraft:red_bed", ps)
+    }
+    if id == 27u16 { return rail_powered("minecraft:powered_rail", meta) }
+    if id == 28u16 { return rail_powered("minecraft:detector_rail", meta) }
+    if id == 29u16 {
+        let ps: Vec<(str, str)> = []
+        ps.push(("extended", bstr((meta & 8u8) != 0u8)))
+        ps.push(("facing", dir6(meta)))
+        return with("minecraft:sticky_piston", ps)
+    }
+    if id == 30u16 { return bare("minecraft:cobweb") }
+    if id == 31u16 {
+        let m = meta & 3u8
+        if m == 0u8 { return bare("minecraft:dead_bush") }
+        if m == 2u8 { return bare("minecraft:fern") }
+        return bare("minecraft:short_grass")
+    }
+    if id == 32u16 { return bare("minecraft:dead_bush") }
+    if id == 33u16 {
+        let ps: Vec<(str, str)> = []
+        ps.push(("extended", bstr((meta & 8u8) != 0u8)))
+        ps.push(("facing", dir6(meta)))
+        return with("minecraft:piston", ps)
+    }
+    if id == 34u16 {
+        let ps: Vec<(str, str)> = []
+        ps.push(("facing", dir6(meta)))
+        ps.push(("short", "false"))
+        ps.push(("type", if (meta & 8u8) != 0u8 { "sticky" } else { "normal" }))
+        return with("minecraft:piston_head", ps)
+    }
+    if id == 35u16 { return coloured("wool", meta) }
+    if id == 36u16 {
+        let ps: Vec<(str, str)> = []
+        ps.push(("facing", dir6(meta)))
+        ps.push(("type", "normal"))
+        return with("minecraft:moving_piston", ps)
+    }
+    if id == 37u16 { return bare("minecraft:dandelion") }
+    if id == 38u16 {
+        let m = meta & 15u8
+        if m == 1u8 { return bare("minecraft:blue_orchid") }
+        if m == 2u8 { return bare("minecraft:allium") }
+        if m == 3u8 { return bare("minecraft:azure_bluet") }
+        if m == 4u8 { return bare("minecraft:red_tulip") }
+        if m == 5u8 { return bare("minecraft:orange_tulip") }
+        if m == 6u8 { return bare("minecraft:white_tulip") }
+        if m == 7u8 { return bare("minecraft:pink_tulip") }
+        if m == 8u8 { return bare("minecraft:oxeye_daisy") }
+        return bare("minecraft:poppy")
+    }
+    if id == 39u16 { return bare("minecraft:brown_mushroom") }
+    if id == 40u16 { return bare("minecraft:red_mushroom") }
+    if id == 41u16 { return bare("minecraft:gold_block") }
+    if id == 42u16 { return bare("minecraft:iron_block") }
+    if id == 43u16 {
+        if meta == 8u8 { return p2("minecraft:smooth_stone_slab", ("type", "double"), ("waterlogged", "false")) }
+        if meta == 9u8 { return p2("minecraft:smooth_sandstone_slab", ("type", "double"), ("waterlogged", "false")) }
+        if meta == 15u8 { return p2("minecraft:smooth_quartz_slab", ("type", "double"), ("waterlogged", "false")) }
+        let v = meta & 7u8
+        let base: str = if v == 0u8 { "stone_slab" }
+            else if v == 1u8 { "sandstone_slab" }
+            else if v == 2u8 { "petrified_oak_slab" }
+            else if v == 3u8 { "cobblestone_slab" }
+            else if v == 4u8 { "brick_slab" }
+            else if v == 5u8 { "stone_brick_slab" }
+            else if v == 6u8 { "nether_brick_slab" }
+            else { "quartz_slab" }
+        return p2("minecraft:${base}", ("type", "double"), ("waterlogged", "false"))
+    }
+    if id == 44u16 {
+        let v = meta & 7u8
+        let base: str = if v == 0u8 { "stone_slab" }
+            else if v == 1u8 { "sandstone_slab" }
+            else if v == 2u8 { "petrified_oak_slab" }
+            else if v == 3u8 { "cobblestone_slab" }
+            else if v == 4u8 { "brick_slab" }
+            else if v == 5u8 { "stone_brick_slab" }
+            else if v == 6u8 { "nether_brick_slab" }
+            else { "quartz_slab" }
+        return slab("minecraft:${base}", meta)
+    }
+    if id == 45u16 { return bare("minecraft:bricks") }
+    if id == 46u16 { return p1("minecraft:tnt", "unstable", if (meta & 1u8) != 0u8 { "true" } else { "false" }) }
+    if id == 47u16 { return bare("minecraft:bookshelf") }
+    if id == 48u16 { return bare("minecraft:mossy_cobblestone") }
+    if id == 49u16 { return bare("minecraft:obsidian") }
+    if id == 50u16 {
+        let m = meta & 7u8
+        if m == 4u8 || m > 4u8 { return bare("minecraft:torch") }
+        return p1("minecraft:wall_torch", "facing", torch_facing(m))
+    }
+    if id == 51u16 {
+        let ps: Vec<(str, str)> = []
+        ps.push(("age", dec((meta & 15u8).to_u64())))
+        ps.push(("east", "false"))
+        ps.push(("north", "false"))
+        ps.push(("south", "false"))
+        ps.push(("up", "true"))
+        ps.push(("west", "false"))
+        return with("minecraft:fire", ps)
+    }
+    if id == 52u16 { return bare("minecraft:spawner") }
+    if id == 53u16 { return stairs("minecraft:oak_stairs", meta) }
+    if id == 54u16 {
+        let ps: Vec<(str, str)> = []
+        ps.push(("facing", chest_facing(meta)))
+        ps.push(("type", "single"))
+        ps.push(("waterlogged", "false"))
+        return with("minecraft:chest", ps)
+    }
+    if id == 55u16 {
+        let ps: Vec<(str, str)> = []
+        ps.push(("east", "none"))
+        ps.push(("north", "none"))
+        ps.push(("power", dec((meta & 15u8).to_u64())))
+        ps.push(("south", "none"))
+        ps.push(("west", "none"))
+        return with("minecraft:redstone_wire", ps)
+    }
+    if id == 56u16 { return bare("minecraft:diamond_ore") }
+    if id == 57u16 { return bare("minecraft:diamond_block") }
+    if id == 58u16 { return bare("minecraft:crafting_table") }
+    if id == 59u16 { return p1("minecraft:wheat", "age", dec((meta & 7u8).to_u64())) }
+    if id == 60u16 { return p1("minecraft:farmland", "moisture", dec((meta & 7u8).to_u64())) }
+    if id == 61u16 {
+        let ps: Vec<(str, str)> = []
+        ps.push(("facing", chest_facing(meta)))
+        ps.push(("lit", "false"))
+        return with("minecraft:furnace", ps)
+    }
+    if id == 62u16 {
+        let ps: Vec<(str, str)> = []
+        ps.push(("facing", chest_facing(meta)))
+        ps.push(("lit", "true"))
+        return with("minecraft:furnace", ps)
+    }
+    if id == 63u16 {
+        let ps: Vec<(str, str)> = []
+        ps.push(("rotation", dec((meta & 15u8).to_u64())))
+        ps.push(("waterlogged", "false"))
+        return with("minecraft:oak_sign", ps)
+    }
+    if id == 64u16 { return door("minecraft:oak_door", meta) }
+    if id == 65u16 {
+        let m = meta & 7u8
+        let f: str = if m == 2u8 { "north" }
+            else if m == 3u8 { "south" }
+            else if m == 4u8 { "west" }
+            else if m == 5u8 { "east" }
+            else { "north" }
+        let ps: Vec<(str, str)> = []
+        ps.push(("facing", f))
+        ps.push(("waterlogged", "false"))
+        return with("minecraft:ladder", ps)
+    }
+    if id == 66u16 {
+        let ps: Vec<(str, str)> = []
+        ps.push(("shape", rail_shape_basic(meta & 15u8)))
+        ps.push(("waterlogged", "false"))
+        return with("minecraft:rail", ps)
+    }
+    if id == 67u16 { return stairs("minecraft:cobblestone_stairs", meta) }
+    if id == 68u16 {
+        let m = meta & 7u8
+        let f: str = if m == 2u8 { "north" }
+            else if m == 3u8 { "south" }
+            else if m == 4u8 { "west" }
+            else if m == 5u8 { "east" }
+            else { "north" }
+        let ps: Vec<(str, str)> = []
+        ps.push(("facing", f))
+        ps.push(("waterlogged", "false"))
+        return with("minecraft:oak_wall_sign", ps)
+    }
+    if id == 69u16 { return lever(meta) }
+    if id == 70u16 { return p1("minecraft:stone_pressure_plate", "powered", bstr((meta & 1u8) != 0u8)) }
+    if id == 71u16 { return door("minecraft:iron_door", meta) }
+    if id == 72u16 { return p1("minecraft:oak_pressure_plate", "powered", bstr((meta & 1u8) != 0u8)) }
+    if id == 73u16 || id == 74u16 { return bare("minecraft:redstone_ore") }
+    if id == 75u16 || id == 76u16 {
+        let lit = bstr(id == 76u16)
+        let m = meta & 7u8
+        if m == 4u8 || m > 4u8 {
+            return p1("minecraft:redstone_torch", "lit", lit)
+        }
+        let ps: Vec<(str, str)> = []
+        ps.push(("facing", torch_facing(m)))
+        ps.push(("lit", lit))
+        return with("minecraft:redstone_wall_torch", ps)
+    }
+    if id == 77u16 { return button("minecraft:stone_button", meta) }
+    if id == 78u16 { return p1("minecraft:snow", "layers", dec((meta & 7u8).to_u64() + 1u64)) }
+    if id == 79u16 { return bare("minecraft:ice") }
+    if id == 80u16 { return bare("minecraft:snow_block") }
+    if id == 81u16 { return p1("minecraft:cactus", "age", dec((meta & 15u8).to_u64())) }
+    if id == 82u16 { return bare("minecraft:clay") }
+    if id == 83u16 { return p1("minecraft:sugar_cane", "age", dec((meta & 15u8).to_u64())) }
+    if id == 84u16 { return p1("minecraft:jukebox", "has_record", bstr((meta & 1u8) != 0u8)) }
+    if id == 85u16 { return fence("minecraft:oak_fence") }
+    if id == 86u16 || id == 91u16 {
+        let facing = horiz4(meta)
+        if id == 91u16 { return p1("minecraft:jack_o_lantern", "facing", facing) }
+        return p1("minecraft:carved_pumpkin", "facing", facing)
+    }
+    if id == 87u16 { return bare("minecraft:netherrack") }
+    if id == 88u16 { return bare("minecraft:soul_sand") }
+    if id == 89u16 { return bare("minecraft:glowstone") }
+    if id == 90u16 { return p1("minecraft:nether_portal", "axis", if (meta & 1u8) != 0u8 { "x" } else { "z" }) }
+    if id == 92u16 { return p1("minecraft:cake", "bites", dec((meta & 7u8).to_u64())) }
+    if id == 93u16 || id == 94u16 { return repeater(id, meta) }
+    if id == 95u16 { return coloured("stained_glass", meta) }
+    if id == 96u16 { return trapdoor("minecraft:oak_trapdoor", meta, false) }
+    if id == 97u16 {
+        let m = meta & 7u8
+        if m == 1u8 { return bare("minecraft:infested_cobblestone") }
+        if m == 2u8 { return bare("minecraft:infested_stone_bricks") }
+        if m == 3u8 { return bare("minecraft:infested_mossy_stone_bricks") }
+        if m == 4u8 { return bare("minecraft:infested_cracked_stone_bricks") }
+        if m == 5u8 { return bare("minecraft:infested_chiseled_stone_bricks") }
+        return bare("minecraft:infested_stone")
+    }
+    if id == 98u16 {
+        let m = meta & 3u8
+        if m == 1u8 { return bare("minecraft:mossy_stone_bricks") }
+        if m == 2u8 { return bare("minecraft:cracked_stone_bricks") }
+        if m == 3u8 { return bare("minecraft:chiseled_stone_bricks") }
+        return bare("minecraft:stone_bricks")
+    }
+    if id == 99u16 { return mushroom("minecraft:brown_mushroom_block", meta) }
+    if id == 100u16 { return mushroom("minecraft:red_mushroom_block", meta) }
+    if id == 101u16 { return bare("minecraft:iron_bars") }
+    if id == 102u16 { return bare("minecraft:glass_pane") }
+    if id == 103u16 { return bare("minecraft:melon") }
+    if id == 104u16 { return p1("minecraft:pumpkin_stem", "age", dec((meta & 7u8).to_u64())) }
+    if id == 105u16 { return p1("minecraft:melon_stem", "age", dec((meta & 7u8).to_u64())) }
+    if id == 106u16 {
+        let ps: Vec<(str, str)> = []
+        ps.push(("east", bstr((meta & 2u8) != 0u8)))
+        ps.push(("north", bstr((meta & 1u8) != 0u8)))
+        ps.push(("south", bstr((meta & 4u8) != 0u8)))
+        ps.push(("up", bstr((meta & 15u8) == 0u8)))
+        ps.push(("west", bstr((meta & 8u8) != 0u8)))
+        return with("minecraft:vine", ps)
+    }
+    if id == 107u16 {
+        let ps: Vec<(str, str)> = []
+        ps.push(("facing", horiz4(meta)))
+        ps.push(("in_wall", "false"))
+        ps.push(("open", bstr((meta & 4u8) != 0u8)))
+        ps.push(("powered", "false"))
+        return with("minecraft:oak_fence_gate", ps)
+    }
+    if id == 108u16 { return stairs("minecraft:brick_stairs", meta) }
+    if id == 109u16 { return stairs("minecraft:stone_brick_stairs", meta) }
+    if id == 110u16 { return bare("minecraft:mycelium") }
+    if id == 111u16 { return bare("minecraft:lily_pad") }
+    if id == 112u16 { return bare("minecraft:nether_bricks") }
+    if id == 113u16 { return fence("minecraft:nether_brick_fence") }
+    if id == 114u16 { return stairs("minecraft:nether_brick_stairs", meta) }
+    if id == 115u16 { return p1("minecraft:nether_wart", "age", dec((meta & 3u8).to_u64())) }
+    if id == 116u16 { return bare("minecraft:enchanting_table") }
+    if id == 117u16 {
+        let ps: Vec<(str, str)> = []
+        ps.push(("has_bottle_0", bstr((meta & 1u8) != 0u8)))
+        ps.push(("has_bottle_1", bstr((meta & 2u8) != 0u8)))
+        ps.push(("has_bottle_2", bstr((meta & 4u8) != 0u8)))
+        return with("minecraft:brewing_stand", ps)
+    }
+    if id == 118u16 {
+        let m = meta & 3u8
+        if m == 0u8 { return bare("minecraft:cauldron") }
+        return p1("minecraft:water_cauldron", "level", dec(m.to_u64()))
+    }
+    if id == 119u16 { return bare("minecraft:end_portal") }
+    if id == 120u16 {
+        let ps: Vec<(str, str)> = []
+        ps.push(("eye", bstr((meta & 4u8) != 0u8)))
+        ps.push(("facing", horiz4(meta)))
+        return with("minecraft:end_portal_frame", ps)
+    }
+    if id == 121u16 { return bare("minecraft:end_stone") }
+    if id == 122u16 { return bare("minecraft:dragon_egg") }
+    if id == 123u16 { return p1("minecraft:redstone_lamp", "lit", "false") }
+    if id == 124u16 { return p1("minecraft:redstone_lamp", "lit", "true") }
+    if id == 125u16 {
+        let sp = wood6(meta)
+        return p2("minecraft:${sp}_slab", ("type", "double"), ("waterlogged", "false"))
+    }
+    if id == 126u16 {
+        let sp = wood6(meta)
+        return slab("minecraft:${sp}_slab", meta)
+    }
+    if id == 127u16 {
+        let ps: Vec<(str, str)> = []
+        ps.push(("age", dec(((meta >> 2u8) & 3u8).to_u64())))
+        ps.push(("facing", horiz4(meta)))
+        return with("minecraft:cocoa", ps)
+    }
+    if id == 128u16 { return stairs("minecraft:sandstone_stairs", meta) }
+    if id == 129u16 { return bare("minecraft:emerald_ore") }
+    if id == 130u16 {
+        let ps: Vec<(str, str)> = []
+        ps.push(("facing", chest_facing(meta)))
+        ps.push(("waterlogged", "false"))
+        return with("minecraft:ender_chest", ps)
+    }
+    if id == 131u16 {
+        let ps: Vec<(str, str)> = []
+        ps.push(("attached", bstr((meta & 4u8) != 0u8)))
+        ps.push(("facing", horiz4(meta)))
+        ps.push(("powered", bstr((meta & 8u8) != 0u8)))
+        ps.push(("waterlogged", "false"))
+        return with("minecraft:tripwire_hook", ps)
+    }
+    if id == 132u16 {
+        let ps: Vec<(str, str)> = []
+        ps.push(("attached", bstr((meta & 4u8) != 0u8)))
+        ps.push(("disarmed", "false"))
+        ps.push(("east", "false"))
+        ps.push(("north", "false"))
+        ps.push(("powered", bstr((meta & 8u8) != 0u8)))
+        ps.push(("south", "false"))
+        ps.push(("waterlogged", "false"))
+        ps.push(("west", "false"))
+        return with("minecraft:tripwire", ps)
+    }
+    if id == 133u16 { return bare("minecraft:emerald_block") }
+    if id == 134u16 { return stairs("minecraft:spruce_stairs", meta) }
+    if id == 135u16 { return stairs("minecraft:birch_stairs", meta) }
+    if id == 136u16 { return stairs("minecraft:jungle_stairs", meta) }
+    if id == 137u16 || id == 210u16 || id == 211u16 {
+        let base: str = if id == 137u16 { "command_block" }
+            else if id == 210u16 { "repeating_command_block" }
+            else { "chain_command_block" }
+        let ps: Vec<(str, str)> = []
+        ps.push(("conditional", bstr((meta & 8u8) != 0u8)))
+        ps.push(("facing", dir6(meta)))
+        return with("minecraft:${base}", ps)
+    }
+    if id == 138u16 { return bare("minecraft:beacon") }
+    if id == 139u16 {
+        if (meta & 1u8) != 0u8 { return bare("minecraft:mossy_cobblestone_wall") }
+        return bare("minecraft:cobblestone_wall")
+    }
+    if id == 140u16 { return bare("minecraft:flower_pot") }
+    if id == 141u16 { return p1("minecraft:carrots", "age", dec((meta & 7u8).to_u64())) }
+    if id == 142u16 { return p1("minecraft:potatoes", "age", dec((meta & 7u8).to_u64())) }
+    if id == 143u16 { return button("minecraft:oak_button", meta) }
+    if id == 144u16 {
+        let m = meta & 7u8
+        if m >= 2u8 && m <= 5u8 {
+            let f: str = if m == 2u8 { "north" }
+                else if m == 3u8 { "south" }
+                else if m == 4u8 { "west" }
+                else { "east" }
+            return p1("minecraft:skeleton_wall_skull", "facing", f)
+        }
+        return p1("minecraft:skeleton_skull", "rotation", dec((meta & 15u8).to_u64()))
+    }
+    if id == 145u16 {
+        let d = meta & 3u8
+        let base: str = if d == 1u8 { "chipped_anvil" }
+            else if d >= 2u8 { "damaged_anvil" }
+            else { "anvil" }
+        return p1("minecraft:${base}", "facing", horiz4((meta >> 2u8) & 3u8))
+    }
+    if id == 146u16 {
+        let ps: Vec<(str, str)> = []
+        ps.push(("facing", chest_facing(meta)))
+        ps.push(("type", "single"))
+        ps.push(("waterlogged", "false"))
+        return with("minecraft:trapped_chest", ps)
+    }
+    if id == 147u16 { return p1("minecraft:light_weighted_pressure_plate", "power", dec((meta & 15u8).to_u64())) }
+    if id == 148u16 { return p1("minecraft:heavy_weighted_pressure_plate", "power", dec((meta & 15u8).to_u64())) }
+    if id == 149u16 || id == 150u16 { return comparator(id, meta) }
+    if id == 151u16 {
+        let ps: Vec<(str, str)> = []
+        ps.push(("inverted", "false"))
+        ps.push(("power", dec((meta & 15u8).to_u64())))
+        return with("minecraft:daylight_detector", ps)
+    }
+    if id == 178u16 {
+        let ps: Vec<(str, str)> = []
+        ps.push(("inverted", "true"))
+        ps.push(("power", dec((meta & 15u8).to_u64())))
+        return with("minecraft:daylight_detector", ps)
+    }
+    if id == 152u16 { return bare("minecraft:redstone_block") }
+    if id == 153u16 { return bare("minecraft:nether_quartz_ore") }
+    if id == 154u16 {
+        let ps: Vec<(str, str)> = []
+        ps.push(("enabled", "true"))
+        ps.push(("facing", dir6(meta)))
+        return with("minecraft:hopper", ps)
+    }
+    if id == 155u16 {
+        let m = meta & 7u8
+        if m == 1u8 { return bare("minecraft:chiseled_quartz_block") }
+        if m == 2u8 { return p1("minecraft:quartz_pillar", "axis", "y") }
+        if m == 3u8 { return p1("minecraft:quartz_pillar", "axis", "z") }
+        if m == 4u8 { return p1("minecraft:quartz_pillar", "axis", "x") }
+        return bare("minecraft:quartz_block")
+    }
+    if id == 156u16 { return stairs("minecraft:quartz_stairs", meta) }
+    if id == 157u16 { return rail_powered("minecraft:activator_rail", meta) }
+    if id == 158u16 {
+        let ps: Vec<(str, str)> = []
+        ps.push(("facing", dir6(meta)))
+        ps.push(("triggered", "false"))
+        return with("minecraft:dropper", ps)
+    }
+    if id == 159u16 { return coloured("terracotta", meta) }
+    if id == 160u16 { return coloured("stained_glass_pane", meta) }
+    if id == 161u16 {
+        let x = meta & 3u8
+        let sp: str = if x == 0u8 { "acacia" } else if x == 1u8 { "dark_oak" } else { "oak" }
+        let ps: Vec<(str, str)> = []
+        ps.push(("distance", "1"))
+        ps.push(("persistent", bstr((meta & 4u8) != 0u8)))
+        return with("minecraft:${sp}_leaves", ps)
+    }
+    if id == 162u16 {
+        let x = meta & 3u8
+        let sp: str = if x == 0u8 { "acacia" } else if x == 1u8 { "dark_oak" } else { "oak" }
+        return log_state("minecraft:${sp}_log", meta)
+    }
+    if id == 163u16 { return stairs("minecraft:acacia_stairs", meta) }
+    if id == 164u16 { return stairs("minecraft:dark_oak_stairs", meta) }
+    if id == 165u16 { return bare("minecraft:slime_block") }
+    if id == 166u16 { return bare("minecraft:barrier") }
+    if id == 167u16 { return trapdoor("minecraft:iron_trapdoor", meta, false) }
+    if id == 168u16 {
+        let m = meta & 3u8
+        if m == 1u8 { return bare("minecraft:prismarine_bricks") }
+        if m == 2u8 { return bare("minecraft:dark_prismarine") }
+        return bare("minecraft:prismarine")
+    }
+    if id == 169u16 { return bare("minecraft:sea_lantern") }
+    if id == 170u16 { return log_state("minecraft:hay_block", meta) }
+    if id == 171u16 { return coloured("carpet", meta) }
+    if id == 172u16 { return bare("minecraft:terracotta") }
+    if id == 173u16 { return bare("minecraft:coal_block") }
+    if id == 174u16 { return bare("minecraft:packed_ice") }
+    if id == 175u16 {
+        let v = meta & 7u8
+        let base: str = if v == 1u8 { "lilac" }
+            else if v == 2u8 { "tall_grass" }
+            else if v == 3u8 { "large_fern" }
+            else if v == 4u8 { "rose_bush" }
+            else if v == 5u8 { "peony" }
+            else { "sunflower" }
+        let half: str = if (meta & 8u8) != 0u8 { "upper" } else { "lower" }
+        return p1("minecraft:${base}", "half", half)
+    }
+    if id == 176u16 {
+        let ps: Vec<(str, str)> = []
+        ps.push(("rotation", dec((meta & 15u8).to_u64())))
+        ps.push(("waterlogged", "false"))
+        return with("minecraft:white_banner", ps)
+    }
+    if id == 177u16 {
+        let m = meta & 7u8
+        let f: str = if m == 2u8 { "north" }
+            else if m == 3u8 { "south" }
+            else if m == 4u8 { "west" }
+            else if m == 5u8 { "east" }
+            else { "north" }
+        return p1("minecraft:white_wall_banner", "facing", f)
+    }
+    if id == 179u16 {
+        let m = meta & 3u8
+        if m == 1u8 { return bare("minecraft:chiseled_red_sandstone") }
+        if m == 2u8 { return bare("minecraft:cut_red_sandstone") }
+        return bare("minecraft:red_sandstone")
+    }
+    if id == 180u16 { return stairs("minecraft:red_sandstone_stairs", meta) }
+    if id == 181u16 {
+        return p2("minecraft:red_sandstone_slab", ("type", "double"), ("waterlogged", "false"))
+    }
+    if id == 182u16 { return slab("minecraft:red_sandstone_slab", meta) }
+    if id >= 183u16 && id <= 187u16 {
+        let base: str = if id == 183u16 { "spruce_fence_gate" }
+            else if id == 184u16 { "birch_fence_gate" }
+            else if id == 185u16 { "jungle_fence_gate" }
+            else if id == 186u16 { "dark_oak_fence_gate" }
+            else { "acacia_fence_gate" }
+        let ps: Vec<(str, str)> = []
+        ps.push(("facing", horiz4(meta)))
+        ps.push(("in_wall", "false"))
+        ps.push(("open", bstr((meta & 4u8) != 0u8)))
+        ps.push(("powered", "false"))
+        return with("minecraft:${base}", ps)
+    }
+    if id >= 188u16 && id <= 192u16 {
+        let base: str = if id == 188u16 { "spruce_fence" }
+            else if id == 189u16 { "birch_fence" }
+            else if id == 190u16 { "jungle_fence" }
+            else if id == 191u16 { "dark_oak_fence" }
+            else { "acacia_fence" }
+        return fence("minecraft:${base}")
+    }
+    if id >= 193u16 && id <= 197u16 {
+        let base: str = if id == 193u16 { "spruce_door" }
+            else if id == 194u16 { "birch_door" }
+            else if id == 195u16 { "jungle_door" }
+            else if id == 196u16 { "acacia_door" }
+            else { "dark_oak_door" }
+        return door("minecraft:${base}", meta)
+    }
+    if id == 198u16 { return p1("minecraft:end_rod", "facing", dir6(meta)) }
+    if id == 199u16 {
+        let ps: Vec<(str, str)> = []
+        ps.push(("down", "true"))
+        ps.push(("east", "true"))
+        ps.push(("north", "true"))
+        ps.push(("south", "true"))
+        ps.push(("up", "true"))
+        ps.push(("west", "true"))
+        return with("minecraft:chorus_plant", ps)
+    }
+    if id == 200u16 {
+        let age: u64 = (meta & 7u8).to_u64()
+        let capped: u64 = if age > 5u64 { 5u64 } else { age }
+        return p1("minecraft:chorus_flower", "age", dec(capped))
+    }
+    if id == 201u16 { return bare("minecraft:purpur_block") }
+    if id == 202u16 { return log_state("minecraft:purpur_pillar", meta) }
+    if id == 203u16 { return stairs("minecraft:purpur_stairs", meta) }
+    if id == 204u16 { return p2("minecraft:purpur_slab", ("type", "double"), ("waterlogged", "false")) }
+    if id == 205u16 { return slab("minecraft:purpur_slab", meta) }
+    if id == 206u16 { return bare("minecraft:end_stone_bricks") }
+    if id == 207u16 { return p1("minecraft:beetroots", "age", dec((meta & 3u8).to_u64())) }
+    if id == 208u16 { return bare("minecraft:dirt_path") }
+    if id == 209u16 { return bare("minecraft:end_gateway") }
+    if id == 212u16 { return bare("minecraft:frosted_ice") }
+    if id == 213u16 { return bare("minecraft:magma_block") }
+    if id == 214u16 { return bare("minecraft:nether_wart_block") }
+    if id == 215u16 { return bare("minecraft:red_nether_bricks") }
+    if id == 216u16 { return log_state("minecraft:bone_block", meta) }
+    if id == 217u16 { return bare("minecraft:structure_void") }
+    if id == 218u16 {
+        let ps: Vec<(str, str)> = []
+        ps.push(("facing", dir6(meta)))
+        ps.push(("powered", "false"))
+        return with("minecraft:observer", ps)
+    }
+    if id >= 219u16 && id <= 234u16 {
+        let c = colour((id - 219u16).to_u8())
+        return p1("minecraft:${c}_shulker_box", "facing", dir6(meta))
+    }
+    if id >= 235u16 && id <= 250u16 {
+        let c = colour((id - 235u16).to_u8())
+        return p1("minecraft:${c}_glazed_terracotta", "facing", horiz4(meta))
+    }
+    if id == 251u16 { return coloured("concrete", meta) }
+    if id == 252u16 { return coloured("concrete_powder", meta) }
+    if id == 255u16 {
+        let m = meta & 3u8
+        let mode: str = if m == 1u8 { "load" }
+            else if m == 2u8 { "corner" }
+            else if m == 3u8 { "data" }
+            else { "save" }
+        return p1("minecraft:structure_block", "mode", mode)
+    }
+    let fb = legacy_fallback_name(id)
+    .Some(LegacyState { name: fb, props: Vec.new<(str, str)>() })
+}
