@@ -430,7 +430,7 @@ pub fn index_region_header(header: [u8], region_x: i32, region_z: i32) -> Vec<Ch
         let sectors = header[base + 3u64].to_u64()
         if sectors == 0u64 { continue }
         let off_sectors = (b0 << 16u64) | (b1 << 8u64) | b2
-        if off_sectors == 0u64 { continue }
+        if off_sectors < 2u64 { continue }
         let lx = slot & 31u64
         let lz = slot >> 5u64
         out.push(ChunkLoc {
@@ -535,16 +535,46 @@ priv fn map_i64(map: Map<str, nbt.Value>, key: str, fallback: i64) -> i64 {
     v.as_i64() ?? fallback
 }
 
+priv fn palette_entry_name(item: nbt.Value) -> str {
+    match item {
+        .Compound(map) => {
+            match map.get_view("Name") {
+                .Some(nv) => nv.as_str() ?? "",
+                .None => {
+                    match map.get_view("id") {
+                        .Some(nv) => nv.as_str() ?? "",
+                        .None => "",
+                    }
+                },
+            }
+        },
+        .Str(s) => {
+            let b: [u8] = s
+            let i: u64 = 0u64
+            while i < b.len {
+                if b[i] == 0x5Bu8 {
+                    return s[0u64..i].clone()
+                }
+                i += 1u64
+            }
+            s.clone()
+        },
+        _ => "",
+    }
+}
+
 priv fn scan_palette(bs: nbt.Value, palette: nbt.List, mut blocks: Map<str, u64>, mut stats: ScanStats) {
-    let n = palette.items.len()
-    if n == 0u64 { return }
+    let total = palette.items.len()
+    if total == 0u64 { return }
+    let n: u64 = std.num.min<u64>(total, MAX_PALETTE_ENTRIES)
     let names: Vec<str> = Vec.with_capacity<str>(n)
-    for item in palette.items {
-        let .Some(name_v) = item.compound_get("Name") else {
-            names.push("")
-            continue
+    let ni: u64 = 0u64
+    while ni < n {
+        match palette.items.get_view(ni) {
+            .Some(item) => names.push(palette_entry_name(item)),
+            .None => names.push(""),
         }
-        names.push(name_v.as_str() ?? "")
+        ni += 1u64
     }
     let counts: Vec<u64> = Vec.with_capacity<u64>(n)
     let k: u64 = 0u64

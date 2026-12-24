@@ -505,11 +505,25 @@ pub fn encode_material_rules(rules: [MaterialRule]) -> str {
     std.json.encode<MaterialRuleFile>(f)
 }
 
+/// Decodes `materials.json` text and reports whether decoding failed (`corrupt == true`).
+/// Valid documents are normalized; malformed documents return `(empty, true)`.
+pub fn decode_material_rules_checked(text: str) -> (Vec<MaterialRule>, bool) {
+    let res: Result<MaterialRuleFile, bool> = try {
+        .Ok(std.json.decode<MaterialRuleFile>(text)?)
+    } catch {
+        std.json.Bad { .. } => .Err(true),
+    }
+    match res {
+        .Ok(parsed) => (normalize_material_rules(parsed.rules.view_of()), false),
+        .Err(_) => (Vec.new<MaterialRule>(), true),
+    }
+}
+
 /// Decodes `materials.json` text; corrupt/wrong-typed documents give an empty list. Valid
 /// documents are normalized (clamps, ids, sorted positions, dropped invalid rules).
-pub fn decode_material_rules(text: str) -> Vec<MaterialRule> {
-    let parsed: MaterialRuleFile = std.json.decode<MaterialRuleFile>(text) ?? MaterialRuleFile {}
-    normalize_material_rules(parsed.rules.view_of())
+priv fn decode_material_rules(text: str) -> Vec<MaterialRule> {
+    let (rules, _) = decode_material_rules_checked(text)
+    rules
 }
 
 /// `%LOCALAPPDATA%\Voxel\materials.json`, or "" when LOCALAPPDATA is not set.
@@ -520,14 +534,22 @@ pub fn material_file_path() -> str needs { std.sys.Env } {
     }
 }
 
+/// Loads rules from `path` and reports whether an existing file was corrupt (`corrupt == true`).
+/// Missing/unreadable files return `(empty, false)`; invalid UTF-8 or malformed JSON return
+/// `(empty, true)`.
+pub fn load_material_rules_checked(path: str) -> (Vec<MaterialRule>, bool) needs { std.sys.Fs } {
+    if path.len() == 0u64 { return (Vec.new<MaterialRule>(), false) }
+    let text: str = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => { return (Vec.new<MaterialRule>(), false) },
+        std.Malformed { .. } => { return (Vec.new<MaterialRule>(), true) },
+    }
+    decode_material_rules_checked(text)
+}
+
 /// Loads rules from `path`: missing/unreadable files and corrupt JSON give an empty list.
 pub fn load_material_rules(path: str) -> Vec<MaterialRule> needs { std.sys.Fs } {
-    if path.len() == 0u64 { return Vec.new<MaterialRule>() }
-    let text: str = std.sys.Fs.read_text(path) catch {
-        std.sys.IoError { .. } => { return Vec.new<MaterialRule>() },
-        std.Malformed { .. } => { return Vec.new<MaterialRule>() },
-    }
-    decode_material_rules(text)
+    let (rules, _) = load_material_rules_checked(path)
+    rules
 }
 
 /// Writes rules to `path` (creating the Voxel data folder when needed). Returns false when
@@ -1028,14 +1050,15 @@ priv fn mat_floor_f32(v: f32) -> i32 {
 
 /// Voxel DDA (Amanatides & Woo): walks the block grid from `origin` along `dir` (normalized
 /// internally, need not be unit) up to `max_dist` blocks and returns the first block whose
-/// state exists and is not air. Uses `ChunkSet.state_at` + registry names; missing chunks read
-/// as empty. Pure (unit-tested with a synthetic chunk set).
-pub fn raycast_blocks(
+/// state exists, is not air, and lies inside `clip` (when active). Uses `ChunkSet.state_at` +
+/// registry names; missing chunks read as empty. Pure (unit-tested with a synthetic chunk set).
+pub fn raycast_blocks_clip(
     set: mesh.ChunkSet, registry: mcdata.BlockStateRegistry,
-    origin: [f32; 3], dir: [f32; 3], max_dist: f32,
+    origin: [f32; 3], dir: [f32; 3], max_dist: f32, clip: ClipRegion,
 ) -> Option<MatPickHit> {
     let d = vec3_norm(dir)
     if d[0u64] == 0.0f32 && d[1u64] == 0.0f32 && d[2u64] == 0.0f32 { return Option.None }
+    let clip_on: bool = clip_active(clip)
     let ox: f32 = origin[0u64]
     let oy: f32 = origin[1u64]
     let oz: f32 = origin[2u64]
@@ -1067,18 +1090,20 @@ pub fn raycast_blocks(
     let t: f32 = 0.0f32
     let i: u64 = 0u64
     while t <= max_dist && i < 2048u64 {
-        match set.state_at(x, y, z) {
-            .Some(sid) => {
-                match registry.get_view(sid) {
-                    .Some(st) => {
-                        if !mesh.name_is_air(st.name) {
-                            return Option.Some(MatPickHit { x: x, y: y, z: z, state_id: sid })
-                        }
-                    },
-                    .None => {}
-                }
-            },
-            .None => {}
+        if !clip_on || clip_contains(clip, x, y, z) {
+            match set.state_at(x, y, z) {
+                .Some(sid) => {
+                    match registry.get_view(sid) {
+                        .Some(st) => {
+                            if !mesh.name_is_air(st.name) {
+                                return Option.Some(MatPickHit { x: x, y: y, z: z, state_id: sid })
+                            }
+                        },
+                        .None => {}
+                    }
+                },
+                .None => {}
+            }
         }
         if tmx <= tmy && tmx <= tmz {
             x += step_x
@@ -1096,6 +1121,14 @@ pub fn raycast_blocks(
         i += 1u64
     }
     Option.None
+}
+
+/// Unclipped voxel DDA raycast (equivalent to `raycast_blocks_clip(..., ClipRegion.off())`).
+priv fn raycast_blocks(
+    set: mesh.ChunkSet, registry: mcdata.BlockStateRegistry,
+    origin: [f32; 3], dir: [f32; 3], max_dist: f32,
+) -> Option<MatPickHit> {
+    raycast_blocks_clip(set, registry, origin, dir, max_dist, ClipRegion.off())
 }
 
 // ---------------------------------------------------------------------------
@@ -1288,7 +1321,16 @@ priv fn mat_scope_arg_title_low(k: ScopeKind) -> str {
 /// "blue_stained_glass → Water · Connected(37) · light ×6" summary for the rules list.
 pub fn mat_rule_summary(r: MaterialRule) -> str {
     let path = mesh.mat_path(r.selector)
-    let name_part: str = if path.len() > 22u64 { "${path[0u64..22u64]}…" } else { path.clone() }
+    let name_part: str = if path.len() > 22u64 {
+        let pb: [u8] = path
+        let cut: u64 = 22u64
+        while cut > 0u64 && (pb[cut] & 0xC0u8) == 0x80u8 {
+            cut -= 1u64
+        }
+        "${path[0u64..cut]}…"
+    } else {
+        path.clone()
+    }
     let s: str = "${name_part}"
     if !(r.class is .Auto) {
         s.push(" → ")
@@ -1791,12 +1833,13 @@ pub fn mat_slider_reset(mut q: QuickState, id: u32) {
 }
 
 /// Processes a pending viewport pick (`q.mat_pick_mx/my` in client pixels) for the active pick
-/// mode: casts the camera ray through the loaded voxels, then selects the state / captures a
-/// single block / flood-fills a connected region / records a box corner. Returns true when the
-/// rules changed (caller remeshes). Picking a block for `MAT_PICK_BLOCK` (or box corner A)
-/// returns false.
-pub fn apply_material_pick(
+/// mode: casts the camera ray through the loaded voxels (respecting `clip`), then selects the
+/// state / captures a single block / flood-fills a connected region / records a box corner.
+/// Returns true when the rules changed (caller remeshes). Picking a block for `MAT_PICK_BLOCK`
+/// (or box corner A) returns false.
+pub fn apply_material_pick_clip(
     mut q: QuickState, set: mesh.ChunkSet, registry: mcdata.BlockStateRegistry, w: f32, h: f32,
+    clip: ClipRegion,
 ) -> bool {
     let mode: u32 = q.mat_pick_mode
     if mode == MAT_PICK_NONE { return false }
@@ -1804,7 +1847,7 @@ pub fn apply_material_pick(
         q.camera_mode, q.pivot, q.azimuth, q.elevation_deg, q.distance, q.fly_pos, q.fly_yaw,
         q.fly_pitch, q.iso_size, q.fov_deg, w, h, q.mat_pick_mx, q.mat_pick_my,
     )
-    let hit = match raycast_blocks(set, registry, origin, dir, 512.0f32) {
+    let hit = match raycast_blocks_clip(set, registry, origin, dir, 512.0f32, clip) {
         .Some(hv) => hv,
         .None => {
             q.show_toast("No block under the cursor — try again (Esc cancels)", false, 2.5f32)
@@ -1911,4 +1954,12 @@ pub fn apply_material_pick(
         return true
     }
     false
+}
+
+/// Processes a pending viewport pick using `q.clip_region()` as the active diorama clip.
+priv fn apply_material_pick(
+    mut q: QuickState, set: mesh.ChunkSet, registry: mcdata.BlockStateRegistry, w: f32, h: f32,
+) -> bool {
+    let clip: ClipRegion = q.clip_region()
+    apply_material_pick_clip(mut q, set, registry, w, h, clip)
 }

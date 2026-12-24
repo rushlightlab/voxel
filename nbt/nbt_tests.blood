@@ -262,6 +262,14 @@ test "rejects malformed tags and lengths" {
     // Non-empty list of TAG_End.
     let end_list: Vec<u8> = [TAG_COMPOUND, 0u8, 0u8, TAG_LIST, 0u8, 1u8, 120u8, TAG_END, 0u8, 0u8, 0u8, 1u8]
     assert parse_err(end_list) is .BadListType(TAG_END)
+
+    // Large count on tiny buffer fails Truncated before pre-allocation (list, int array, long array).
+    let trunc_list: Vec<u8> = [TAG_COMPOUND, 0u8, 0u8, TAG_LIST, 0u8, 1u8, 120u8, TAG_INT, 0u8, 0x10u8, 0u8, 0u8]
+    assert parse_err(trunc_list) is .Truncated
+    let trunc_ints: Vec<u8> = [TAG_COMPOUND, 0u8, 0u8, TAG_INT_ARRAY, 0u8, 1u8, 120u8, 0u8, 0x10u8, 0u8, 0u8]
+    assert parse_err(trunc_ints) is .Truncated
+    let trunc_longs: Vec<u8> = [TAG_COMPOUND, 0u8, 0u8, TAG_LONG_ARRAY, 0u8, 1u8, 120u8, 0u8, 0x10u8, 0u8, 0u8]
+    assert parse_err(trunc_longs) is .Truncated
 }
 
 test "depth limit stops deeply nested compounds" {

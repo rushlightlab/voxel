@@ -670,7 +670,7 @@ priv fn legacy_1_8_chunk_nbt() -> Vec<u8> {
     set_nibble(mut data, 2u64, 11u8)
     set_nibble(mut data, 3u64, 14u8)
     set_nibble(mut data, 5u64, 1u8)
-    set_nibble(mut data, 7u64, 4u8)
+    set_nibble(mut data, 7u64, 5u8)
     set_nibble(mut data, 8u64, 2u8)
     write_legacy_section(mut b, 0i32, true, blocks.view_of(), data.view_of(), Vec.new<u8>().view_of())
 
@@ -1056,12 +1056,18 @@ test "flatten_legacy covers common families and unknown ids never panic" {
     assert lit_furnace.props.view_of()[0u64] == ("facing", "east")
     assert lit_furnace.props.view_of()[1u64] == ("lit", "true")
 
-    let torch = flatten_legacy(50u16, 2u8) ?? LegacyState { name: "", props: Vec.new<(str, str)>() }
+    let torch_e = flatten_legacy(50u16, 1u8) ?? LegacyState { name: "", props: Vec.new<(str, str)>() }
+    assert torch_e.name == "minecraft:wall_torch" && torch_e.props.view_of()[0u64] == ("facing", "east")
+    let torch_w = flatten_legacy(50u16, 2u8) ?? LegacyState { name: "", props: Vec.new<(str, str)>() }
+    assert torch_w.name == "minecraft:wall_torch" && torch_w.props.view_of()[0u64] == ("facing", "west")
+    let torch = flatten_legacy(50u16, 3u8) ?? LegacyState { name: "", props: Vec.new<(str, str)>() }
     assert torch.name == "minecraft:wall_torch"
     assert torch.props.view_of()[0u64] == ("facing", "south")
-    let floor_torch = flatten_legacy(50u16, 4u8) ?? LegacyState { name: "", props: Vec.new<(str, str)>() }
+    let torch_n = flatten_legacy(50u16, 4u8) ?? LegacyState { name: "", props: Vec.new<(str, str)>() }
+    assert torch_n.name == "minecraft:wall_torch" && torch_n.props.view_of()[0u64] == ("facing", "north")
+    let floor_torch = flatten_legacy(50u16, 5u8) ?? LegacyState { name: "", props: Vec.new<(str, str)>() }
     assert floor_torch.name == "minecraft:torch"
-    let rtorch = flatten_legacy(76u16, 2u8) ?? LegacyState { name: "", props: Vec.new<(str, str)>() }
+    let rtorch = flatten_legacy(76u16, 3u8) ?? LegacyState { name: "", props: Vec.new<(str, str)>() }
     assert rtorch.name == "minecraft:redstone_wall_torch"
     assert rtorch.props.view_of()[0u64] == ("facing", "south")
     assert rtorch.props.view_of()[1u64] == ("lit", "true")
@@ -1094,7 +1100,30 @@ test "flatten_legacy covers common families and unknown ids never panic" {
 
     let quartz = flatten_legacy(155u16, 3u8) ?? LegacyState { name: "", props: Vec.new<(str, str)>() }
     assert quartz.name == "minecraft:quartz_pillar"
-    assert quartz.props.view_of()[0u64] == ("axis", "z")
+    assert quartz.props.view_of()[0u64] == ("axis", "x")
+    let quartz_z = flatten_legacy(155u16, 4u8) ?? LegacyState { name: "", props: Vec.new<(str, str)>() }
+    assert quartz_z.name == "minecraft:quartz_pillar"
+    assert quartz_z.props.view_of()[0u64] == ("axis", "z")
+
+    // Anvil (ID 145): bits 0..1 facing (0=S, 1=W, 2=N, 3=E), bits 2..3 damage (0=anvil, 1=chipped, 2=damaged).
+    let anv_chip = flatten_legacy(145u16, 5u8) ?? LegacyState { name: "", props: Vec.new<(str, str)>() }
+    assert anv_chip.name == "minecraft:chipped_anvil" && anv_chip.props.view_of()[0u64] == ("facing", "west")
+    let anv_dmg = flatten_legacy(145u16, 10u8) ?? LegacyState { name: "", props: Vec.new<(str, str)>() }
+    assert anv_dmg.name == "minecraft:damaged_anvil" && anv_dmg.props.view_of()[0u64] == ("facing", "north")
+
+    // Vine (ID 106): 1=S, 2=W, 4=N, 8=E.
+    let vine_sw = flatten_legacy(106u16, 3u8) ?? LegacyState { name: "", props: Vec.new<(str, str)>() }
+    assert vine_sw.name == "minecraft:vine"
+    assert vine_sw.props.view_of()[0u64] == ("east", "false")
+    assert vine_sw.props.view_of()[1u64] == ("north", "false")
+    assert vine_sw.props.view_of()[2u64] == ("south", "true")
+    assert vine_sw.props.view_of()[3u64] == ("up", "false")
+    assert vine_sw.props.view_of()[4u64] == ("west", "true")
+    let vine_ne = flatten_legacy(106u16, 12u8) ?? LegacyState { name: "", props: Vec.new<(str, str)>() }
+    assert vine_ne.props.view_of()[0u64] == ("east", "true")
+    assert vine_ne.props.view_of()[1u64] == ("north", "true")
+    assert vine_ne.props.view_of()[2u64] == ("south", "false")
+    assert vine_ne.props.view_of()[4u64] == ("west", "false")
     let prism = flatten_legacy(168u16, 1u8) ?? LegacyState { name: "", props: Vec.new<(str, str)>() }
     assert prism.name == "minecraft:prismarine_bricks"
 
@@ -1118,6 +1147,19 @@ test "flatten_legacy covers common families and unknown ids never panic" {
     assert door.props.view_of()[1u64] == ("half", "lower")
     assert door.props.view_of()[2u64] == ("hinge", "left")
     assert door.props.view_of()[3u64] == ("open", "false")
+    // Lower half with south facing (meta 1) does NOT read facing bit 0 as hinge=right.
+    let door_lo_s = flatten_legacy(64u16, 5u8) ?? LegacyState { name: "", props: Vec.new<(str, str)>() }
+    assert door_lo_s.props.view_of()[0u64] == ("facing", "south")
+    assert door_lo_s.props.view_of()[1u64] == ("half", "lower")
+    assert door_lo_s.props.view_of()[2u64] == ("hinge", "left")
+    assert door_lo_s.props.view_of()[3u64] == ("open", "true")
+    // Upper half (bit 3 = 1): bit 0 hinge, bit 1 powered.
+    let door_up = flatten_legacy(71u16, 11u8) ?? LegacyState { name: "", props: Vec.new<(str, str)>() }
+    assert door_up.name == "minecraft:iron_door"
+    assert door_up.props.view_of()[1u64] == ("half", "upper")
+    assert door_up.props.view_of()[2u64] == ("hinge", "right")
+    assert door_up.props.view_of()[3u64] == ("open", "false")
+    assert door_up.props.view_of()[4u64] == ("powered", "true")
     let slab = flatten_legacy(205u16, 8u8) ?? LegacyState { name: "", props: Vec.new<(str, str)>() }
     assert slab.name == "minecraft:purpur_slab"
     assert slab.props.view_of()[0u64] == ("type", "top")
@@ -1200,4 +1242,23 @@ test "scan_chunk_root counts blocks for 1.13-1.17 and legacy chunks" {
     assert (biomes2.lookup("minecraft:taiga") ?? 0u64) == 2u64
     assert (bes2.lookup("minecraft:chest") ?? 0u64) == 1u64
     assert (vers2.lookup(3402i32) ?? 0u64) == 1u64
+}
+
+test "legacy_biome_name maps classic and mutated Java biome IDs accurately" {
+    assert legacy_biome_name(32i64) == "minecraft:old_growth_pine_taiga"
+    assert legacy_biome_name(33i64) == "minecraft:old_growth_pine_taiga"
+    assert legacy_biome_name(34i64) == "minecraft:windswept_forest"
+    assert legacy_biome_name(35i64) == "minecraft:savanna"
+    assert legacy_biome_name(36i64) == "minecraft:savanna_plateau"
+    assert legacy_biome_name(37i64) == "minecraft:badlands"
+    assert legacy_biome_name(38i64) == "minecraft:wooded_badlands"
+    assert legacy_biome_name(39i64) == "minecraft:wooded_badlands"
+    assert legacy_biome_name(40i64) == "minecraft:small_end_islands"
+    assert legacy_biome_name(133i64) == "minecraft:taiga"
+    assert legacy_biome_name(161i64) == "minecraft:old_growth_spruce_taiga"
+    assert legacy_biome_name(162i64) == "minecraft:windswept_gravelly_hills"
+    assert legacy_biome_name(163i64) == "minecraft:windswept_savanna"
+    assert legacy_biome_name(164i64) == "minecraft:windswept_savanna"
+    assert legacy_biome_name(165i64) == "minecraft:eroded_badlands"
+    assert legacy_biome_name(168i64) == "minecraft:bamboo_jungle"
 }

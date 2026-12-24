@@ -603,6 +603,23 @@ priv fn newest_candidate_jar(versions_dir: str, prefix: str) -> Option<str> need
     }
 }
 
+/// True when a world `version_name` is safe to use as a single path component inside
+/// `.minecraft\versions\<name>\<name>.jar`: non-empty, not `.`, and contains no `..`, `/`,
+/// `\`, `:` or NUL bytes.
+pub fn is_safe_version_name(s: str) -> bool {
+    let b: [u8] = s
+    if b.len == 0u64 { return false }
+    if s == "." { return false }
+    let i: u64 = 0u64
+    while i < b.len {
+        let c: u8 = b[i]
+        if c == 47u8 || c == 92u8 || c == 58u8 || c == 0u8 { return false }
+        if c == 46u8 && i + 1u64 < b.len && b[i + 1u64] == 46u8 { return false }
+        i += 1u64
+    }
+    true
+}
+
 /// Resolves the client jar: `%APPDATA%\.minecraft\versions\<world version>\<world version>.jar`
 /// when present, else the newest jar of the same release series, else (legacy 1.8-1.12.2 worlds,
 /// `data_version < 1519`) the newest installed legacy-series jar (`1.12` -> `1.8`, so a 1.8.9
@@ -617,7 +634,7 @@ priv fn resolve_world_jar(version_name: str, data_version: i32) -> Option<str> n
         return .None
     }
     let legacy_world: bool = data_version > 0i32 && data_version < anvil.DV_FLATTENED
-    if version_name.len() > 0u64 && version_name != "unknown" {
+    if is_safe_version_name(version_name) && version_name != "unknown" {
         let exact_dir = std.path.join(versions_dir, version_name)
         let exact = std.path.join(exact_dir, "${version_name}.jar")
         if jar_exists(exact) {
@@ -2108,7 +2125,7 @@ priv fn load_region(
     mut rs: RegionState, app: gpu.App, region_dir: str, mut pack: mcdata.Pack, tint_lookup: mesh.TintLookup,
     regions: Vec<anvil.RegionFile>, center_cx: i32, center_cz: i32, rad: i32, pivot: [f32; 3],
     rules_in: [MaterialRule], clip: ClipRegion,
-) -> Result<(), str> needs { std.sys.Fs, std.sys.Clock, std.mem.Arena, std.tasks.Tasks, gpu.Vx } {
+) -> Result<(), str> needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.mem.Arena, std.tasks.Tasks, gpu.Vx } {
     // Destroy the previous region's GPU resources and clear the reusable runtime buffers.
     reset_region_runtime(mut rs, app)
     rs.chunk_coords.clear()
@@ -2125,6 +2142,8 @@ priv fn load_region(
     let max_cx = center_cx + rad
     let min_cz = center_cz - rad
     let max_cz = center_cz + rad
+    let region_fail: u64 = 0u64
+    let chunk_fail: u64 = 0u64
     let ri: u64 = 0u64
     while ri < regions.len() {
         let r = regions.view_of()[ri]
@@ -2132,16 +2151,28 @@ priv fn load_region(
         if r.x * 32i32 > max_cx || r.x * 32i32 + 31i32 < min_cx { continue }
         if r.z * 32i32 > max_cz || r.z * 32i32 + 31i32 < min_cz { continue }
         let raw = std.sys.Fs.read(std.path.join(region_dir, r.file_name)) catch {
-            std.sys.IoError { .. } => continue,
+            std.sys.IoError { .. } => {
+                region_fail += 1u64
+                continue
+            },
         }
-        if raw.len() < 4096u64 { continue }
+        if raw.len() < 4096u64 {
+            region_fail += 1u64
+            continue
+        }
         let locs = anvil.index_region_header(raw.view_of(), r.x, r.z) catch {
-            anvil.Error.Io | anvil.Error.Nbt | anvil.Error.NotAWorld | anvil.Error.AmbiguousWorld | anvil.Error.RegionTooSmall | anvil.Error.BadChunkHeader | anvil.Error.BadCompression(_) | anvil.Error.ChunkTooLarge => continue,
+            anvil.Error.Io | anvil.Error.Nbt | anvil.Error.NotAWorld | anvil.Error.AmbiguousWorld | anvil.Error.RegionTooSmall | anvil.Error.BadChunkHeader | anvil.Error.BadCompression(_) | anvil.Error.ChunkTooLarge => {
+                region_fail += 1u64
+                continue
+            },
         }
         for loc in locs {
             if loc.cx < min_cx || loc.cx > max_cx || loc.cz < min_cz || loc.cz > max_cz { continue }
             let root = anvil.decode_chunk(raw.view_of(), loc, anvil.MAX_CHUNK_NBT_BYTES) catch {
-                anvil.Error.Io | anvil.Error.Nbt | anvil.Error.NotAWorld | anvil.Error.AmbiguousWorld | anvil.Error.RegionTooSmall | anvil.Error.BadChunkHeader | anvil.Error.BadCompression(_) | anvil.Error.ChunkTooLarge => continue,
+                anvil.Error.Io | anvil.Error.Nbt | anvil.Error.NotAWorld | anvil.Error.AmbiguousWorld | anvil.Error.RegionTooSmall | anvil.Error.BadChunkHeader | anvil.Error.BadCompression(_) | anvil.Error.ChunkTooLarge => {
+                    chunk_fail += 1u64
+                    continue
+                },
             }
             let keep: bool = true
             match root.get("Status") {
@@ -2163,6 +2194,9 @@ priv fn load_region(
             rs.chunk_coords.push((loc.cx, loc.cz))
             rs.chunks_loaded += 1u64
         }
+    }
+    if region_fail > 0u64 || chunk_fail > 0u64 {
+        std.sys.Stdio.eprintln("warning: load_region skipped ${region_fail} unreadable region file(s) and ${chunk_fail} failed chunk(s)")
     }
     rs.decode_ms = (std.sys.Clock.now() - t_dec) / 1_000_000u64
     // Legacy 1.8-1.12.2 jars ship no blockstates/models: synthesize modern-format assets for the
@@ -2477,6 +2511,10 @@ priv fn build_region_resources(
                 .Err(e) => {
                     let detail: str = match e { .CreateFailed(m) => m, .UploadFailed(m) => m, .StillFailed(m) => m, .LightFailed(m) => m, .StyleFailed(m) => m, .FxFailed(m) => m }
                     cleanup_meshes(app, rs.mesh_ids, rs.trans_mesh_ids, rs.tex_id)
+                    rs.mesh_ids.clear()
+                    rs.mesh_origins.clear()
+                    rs.trans_mesh_ids.clear()
+                    rs.trans_origins.clear()
                     rs.tex_id = gpu.TexArrayId { raw: 0u64 }
                     return .Err("chunk mesh upload failed: ${detail}")
                 },
@@ -2495,6 +2533,10 @@ priv fn build_region_resources(
                 .Err(e) => {
                     let detail: str = match e { .CreateFailed(m) => m, .UploadFailed(m) => m, .StillFailed(m) => m, .LightFailed(m) => m, .StyleFailed(m) => m, .FxFailed(m) => m }
                     cleanup_meshes(app, rs.mesh_ids, rs.trans_mesh_ids, rs.tex_id)
+                    rs.mesh_ids.clear()
+                    rs.mesh_origins.clear()
+                    rs.trans_mesh_ids.clear()
+                    rs.trans_origins.clear()
                     rs.tex_id = gpu.TexArrayId { raw: 0u64 }
                     return .Err("chunk translucent mesh upload failed: ${detail}")
                 },
@@ -3160,7 +3202,7 @@ priv fn commit_world(
     mut rs: RegionState, app: gpu.App, mut q: QuickState, move pw: PreparedWorld, opts: WorldOpts,
     suggest_muted: bool, lights_on: bool, st0: gpu.Stats, has_sky: bool, has_shadows: bool,
     mut report: str,
-) -> Result<WorldRuntime, str> needs { std.sys.Fs, std.sys.Clock, std.mem.Arena, std.tasks.Tasks, gpu.Vx } {
+) -> Result<WorldRuntime, str> needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.mem.Arena, std.tasks.Tasks, gpu.Vx } {
     let info = pw.info
     let bsrc: Option<BedrockSource> = pw.bsrc
     let is_bedrock: bool = bsrc is .Some(_)
@@ -3408,7 +3450,7 @@ priv fn commit_world(
 /// custom PSO slot `i`. Failed cards are kept in the list with `compiled = false` and their
 /// first-line dxc error so Studio / the CLI can surface them; built-in cards and LUTs keep
 /// working. Clears any previously registered custom PSOs first.
-priv fn load_custom_cards(app: gpu.App, dir: str, dxc: Option<str>) -> Vec<CustomCard> needs { std.sys.Fs, std.sys.Env, std.sys.Process, gpu.Vx } {
+priv fn load_custom_cards(app: gpu.App, dir: str, dxc: Option<str>) -> Vec<CustomCard> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, gpu.Vx } {
     let out: Vec<CustomCard> = Vec.new<CustomCard>()
     let _cleared: bool = app.clear_custom_styles()
     let files: Vec<str> = scan_dir_ext(dir, ".vxshader")
@@ -3847,11 +3889,11 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             ai += 1u64
         } else if a == "--theme" && ai + 1u64 < args.len() {
             let t: str = std.text.lower(args[ai + 1u64])
-            if t == "dark" || t == "light" {
+            if t == "system" || t == "dark" || t == "light" {
                 theme_arg = t
                 has_theme_arg = true
             } else {
-                let _ = write_out("error: --theme expects 'dark' or 'light'\n")
+                let _ = write_out("error: --theme expects 'system', 'dark' or 'light'\n")
                 return 2u8
             }
             ai += 1u64
@@ -4793,7 +4835,14 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     // App-level settings: %LOCALAPPDATA%\Voxel\settings.json (skipped with --no-settings).
     // Precedence: CLI flag > loaded settings > built-in default.
     let settings_path: str = if no_settings { "" } else { settings_file_path() }
-    let loaded_settings_base: AppSettings = if no_settings { AppSettings {} } else { load_app_settings(settings_path) }
+    let (loaded_settings_base, settings_corrupt) = if no_settings {
+        (AppSettings {}, false)
+    } else {
+        load_app_settings_checked(settings_path)
+    }
+    if settings_corrupt {
+        std.sys.Stdio.eprintln("warning: ${settings_path} is corrupt; using defaults and leaving the file untouched unless settings are modified")
+    }
     // Named shot startup layer (`--use-shot` / `--render-shot`): the shot's persisted render
     // settings replace the settings layer; explicit CLI flags applied below still win on top.
     let loaded_settings: AppSettings = if has_active_shot {
@@ -5292,6 +5341,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 .Err(m) => {
                     if has_logo_arg {
                         let _ = err_line(m)
+                        app.destroy()
                         return 2u8
                     }
                 },
@@ -5350,14 +5400,20 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     // Material override rules: persisted %LOCALAPPDATA%\Voxel\materials.json first (skipped
     // with --no-settings), then --mat rules appended so explicit CLI rules win aspect by aspect.
     let materials_path: str = if no_settings { "" } else { material_file_path() }
+    let materials_corrupt: bool = false
     if !no_settings {
-        let loaded_rules = load_material_rules(materials_path)
+        let (loaded_rules, m_corrupt) = load_material_rules_checked(materials_path)
+        materials_corrupt = m_corrupt
+        if materials_corrupt {
+            std.sys.Stdio.eprintln("warning: ${materials_path} is corrupt; using empty rules and leaving the file untouched unless material rules are modified")
+        }
         let li2: u64 = 0u64
         while li2 < loaded_rules.len() {
             q.mat_rules.push(loaded_rules.view_of()[li2].clone())
             li2 += 1u64
         }
     }
+    let materials_modified: bool = false
     let persisted_rule_count: u64 = q.mat_rules.len()
     let max_rule_id: u64 = 0u64
     let ri0: u64 = 0u64
@@ -5720,6 +5776,13 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     let save_only_exit: bool = has_save_shot_arg && !mut_save_failed && !has_render_arg
         && shot_render_dir_eff.len() == 0u64 && !has_batch_arg && !has_anim_arg && !has_video_arg
         && !has_render_all_shots_arg && max_frames == 0u64
+
+    // If settings.json was corrupt at startup, ignore startup-only rev bumps (such as
+    // record_recent) so we leave the corrupt file untouched unless the user edits settings.
+    if settings_corrupt {
+        last_settings_rev = q.settings_rev
+    }
+    let settings_modified: bool = false
 
     // 4. Render loop.
     let t_start = std.sys.Clock.now()
@@ -6260,18 +6323,20 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             // the camera ray through the loaded voxels and selects/captures the block.
             if q.mat_pick_pending {
                 q.mat_pick_pending = false
-                let _ = apply_material_pick(mut q, rs.set, rs.registry, cur_w.to_f32(), cur_h.to_f32())
+                let _ = apply_material_pick_clip(mut q, rs.set, rs.registry, cur_w.to_f32(), cur_h.to_f32(), rs.clip)
             }
             // FX emitter placement: the pending viewport left click moves the selected emitter
             // to the clicked block centre + 0.5 (Esc / the Place button cancel).
             if q.fx_pick_pending {
                 q.fx_pick_pending = false
-                let _ = apply_fx_pick(mut q, rs.set, rs.registry, cur_w.to_f32(), cur_h.to_f32())
+                let _ = apply_fx_pick_clip(mut q, rs.set, rs.registry, cur_w.to_f32(), cur_h.to_f32(), rs.clip)
             }
             // Materials rules changed (Studio edit, toggle, delete, pick capture): re-bake the
             // table + overrides, re-scan lights/water, re-mesh and re-upload (no chunk decode),
-            // then persist materials.json. Camera/look/time state is untouched.
-            if q.mat_dirty {
+            // then persist materials.json. Camera/look/time state is untouched. Deferred while a
+            // drag is active so dragging Tint/Light sliders doesn't remesh every frame.
+            let drag_busy: bool = q.orbit_drag || q.studio_drag_id != 0u32 || q.dragging_slider
+            if q.mat_dirty && !drag_busy {
                 q.mat_dirty = false
                 let t_m0 = std.sys.Clock.now()
                 let rm = remesh_region(mut rs, app, pack, tint_lookup, focus, q.mat_rules.view_of(), q.clip_region())
@@ -6279,6 +6344,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 match rm {
                     .Ok(_) => {
                         q.clip_dirty = false
+                        materials_modified = true
                         let line: str = "materials: applied ${rs.rules.len()} rules, remeshed in ${m_ms} ms (${rs.quads} quads, ${rs.trans_quads} trans quads, ${rs.lights_total} emissive, water Y ${rs.water_level_y})\n"
                         let _ = write_out(line)
                         studio_info_dirty = true
@@ -6300,7 +6366,6 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             // recipe, "Center on pivot" or a shot pivot move, --clip), rebuild scans + meshes +
             // uploads WITHOUT re-decoding chunks. Camera / look / time stay untouched. Deferred
             // while a drag is active so the world only re-cuts when the drag ends.
-            let drag_busy: bool = q.orbit_drag || q.studio_drag_id != 0u32 || q.dragging_slider
             let want_clip: ClipRegion = q.clip_region()
             if !drag_busy && !clip_same(rs.clip, want_clip) {
                 let t_c0 = std.sys.Clock.now()
@@ -6470,11 +6535,11 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             // 3D FX emitters: upload the pending list only while emitters exist (or once to clear
             // it when the last one was deleted) — zero emitters cost no FFI/GPU work at all.
             if q.fx_emitters.len() > 0u64 {
-                let _ = fx_fill_gpu(q, mut fx_scratch)
-                let _ = app.set_fx_emitters(fx_scratch)
+                let n_fx: u64 = fx_fill_gpu(q, mut fx_scratch)
+                let _ = app.set_fx_emitters(fx_scratch[0u64..n_fx])
                 fx_live = true
             } else if fx_live {
-                let _ = app.set_fx_emitters(fx_scratch)
+                let _ = app.set_fx_emitters(fx_scratch[0u64..0u64])
                 fx_live = false
             }
             // Pass 2: main pass = sky (fullscreen, depth off) -> world meshes.
@@ -7186,15 +7251,20 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             let snap: AppSettings = q.to_settings()
             let _ = save_app_settings(settings_path, snap)
             last_settings_rev = q.settings_rev
+            settings_modified = true
         }
     }
 
     // Save settings + material rules on exit too (no-op with --no-settings or when
-    // LOCALAPPDATA is unset).
+    // LOCALAPPDATA is unset; leave corrupt files untouched unless modified during the run).
     if !no_settings {
-        let snap: AppSettings = q.to_settings()
-        let _ = save_app_settings(settings_path, snap)
-        let _ = save_material_rules(materials_path, q.mat_rules.view_of())
+        if !settings_corrupt || settings_modified || q.settings_rev != last_settings_rev {
+            let snap: AppSettings = q.to_settings()
+            let _ = save_app_settings(settings_path, snap)
+        }
+        if !materials_corrupt || materials_modified || q.mat_dirty {
+            let _ = save_material_rules(materials_path, q.mat_rules.view_of())
+        }
     }
 
     // 5. Summary (release uploaded resources before destroying the app).

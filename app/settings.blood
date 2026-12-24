@@ -423,11 +423,25 @@ pub fn encode_app_settings(s: AppSettings) -> str {
     std.json.encode<AppSettings>(s)
 }
 
+/// Decodes `settings.json` text and reports whether decoding failed (`corrupt == true`).
+/// Valid documents are normalized; malformed documents return `(AppSettings {}, true)`.
+pub fn decode_app_settings_checked(text: str) -> (AppSettings, bool) {
+    let res: Result<AppSettings, bool> = try {
+        .Ok(std.json.decode<AppSettings>(text)?)
+    } catch {
+        std.json.Bad { .. } => .Err(true),
+    }
+    match res {
+        .Ok(parsed) => (normalize_settings(parsed), false),
+        .Err(_) => (AppSettings {}, true),
+    }
+}
+
 /// Decodes `settings.json` text: malformed documents (or wrong field types) return the
 /// defaults; valid documents are normalized. Never fails.
-pub fn decode_app_settings(text: str) -> AppSettings {
-    let parsed: AppSettings = std.json.decode<AppSettings>(text) ?? AppSettings {}
-    normalize_settings(parsed)
+priv fn decode_app_settings(text: str) -> AppSettings {
+    let (s, _) = decode_app_settings_checked(text)
+    s
 }
 
 /// `%LOCALAPPDATA%\Voxel` (the data folder), or "" when LOCALAPPDATA is not set.
@@ -446,14 +460,22 @@ pub fn settings_file_path() -> str needs { std.sys.Env } {
     }
 }
 
+/// Loads settings from `path` and reports whether an existing file was corrupt (`corrupt == true`).
+/// Missing/unreadable files return `(defaults, false)`; invalid UTF-8 or malformed JSON return
+/// `(defaults, true)`.
+pub fn load_app_settings_checked(path: str) -> (AppSettings, bool) needs { std.sys.Fs } {
+    if path.len() == 0u64 { return (AppSettings {}, false) }
+    let text: str = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => { return (AppSettings {}, false) },
+        std.Malformed { .. } => { return (AppSettings {}, true) },
+    }
+    decode_app_settings_checked(text)
+}
+
 /// Loads settings from `path`: missing/unreadable files and corrupt JSON give the defaults.
 pub fn load_app_settings(path: str) -> AppSettings needs { std.sys.Fs } {
-    if path.len() == 0u64 { return AppSettings {} }
-    let text: str = std.sys.Fs.read_text(path) catch {
-        std.sys.IoError { .. } => { return AppSettings {} },
-        std.Malformed { .. } => { return AppSettings {} },
-    }
-    decode_app_settings(text)
+    let (s, _) = load_app_settings_checked(path)
+    s
 }
 
 /// Writes settings to `path` (creating `%LOCALAPPDATA%\Voxel` when needed). Returns false

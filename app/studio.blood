@@ -3743,7 +3743,8 @@ pub fn studio_on_mouse_down(
             q.press_flash = 0.16f32
             studio_control_click(mut q, r.id, r.arg, false, presets)
         } else if r.kind == RK_CYCLE {
-            let prev: bool = mx < r.rect.x + 22.0f32
+            let cx: f32 = r.rect.right() - 140.0f32
+            let prev: bool = mx >= cx && mx < cx + 22.0f32
             studio_control_click(mut q, r.id, r.arg, prev, presets)
         } else if r.kind == RK_BUTTON || r.kind == RK_PRIMARY {
             q.press_id = r.id

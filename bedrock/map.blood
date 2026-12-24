@@ -72,13 +72,43 @@ priv fn put(mut out: Vec<(str, str)>, key: str, value: str) {
     out.push((key.clone(), value.clone()))
 }
 
-/// Direction 0..3 used by Bedrock `direction` / `weirdo_direction`: 0=east, 1=west, 2=south,
-/// 3=north (matches the Java `facing` enum for stairs and fence gates).
+/// Direction 0..3 used by Bedrock `weirdo_direction` (stairs) and trapdoor `direction`:
+/// 0=east, 1=west, 2=south, 3=north.
 pub fn dir4(v: str) -> str {
     if v == "0" { "east" }
     else if v == "1" { "west" }
     else if v == "2" { "south" }
     else if v == "3" { "north" }
+    else { "north" }
+}
+
+/// Direction 0..3 used by Bedrock horizontal `direction` (fence gates, beds, repeaters, etc.):
+/// 0=south, 1=west, 2=north, 3=east.
+priv fn horiz_dir4(v: str) -> str {
+    if v == "0" { "south" }
+    else if v == "1" { "west" }
+    else if v == "2" { "north" }
+    else if v == "3" { "east" }
+    else { "north" }
+}
+
+/// Direction 0..3 used by Bedrock door `direction`:
+/// 0=east, 1=south, 2=west, 3=north.
+priv fn door_dir4(v: str) -> str {
+    if v == "0" { "east" }
+    else if v == "1" { "south" }
+    else if v == "2" { "west" }
+    else if v == "3" { "north" }
+    else { "north" }
+}
+
+/// Horizontal opposite direction (for Bedrock wall torches, whose `torch_facing_direction`
+/// names the attached wall rather than the direction the torch points).
+priv fn invert_horiz(d: str) -> str {
+    if d == "north" { "south" }
+    else if d == "south" { "north" }
+    else if d == "east" { "west" }
+    else if d == "west" { "east" }
     else { "north" }
 }
 
@@ -110,7 +140,7 @@ priv fn horiz_facing(props: [(str, str)]) -> str {
         .None => {},
     }
     match find_prop(props, "direction") {
-        .Some(v) => return dir4(v),
+        .Some(v) => return horiz_dir4(v),
         .None => {},
     }
     match find_prop(props, "facing_direction") {
@@ -212,9 +242,23 @@ priv fn slab_props(props: [(str, str)]) -> Vec<(str, str)> {
     out
 }
 
+priv fn door_facing_of(props: [(str, str)]) -> str {
+    match find_prop(props, "minecraft:cardinal_direction") {
+        .Some(v) => {
+            if v == "north" || v == "south" || v == "east" || v == "west" { return v }
+        },
+        .None => {},
+    }
+    match find_prop(props, "direction") {
+        .Some(v) => return door_dir4(v),
+        .None => {},
+    }
+    horiz_facing(props)
+}
+
 priv fn door_props(props: [(str, str)]) -> Vec<(str, str)> {
     let out: Vec<(str, str)> = []
-    put(mut out, "facing", horiz_facing(props))
+    put(mut out, "facing", door_facing_of(props))
     let half = if bool_prop(props, "upper_block_bit") { "upper" } else { "lower" }
     put(mut out, "half", half)
     let hinge = if bool_prop(props, "door_hinge_bit") { "right" } else { "left" }
@@ -240,10 +284,7 @@ priv fn trapdoor_props(props: [(str, str)]) -> Vec<(str, str)> {
 
 priv fn gate_props(props: [(str, str)]) -> Vec<(str, str)> {
     let out: Vec<(str, str)> = []
-    let facing = match find_prop(props, "direction") {
-        .Some(v) => dir4(v),
-        .None => horiz_facing(props),
-    }
+    let facing = horiz_facing(props)
     put(mut out, "facing", facing)
     let iw = if bool_prop(props, "in_wall_bit") { "true" } else { "false" }
     put(mut out, "in_wall", iw)
@@ -748,7 +789,10 @@ pub fn map_block(name: str, props: [(str, str)]) -> MappedState {
     }
     if p == "purpur_block" {
         let t = prop_or(props, "chisel_type", "default")
-        if t == "chiseled" || t == "lines" { return make_state("minecraft:purpur_pillar", out, false, true) }
+        if t == "chiseled" || t == "lines" {
+            put(mut out, "axis", axis_of(props))
+            return make_state("minecraft:purpur_pillar", out, false, true)
+        }
         return make_state("minecraft:purpur_block", out, false, true)
     }
     if p == "prismarine" {
@@ -961,9 +1005,12 @@ pub fn map_block(name: str, props: [(str, str)]) -> MappedState {
     if p == "piston_arm_collision" || p == "sticky_piston_arm_collision" || p == "moving_block" {
         return make_state("minecraft:moving_piston", out, true, true)
     }
-    if p == "mangrove_roots" || p == "muddy_mangrove_roots" {
+    if p == "mangrove_roots" {
+        return make_state("minecraft:mangrove_roots", out, false, false)
+    }
+    if p == "muddy_mangrove_roots" {
         put(mut out, "axis", axis_of(props))
-        return make_state("minecraft:${p}", out, false, true)
+        return make_state("minecraft:muddy_mangrove_roots", out, false, false)
     }
     if p == "pale_moss_block" { return make_state("minecraft:moss_block", out, false, true) }
     if p == "pale_moss_carpet" { return make_state("minecraft:moss_carpet", out, false, true) }
@@ -1041,7 +1088,11 @@ pub fn map_block(name: str, props: [(str, str)]) -> MappedState {
             append_props(mut out, dp)
             return make_state("minecraft:oak_door", out, true, true)
         }
-        if rest == "leaves" || rest == "sapling" || rest == "planks" || rest == "log" || rest == "wood" {
+        if rest == "log" || rest == "wood" {
+            put(mut out, "axis", axis_of(props))
+            return make_state("minecraft:oak_${rest}", out, true, true)
+        }
+        if rest == "leaves" || rest == "sapling" || rest == "planks" {
             return make_state("minecraft:oak_${rest}", out, true, true)
         }
     }
@@ -1125,18 +1176,13 @@ pub fn map_block(name: str, props: [(str, str)]) -> MappedState {
     if p.ends_with("_wall_sign") {
         return make_state("minecraft:${p}", out, false, true)
     }
-    if p == "crimson_standing_sign" { return make_state("minecraft:crimson_sign", out, false, true) }
-    if p == "warped_standing_sign" { return make_state("minecraft:warped_sign", out, false, true) }
-    if p == "bamboo_standing_sign" { return make_state("minecraft:bamboo_sign", out, false, true) }
-    if p == "birch_standing_sign" { return make_state("minecraft:birch_sign", out, false, true) }
-    if p == "spruce_standing_sign" { return make_state("minecraft:spruce_sign", out, false, true) }
 
     // --- Light blocks with level suffix (light_block_15 etc.) -> air already handled above ---
 
     // --- Rotated / axis-only blocks (logs, pillars, chains, basalt, frogs, etc.) ---
     if p == "quartz_pillar" || p == "purpur_pillar" || p == "chain" || p == "basalt"
         || p == "polished_basalt" || p == "bone_block" || p == "hay_block" || p == "deepslate"
-        || p == "infested_deepslate" || p == "muddy_mangrove_roots" || p == "ochre_froglight"
+        || p == "infested_deepslate" || p == "ochre_froglight"
         || p == "verdant_froglight" || p == "pearlescent_froglight" || p == "oak_log"
         || p == "spruce_log" || p == "birch_log" || p == "jungle_log" || p == "acacia_log"
         || p == "dark_oak_log" || p == "mangrove_log" || p == "cherry_log"
@@ -1257,15 +1303,14 @@ pub fn map_block(name: str, props: [(str, str)]) -> MappedState {
         let tf = prop_or(props, "torch_facing_direction", "top")
         let is_red = p == "redstone_torch" || p == "unlit_redstone_torch"
         let lit = p != "unlit_redstone_torch"
-        if tf == "top" {
+        if tf == "top" || tf == "unknown" || tf == "up" || tf == "down" {
             if is_red {
                 put(mut out, "lit", if lit { "true" } else { "false" })
-                put(mut out, "waterlogged", "false")
                 return make_state("minecraft:redstone_torch", out, false, is_red)
             }
             return make_state("minecraft:${p}", out, false, false)
         }
-        let side: str = face6(tf)
+        let side: str = invert_horiz(face6(tf))
         put(mut out, "facing", side)
         if is_red {
             put(mut out, "lit", if lit { "true" } else { "false" })
@@ -1559,30 +1604,6 @@ pub fn map_block(name: str, props: [(str, str)]) -> MappedState {
         put(mut out, "half", double_plant_half(props))
         return make_state("minecraft:${p}", out, false, false)
     }
-    if p == "spruce_stairs" || p == "birch_stairs" || p == "jungle_stairs" || p == "acacia_stairs"
-        || p == "dark_oak_stairs" || p == "oak_stairs" || p == "mangrove_stairs"
-        || p == "cherry_stairs" || p == "bamboo_stairs" || p == "crimson_stairs"
-        || p == "warped_stairs" || p == "bamboo_mosaic_stairs" || p == "polished_blackstone_stairs"
-        || p == "stone_brick_stairs" || p == "mossy_stone_brick_stairs" || p == "quartz_stairs"
-        || p == "smooth_quartz_stairs" || p == "red_sandstone_stairs" || p == "smooth_red_sandstone_stairs"
-        || p == "prismarine_stairs" || p == "dark_prismarine_stairs" || p == "brick_stairs"
-        || p == "sandstone_stairs" || p == "smooth_sandstone_stairs" || p == "end_stone_brick_stairs"
-        || p == "purpur_stairs" || p == "nether_brick_stairs" || p == "red_nether_brick_stairs"
-        || p == "mud_brick_stairs" || p == "deepslate_brick_stairs" || p == "deepslate_tile_stairs"
-        || p == "cobbled_deepslate_stairs" || p == "polished_deepslate_stairs" || p == "blackstone_stairs"
-        || p == "polished_blackstone_brick_stairs" || p == "granite_stairs" || p == "diorite_stairs"
-        || p == "andesite_stairs" || p == "polished_granite_stairs" || p == "polished_diorite_stairs"
-        || p == "polished_andesite_stairs" || p == "cut_copper_stairs" || p == "exposed_cut_copper_stairs"
-        || p == "weathered_cut_copper_stairs" || p == "oxidized_cut_copper_stairs"
-        || p == "waxed_cut_copper_stairs" || p == "waxed_exposed_cut_copper_stairs"
-        || p == "waxed_weathered_cut_copper_stairs" || p == "waxed_oxidized_cut_copper_stairs"
-        || p == "tuff_stairs" || p == "polished_tuff_stairs" || p == "tuff_brick_stairs"
-        || p == "mossy_cobblestone_stairs"
-    {
-        let sp = stairs_props(props)
-        append_props(mut out, sp)
-        return make_state("minecraft:${p}", out, false, false)
-    }
 
     // --- Generic passthrough fallback ---
     let translated_pillar = find_prop(props, "pillar_axis") is .Some(_)
@@ -1793,8 +1814,10 @@ pub fn map_report(inv: Inventory, known: KnownNames) -> MapReport needs { std.sy
             miss_bedrock.insert(ms.name.clone(), nm.clone())
             miss_example.insert(ms.name.clone(), sk.clone())
             if ms.approx {
+                defc += cells
                 dst += 1u64
             } else {
+                exact += cells
                 est += 1u64
             }
         } else if ms.approx {
@@ -1905,21 +1928,57 @@ pub fn biome_name(id: i64) -> str {
     else if id == 32i64 { "minecraft:old_growth_pine_taiga" }
     else if id == 33i64 { "minecraft:old_growth_pine_taiga" }
     else if id == 34i64 { "minecraft:windswept_forest" }
-    else if id == 35i64 { "minecraft:windswept_forest" }
-    else if id == 36i64 { "minecraft:windswept_forest" }
-    else if id == 37i64 { "minecraft:savanna" }
-    else if id == 38i64 { "minecraft:savanna_plateau" }
-    else if id == 39i64 { "minecraft:badlands" }
-    else if id == 40i64 { "minecraft:wooded_badlands" }
-    else if id == 41i64 { "minecraft:badlands" }
-    else if id == 42i64 { "minecraft:desert" }
-    else if id == 43i64 { "minecraft:desert" }
-    else if id == 44i64 { "minecraft:warm_ocean" }
-    else if id == 45i64 { "minecraft:lukewarm_ocean" }
-    else if id == 46i64 { "minecraft:cold_ocean" }
-    else if id == 47i64 { "minecraft:deep_lukewarm_ocean" }
-    else if id == 48i64 { "minecraft:deep_lukewarm_ocean" }
-    else if id == 49i64 { "minecraft:deep_cold_ocean" }
-    else if id == 50i64 { "minecraft:deep_frozen_ocean" }
+    else if id == 35i64 { "minecraft:savanna" }
+    else if id == 36i64 { "minecraft:savanna_plateau" }
+    else if id == 37i64 { "minecraft:badlands" }
+    else if id == 38i64 { "minecraft:wooded_badlands" }
+    else if id == 39i64 { "minecraft:wooded_badlands" }
+    else if id == 40i64 { "minecraft:warm_ocean" }
+    else if id == 41i64 { "minecraft:warm_ocean" }
+    else if id == 42i64 { "minecraft:lukewarm_ocean" }
+    else if id == 43i64 { "minecraft:deep_lukewarm_ocean" }
+    else if id == 44i64 { "minecraft:cold_ocean" }
+    else if id == 45i64 { "minecraft:deep_cold_ocean" }
+    else if id == 46i64 { "minecraft:frozen_ocean" }
+    else if id == 47i64 { "minecraft:deep_frozen_ocean" }
+    else if id == 48i64 { "minecraft:bamboo_jungle" }
+    else if id == 49i64 { "minecraft:bamboo_jungle" }
+    else if id == 129i64 { "minecraft:sunflower_plains" }
+    else if id == 130i64 { "minecraft:desert" }
+    else if id == 131i64 { "minecraft:windswept_gravelly_hills" }
+    else if id == 132i64 { "minecraft:flower_forest" }
+    else if id == 133i64 { "minecraft:taiga" }
+    else if id == 134i64 { "minecraft:swamp" }
+    else if id == 140i64 { "minecraft:ice_spikes" }
+    else if id == 149i64 { "minecraft:jungle" }
+    else if id == 151i64 { "minecraft:sparse_jungle" }
+    else if id == 155i64 { "minecraft:old_growth_birch_forest" }
+    else if id == 156i64 { "minecraft:old_growth_birch_forest" }
+    else if id == 157i64 { "minecraft:dark_forest" }
+    else if id == 158i64 { "minecraft:snowy_taiga" }
+    else if id == 160i64 { "minecraft:old_growth_spruce_taiga" }
+    else if id == 161i64 { "minecraft:old_growth_spruce_taiga" }
+    else if id == 162i64 { "minecraft:windswept_gravelly_hills" }
+    else if id == 163i64 { "minecraft:windswept_savanna" }
+    else if id == 164i64 { "minecraft:windswept_savanna" }
+    else if id == 165i64 { "minecraft:eroded_badlands" }
+    else if id == 166i64 { "minecraft:wooded_badlands" }
+    else if id == 167i64 { "minecraft:badlands" }
+    else if id == 178i64 { "minecraft:soul_sand_valley" }
+    else if id == 179i64 { "minecraft:crimson_forest" }
+    else if id == 180i64 { "minecraft:warped_forest" }
+    else if id == 181i64 { "minecraft:basalt_deltas" }
+    else if id == 182i64 { "minecraft:jagged_peaks" }
+    else if id == 183i64 { "minecraft:frozen_peaks" }
+    else if id == 184i64 { "minecraft:snowy_slopes" }
+    else if id == 185i64 { "minecraft:grove" }
+    else if id == 186i64 { "minecraft:meadow" }
+    else if id == 187i64 { "minecraft:lush_caves" }
+    else if id == 188i64 { "minecraft:dripstone_caves" }
+    else if id == 189i64 { "minecraft:stony_peaks" }
+    else if id == 190i64 { "minecraft:deep_dark" }
+    else if id == 191i64 { "minecraft:mangrove_swamp" }
+    else if id == 192i64 { "minecraft:cherry_grove" }
+    else if id == 193i64 { "minecraft:pale_garden" }
     else { "minecraft:plains" }
 }

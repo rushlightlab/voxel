@@ -221,6 +221,11 @@ test "region header indexes present chunks with world coordinates" {
     header[1u64] = 0u8
     header[2u64] = 2u8
     header[3u64] = 1u8
+    // slot 1 (local_x 1, local_z 0): invalid offset sector 1 (timestamp table) must be skipped.
+    header[4u64] = 0u8
+    header[5u64] = 0u8
+    header[6u64] = 1u8
+    header[7u64] = 1u8
     // slot 5 (local_x 5, local_z 0): offset sector 10, 3 sectors
     header[22u64] = 10u8
     header[23u64] = 3u8
@@ -352,4 +357,46 @@ test "clean_level_name strips formatting codes and control bytes" {
     assert clean_level_name("§c§l") == ""
     assert clean_level_name("Plain name") == "Plain name"
     assert clean_level_name("Café · Spawn") == "Café · Spawn"
+}
+
+test "scan_chunk_root handles 26.x id and string palette entries" {
+    let b: Vec<u8> = []
+    put_compound(mut b, "")
+    put_named_int(mut b, "DataVersion", 4500i32)
+    put_list(mut b, "sections", nbt.TAG_COMPOUND, 2u32)
+
+    // Section 0: compound palette entry using lowercase `id`.
+    put_named_byte(mut b, "Y", 0i8)
+    put_compound(mut b, "block_states")
+    put_list(mut b, "palette", nbt.TAG_COMPOUND, 1u32)
+    put_named_str(mut b, "id", "minecraft:granite")
+    put_u8(mut b, nbt.TAG_END)
+    put_u8(mut b, nbt.TAG_END)
+    put_u8(mut b, nbt.TAG_END)
+
+    // Section 1: plain string palette entry with blockstate properties.
+    put_named_byte(mut b, "Y", 1i8)
+    put_compound(mut b, "block_states")
+    put_list(mut b, "palette", nbt.TAG_STRING, 1u32)
+    put_str(mut b, "minecraft:oak_stairs[facing=north,half=top]")
+    put_u8(mut b, nbt.TAG_END)
+    put_u8(mut b, nbt.TAG_END)
+
+    put_u8(mut b, nbt.TAG_END)
+    let parsed: Result<nbt.Root, nbt.Error> = try { .Ok(nbt.parse_root(b.view_of())?) } catch { e => .Err(e) }
+    let root = match parsed {
+        .Ok(r) => r,
+        .Err(_) => {
+            assert false
+            return
+        },
+    }
+    let blocks: Map<str, u64> = Map.new()
+    let biomes: Map<str, u64> = Map.new()
+    let bes: Map<str, u64> = Map.new()
+    let versions: Map<i32, u64> = Map.new()
+    let stats = ScanStats {}
+    scan_chunk_root(root, mut blocks, mut biomes, mut bes, mut versions, mut stats)
+    assert count(blocks, "minecraft:granite") == 4096u64
+    assert count(blocks, "minecraft:oak_stairs") == 4096u64
 }

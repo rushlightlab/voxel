@@ -210,10 +210,10 @@ priv fn rail_shape_powered(m: u8) -> str {
 }
 
 priv fn torch_facing(m: u8) -> str {
-    if m == 0u8 { "east" }
-    else if m == 1u8 { "west" }
-    else if m == 2u8 { "south" }
-    else if m == 3u8 { "north" }
+    if m == 1u8 { "east" }
+    else if m == 2u8 { "west" }
+    else if m == 3u8 { "south" }
+    else if m == 4u8 { "north" }
     else { "up" }
 }
 
@@ -254,14 +254,25 @@ priv fn fence(name: str) -> Option<LegacyState> {
     with(name, ps)
 }
 
-/// Legacy door metadata: bits 0-1 facing, bit 2 open, bit 3 upper half, bit 0 hinge on upper.
+/// Legacy door metadata: bit 3 selects half.
+/// Lower half (bit 3 = 0): bits 0-1 facing (0=east, 1=south, 2=west, 3=north), bit 2 open.
+/// Upper half (bit 3 = 1): bit 0 hinge (0=left, 1=right), bit 1 powered.
 priv fn door(name: str, meta: u8) -> Option<LegacyState> {
+    let upper = (meta & 8u8) != 0u8
     let ps: Vec<(str, str)> = []
-    ps.push(("facing", door_facing(meta)))
-    ps.push(("half", if (meta & 8u8) != 0u8 { "upper" } else { "lower" }))
-    ps.push(("hinge", if (meta & 1u8) != 0u8 { "right" } else { "left" }))
-    ps.push(("open", bstr((meta & 4u8) != 0u8)))
-    ps.push(("powered", "false"))
+    if upper {
+        ps.push(("facing", "east"))
+        ps.push(("half", "upper"))
+        ps.push(("hinge", if (meta & 1u8) != 0u8 { "right" } else { "left" }))
+        ps.push(("open", "false"))
+        ps.push(("powered", bstr((meta & 2u8) != 0u8)))
+    } else {
+        ps.push(("facing", door_facing(meta)))
+        ps.push(("half", "lower"))
+        ps.push(("hinge", "left"))
+        ps.push(("open", bstr((meta & 4u8) != 0u8)))
+        ps.push(("powered", "false"))
+    }
     with(name, ps)
 }
 
@@ -542,7 +553,7 @@ pub fn flatten_legacy(id: u16, meta: u8) -> Option<LegacyState> {
     if id == 49u16 { return bare("minecraft:obsidian") }
     if id == 50u16 {
         let m = meta & 7u8
-        if m == 4u8 || m > 4u8 { return bare("minecraft:torch") }
+        if m == 0u8 || m >= 5u8 { return bare("minecraft:torch") }
         return p1("minecraft:wall_torch", "facing", torch_facing(m))
     }
     if id == 51u16 {
@@ -636,7 +647,7 @@ pub fn flatten_legacy(id: u16, meta: u8) -> Option<LegacyState> {
     if id == 75u16 || id == 76u16 {
         let lit = bstr(id == 76u16)
         let m = meta & 7u8
-        if m == 4u8 || m > 4u8 {
+        if m == 0u8 || m >= 5u8 {
             return p1("minecraft:redstone_torch", "lit", lit)
         }
         let ps: Vec<(str, str)> = []
@@ -691,11 +702,11 @@ pub fn flatten_legacy(id: u16, meta: u8) -> Option<LegacyState> {
     if id == 105u16 { return p1("minecraft:melon_stem", "age", dec((meta & 7u8).to_u64())) }
     if id == 106u16 {
         let ps: Vec<(str, str)> = []
-        ps.push(("east", bstr((meta & 2u8) != 0u8)))
-        ps.push(("north", bstr((meta & 1u8) != 0u8)))
-        ps.push(("south", bstr((meta & 4u8) != 0u8)))
+        ps.push(("east", bstr((meta & 8u8) != 0u8)))
+        ps.push(("north", bstr((meta & 4u8) != 0u8)))
+        ps.push(("south", bstr((meta & 1u8) != 0u8)))
         ps.push(("up", bstr((meta & 15u8) == 0u8)))
-        ps.push(("west", bstr((meta & 8u8) != 0u8)))
+        ps.push(("west", bstr((meta & 2u8) != 0u8)))
         return with("minecraft:vine", ps)
     }
     if id == 107u16 {
@@ -814,11 +825,11 @@ pub fn flatten_legacy(id: u16, meta: u8) -> Option<LegacyState> {
         return p1("minecraft:skeleton_skull", "rotation", dec((meta & 15u8).to_u64()))
     }
     if id == 145u16 {
-        let d = meta & 3u8
+        let d = (meta >> 2u8) & 3u8
         let base: str = if d == 1u8 { "chipped_anvil" }
             else if d >= 2u8 { "damaged_anvil" }
             else { "anvil" }
-        return p1("minecraft:${base}", "facing", horiz4((meta >> 2u8) & 3u8))
+        return p1("minecraft:${base}", "facing", horiz4(meta))
     }
     if id == 146u16 {
         let ps: Vec<(str, str)> = []
@@ -854,8 +865,8 @@ pub fn flatten_legacy(id: u16, meta: u8) -> Option<LegacyState> {
         let m = meta & 7u8
         if m == 1u8 { return bare("minecraft:chiseled_quartz_block") }
         if m == 2u8 { return p1("minecraft:quartz_pillar", "axis", "y") }
-        if m == 3u8 { return p1("minecraft:quartz_pillar", "axis", "z") }
-        if m == 4u8 { return p1("minecraft:quartz_pillar", "axis", "x") }
+        if m == 3u8 { return p1("minecraft:quartz_pillar", "axis", "x") }
+        if m == 4u8 { return p1("minecraft:quartz_pillar", "axis", "z") }
         return bare("minecraft:quartz_block")
     }
     if id == 156u16 { return stairs("minecraft:quartz_stairs", meta) }

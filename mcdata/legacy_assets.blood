@@ -1294,8 +1294,9 @@ priv fn synth_redstone_torch(mut s: Synth, pack: Pack, block: str) -> bool needs
 }
 
 priv fn synth_redstone_wall_torch(mut s: Synth, pack: Pack, block: str, slot: str) -> bool needs { std.sys.Fs } {
-    if !ensure_tex(mut s, pack, "redstone_torch") { return false }
-    if !ensure_tex(mut s, pack, "redstone_torch_off") { return false }
+    let off_slot = "${slot}_off"
+    if !ensure_tex(mut s, pack, slot) { return false }
+    if !ensure_tex(mut s, pack, off_slot) { return false }
     let js: str = bs_begin()
     let cnt: u64 = 0u64
     bs_add(mut js, mut cnt, "", "legacy_${block}_north_on")
@@ -1306,8 +1307,8 @@ priv fn synth_redstone_wall_torch(mut s: Synth, pack: Pack, block: str, slot: st
         let dz: i64 = if f == "south" { 3i64 } else if f == "north" { -3i64 } else { 0i64 }
         let on_model = "legacy_${block}_${f}_on"
         let off_model = "legacy_${block}_${f}_off"
-        put_model(mut s, on_model, json_torch("block/redstone_torch", dx, dz))
-        put_model(mut s, off_model, json_torch("block/redstone_torch_off", dx, dz))
+        put_model(mut s, on_model, json_torch("block/${slot}", dx, dz))
+        put_model(mut s, off_model, json_torch("block/${off_slot}", dx, dz))
         bs_add(mut js, mut cnt, "facing=${f},lit=false", off_model)
         bs_add(mut js, mut cnt, "facing=${f},lit=true", on_model)
         fi += 1u64

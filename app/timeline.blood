@@ -471,11 +471,12 @@ pub fn QuickState.path_tick(mut q: QuickState, dt_s: f32) {
 // CLI path keys parser: "t|ex,ey,ez|tx,ty,tz|fov;t|ex,ey,ez|tx,ty,tz;..."
 // ---------------------------------------------------------------------------
 
-/// Parses an optional signed decimal number ("-12", "24.5", "+0.5") into f32; None on garbage.
+/// Parses an optional signed decimal or scientific-notation number ("-12", "24.5", "+0.5",
+/// "1.2e-05", "-3.5E+2") into f32; None on garbage or f32 overflow.
 pub fn tl_parse_f32(s: str) -> Option<f32> {
     let t: str = std.text.trim(s)
     let b: [u8] = t
-    if b.len == 0u64 || b.len > 20u64 { return .None }
+    if b.len == 0u64 || b.len > 32u64 { return .None }
     let i: u64 = 0u64
     let neg: bool = false
     if b[0u64] == 45u8 {
@@ -485,31 +486,75 @@ pub fn tl_parse_f32(s: str) -> Option<f32> {
         i = 1u64
     }
     if i >= b.len { return .None }
-    let v: f32 = 0.0f32
-    let scale: f32 = 0.1f32
+    let v: f64 = 0.0f64
+    let scale: f64 = 0.1f64
     let dot: bool = false
     let digits: u64 = 0u64
     while i < b.len {
         let c: u8 = b[i]
+        if c == 101u8 || c == 69u8 { break }
         if c == 46u8 && !dot {
             dot = true
             i += 1u64
             continue
         }
         if c < 48u8 || c > 57u8 { return .None }
-        let d: f32 = (c - 48u8).to_f32()
+        let d: f64 = (c - 48u8).to_f64()
         if dot {
             v = v + d * scale
-            scale = scale * 0.1f32
+            scale = scale * 0.1f64
         } else {
-            v = v * 10.0f32 + d
+            v = v * 10.0f64 + d
         }
         digits += 1u64
         i += 1u64
     }
     if digits == 0u64 { return .None }
-    if neg { v = -v }
-    .Some(v)
+    if i < b.len && (b[i] == 101u8 || b[i] == 69u8) {
+        i += 1u64
+        let exp_neg: bool = false
+        if i < b.len && b[i] == 45u8 {
+            exp_neg = true
+            i += 1u64
+        } else if i < b.len && b[i] == 43u8 {
+            i += 1u64
+        }
+        let exp: i32 = 0i32
+        let exp_digits: u64 = 0u64
+        while i < b.len {
+            let c: u8 = b[i]
+            if c < 48u8 || c > 57u8 { return .None }
+            if exp < 1000i32 {
+                exp = exp * 10i32 + (c - 48u8).to_i32()
+            }
+            exp_digits += 1u64
+            i += 1u64
+        }
+        if exp_digits == 0u64 { return .None }
+        if exp > 300i32 {
+            if exp_neg {
+                v = 0.0f64
+            } else if v != 0.0f64 {
+                return .None
+            }
+        } else if exp > 0i32 {
+            let p10: f64 = 1.0f64
+            let k: i32 = 0i32
+            while k < exp {
+                p10 = p10 * 10.0f64
+                k += 1i32
+            }
+            if exp_neg {
+                v = v / p10
+            } else {
+                v = v * p10
+            }
+        }
+    }
+    if v > 3.4028234e38f64 { return .None }
+    let out: f32 = v.to_f32()
+    if neg { out = -out }
+    .Some(out)
 }
 
 /// Parses "x,y,z" into a 3-vector; None on wrong arity / garbage / absurd values (> 1e6).
@@ -648,9 +693,18 @@ pub fn anim_output_paths(out_dir: str, stamp: str) -> (str, str) {
     (std.path.join(out_dir, "anim-${stamp}"), std.path.join(out_dir, "anim-${stamp}.mp4"))
 }
 
+/// Prevents leading-dash file paths from being parsed by ffmpeg as CLI options.
+priv fn ffmpeg_safe_path(p: str) -> str {
+    let b: [u8] = p
+    if b.len > 0u64 && b[0u64] == 45u8 {
+        return "./${p}"
+    }
+    p.clone()
+}
+
 /// ffmpeg argument vector (without argv[0]) encoding an image sequence into an H.264 MP4 that
 /// plays everywhere (`-framerate <fps> -i <dir>/frame-%04d.<ext> -c:v libx264 -pix_fmt yuv420p
-/// -crf 18 -movflags +faststart <out>`).
+/// -crf 18 -movflags +faststart <out>`). Leading-dash paths are prefixed with `./`.
 pub fn ffmpeg_encode_args(input_pattern: str, fps: u32, out_path: str) -> Vec<str> {
     let a: Vec<str> = Vec.with_capacity<str>(17u64)
     a.push("-y")
@@ -660,7 +714,7 @@ pub fn ffmpeg_encode_args(input_pattern: str, fps: u32, out_path: str) -> Vec<st
     a.push("-framerate")
     a.push("${fps}")
     a.push("-i")
-    a.push(input_pattern.clone())
+    a.push(ffmpeg_safe_path(input_pattern))
     a.push("-c:v")
     a.push("libx264")
     a.push("-pix_fmt")
@@ -669,7 +723,7 @@ pub fn ffmpeg_encode_args(input_pattern: str, fps: u32, out_path: str) -> Vec<st
     a.push("18")
     a.push("-movflags")
     a.push("+faststart")
-    a.push(out_path.clone())
+    a.push(ffmpeg_safe_path(out_path))
     a
 }
 
@@ -714,8 +768,47 @@ pub fn find_ffmpeg() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
     std.sys.which("ffmpeg", std.sys.WhichMode.BinaryOnly)
 }
 
+/// Trims `msg`, collapses CR/LF runs into single spaces, and returns at most the trailing
+/// `max_bytes` bytes on a valid UTF-8 boundary (for single-line process error reporting).
+pub fn process_stderr_tail(msg: str, max_bytes: u64) -> str {
+    let t: str = std.text.trim(msg)
+    if t.len() == 0u64 { return "" }
+    let out: str = ""
+    let b: [u8] = t
+    let i: u64 = 0u64
+    let seg_start: u64 = 0u64
+    let prev_nl: bool = false
+    while i < b.len {
+        let c: u8 = b[i]
+        if c == 10u8 || c == 13u8 {
+            if i > seg_start {
+                out.push(t[seg_start..i])
+            }
+            if !prev_nl {
+                out.push(" ")
+                prev_nl = true
+            }
+            seg_start = i + 1u64
+        } else {
+            prev_nl = false
+        }
+        i += 1u64
+    }
+    if i > seg_start {
+        out.push(t[seg_start..i])
+    }
+    let flat: str = std.text.trim(out)
+    if flat.len() <= max_bytes { return flat }
+    let fb: [u8] = flat
+    let start: u64 = fb.len - max_bytes
+    while start < fb.len && (fb[start] & 0xC0u8) == 0x80u8 {
+        start += 1u64
+    }
+    flat[start..flat.len()].clone()
+}
+
 /// Runs `program` with `args` (argv, no shell) and waits for it to exit. Returns (ok, detail)
-/// where detail is the failure text (ffmpeg stderr tail / spawn error) on failure.
+/// where detail is the failure text (captured stderr tail / spawn error) on failure.
 pub fn run_process_argv(program: str, args: Vec<str>) -> (bool, str) needs { std.sys.Process } {
     let cmd: std.sys.Command = std.sys.command(program)
     let i: u64 = 0u64
@@ -723,11 +816,25 @@ pub fn run_process_argv(program: str, args: Vec<str>) -> (bool, str) needs { std
         std.sys.arg(mut cmd, args.view_of()[i])
         i += 1u64
     }
-    try {
-        let _out = std.sys.Process.run(cmd)?
-        (true, "")
+    let res: Result<std.sys.Output, std.sys.IoError> = try {
+        .Ok(std.sys.Process.run_status(cmd)?)
     } catch {
-        std.sys.Nonzero { .. } => (false, "non-zero exit"),
-        std.sys.IoError { .. } => (false, "could not start ${program}"),
+        e => .Err(e),
+    }
+    match res {
+        .Ok(out) => {
+            let ok: bool = match out.status {
+                std.sys.Exit.Code { code } => code == 0u8,
+                _ => false,
+            }
+            if ok { return (true, "") }
+            let raw_err: str = if out.stderr.len() > 0u64 { out.stderr.clone() } else { out.stdout.clone() }
+            let tail: str = process_stderr_tail(raw_err, 240u64)
+            if tail.len() > 0u64 {
+                return (false, tail)
+            }
+            (false, "non-zero exit")
+        },
+        .Err(_) => (false, "could not start ${program}"),
     }
 }

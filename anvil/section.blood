@@ -497,19 +497,22 @@ pub fn legacy_biome_name(id: i64) -> str {
     else if id == 29i64 { "minecraft:dark_forest" }
     else if id == 30i64 { "minecraft:snowy_taiga" }
     else if id == 31i64 { "minecraft:snowy_taiga" }
-    else if id == 32i64 { "minecraft:dark_forest" }
+    else if id == 32i64 { "minecraft:old_growth_pine_taiga" }
     else if id == 33i64 { "minecraft:old_growth_pine_taiga" }
-    else if id == 34i64 { "minecraft:old_growth_pine_taiga" }
-    else if id == 35i64 { "minecraft:windswept_forest" }
-    else if id == 36i64 { "minecraft:savanna" }
-    else if id == 37i64 { "minecraft:savanna_plateau" }
-    else if id == 38i64 { "minecraft:badlands" }
+    else if id == 34i64 { "minecraft:windswept_forest" }
+    else if id == 35i64 { "minecraft:savanna" }
+    else if id == 36i64 { "minecraft:savanna_plateau" }
+    else if id == 37i64 { "minecraft:badlands" }
+    else if id == 38i64 { "minecraft:wooded_badlands" }
     else if id == 39i64 { "minecraft:wooded_badlands" }
-    else if id == 40i64 { "minecraft:eroded_badlands" }
+    else if id == 40i64 { "minecraft:small_end_islands" }
+    else if id == 41i64 { "minecraft:end_midlands" }
+    else if id == 42i64 { "minecraft:end_highlands" }
+    else if id == 43i64 { "minecraft:end_barrens" }
     else if id == 44i64 { "minecraft:warm_ocean" }
     else if id == 45i64 { "minecraft:lukewarm_ocean" }
     else if id == 46i64 { "minecraft:cold_ocean" }
-    else if id == 47i64 { "minecraft:deep_lukewarm_ocean" }
+    else if id == 47i64 { "minecraft:warm_ocean" }
     else if id == 48i64 { "minecraft:deep_lukewarm_ocean" }
     else if id == 49i64 { "minecraft:deep_cold_ocean" }
     else if id == 50i64 { "minecraft:deep_frozen_ocean" }
@@ -518,38 +521,27 @@ pub fn legacy_biome_name(id: i64) -> str {
     else if id == 130i64 { "minecraft:desert" }
     else if id == 131i64 { "minecraft:windswept_gravelly_hills" }
     else if id == 132i64 { "minecraft:flower_forest" }
-    else if id == 133i64 { "minecraft:old_growth_spruce_taiga" }
+    else if id == 133i64 { "minecraft:taiga" }
     else if id == 134i64 { "minecraft:swamp" }
-    else if id == 135i64 { "minecraft:river" }
-    else if id == 136i64 { "minecraft:nether_wastes" }
-    else if id == 137i64 { "minecraft:the_end" }
-    else if id == 138i64 { "minecraft:frozen_ocean" }
-    else if id == 139i64 { "minecraft:frozen_river" }
     else if id == 140i64 { "minecraft:ice_spikes" }
-    else if id == 141i64 { "minecraft:snowy_plains" }
-    else if id == 142i64 || id == 143i64 { "minecraft:mushroom_fields" }
-    else if id == 144i64 { "minecraft:beach" }
-    else if id == 145i64 { "minecraft:desert" }
-    else if id == 146i64 { "minecraft:forest" }
-    else if id == 147i64 { "minecraft:taiga" }
-    else if id == 148i64 || id == 149i64 { "minecraft:windswept_hills" }
-    else if id == 150i64 || id == 151i64 { "minecraft:jungle" }
-    else if id == 152i64 { "minecraft:sparse_jungle" }
-    else if id == 153i64 { "minecraft:deep_ocean" }
-    else if id == 154i64 { "minecraft:stony_shore" }
-    else if id == 155i64 { "minecraft:snowy_beach" }
-    else if id == 156i64 || id == 157i64 { "minecraft:birch_forest" }
-    else if id == 158i64 { "minecraft:dark_forest" }
-    else if id == 159i64 || id == 160i64 { "minecraft:snowy_taiga" }
-    else if id == 161i64 { "minecraft:dark_forest" }
-    else if id == 162i64 { "minecraft:old_growth_pine_taiga" }
-    else if id == 163i64 { "minecraft:taiga" }
-    else if id == 164i64 { "minecraft:windswept_forest" }
-    else if id == 165i64 { "minecraft:savanna" }
-    else if id == 166i64 { "minecraft:savanna_plateau" }
+    else if id == 149i64 { "minecraft:jungle" }
+    else if id == 151i64 { "minecraft:sparse_jungle" }
+    else if id == 155i64 || id == 156i64 { "minecraft:old_growth_birch_forest" }
+    else if id == 157i64 { "minecraft:dark_forest" }
+    else if id == 158i64 { "minecraft:snowy_taiga" }
+    else if id == 160i64 || id == 161i64 { "minecraft:old_growth_spruce_taiga" }
+    else if id == 162i64 { "minecraft:windswept_gravelly_hills" }
+    else if id == 163i64 || id == 164i64 { "minecraft:windswept_savanna" }
+    else if id == 165i64 { "minecraft:eroded_badlands" }
+    else if id == 166i64 { "minecraft:wooded_badlands" }
     else if id == 167i64 { "minecraft:badlands" }
-    else if id == 168i64 { "minecraft:wooded_badlands" }
-    else if id == 169i64 { "minecraft:eroded_badlands" }
+    else if id == 168i64 || id == 169i64 { "minecraft:bamboo_jungle" }
+    else if id == 170i64 { "minecraft:soul_sand_valley" }
+    else if id == 171i64 { "minecraft:crimson_forest" }
+    else if id == 172i64 { "minecraft:warped_forest" }
+    else if id == 173i64 { "minecraft:basalt_deltas" }
+    else if id == 174i64 { "minecraft:dripstone_caves" }
+    else if id == 175i64 { "minecraft:lush_caves" }
     else { "minecraft:plains" }
 }
 

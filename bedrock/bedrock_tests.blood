@@ -439,6 +439,17 @@ test "le nbt level.dat header and headerless roots" {
     t_u32_le(mut badhdr, 0u32)
     let bad_res: Result<LeRoot, LeNbtError> = try { .Ok(parse_level_dat(badhdr.view_of())?) } catch { e => .Err(e) }
     assert bad_res is .Err(.Truncated)
+    // Headerless empty root compound [0x0a, 0x00, 0x00, 0x00] is NOT mistaken for header version 10.
+    let empty_root: Vec<u8> = [LE_TAG_COMPOUND, 0u8, 0u8, LE_TAG_END]
+    let r_empty = parse_level_dat(empty_root.view_of())?
+    assert r_empty.name == ""
+    // Header payload length slices strictly to data[8..8+plen] (truncated plen fails even if extra bytes follow).
+    let short_plen: Vec<u8> = []
+    t_u32_le(mut short_plen, 10u32)
+    t_u32_le(mut short_plen, 3u32)
+    short_plen.push_bytes(payload.view_of())
+    let sp_res: Result<LeRoot, LeNbtError> = try { .Ok(parse_level_dat(short_plen.view_of())?) } catch { e => .Err(e) }
+    assert sp_res is .Err(.Truncated)
 }
 
 test "le nbt rejects truncated, malformed, over-cap and deeply nested inputs" {
@@ -461,6 +472,9 @@ test "le nbt rejects truncated, malformed, over-cap and deeply nested inputs" {
     // Non-empty list of TAG_End.
     let endlist: Vec<u8> = [10u8, 0u8, 0u8, 9u8, 1u8, 0u8, 65u8, 0u8, 1u8, 0u8, 0u8, 0u8]
     assert t_parse_nbt_err(endlist.view_of()) is .BadListType(0u8)
+    // Large list count on tiny buffer fails Truncated before allocating.
+    let trunclist: Vec<u8> = [10u8, 0u8, 0u8, 9u8, 1u8, 0u8, 65u8, 3u8, 0u8, 0u8, 0x10u8, 0u8]
+    assert t_parse_nbt_err(trunclist.view_of()) is .Truncated
     // Negative int-array length.
     let negarr: Vec<u8> = [10u8, 0u8, 0u8, 11u8, 1u8, 0u8, 65u8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8]
     assert t_parse_nbt_err(negarr.view_of()) is .NegativeLength
@@ -543,6 +557,10 @@ test "snappy rejects malformed or oversized blocks" {
     let mismatch: Vec<u8> = [5u8, 4u8, 97u8, 98u8]
     let r5: Result<Vec<u8>, SnappyError> = try { .Ok(decode_snappy(mismatch.view_of(), 16u64)?) } catch { e => .Err(e) }
     assert r5 is .Err(.BadLength)
+    // 5th varint byte with nonzero upper bits (overflows u32) fails BadVarint.
+    let bad_v5: Vec<u8> = [0x80u8, 0x80u8, 0x80u8, 0x80u8, 0x10u8]
+    let r6: Result<Vec<u8>, SnappyError> = try { .Ok(decode_snappy(bad_v5.view_of(), 16u64)?) } catch { e => .Err(e) }
+    assert r6 is .Err(.BadVarint)
 }
 
 // ===========================================================================
@@ -763,6 +781,75 @@ test "manifest deleted file excluded, missing files tolerated, unknown tags fall
         n += 1u64
     }
     assert n == 2u64
+
+    // Corrupt MANIFEST log framing falls back to scanning all .ldb files (does NOT claim manifest_ok with 0 tables).
+    let files3 = t_memory_files()
+    t_put_file(mut files3, "000001.ldb", t_sstable_clean(e1, 0u8))
+    t_put_file(mut files3, "000002.ldb", t_sstable_clean(e2, 0u8))
+    // Truncated 3-byte log header is invalid WAL framing.
+    let corrupt_manifest: Vec<u8> = [0xFFu8, 0xFEu8, 0xFDu8]
+    t_put_file(mut files3, "MANIFEST-000022", corrupt_manifest)
+    t_put_file(mut files3, "CURRENT", std.bytes.of_str("MANIFEST-000022\n"))
+    let store3 = open_store(move files3)
+    assert !store3.stats.manifest_ok
+    assert store3.stats.fallback_scan
+    assert store3.stats.tables == 2u64
+
+    // Corrupt WAL WriteBatch increments failed_logs and rejects inflated op counts without OOM.
+    let huge_batch: Vec<u8> = []
+    t_u64_le(mut huge_batch, 1u64)
+    t_u32_le(mut huge_batch, 1_000_000u32)
+    let hb_res: Result<Vec<WalOp>, DbError> = try { .Ok(decode_write_batch(huge_batch.view_of())?) } catch { e => .Err(e) }
+    assert hb_res is .Err(.Truncated)
+    let files4 = t_memory_files()
+    let bad_wal: Vec<u8> = []
+    bad_wal.push_bytes(t_log_record(huge_batch.view_of(), 1u8).view_of())
+    t_put_file(mut files4, "000005.log", bad_wal)
+    let store4 = open_store(move files4)
+    assert store4.stats.failed_logs == 1u64
+}
+
+test "leveldb block and table safety checks reject out-of-bounds and short index keys" {
+    // parse_block_kv: entry whose value length extends into the restart array fails Truncated.
+    let bad_blk: Vec<u8> = []
+    t_varint(mut bad_blk, 0u64)
+    t_varint(mut bad_blk, 1u64)
+    t_varint(mut bad_blk, 5u64)
+    bad_blk.push(65u8)
+    bad_blk.push(66u8)
+    t_u32_le(mut bad_blk, 0u32)
+    t_u32_le(mut bad_blk, 1u32)
+    let br: Result<Vec<Kv>, DbError> = try { .Ok(parse_block_kv(bad_blk.view_of())?) } catch { e => .Err(e) }
+    assert br is .Err(.Truncated)
+
+    // open_table: index key shorter than 8 bytes fails BadEntry so Table.lookup never underflows.
+    let data_entries: Vec<(Vec<u8>, Vec<u8>)> = []
+    data_entries.push((t_internal_key(b"a", 1u64, 1u8), std.bytes.of_str("1")))
+    let raw_block = t_prefix_block(data_entries)
+    let data_block = t_trailer_block(raw_block.view_of(), 0u8)
+    let data_size = data_block.len() - 5u64
+    let idx_entries: Vec<(Vec<u8>, Vec<u8>)> = []
+    let handle: Vec<u8> = []
+    t_varint(mut handle, 0u64)
+    t_varint(mut handle, data_size)
+    idx_entries.push((std.bytes.of_str("short"), handle))
+    let idx_raw = t_prefix_block(idx_entries)
+    let idx_block = t_trailer_block(idx_raw.view_of(), 0u8)
+    let index_off = data_block.len()
+    let idx_size = idx_block.len() - 5u64
+    let tbl: Vec<u8> = []
+    tbl.push_bytes(data_block.view_of())
+    tbl.push_bytes(idx_block.view_of())
+    let foot: Vec<u8> = []
+    t_varint(mut foot, 0u64)
+    t_varint(mut foot, 0u64)
+    t_varint(mut foot, index_off)
+    t_varint(mut foot, idx_size)
+    while foot.len() < 40u64 { foot.push(0u8) }
+    t_u64_le(mut foot, LEVELDB_MAGIC)
+    tbl.push_bytes(foot.view_of())
+    let tr: Result<Table, DbError> = try { .Ok(open_table("badidx.ldb", move tbl, MAX_BLOCK_OUT)?) } catch { e => .Err(e) }
+    assert tr is .Err(.BadEntry)
 }
 
 // ===========================================================================
@@ -874,7 +961,8 @@ test "subchunk bit packing round-trips for bits 1..8 and 16 (word padded)" {
         assert !l.uniform
         let check: u64 = 0u64
         while check < SUBCHUNK_CELLS {
-            let want = ((check * 13u64 + 5u64) % n).to_u32()
+            let src = ((check & 15u64) << 8u64) | (check & 240u64) | (check >> 8u64)
+            let want = ((src * 13u64 + 5u64) % n).to_u32()
             assert l.cell(check) == want
             assert l.indices[check] == want
             check += 1u64
@@ -964,7 +1052,77 @@ test "subchunk uniform bits=0, multi-layer and runtime-id palettes" {
     assert l3.palette[0u64].is_runtime && l3.palette[0u64].runtime_id == 10i32
     assert l3.palette[3u64].runtime_id == 40i32
     assert l3.palette[2u64].state_key() == "runtime:30"
-    assert l3.cell(3u64) == 3u32
+    // Bedrock XZY index 3 = (x=0, z=0, y=3) transposes to YZX index 3*256 = 768.
+    assert l3.cell(768u64) == 3u32
+    assert l3.cell(3u64) == 0u32
+
+    // Uniform runtime-id layer (bits=0, runtime_flag=1 -> header 1u8, followed by i32 LE id).
+    let p4: Vec<u8> = [9u8, 1u8, 0u8, 1u8]
+    t_u32_le(mut p4, 777u32)
+    let sc4 = decode_subchunk(p4.view_of())?
+    assert sc4.layers.len() == 1u64
+    assert sc4.layers[0u64].uniform && sc4.layers[0u64].runtime_flag
+    assert sc4.layers[0u64].palette[0u64].is_runtime && sc4.layers[0u64].palette[0u64].runtime_id == 777i32
+
+    // Empty subchunk with layer_count == 0 is valid.
+    let p5: Vec<u8> = [9u8, 0u8, 5u8]
+    let sc5 = decode_subchunk(p5.view_of())?
+    assert sc5.version == 9u8 && sc5.y == 5i32 && sc5.layers.len() == 0u64
+}
+
+test "subchunk transposes Bedrock XZY cell order to Java YZX order" {
+    let names: Vec<str> = ["minecraft:air", "minecraft:diamond_block"]
+    let indices: Vec<u32> = Vec.filled(SUBCHUNK_CELLS, 0u32)
+    // Place diamond_block at Bedrock (x=3, y=5, z=7) -> XZY index = 3*256 + 7*16 + 5 = 885.
+    let src_idx: u64 = 3u64 * 256u64 + 7u64 * 16u64 + 5u64
+    indices[src_idx] = 1u32
+    let layer = t_nbt_layer(1u8, indices, names)
+    let payload: Vec<u8> = [9u8, 1u8, 0u8]
+    payload.push_bytes(layer.view_of())
+    let sc = decode_subchunk(payload.view_of())?
+    let l = sc.layers[0u64]
+    // Expect diamond_block at Java YZX index = 5*256 + 7*16 + 3 = 1395.
+    let dst_idx: u64 = 5u64 * 256u64 + 7u64 * 16u64 + 3u64
+    assert l.cell(dst_idx) == 1u32
+    assert l.cell(src_idx) == 0u32
+}
+
+test "decode_data3d_biomes skips 512-byte heightmap and parses 3D biome sections safely" {
+    // Heightmap-only (512 bytes) -> empty, no trap.
+    let hm_only: Vec<u8> = Vec.filled(512u64, 0x2Au8)
+    assert decode_data3d_biomes(hm_only.view_of()).len() == 0u64
+
+    // Heightmap + underground section (187 = lush_caves) + surface uniform forest (4) + 0xFF copy.
+    let d3: Vec<u8> = Vec.filled(512u64, 0x40u8)
+    d3.push(0u8)
+    t_u32_le(mut d3, 187u32)
+    d3.push(0u8)
+    t_u32_le(mut d3, 4u32)
+    d3.push(0xFFu8)
+    let b1 = decode_data3d_biomes(d3.view_of())
+    assert b1.len() == 256u64 && b1[0u64] == 4i32 && b1[255u64] == 4i32
+
+    // Paletted 1-bit biome section: first 2048 cells palette[0]=1 (plains), rest palette[1]=2 (desert).
+    let d3p: Vec<u8> = Vec.filled(512u64, 0u8)
+    d3p.push(2u8)
+    let pidx: Vec<u32> = []
+    let ci: u64 = 0u64
+    while ci < SUBCHUNK_CELLS {
+        pidx.push(if ci < 2048u64 { 0u32 } else { 1u32 })
+        ci += 1u64
+    }
+    d3p.push_bytes(t_pack_indices(pidx, 1u8).view_of())
+    t_u32_le(mut d3p, 2u32)
+    t_u32_le(mut d3p, 1u32)
+    t_u32_le(mut d3p, 2u32)
+    d3p.push(0xFFu8)
+    let b2 = decode_data3d_biomes(d3p.view_of())
+    assert b2.len() == 256u64 && b2[0u64] == 1i32 && b2[200u64] == 2i32
+
+    // Truncated / corrupt biome section after heightmap never traps.
+    let trunc: Vec<u8> = Vec.filled(512u64, 0u8)
+    trunc.push(4u8)
+    assert decode_data3d_biomes(trunc.view_of()).len() == 0u64
 }
 
 test "subchunk rejects legacy versions, truncation and bad palette counts" {
@@ -1205,12 +1363,9 @@ test "synthetic world scan builds chunk index, decodes subchunks, biomes and blo
     let files = t_memory_files()
     let entries: Vec<(Vec<u8>, Vec<u8>)> = []
     let kdata3d = chunk_key(0i32, 0i32, 0i32, KEY_DATA3D, false, 0i32)
-    let d3: Vec<u8> = []
-    let bi: u64 = 0u64
-    while bi < 256u64 {
-        t_u16_le(mut d3, 4u16)
-        bi += 1u64
-    }
+    let d3: Vec<u8> = Vec.filled(512u64, 0u8)
+    d3.push(0u8)
+    t_u32_le(mut d3, 4u32)
     entries.push((t_internal_key(kdata3d.view_of(), 1u64, 1u8), d3))
     let ksub0 = chunk_key(0i32, 0i32, 0i32, KEY_SUBCHUNK, true, 0i32)
     let names: Vec<str> = ["minecraft:stone", "minecraft:air"]
@@ -1230,11 +1385,15 @@ test "synthetic world scan builds chunk index, decodes subchunks, biomes and blo
     payload1.push_bytes(dirt_entry.view_of())
     entries.push((t_internal_key(ksub1.view_of(), 3u64, 1u8), payload1))
     let kbe = chunk_key(0i32, 0i32, 0i32, KEY_BLOCK_ENTITY, false, 0i32)
-    // Block entity compound with id "Chest".
+    // Two concatenated block entity compounds: "Chest" and "Furnace".
     let be_val: Vec<u8> = []
     t_u8(mut be_val, LE_TAG_COMPOUND)
     t_str_le(mut be_val, "")
     t_named_str(mut be_val, "id", "Chest")
+    t_u8(mut be_val, LE_TAG_END)
+    t_u8(mut be_val, LE_TAG_COMPOUND)
+    t_str_le(mut be_val, "")
+    t_named_str(mut be_val, "id", "Furnace")
     t_u8(mut be_val, LE_TAG_END)
     entries.push((t_internal_key(kbe.view_of(), 4u64, 1u8), be_val))
     let kdim = chunk_key(5i32, 6i32, 1i32, KEY_SUBCHUNK, true, 2i32)
@@ -1306,6 +1465,7 @@ test "synthetic world scan builds chunk index, decodes subchunks, biomes and blo
     assert (inv.biomes.lookup(4i32) ?? 0u64) == 256u64
     assert inv.block_entity_records == 1u64
     assert (inv.block_entity_ids.lookup("Chest") ?? 0u64) == 1u64
+    assert (inv.block_entity_ids.lookup("Furnace") ?? 0u64) == 1u64
     // Store point lookup still works after scanning.
     let hay = world.store.get(ksub0.view_of())
     assert hay.is_some()
@@ -1464,15 +1624,39 @@ test "map: colour, wood, slab, stairs, door, trapdoor, water and property famili
 
     let dr = map_block("minecraft:oak_door", [("direction", "2"), ("upper_block_bit", "true"), ("door_hinge_bit", "true"), ("open_bit", "true")])
     assert dr.name == "minecraft:oak_door"
-    assert t_ms_prop(dr, "facing") == "south" && t_ms_prop(dr, "half") == "upper"
+    assert t_ms_prop(dr, "facing") == "west" && t_ms_prop(dr, "half") == "upper"
     assert t_ms_prop(dr, "hinge") == "right" && t_ms_prop(dr, "open") == "true"
+    let dr_s = map_block("minecraft:oak_door", [("direction", "1")])
+    assert t_ms_prop(dr_s, "facing") == "south"
     let dr2 = map_block("minecraft:acacia_door", [("minecraft:cardinal_direction", "east"), ("open_bit", "false")])
     assert t_ms_prop(dr2, "facing") == "east" && t_ms_prop(dr2, "half") == "lower"
 
     let tr = map_block("minecraft:oak_trapdoor", [("direction", "3"), ("upside_down_bit", "true"), ("open_bit", "true")])
     assert t_ms_prop(tr, "facing") == "north" && t_ms_prop(tr, "half") == "top" && t_ms_prop(tr, "open") == "true"
     let fg = map_block("minecraft:spruce_fence_gate", [("direction", "0"), ("in_wall_bit", "true"), ("open_bit", "false")])
-    assert t_ms_prop(fg, "facing") == "east" && t_ms_prop(fg, "in_wall") == "true" && t_ms_prop(fg, "open") == "false"
+    assert t_ms_prop(fg, "facing") == "south" && t_ms_prop(fg, "in_wall") == "true" && t_ms_prop(fg, "open") == "false"
+    let fg3 = map_block("minecraft:spruce_fence_gate", [("direction", "3")])
+    assert t_ms_prop(fg3, "facing") == "east"
+
+    // Wall torch direction is inverted (Bedrock names the attached wall; Java names facing away).
+    let wt = map_block("minecraft:torch", [("torch_facing_direction", "north")])
+    assert wt.name == "minecraft:wall_torch" && t_ms_prop(wt, "facing") == "south"
+    let wt2 = map_block("minecraft:soul_torch", [("torch_facing_direction", "east")])
+    assert wt2.name == "minecraft:soul_wall_torch" && t_ms_prop(wt2, "facing") == "west"
+    // Standing redstone_torch has no invalid waterlogged property.
+    let rt = map_block("minecraft:redstone_torch", [("torch_facing_direction", "top")])
+    assert rt.name == "minecraft:redstone_torch" && t_ms_prop(rt, "lit") == "true" && t_ms_prop(rt, "waterlogged") == ""
+    // mangrove_roots has no axis; muddy_mangrove_roots, purpur_pillar and pale_oak_log/wood have axis.
+    let mr = map_block("minecraft:mangrove_roots", [("pillar_axis", "x")])
+    assert mr.name == "minecraft:mangrove_roots" && t_ms_prop(mr, "axis") == ""
+    let mmr = map_block("minecraft:muddy_mangrove_roots", [("pillar_axis", "x")])
+    assert mmr.name == "minecraft:muddy_mangrove_roots" && t_ms_prop(mmr, "axis") == "x"
+    let ppil = map_block("minecraft:purpur_block", [("chisel_type", "lines"), ("pillar_axis", "z")])
+    assert ppil.name == "minecraft:purpur_pillar" && t_ms_prop(ppil, "axis") == "z"
+    let polog = map_block("minecraft:pale_oak_log", [("pillar_axis", "x")])
+    assert polog.name == "minecraft:oak_log" && t_ms_prop(polog, "axis") == "x"
+    let powood = map_block("minecraft:pale_oak_wood", [("pillar_axis", "z")])
+    assert powood.name == "minecraft:oak_wood" && t_ms_prop(powood, "axis") == "z"
 
     let water = map_block("minecraft:flowing_water", [("liquid_depth", "5")])
     assert water.name == "minecraft:water" && t_ms_prop(water, "level") == "5"
@@ -1523,8 +1707,22 @@ test "map: state key parser, biome table and report helpers" {
     assert biome_name(1i64) == "minecraft:plains"
     assert biome_name(4i64) == "minecraft:forest"
     assert biome_name(6i64) == "minecraft:swamp"
-    assert biome_name(39i64) == "minecraft:badlands"
-    assert biome_name(44i64) == "minecraft:warm_ocean"
+    assert biome_name(35i64) == "minecraft:savanna"
+    assert biome_name(36i64) == "minecraft:savanna_plateau"
+    assert biome_name(37i64) == "minecraft:badlands"
+    assert biome_name(38i64) == "minecraft:wooded_badlands"
+    assert biome_name(39i64) == "minecraft:wooded_badlands"
+    assert biome_name(40i64) == "minecraft:warm_ocean"
+    assert biome_name(44i64) == "minecraft:cold_ocean"
+    assert biome_name(47i64) == "minecraft:deep_frozen_ocean"
+    assert biome_name(48i64) == "minecraft:bamboo_jungle"
+    assert biome_name(129i64) == "minecraft:sunflower_plains"
+    assert biome_name(165i64) == "minecraft:eroded_badlands"
+    assert biome_name(178i64) == "minecraft:soul_sand_valley"
+    assert biome_name(186i64) == "minecraft:meadow"
+    assert biome_name(191i64) == "minecraft:mangrove_swamp"
+    assert biome_name(192i64) == "minecraft:cherry_grove"
+    assert biome_name(193i64) == "minecraft:pale_garden"
     assert biome_name(123456i64) == "minecraft:plains"
     // Pure inventory report without a pack: known set built by hand is not constructible
     // outside, so exercise map_block coverage via inventory state_counts parsing.
@@ -1535,33 +1733,31 @@ test "map: state key parser, biome table and report helpers" {
 priv fn t_build_bridge_world(kind: u8) -> (World, ChunkIndex) {
     let files = t_memory_files()
     let entries: Vec<(Vec<u8>, Vec<u8>)> = []
-    // Data3D surface slice: 256 x u16 forest (id 4).
+    // Data3D: 512-byte heightmap + uniform forest (id 4) biome section.
     let kdata3d = chunk_key(0i32, 0i32, 0i32, KEY_DATA3D, false, 0i32)
-    let d3: Vec<u8> = []
-    let bi: u64 = 0u64
-    while bi < 256u64 {
-        t_u16_le(mut d3, 4u16)
-        bi += 1u64
-    }
+    let d3: Vec<u8> = Vec.filled(512u64, 0u8)
+    d3.push(0u8)
+    t_u32_le(mut d3, 4u32)
     entries.push((t_internal_key(kdata3d.view_of(), 1u64, 1u8), d3))
 
     if kind == 0u8 {
-        // Subchunk y=0: layer0 [air, stone, grass] with stone at (0,0,0), air at x=1, grass at x=2;
-        // layer1 uniform water -> x=1 becomes water (layer0 air + layer1 water).
+        // Subchunk y=0 in Bedrock XZY order (x*256 + z*16 + y):
+        // layer0 [air, stone, grass] with stone at (0,0,0)=0, air at (1,0,0)=256, grass at (2,0,0)=512;
+        // layer1 water at (1,0,0)=256 -> becomes water (layer0 air + layer1 water).
         let names: Vec<str> = ["minecraft:air", "minecraft:stone", "minecraft:grass"]
         let idx: Vec<u32> = []
         let c: u64 = 0u64
         while c < SUBCHUNK_CELLS {
-            let v: u32 = if c == 0u64 { 1u32 } else if c == 2u64 { 2u32 } else { 0u32 }
+            let v: u32 = if c == 0u64 { 1u32 } else if c == 512u64 { 2u32 } else { 0u32 }
             idx.push(v)
             c += 1u64
         }
         let l0 = t_nbt_layer(2u8, idx, names)
-        // Layer1: bits=1 palette [air, water], water only at cell 1.
+        // Layer1: bits=1 palette [air, water], water only at Bedrock XZY (x=1,y=0,z=0) = 256.
         let idx1: Vec<u32> = []
         let c1: u64 = 0u64
         while c1 < SUBCHUNK_CELLS {
-            idx1.push(if c1 == 1u64 { 1u32 } else { 0u32 })
+            idx1.push(if c1 == 256u64 { 1u32 } else { 0u32 })
             c1 += 1u64
         }
         let l1 = t_nbt_layer(1u8, idx1, ["minecraft:air", "minecraft:water"])
@@ -1586,18 +1782,34 @@ priv fn t_build_bridge_world(kind: u8) -> (World, ChunkIndex) {
         let kleg = chunk_key(1i32, 0i32, 0i32, KEY_LEGACY_TERRAIN, false, 0i32)
         let lt: Vec<u8> = [0u8, 0u8, 0u8, 0u8]
         entries.push((t_internal_key(kleg.view_of(), 2u64, 1u8), lt))
-    } else {
-        // Fence neighbour synthesis: two adjacent oak fences at x=0 and x=1 on y=0,z=0.
+    } else if kind == 2u8 {
+        // Fence neighbour synthesis: two adjacent oak fences at (x=0,y=0,z=0)=0 and (x=1,y=0,z=0)=256 in Bedrock XZY.
         let names: Vec<str> = ["minecraft:air", "minecraft:oak_fence"]
         let idx: Vec<u32> = []
         let c: u64 = 0u64
         while c < SUBCHUNK_CELLS {
-            idx.push(if c == 0u64 || c == 1u64 { 1u32 } else { 0u32 })
+            idx.push(if c == 0u64 || c == 256u64 { 1u32 } else { 0u32 })
             c += 1u64
         }
         let l0 = t_nbt_layer(1u8, idx, names)
         let p0: Vec<u8> = [9u8, 1u8, 0u8]
         p0.push_bytes(l0.view_of())
+        let ksub0 = chunk_key(0i32, 0i32, 0i32, KEY_SUBCHUNK, true, 0i32)
+        entries.push((t_internal_key(ksub0.view_of(), 2u64, 1u8), p0))
+    } else {
+        // Waterlogging: layer0 has oak_stairs at x=0 and stone at x=1; layer1 has water at both x=0 and x=1.
+        let names: Vec<str> = ["minecraft:air", "minecraft:oak_stairs", "minecraft:stone"]
+        let idx: Vec<u32> = Vec.filled(SUBCHUNK_CELLS, 0u32)
+        idx[0u64] = 1u32
+        idx[256u64] = 2u32
+        let l0 = t_nbt_layer(2u8, idx, names)
+        let idx1: Vec<u32> = Vec.filled(SUBCHUNK_CELLS, 0u32)
+        idx1[0u64] = 1u32
+        idx1[256u64] = 1u32
+        let l1 = t_nbt_layer(1u8, idx1, ["minecraft:air", "minecraft:water"])
+        let p0: Vec<u8> = [9u8, 2u8, 0u8]
+        p0.push_bytes(l0.view_of())
+        p0.push_bytes(l1.view_of())
         let ksub0 = chunk_key(0i32, 0i32, 0i32, KEY_SUBCHUNK, true, 0i32)
         entries.push((t_internal_key(ksub0.view_of(), 2u64, 1u8), p0))
     }
@@ -1698,6 +1910,21 @@ test "bridge: fence neighbour connection synthesis" {
     // A lone air cell outside stays air (no fence at x=2).
     let p2 = s.cells.view_of()[2u64].to_u64()
     assert s.palette.view_of()[p2].name == "minecraft:air"
+}
+
+test "bridge: layer1 water preserves waterlogged=true on waterloggable layer0 blocks" {
+    let (world, idx) = t_build_bridge_world(3u8)
+    let dc = decode_chunk(world, idx, 0i32, 0i32, 0i32)
+    assert dc.sections.len() == 1u64
+    let s = dc.sections.view_of()[0u64]
+    let p0 = s.cells.view_of()[0u64].to_u64()
+    let p1 = s.cells.view_of()[1u64].to_u64()
+    let st0 = s.palette.view_of()[p0]
+    let st1 = s.palette.view_of()[p1]
+    assert st0.name == "minecraft:oak_stairs"
+    assert prop_or(st0.props.view_of(), "waterlogged", "") == "true"
+    assert st1.name == "minecraft:stone"
+    assert prop_or(st1.props.view_of(), "waterlogged", "") == ""
 }
 
 test "env gated real Bedrock mapping coverage + chunk bridge (VOXEL_BEDROCK_DIR)" {

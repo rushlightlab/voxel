@@ -241,6 +241,8 @@ static VxApp *app_from_handle(uint64_t handle) {
     return app_slot(a) ? a : NULL;
 }
 
+VxApp *vx_app_from_handle(uint64_t handle) { return app_from_handle(handle); }
+
 // ---------------------------------------------------------------------------
 // DXGI factory and adapter enumeration
 // ---------------------------------------------------------------------------
@@ -1395,29 +1397,40 @@ static bool create_ui_pipeline(VxApp *a) {
 }
 
 // Creates the UI atlas texture (1024x1024 RGBA8 UNORM, initial upload of opaque RGB / transparent
-// alpha with texel (0,0) opaque white), its SRV in heap slot VX_SRV_UI_SLOT, the mapped 4 MB
-// atlas UPLOAD mirror, the per-back-buffer vertex ring and the shared quad index pattern.
-// Requires the upload path and the SRV heap (called from init_gpu after the world pipelines).
+// alpha with texel (0,0) opaque white), its SRV in heap slot VX_SRV_UI_SLOT, a CPU-side 4 MB
+// atlas mirror written by vx_text.c, per-back-buffer mapped 4 MB UPLOAD staging buffers (so CPU
+// writes never race with an in-flight GPU CopyTextureRegion), the per-back-buffer vertex ring
+// and the shared quad index pattern. Requires the upload path and the SRV heap.
 static bool create_ui_resources(VxApp *a) {
     if (!a || !a->device || !a->srv_heap) return false;
 
-    a->ui_atlas_upload = create_buffer_resource(a->device, D3D12_HEAP_TYPE_UPLOAD,
-                                                D3D12_RESOURCE_STATE_GENERIC_READ, (uint64_t)VX_UI_ATLAS_BYTES);
-    if (!a->ui_atlas_upload) {
-        vx_set_error("UI atlas upload buffer allocation failed");
-        return false;
+    a->ui_atlas_cpu = (uint8_t *)malloc(VX_UI_ATLAS_BYTES);
+    if (!a->ui_atlas_cpu) {
+        vx_set_error("UI atlas CPU mirror allocation failed");
+        goto fail;
     }
-    void *mapped = NULL;
-    if (FAILED(ID3D12Resource_Map(a->ui_atlas_upload, 0u, NULL, &mapped)) || !mapped) {
-        vx_set_error("UI atlas upload buffer map failed");
-        return false;
-    }
-    a->ui_atlas_mapped = (uint8_t *)mapped;
-    memset(a->ui_atlas_mapped, 0xFF, VX_UI_ATLAS_BYTES);
+    memset(a->ui_atlas_cpu, 0xFF, VX_UI_ATLAS_BYTES);
     for (size_t i = 0u; i < (size_t)VX_UI_ATLAS_DIM * (size_t)VX_UI_ATLAS_DIM; i++) {
-        a->ui_atlas_mapped[i * 4u + 3u] = 0u;
+        a->ui_atlas_cpu[i * 4u + 3u] = 0u;
     }
-    a->ui_atlas_mapped[3] = 0xFFu; // solid-fill texel (0,0): white, opaque
+    a->ui_atlas_cpu[3] = 0xFFu; // solid-fill texel (0,0): white, opaque
+
+    for (uint32_t bi = 0u; bi < VX_SWAPCHAIN_BUFFERS; bi++) {
+        a->ui_atlas_upload[bi] = create_buffer_resource(a->device, D3D12_HEAP_TYPE_UPLOAD,
+                                                        D3D12_RESOURCE_STATE_GENERIC_READ,
+                                                        (uint64_t)VX_UI_ATLAS_BYTES);
+        if (!a->ui_atlas_upload[bi]) {
+            vx_set_error("UI atlas upload buffer allocation failed");
+            goto fail;
+        }
+        void *mapped_u = NULL;
+        if (FAILED(ID3D12Resource_Map(a->ui_atlas_upload[bi], 0u, NULL, &mapped_u)) || !mapped_u) {
+            vx_set_error("UI atlas upload buffer map failed");
+            goto fail;
+        }
+        a->ui_atlas_mapped[bi] = (uint8_t *)mapped_u;
+    }
+    memcpy(a->ui_atlas_mapped[0], a->ui_atlas_cpu, VX_UI_ATLAS_BYTES);
 
     D3D12_HEAP_PROPERTIES hp;
     memset(&hp, 0, sizeof(hp));
@@ -1440,7 +1453,7 @@ static bool create_ui_resources(VxApp *a) {
                                                       (void **)&a->ui_atlas);
     if (FAILED(hr) || !a->ui_atlas) {
         vx_set_error("CreateCommittedResource(ui atlas) failed (0x%08lX)", (unsigned long)hr);
-        return false;
+        goto fail;
     }
     D3D12_SHADER_RESOURCE_VIEW_DESC srv;
     memset(&srv, 0, sizeof(srv));
@@ -1454,10 +1467,10 @@ static bool create_ui_resources(VxApp *a) {
     ID3D12Device_CreateShaderResourceView(a->device, a->ui_atlas, &srv, srv_cpu_handle(a, VX_SRV_UI_SLOT));
 
     // Full initial upload (COPY_DEST -> PIXEL_SHADER_RESOURCE for the atlas lifetime).
-    if (!upload_begin(a)) return false;
+    if (!upload_begin(a)) goto fail;
     D3D12_TEXTURE_COPY_LOCATION src;
     memset(&src, 0, sizeof(src));
-    src.pResource = a->ui_atlas_upload;
+    src.pResource = a->ui_atlas_upload[0];
     src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
     src.PlacedFootprint.Offset = 0u;
     src.PlacedFootprint.Footprint.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -1473,7 +1486,7 @@ static bool create_ui_resources(VxApp *a) {
     ID3D12GraphicsCommandList_CopyTextureRegion(a->upload_cmd, &dst, 0u, 0u, 0u, &src, NULL);
     barrier_transition(a->upload_cmd, a->ui_atlas, D3D12_RESOURCE_STATE_COPY_DEST,
                        D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-    if (!upload_end(a)) return false;
+    if (!upload_end(a)) goto fail;
 
     // Per-back-buffer UI vertex ring: VX_MAX_UI_VERTICES * 20 B per swapchain buffer, mapped.
     a->ui_vb = create_buffer_resource(a->device, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ,
@@ -1481,12 +1494,12 @@ static bool create_ui_resources(VxApp *a) {
                                           VX_UI_VERTEX_BYTES);
     if (!a->ui_vb) {
         vx_set_error("UI vertex ring allocation failed");
-        return false;
+        goto fail;
     }
-    mapped = NULL;
+    void *mapped = NULL;
     if (FAILED(ID3D12Resource_Map(a->ui_vb, 0u, NULL, &mapped)) || !mapped) {
         vx_set_error("UI vertex ring map failed");
-        return false;
+        goto fail;
     }
     a->ui_vb_mapped = (uint8_t *)mapped;
 
@@ -1497,12 +1510,12 @@ static bool create_ui_resources(VxApp *a) {
                                       (uint64_t)ib_bytes);
     if (!a->ui_ib) {
         vx_set_error("UI index buffer allocation failed");
-        return false;
+        goto fail;
     }
     mapped = NULL;
     if (FAILED(ID3D12Resource_Map(a->ui_ib, 0u, NULL, &mapped)) || !mapped) {
         vx_set_error("UI index buffer map failed");
-        return false;
+        goto fail;
     }
     uint32_t *idx = (uint32_t *)mapped;
     for (size_t q = 0u; q < quad_cap; q++) {
@@ -1516,12 +1529,35 @@ static bool create_ui_resources(VxApp *a) {
     }
     ID3D12Resource_Unmap(a->ui_ib, 0u, NULL);
 
-    a->text = vx_text_create(a->ui_atlas_mapped);
+    a->text = vx_text_create(a->ui_atlas_cpu);
     if (!a->text) {
         vx_set_error("UI text engine initialization failed");
-        return false;
+        goto fail;
     }
     return true;
+
+fail:
+    if (a->text) {
+        vx_text_destroy(a->text);
+        a->text = NULL;
+    }
+    COM_RELEASE(a->ui_ib);
+    if (a->ui_vb && a->ui_vb_mapped) {
+        ID3D12Resource_Unmap(a->ui_vb, 0u, NULL);
+        a->ui_vb_mapped = NULL;
+    }
+    COM_RELEASE(a->ui_vb);
+    COM_RELEASE(a->ui_atlas);
+    for (uint32_t bi = 0u; bi < VX_SWAPCHAIN_BUFFERS; bi++) {
+        if (a->ui_atlas_upload[bi] && a->ui_atlas_mapped[bi]) {
+            ID3D12Resource_Unmap(a->ui_atlas_upload[bi], 0u, NULL);
+            a->ui_atlas_mapped[bi] = NULL;
+        }
+        COM_RELEASE(a->ui_atlas_upload[bi]);
+    }
+    free(a->ui_atlas_cpu);
+    a->ui_atlas_cpu = NULL;
+    return false;
 }
 
 static D3D12_CPU_DESCRIPTOR_HANDLE rtv_handle(VxApp *a, uint32_t slot) {
@@ -1665,8 +1701,8 @@ static bool create_depth(VxApp *a) {
 }
 
 // Creates one RGBA16F render-target texture (initial PIXEL_SHADER_RESOURCE) for the HDR scene,
-// scene copy or bloom chain. Returns NULL on failure.
-static ID3D12Resource *create_hdr_texture(VxApp *a, uint32_t w, uint32_t h) {
+// scene copy or bloom chain, with an optimized clear value matching begin_scene_pass.
+static ID3D12Resource *create_hdr_texture_a(VxApp *a, uint32_t w, uint32_t h, float clear_a) {
     D3D12_HEAP_PROPERTIES hp;
     memset(&hp, 0, sizeof(hp));
     hp.Type = D3D12_HEAP_TYPE_DEFAULT;
@@ -1683,9 +1719,16 @@ static ID3D12Resource *create_hdr_texture(VxApp *a, uint32_t w, uint32_t h) {
     d.SampleDesc.Count = 1u;
     d.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
     d.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+    D3D12_CLEAR_VALUE cv;
+    memset(&cv, 0, sizeof(cv));
+    cv.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    cv.Color[0] = 0.020f;
+    cv.Color[1] = 0.026f;
+    cv.Color[2] = 0.045f;
+    cv.Color[3] = clear_a;
     ID3D12Resource *res = NULL;
     HRESULT hr = ID3D12Device_CreateCommittedResource(a->device, &hp, D3D12_HEAP_FLAG_NONE, &d,
-                                                      D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, NULL,
+                                                      D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &cv,
                                                       &IID_ID3D12Resource, (void **)&res);
     if (FAILED(hr) || !res) {
         vx_set_error("CreateCommittedResource(HDR %ux%u) failed (0x%08lX)", w, h, (unsigned long)hr);
@@ -1693,6 +1736,10 @@ static ID3D12Resource *create_hdr_texture(VxApp *a, uint32_t w, uint32_t h) {
         return NULL;
     }
     return res;
+}
+
+static ID3D12Resource *create_hdr_texture(VxApp *a, uint32_t w, uint32_t h) {
+    return create_hdr_texture_a(a, w, h, 1.0f);
 }
 
 static void create_hdr_rtv_srv(VxApp *a, ID3D12Resource *res, uint32_t rtv_slot, uint32_t srv_slot) {
@@ -1734,9 +1781,16 @@ static ID3D12Resource *create_ldr_texture(VxApp *a, uint32_t w, uint32_t h) {
     d.SampleDesc.Count = 1u;
     d.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
     d.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+    D3D12_CLEAR_VALUE cv;
+    memset(&cv, 0, sizeof(cv));
+    cv.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    cv.Color[0] = 0.020f;
+    cv.Color[1] = 0.026f;
+    cv.Color[2] = 0.045f;
+    cv.Color[3] = 1.0f;
     ID3D12Resource *res = NULL;
     HRESULT hr = ID3D12Device_CreateCommittedResource(a->device, &hp, D3D12_HEAP_FLAG_NONE, &d,
-                                                      D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, NULL,
+                                                      D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &cv,
                                                       &IID_ID3D12Resource, (void **)&res);
     if (FAILED(hr) || !res) {
         vx_set_error("CreateCommittedResource(LDR %ux%u) failed (0x%08lX)", w, h, (unsigned long)hr);
@@ -2942,6 +2996,9 @@ static ID3D12Resource *create_buffer_resource(ID3D12Device *dev, D3D12_HEAP_TYPE
     d.Format = DXGI_FORMAT_UNKNOWN;
     d.SampleDesc.Count = 1u;
     d.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    // D3D12 buffers on DEFAULT heaps always start in COMMON and implicitly promote on first use;
+    // passing any other state triggers CREATERESOURCE_STATE_IGNORED under the debug layer.
+    if (heap == D3D12_HEAP_TYPE_DEFAULT) initial = D3D12_RESOURCE_STATE_COMMON;
     ID3D12Resource *r = NULL;
     HRESULT hr = ID3D12Device_CreateCommittedResource(dev, &hp, D3D12_HEAP_FLAG_NONE, &d, initial, NULL,
                                                       &IID_ID3D12Resource, (void **)&r);
@@ -3011,12 +3068,28 @@ uint64_t vx_mesh_upload(uint64_t handle, const VxWorldVertex *vertices, size_t v
     }
 
     void *p = NULL;
-    ID3D12Resource_Map(vb_up, 0u, NULL, &p);
-    if (p) memcpy(p, vertices, (size_t)vb_bytes);
+    HRESULT hr = ID3D12Resource_Map(vb_up, 0u, NULL, &p);
+    if (FAILED(hr) || !p) {
+        vx_set_error("vx_mesh_upload: vertex staging Map failed (0x%08lX)", (unsigned long)hr);
+        COM_RELEASE(vb);
+        COM_RELEASE(ib);
+        COM_RELEASE(vb_up);
+        COM_RELEASE(ib_up);
+        return 0u;
+    }
+    memcpy(p, vertices, (size_t)vb_bytes);
     ID3D12Resource_Unmap(vb_up, 0u, NULL);
     p = NULL;
-    ID3D12Resource_Map(ib_up, 0u, NULL, &p);
-    if (p) memcpy(p, indices, (size_t)ib_bytes);
+    hr = ID3D12Resource_Map(ib_up, 0u, NULL, &p);
+    if (FAILED(hr) || !p) {
+        vx_set_error("vx_mesh_upload: index staging Map failed (0x%08lX)", (unsigned long)hr);
+        COM_RELEASE(vb);
+        COM_RELEASE(ib);
+        COM_RELEASE(vb_up);
+        COM_RELEASE(ib_up);
+        return 0u;
+    }
+    memcpy(p, indices, (size_t)ib_bytes);
     ID3D12Resource_Unmap(ib_up, 0u, NULL);
 
     if (!upload_begin(a)) {
@@ -3857,11 +3930,15 @@ static void release_app(VxApp *a) {
         vx_text_destroy(a->text);
         a->text = NULL;
     }
-    if (a->ui_atlas_upload && a->ui_atlas_mapped) {
-        ID3D12Resource_Unmap(a->ui_atlas_upload, 0u, NULL);
-        a->ui_atlas_mapped = NULL;
+    for (uint32_t i = 0u; i < VX_SWAPCHAIN_BUFFERS; i++) {
+        if (a->ui_atlas_upload[i] && a->ui_atlas_mapped[i]) {
+            ID3D12Resource_Unmap(a->ui_atlas_upload[i], 0u, NULL);
+            a->ui_atlas_mapped[i] = NULL;
+        }
+        COM_RELEASE(a->ui_atlas_upload[i]);
     }
-    COM_RELEASE(a->ui_atlas_upload);
+    free(a->ui_atlas_cpu);
+    a->ui_atlas_cpu = NULL;
     COM_RELEASE(a->ui_atlas);
     if (a->ui_vb && a->ui_vb_mapped) {
         ID3D12Resource_Unmap(a->ui_vb, 0u, NULL);
@@ -3942,14 +4019,12 @@ uint64_t vx_app_create(const char *title_utf8, uint32_t width, uint32_t height, 
 void vx_app_destroy(uint64_t handle) {
     VxApp *a = app_from_handle(handle);
     if (!a) return;
-    if (!a->device_removed) wait_gpu_idle(a);
+    bool removed = a->device_removed || (a->device && ID3D12Device_GetDeviceRemovedReason(a->device) != S_OK);
+    if (!removed) wait_gpu_idle(a);
     pt_log_debug_summary(a);
     pt_release(a);
     VxApp **slot = app_slot(a);
     if (slot) *slot = NULL;
-
-    bool removed = a->device_removed || (a->device && ID3D12Device_GetDeviceRemovedReason(a->device) != S_OK);
-    if (!removed) wait_gpu_idle(a);
     release_app(a);
     free(a);
 }
@@ -3979,6 +4054,27 @@ bool vx_app_set_title_n(uint64_t handle, const char *title_utf8, size_t title_le
     char buf[256];
     if (!title_utf8) return false;
     size_t n = title_len < sizeof(buf) - 1u ? title_len : sizeof(buf) - 1u;
+    if (n > 0u) {
+        size_t start = n;
+        while (start > 0u && ((unsigned char)title_utf8[start - 1u] & 0xC0u) == 0x80u) {
+            start--;
+        }
+        if (start == 0u) {
+            n = 0u;
+        } else {
+            unsigned char lead = (unsigned char)title_utf8[start - 1u];
+            size_t expected = 1u;
+            if ((lead & 0x80u) == 0u) expected = 1u;
+            else if ((lead & 0xE0u) == 0xC0u) expected = 2u;
+            else if ((lead & 0xF0u) == 0xE0u) expected = 3u;
+            else if ((lead & 0xF8u) == 0xF0u) expected = 4u;
+            else {
+                n = start - 1u;
+                expected = 0u;
+            }
+            if (expected > 0u && n - (start - 1u) < expected) n = start - 1u;
+        }
+    }
     memcpy(buf, title_utf8, n);
     buf[n] = '\0';
     return vx_app_set_title(handle, buf);
@@ -4101,22 +4197,26 @@ static void close_open_shadow(VxApp *a) {
     a->frame_shadow_valid = true;
 }
 
-static void set_full_viewport(VxApp *a) {
+static void set_viewport(VxApp *a, uint32_t w, uint32_t h) {
+    if (w == 0u) w = 1u;
+    if (h == 0u) h = 1u;
     D3D12_VIEWPORT vp;
     vp.TopLeftX = 0.0f;
     vp.TopLeftY = 0.0f;
-    vp.Width = (float)a->width;
-    vp.Height = (float)a->height;
+    vp.Width = (float)w;
+    vp.Height = (float)h;
     vp.MinDepth = 0.0f;
     vp.MaxDepth = 1.0f;
     D3D12_RECT sc;
     sc.left = 0;
     sc.top = 0;
-    sc.right = (LONG)a->width;
-    sc.bottom = (LONG)a->height;
+    sc.right = (LONG)w;
+    sc.bottom = (LONG)h;
     ID3D12GraphicsCommandList_RSSetViewports(a->cmd, 1u, &vp);
     ID3D12GraphicsCommandList_RSSetScissorRects(a->cmd, 1u, &sc);
 }
+
+static void set_full_viewport(VxApp *a) { set_viewport(a, a->width, a->height); }
 
 // Starts the HDR scene pass once: transitions hdr_scene to RENDER_TARGET, clears it (linear
 // dark clear) + the scene depth, binds the HDR RTV + writable depth DSV, sets the viewport.
@@ -4326,6 +4426,7 @@ static bool run_post(VxApp *a) {
     float qh = (float)(a->bloom_quarter_h > 0u ? a->bloom_quarter_h : 1u);
 
     // 1. Bright-pass + half-res downsample of the HDR scene.
+    set_viewport(a, a->bloom_half_w, a->bloom_half_h);
     float p_bright[4] = { 0.0f, 0.0f, inv_w, inv_h };
     post_draw_fullscreen(a, a->post_bright_pso, VX_RTV_BLOOM_HALF_A_SLOT, a->bloom_half[0], p_bright,
                          VX_SRV_HDR_SCENE_SLOT, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX);
@@ -4337,6 +4438,7 @@ static bool run_post(VxApp *a) {
     post_draw_fullscreen(a, a->post_blur_pso, VX_RTV_BLOOM_HALF_A_SLOT, a->bloom_half[0], p_v,
                          VX_SRV_BLOOM_HALF_B_SLOT, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX);
     // 4. Quarter-res downsample of the half-res bloom.
+    set_viewport(a, a->bloom_quarter_w, a->bloom_quarter_h);
     float p_down[4] = { 0.0f, 0.0f, 1.0f / hw, 1.0f / hh };
     post_draw_fullscreen(a, a->post_down_pso, VX_RTV_BLOOM_QUARTER_A_SLOT, a->bloom_quarter[0], p_down,
                          VX_SRV_BLOOM_HALF_A_SLOT, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX);
@@ -4353,6 +4455,7 @@ static bool run_post(VxApp *a) {
     post_draw_fullscreen(a, a->post_godray_pso, VX_RTV_GODRAY_SLOT, a->godray_target, p_ray,
                          VX_SRV_BLOOM_QUARTER_A_SLOT, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX);
     // 7. Composite: HDR (DOF/tilt-shift, sharpen/clarity) + particles + finishing FX + bloom
+    set_full_viewport(a);
     //    (halation) + god rays -> exposure -> ACES -> grade -> split tone -> warmth/tint ->
     //    underwater -> LUT -> vignette -> leaks -> grain. With FXAA, a built-in style card or a
     //    custom card on, composite writes the LDR intermediate (sRGB RTV 10).
@@ -5321,18 +5424,27 @@ uint64_t vx_frame_end(uint64_t handle) {
 // 2D UI batch, text, and relative mouse input
 // ---------------------------------------------------------------------------
 
-// Copies glyph rows rasterized since the last UI draw into the atlas texture (full-width rows).
+// Copies glyph rows rasterized since the last UI draw from the CPU mirror into the current
+// frame's dedicated UPLOAD buffer, then records CopyTextureRegion into the atlas texture.
 static void ui_upload_dirty_atlas(VxApp *a) {
     if (!a || !a->cmd) return;
     ID3D12GraphicsCommandList *cmd = a->cmd;
     uint32_t dy0 = 0u;
     uint32_t dy1 = 0u;
-    if (a->text && vx_text_take_dirty(a->text, &dy0, &dy1) && dy1 > dy0 && a->ui_atlas && a->ui_atlas_upload) {
+    uint32_t bi = a->frame_buffer_index;
+    if (bi >= VX_SWAPCHAIN_BUFFERS) bi = 0u;
+    if (a->text && vx_text_take_dirty(a->text, &dy0, &dy1) && dy1 > dy0 && a->ui_atlas && a->ui_atlas_cpu &&
+        a->ui_atlas_upload[bi] && a->ui_atlas_mapped[bi]) {
+        if (dy1 > VX_UI_ATLAS_DIM) dy1 = VX_UI_ATLAS_DIM;
+        size_t row_pitch = (size_t)VX_UI_ATLAS_DIM * 4u;
+        size_t off = (size_t)dy0 * row_pitch;
+        size_t bytes = (size_t)(dy1 - dy0) * row_pitch;
+        memcpy(a->ui_atlas_mapped[bi] + off, a->ui_atlas_cpu + off, bytes);
         barrier_transition(cmd, a->ui_atlas, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
                            D3D12_RESOURCE_STATE_COPY_DEST);
         D3D12_TEXTURE_COPY_LOCATION src;
         memset(&src, 0, sizeof(src));
-        src.pResource = a->ui_atlas_upload;
+        src.pResource = a->ui_atlas_upload[bi];
         src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
         src.PlacedFootprint.Offset = 0u;
         src.PlacedFootprint.Footprint.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -5487,9 +5599,16 @@ static ID3D12Resource *create_still_target(VxApp *a, uint32_t w, uint32_t h) {
     d.SampleDesc.Count = 1u;
     d.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
     d.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+    D3D12_CLEAR_VALUE cv;
+    memset(&cv, 0, sizeof(cv));
+    cv.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    cv.Color[0] = 0.020f;
+    cv.Color[1] = 0.026f;
+    cv.Color[2] = 0.045f;
+    cv.Color[3] = 1.0f;
     ID3D12Resource *res = NULL;
     HRESULT hr = ID3D12Device_CreateCommittedResource(a->device, &hp, D3D12_HEAP_FLAG_NONE, &d,
-                                                      D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, NULL,
+                                                      D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &cv,
                                                       &IID_ID3D12Resource, (void **)&res);
     if (FAILED(hr) || !res) {
         vx_set_error("vx_still_render: CreateCommittedResource(still target %ux%u) failed (0x%08lX)", w, h,
@@ -5641,8 +5760,11 @@ static ID3D12Resource *pt_create_uav_buffer(VxApp *a, uint64_t bytes, D3D12_RESO
     d.SampleDesc.Count = 1u;
     d.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
     d.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+    // D3D12 DEFAULT-heap buffers always start in COMMON and promote implicitly on first use.
+    (void)init_state;
     ID3D12Resource *r = NULL;
-    HRESULT hr = ID3D12Device_CreateCommittedResource(a->device, &hp, D3D12_HEAP_FLAG_NONE, &d, init_state, NULL,
+    HRESULT hr = ID3D12Device_CreateCommittedResource(a->device, &hp, D3D12_HEAP_FLAG_NONE, &d,
+                                                      D3D12_RESOURCE_STATE_COMMON, NULL,
                                                       &IID_ID3D12Resource, (void **)&r);
     if (FAILED(hr) || !r) {
         vx_set_error("pt: %s buffer allocation (%llu bytes) failed (0x%08lX)", what ? what : "UAV",
@@ -6264,8 +6386,9 @@ static bool pt_still_record(VxApp *a, uint64_t tex_id, uint32_t width, uint32_t 
             ID3D12Resource *dst = to_a ? pf->dn_a : pf->dn_b;
             uint64_t dst_va = to_a ? dna_d : dnb_d;
             uint64_t src_va = (k == 0u) ? acc_va_d : (to_a ? dnb_d : dna_d);
-            barrier_transition(cmd, dst, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-                               D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            D3D12_RESOURCE_STATES before = (k < 2u) ? D3D12_RESOURCE_STATE_COMMON
+                                                    : D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+            barrier_transition(cmd, dst, before, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
             // c0 = (scale, width, height, step px); c1 = (k_normal, k_depth, k_albedo, unused).
             float dc[8];
             dc[0] = (k == 0u) ? (1.0f / (float)samples) : 1.0f;
@@ -6490,7 +6613,7 @@ uint64_t vx_still_render(uint64_t handle, uint64_t tex_id, uint32_t width, uint3
     bool ok = true;
 
     s_depth = create_depth_texture(a, width, height);
-    s_hdr = create_hdr_texture(a, width, height);
+    s_hdr = create_hdr_texture_a(a, width, height, params->backdrop_kind == 4u ? 0.0f : 1.0f);
     s_copy = create_hdr_texture(a, width, height);
     s_ldr = create_ldr_texture(a, width, height);
     s_ldr2 = create_ldr_texture(a, width, height);

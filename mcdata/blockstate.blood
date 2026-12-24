@@ -129,7 +129,19 @@ priv fn condition_matches(cond: Condition, state: BlockState) -> bool {
     match cond {
         .Match { key, value } => {
             match state.get_property(key) {
-                .Some(v) => v == value,
+                .Some(v) => {
+                    if std.text.contains(value, "|") {
+                        for alt in value.split("|") {
+                            if v == alt {
+                                break true
+                            }
+                        } else {
+                            false
+                        }
+                    } else {
+                        v == value
+                    }
+                },
                 .None => false,
             }
         },
@@ -243,11 +255,19 @@ priv fn parse_blockstate(bytes: [u8]) -> Option<BlockstateDef> {
                             .Some(av) => {
                                 match extract_model_ref(av) {
                                     .Some(model) => {
-                                        let when: Option<Condition> = match item.get_view("when") {
-                                            .Some(wv) => parse_condition(wv),
-                                            .None => Option.None,
+                                        match item.get_view("when") {
+                                            .Some(wv) => {
+                                                match parse_condition(wv) {
+                                                    .Some(cond) => {
+                                                        multipart.push(MultipartPart { when: Option.Some(cond), model: model })
+                                                    },
+                                                    .None => {}
+                                                }
+                                            },
+                                            .None => {
+                                                multipart.push(MultipartPart { when: Option.None, model: model })
+                                            },
                                         }
-                                        multipart.push(MultipartPart { when: when, model: model })
                                     },
                                     .None => {}
                                 }

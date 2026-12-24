@@ -1711,3 +1711,134 @@ test "clip: fully outside chunk is empty; cross-chunk cut boundary emits faces; 
     assert nm.quads == 0u64 && nm.translucent_quads == 6u64
     }
 }
+
+test "classification: packed_ice, blue_ice, honeycomb_block opaque; water_cauldron not water" {
+    provide { std.sys.SystemFs } {
+    assert !name_is_transparent("minecraft:packed_ice")
+    assert !name_is_translucent("minecraft:packed_ice")
+    assert name_is_opaque("minecraft:packed_ice")
+    assert !name_is_transparent("minecraft:blue_ice")
+    assert !name_is_translucent("minecraft:blue_ice")
+    assert name_is_opaque("minecraft:blue_ice")
+    assert !name_is_transparent("minecraft:honeycomb_block")
+    assert !name_is_translucent("minecraft:honeycomb_block")
+    assert name_is_opaque("minecraft:honeycomb_block")
+
+    // Regular ice / frosted_ice / honey_block stay translucent.
+    assert name_is_translucent("minecraft:ice")
+    assert name_is_translucent("minecraft:frosted_ice")
+    assert name_is_translucent("minecraft:honey_block")
+    assert !name_is_opaque("minecraft:ice")
+    assert !name_is_opaque("minecraft:honey_block")
+
+    // water_cauldron and waterlily are not water or translucent.
+    assert !name_is_water("minecraft:water_cauldron")
+    assert !name_is_translucent("minecraft:water_cauldron")
+    assert !name_is_transparent("minecraft:water_cauldron")
+    assert !name_is_water("minecraft:water_cauldron[level=3]")
+    assert !name_is_water("minecraft:waterlily")
+    assert !name_is_translucent("minecraft:waterlily")
+    assert name_is_water("minecraft:water")
+    assert name_is_water("minecraft:flowing_water")
+    assert name_is_water("minecraft:waterlogged_oak_slab")
+
+    // Baked full cubes for packed_ice, blue_ice, honeycomb_block are opaque and cull shared faces.
+    let pack = tint_pack()
+    add_cube_model(mut pack, "packed_ice", "block/stone", "block/stone", "block/stone", false, false)
+    add_cube_model(mut pack, "blue_ice", "block/stone", "block/stone", "block/stone", false, false)
+    add_cube_model(mut pack, "honeycomb_block", "block/stone", "block/stone", "block/stone", false, false)
+    add_cube_model(mut pack, "water_cauldron", "block/stone", "block/stone", "block/stone", false, false)
+    let registry = mcdata.BlockStateRegistry.new()
+    let air_id = registry.intern("minecraft:air", Vec.new<mcdata.Property>())
+    let packed_id = registry.intern("minecraft:packed_ice", Vec.new<mcdata.Property>())
+    let blue_id = registry.intern("minecraft:blue_ice", Vec.new<mcdata.Property>())
+    let comb_id = registry.intern("minecraft:honeycomb_block", Vec.new<mcdata.Property>())
+    let cauldron_id = registry.intern("minecraft:water_cauldron", Vec.new<mcdata.Property>())
+    let table = bake_registry(pack, registry)
+    assert table.state_is_opaque(packed_id) && !table.state_is_translucent(packed_id)
+    assert table.state_is_opaque(blue_id) && !table.state_is_translucent(blue_id)
+    assert table.state_is_opaque(comb_id) && !table.state_is_translucent(comb_id)
+    assert !table.state_is_translucent(cauldron_id)
+    match table.entry_view(cauldron_id) {
+        .Some(e) => assert !e.water,
+        .None => assert false,
+    }
+    let sec = make_section(0i32, air_id, [(0u64, packed_id), (1u64, blue_id), (2u64, comb_id)])
+    let set = ChunkSet.new()
+    set.insert(ChunkData { cx: 0i32, cz: 0i32, sections: [sec] })
+    let m = mesh_chunk_at(set, 0i32, 0i32, table, TintLookup.none())
+    // Three adjacent opaque cubes in a line: 6 + 6 + 6 - 4 shared faces = 14 opaque quads.
+    assert m.quads == 14u64
+    assert m.translucent_quads == 0u64
+    }
+}
+
+test "override: translucent native group preserved on tint-only or out-of-scope rules, cutout texture override, OOB neighbor" {
+    provide { std.sys.SystemFs } {
+    let pack = tint_pack()
+    let registry = mcdata.BlockStateRegistry.new()
+    let air_id = registry.intern("minecraft:air", Vec.new<mcdata.Property>())
+    let stone_id = registry.intern("minecraft:stone", Vec.new<mcdata.Property>())
+    let glass_id = registry.intern("minecraft:glass", Vec.new<mcdata.Property>())
+    let leaves_id = registry.intern("minecraft:oak_leaves", Vec.new<mcdata.Property>())
+    let _ = leaves_id
+    let table = bake_registry(pack, registry)
+    let leaves_layer = table.textures.layer_of("block/leaves")
+    assert table.layer_has_cutout(leaves_layer)
+
+    // 1) Two adjacent glass blocks at (0,0,0) and (1,0,0) with a tint-only (MCLASS_AUTO) rule on
+    // (0,0,0): both keep their native glass cull group, so the shared face is culled on BOTH sides.
+    let gsec = make_section(0i32, air_id, [(0u64, glass_id), (1u64, glass_id)])
+    let gset = ChunkSet.new()
+    gset.insert(ChunkData { cx: 0i32, cz: 0i32, sections: [gsec] })
+    let ov_tint = MatOverrides.empty()
+    let rt = mk_ov_rule("minecraft:glass", MCLASS_AUTO, MSCOPE_SINGLE, 0i32, 0i32, 0i32)
+    rt.has_tint = true
+    rt.tint = [0.5f32, 0.75f32, 1.0f32]
+    ov_tint.rules.push(rt)
+    ov_tint.bind(table)
+    let mt = mesh_chunk_at_ov(gset, 0i32, 0i32, table, TintLookup.none(), ov_tint)
+    assert mt.quads == 0u64
+    assert mt.translucent_quads == 10u64
+
+    // 2) Single-block Water rule at (5,0,0) (out of scope for both glass blocks at x=0 and x=1):
+    // neither block is active, so both keep their native glass info and still cull their shared face.
+    let ov_far = MatOverrides.empty()
+    ov_far.rules.push(mk_ov_rule("minecraft:glass", MCLASS_WATER, MSCOPE_SINGLE, 5i32, 0i32, 0i32))
+    ov_far.bind(table)
+    let mf = mesh_chunk_at_ov(gset, 0i32, 0i32, table, TintLookup.none(), ov_far)
+    assert mf.quads == 0u64
+    assert mf.translucent_quads == 10u64
+
+    // 3) Solid stone block with a texture override pointing to an alpha-cutout layer (block/leaves):
+    // emitted vertices receive VERTEX_CUTOUT even though stone is not natively cutout.
+    let ssec = make_section(0i32, air_id, [(0u64, stone_id)])
+    let sset = ChunkSet.new()
+    sset.insert(ChunkData { cx: 0i32, cz: 0i32, sections: [ssec] })
+    let ov_cut = MatOverrides.empty()
+    let rc = mk_ov_rule("minecraft:stone", MCLASS_AUTO, MSCOPE_SINGLE, 0i32, 0i32, 0i32)
+    rc.has_texture = true
+    rc.texture_layer = leaves_layer
+    ov_cut.rules.push(rc)
+    ov_cut.bind(table)
+    let mc = mesh_chunk_at_ov(sset, 0i32, 0i32, table, TintLookup.none(), ov_cut)
+    assert mc.quads == 6u64
+    assert mc.vertices.len() == 24u64
+    let ci: u64 = 0u64
+    while ci < mc.vertices.len() {
+        let v: view gpu.WorldVertex = mc.vertices.view_of()[ci]
+        assert v.layer == leaves_layer
+        assert (v.flags & gpu.VERTEX_CUTOUT) != 0u8
+        ci += 1u64
+    }
+
+    // 4) Out-of-bounds neighbor state ID in adjacent chunk is safely treated as air (no panic).
+    let b0 = make_section(0i32, air_id, [(15u64, stone_id)])
+    let b1 = make_section(0i32, air_id, [(0u64, 9999u32)])
+    let bset = ChunkSet.new()
+    bset.insert(ChunkData { cx: 0i32, cz: 0i32, sections: [b0] })
+    bset.insert(ChunkData { cx: 1i32, cz: 0i32, sections: [b1] })
+    let mb = mesh_chunk_at(bset, 0i32, 0i32, table, TintLookup.none())
+    assert mb.quads == 6u64
+    }
+}

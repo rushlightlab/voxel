@@ -25,6 +25,7 @@
 #define VX_TEXT_DIM ((uint32_t)VX_UI_ATLAS_DIM)
 #define VX_TEXT_FACES 9u // 0..2 primary weights, 3..5 fallback (Segoe UI), 6..8 symbol fallback
 #define VX_TEXT_GLYPH_CAP 8192u
+#define VX_TEXT_METRIC_CAP 4096u
 #define VX_TEXT_GLYPH_MAX_PX 192u
 
 typedef struct VxTextFace {
@@ -41,12 +42,21 @@ typedef struct VxGlyphEntry {
     uint8_t used;
 } VxGlyphEntry;
 
+typedef struct VxMetricEntry {
+    uint32_t key;     // ((uint32_t)wi << 16) | (cp & 0xFFFFu)
+    float adv_per_px; // design advanceWidth / designUnitsPerEm
+    uint16_t gid;
+    int8_t fi;        // resolved face index, or -1 if unavailable
+    uint8_t used;
+} VxMetricEntry;
+
 struct VxText {
     IDWriteFactory3 *factory;
     IDWriteFontCollection *sys;
     VxTextFace faces[VX_TEXT_FACES];
     VxGlyphEntry glyphs[VX_TEXT_GLYPH_CAP];
-    uint8_t *atlas; // mapped RGBA8 1024x1024 upload buffer (white RGB + alpha coverage)
+    VxMetricEntry metrics[VX_TEXT_METRIC_CAP];
+    uint8_t *atlas; // CPU-side RGBA8 1024x1024 atlas mirror (white RGB + alpha coverage)
     uint32_t shelf_x, shelf_y, shelf_h;
     uint32_t dirty_y0, dirty_y1;
     bool ready;
@@ -193,7 +203,7 @@ static int pick_face(const VxText *t, int wi, uint32_t cp) {
     return -1;
 }
 
-static bool glyph_info(const VxTextFace *f, uint32_t cp, float size_px, uint16_t *gid_out, float *adv_out) {
+static bool glyph_info_unit(const VxTextFace *f, uint32_t cp, uint16_t *gid_out, float *adv_per_px_out) {
     UINT32 u = cp;
     UINT16 gid = 0u;
     if (FAILED(f->face->lpVtbl->GetGlyphIndices(f->face, &u, 1u, &gid))) return false;
@@ -201,9 +211,65 @@ static bool glyph_info(const VxTextFace *f, uint32_t cp, float size_px, uint16_t
     DWRITE_GLYPH_METRICS gm;
     memset(&gm, 0, sizeof(gm));
     if (FAILED(f->face->lpVtbl->GetDesignGlyphMetrics(f->face, &gid, 1u, &gm, FALSE))) return false;
+    float du = f->metrics.designUnitsPerEm > 0u ? (float)f->metrics.designUnitsPerEm : 1000.0f;
     *gid_out = gid;
-    *adv_out = (float)gm.advanceWidth * face_em_scale(f, size_px);
+    *adv_per_px_out = (float)gm.advanceWidth / du;
     return true;
+}
+
+// Looks up (or resolves & caches) the face index, glyph index, and pixel advance for (wi, cp)
+// at `size_px`, avoiding repeated HasCharacter / GetGlyphIndices / GetDesignGlyphMetrics COM
+// calls across frames.
+static bool lookup_metric(VxText *t, int wi, uint32_t cp, float size_px, int *fi_out, uint16_t *gid_out,
+                          float *adv_out) {
+    uint32_t key = ((uint32_t)(wi & 3) << 16) | (cp & 0xFFFFu);
+    uint32_t home = (key * 2654435761u) >> (32u - 12u);
+    uint32_t slot = VX_TEXT_METRIC_CAP;
+    for (uint32_t probe = 0u; probe < 32u; probe++) {
+        uint32_t i = (home + probe) & (VX_TEXT_METRIC_CAP - 1u);
+        if (!t->metrics[i].used) {
+            slot = i;
+            break;
+        }
+        if (t->metrics[i].key == key) {
+            if (t->metrics[i].fi < 0) return false;
+            *fi_out = (int)t->metrics[i].fi;
+            *gid_out = t->metrics[i].gid;
+            *adv_out = t->metrics[i].adv_per_px * size_px;
+            return true;
+        }
+    }
+    if (slot == VX_TEXT_METRIC_CAP) slot = home;
+    int fi = pick_face(t, wi, cp);
+    uint16_t gid = 0u;
+    float adv_per_px = 0.0f;
+    bool ok = (fi >= 0) && glyph_info_unit(&t->faces[fi], cp, &gid, &adv_per_px);
+    VxMetricEntry *me = &t->metrics[slot];
+    me->key = key;
+    me->adv_per_px = ok ? adv_per_px : 0.0f;
+    me->gid = ok ? gid : 0u;
+    me->fi = ok ? (int8_t)fi : (int8_t)-1;
+    me->used = 1u;
+    if (!ok) return false;
+    *fi_out = fi;
+    *gid_out = gid;
+    *adv_out = adv_per_px * size_px;
+    return true;
+}
+
+// Clears the glyph cache and shelf packer and marks the entire atlas dirty (preserving pixel
+// (0,0) solid white) when the 1024x1024 atlas or glyph hash table fills up.
+static void atlas_reset(VxText *t) {
+    memset(t->glyphs, 0, sizeof(t->glyphs));
+    for (size_t i = 0u; i < (size_t)VX_TEXT_DIM * (size_t)VX_TEXT_DIM; i++) {
+        t->atlas[i * 4u + 3u] = 0u;
+    }
+    t->atlas[3] = 0xFFu; // solid-fill texel (0,0): white, opaque
+    t->shelf_x = 2u;
+    t->shelf_y = 1u;
+    t->shelf_h = 0u;
+    t->dirty_y0 = 0u;
+    t->dirty_y1 = VX_TEXT_DIM;
 }
 
 // Decodes one UTF-8 code point at s[*pos]; advances *pos. Invalid bytes decode to U+FFFD.
@@ -243,7 +309,7 @@ static uint32_t utf8_next(const char *s, size_t len, size_t *pos) {
 }
 
 // Rasterizes (or finds) one glyph bitmap at em_q4 size and horizontal subpixel bin; returns the
-// cache entry (w/h may be 0 for empty glyphs) or NULL when the atlas/hash is full.
+// cache entry (w/h may be 0 for empty glyphs such as space) or NULL on rasterization failure.
 static const VxGlyphEntry *raster_glyph(VxText *t, int fi, uint32_t em_q4, uint16_t gid, uint32_t subbin) {
     uint64_t key = ((uint64_t)(fi & 15) << 34) | ((uint64_t)(em_q4 & 0xFFFFu) << 18) | ((uint64_t)gid << 2) |
                    (uint64_t)(subbin & 3u);
@@ -257,14 +323,13 @@ static const VxGlyphEntry *raster_glyph(VxText *t, int fi, uint32_t em_q4, uint1
         }
         if (t->glyphs[i].key == key) return &t->glyphs[i];
     }
-    if (slot == VX_TEXT_GLYPH_CAP) return NULL;
-    VxGlyphEntry *e = &t->glyphs[slot];
-    memset(e, 0, sizeof(*e));
-    e->key = key;
-    e->used = 1u;
+    if (slot == VX_TEXT_GLYPH_CAP) {
+        atlas_reset(t);
+        slot = home;
+    }
 
     VxTextFace *f = &t->faces[fi];
-    if (!f->ok) return e;
+    if (!f->ok) return NULL;
     float em_px = (float)em_q4 * 0.25f;
     UINT16 indices[1] = { gid };
     FLOAT advances[1] = { 0.0f };
@@ -285,29 +350,51 @@ static const VxGlyphEntry *raster_glyph(VxText *t, int fi, uint32_t em_q4, uint1
         t->factory, &gr, NULL, DWRITE_RENDERING_MODE1_NATURAL_SYMMETRIC, DWRITE_MEASURING_MODE_NATURAL,
         DWRITE_GRID_FIT_MODE_ENABLED, DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE, (FLOAT)(subbin & 3u) * 0.25f, 0.0f,
         &analysis);
-    if (FAILED(hr) || !analysis) return e;
+    if (FAILED(hr) || !analysis) return NULL;
     RECT bounds;
     memset(&bounds, 0, sizeof(bounds));
     hr = analysis->lpVtbl->GetAlphaTextureBounds(analysis, DWRITE_TEXTURE_ALIASED_1x1, &bounds);
+    if (FAILED(hr)) {
+        analysis->lpVtbl->Release(analysis);
+        return NULL;
+    }
     int32_t bw = bounds.right - bounds.left;
     int32_t bh = bounds.bottom - bounds.top;
-    if (FAILED(hr) || bw <= 0 || bh <= 0 || (uint32_t)bw > VX_TEXT_GLYPH_MAX_PX || (uint32_t)bh > VX_TEXT_GLYPH_MAX_PX) {
+    if (bw <= 0 || bh <= 0) {
+        // Legitimate empty glyph (e.g. space): cache as empty so we do not re-analyze it.
         analysis->lpVtbl->Release(analysis);
+        VxGlyphEntry *e = &t->glyphs[slot];
+        memset(e, 0, sizeof(*e));
+        e->key = key;
+        e->used = 1u;
         return e;
+    }
+    if ((uint32_t)bw > VX_TEXT_GLYPH_MAX_PX || (uint32_t)bh > VX_TEXT_GLYPH_MAX_PX) {
+        analysis->lpVtbl->Release(analysis);
+        return NULL;
     }
     uint32_t gw = (uint32_t)bw;
     uint32_t gh = (uint32_t)bh;
     hr = analysis->lpVtbl->CreateAlphaTexture(analysis, DWRITE_TEXTURE_ALIASED_1x1, &bounds, g_vx_text_scratch,
                                               gw * gh);
     analysis->lpVtbl->Release(analysis);
-    if (FAILED(hr)) return e;
+    if (FAILED(hr)) return NULL;
 
     if (t->shelf_x + gw + 1u >= VX_TEXT_DIM) {
         t->shelf_x = 1u;
         t->shelf_y += t->shelf_h + 1u;
         t->shelf_h = 0u;
     }
-    if (t->shelf_y + gh + 1u >= VX_TEXT_DIM) return e; // atlas full: glyph is simply skipped
+    if (t->shelf_y + gh + 1u >= VX_TEXT_DIM) {
+        atlas_reset(t);
+        slot = home;
+        if (t->shelf_x + gw + 1u >= VX_TEXT_DIM) {
+            t->shelf_x = 1u;
+            t->shelf_y += t->shelf_h + 1u;
+            t->shelf_h = 0u;
+        }
+        if (t->shelf_y + gh + 1u >= VX_TEXT_DIM) return NULL;
+    }
     uint32_t ax = t->shelf_x;
     uint32_t ay = t->shelf_y;
     for (uint32_t r = 0u; r < gh; r++) {
@@ -319,12 +406,16 @@ static const VxGlyphEntry *raster_glyph(VxText *t, int fi, uint32_t em_q4, uint1
     if (gh > t->shelf_h) t->shelf_h = gh;
     if (ay < t->dirty_y0) t->dirty_y0 = ay;
     if (ay + gh > t->dirty_y1) t->dirty_y1 = ay + gh;
+    VxGlyphEntry *e = &t->glyphs[slot];
+    memset(e, 0, sizeof(*e));
+    e->key = key;
     e->x = (uint16_t)ax;
     e->y = (uint16_t)ay;
     e->w = (uint16_t)gw;
     e->h = (uint16_t)gh;
     e->bx = (int16_t)bounds.left;
     e->by = (int16_t)bounds.top;
+    e->used = 1u;
     return e;
 }
 
@@ -341,18 +432,11 @@ uint64_t vx_text_measure_line_n(VxText *t, const char *text_utf8, size_t len, fl
     while (pos < len) {
         uint32_t cp = utf8_next(text_utf8, len, &pos);
         if (cp == 0u) break;
-        if (cp > 0xFFFFu) {
-            // Outside the BMP: advance by the primary face's missing-glyph width (rare in UI).
-            uint16_t gid = 0u;
-            float adv = 0.0f;
-            if (t->faces[wi].ok && glyph_info(&t->faces[wi], 0xFFFDu, size_px, &gid, &adv)) w += adv;
-            continue;
-        }
-        int fi = pick_face(t, wi, cp);
-        if (fi < 0) continue;
+        if (cp > 0xFFFFu) cp = 0xFFFDu;
+        int fi = -1;
         uint16_t gid = 0u;
         float adv = 0.0f;
-        if (glyph_info(&t->faces[fi], cp, size_px, &gid, &adv)) w += adv;
+        if (lookup_metric(t, wi, cp, size_px, &fi, &gid, &adv)) w += adv;
     }
     float asc = 0.0f, desc = 0.0f;
     line_metrics(t, wi, size_px, &asc, &desc);
@@ -392,12 +476,11 @@ uint32_t vx_text_emit_line_n(VxText *t, float x, float y, const char *text_utf8,
     while (pos < len && quads < max_quads) {
         uint32_t cp = utf8_next(text_utf8, len, &pos);
         if (cp == 0u) break;
-        if (cp > 0xFFFFu) continue;
-        int fi = pick_face(t, wi, cp);
-        if (fi < 0) continue;
+        if (cp > 0xFFFFu) cp = 0xFFFDu;
+        int fi = -1;
         uint16_t gid = 0u;
         float adv = 0.0f;
-        if (!glyph_info(&t->faces[fi], cp, size_px, &gid, &adv)) continue;
+        if (!lookup_metric(t, wi, cp, size_px, &fi, &gid, &adv)) continue;
         float gx = pen;
         pen += adv;
         int32_t ix = (int32_t)floorf(gx);

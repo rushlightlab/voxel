@@ -722,8 +722,23 @@ pub fn still_view_proj(
 // Output file naming
 // ---------------------------------------------------------------------------
 
+/// True when lowercase ASCII `slug` is a Windows reserved DOS device name
+/// (`con`, `prn`, `aux`, `nul`, `com1`..`com9`, `lpt1`..`lpt9`).
+pub fn is_windows_reserved_name(slug: str) -> bool {
+    if slug == "con" || slug == "prn" || slug == "aux" || slug == "nul" {
+        return true
+    }
+    let b: [u8] = slug
+    if b.len == 4u64 && b[3u64] >= 49u8 && b[3u64] <= 57u8 {
+        if b[0u64] == 99u8 && b[1u64] == 111u8 && b[2u64] == 109u8 { return true }
+        if b[0u64] == 108u8 && b[1u64] == 112u8 && b[2u64] == 116u8 { return true }
+    }
+    false
+}
+
 /// Lowercase file-name slug: ASCII letters/digits kept (letters lowercased), every other run
-/// collapsed to a single '-', leading/trailing '-' trimmed. Falls back to "world" when empty.
+/// collapsed to a single '-', leading/trailing '-' trimmed. Falls back to "world" when empty;
+/// Windows reserved device names get a trailing '_' so file writes never silently fail.
 pub fn sanitize_slug(s: str) -> str {
     let b = std.text.Builder.new()
     let bytes: [u8] = s
@@ -749,7 +764,9 @@ pub fn sanitize_slug(s: str) -> str {
         i += 1u64
     }
     if b.len() == 0u64 { return "world" }
-    b.finish()
+    let out: str = b.finish()
+    if is_windows_reserved_name(out) { return "${out}_" }
+    out
 }
 
 /// Components of a still output file name: world name, look/preset id and timestamp stamp.

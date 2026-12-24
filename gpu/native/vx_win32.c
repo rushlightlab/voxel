@@ -264,7 +264,10 @@ static LRESULT CALLBACK vx_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_RBUTTONUP:
     case WM_MBUTTONUP: {
         int32_t button = (msg == WM_LBUTTONUP) ? 1 : ((msg == WM_RBUTTONUP) ? 2 : 3);
-        (void)ReleaseCapture();
+        if (!a->mouse_captured && (wp & (MK_LBUTTON | MK_RBUTTON | MK_MBUTTON)) == 0u &&
+            GetCapture() == hwnd) {
+            (void)ReleaseCapture();
+        }
         push_event(a, VX_EV_MOUSE_UP, (uint32_t)wp, button, 0, mouse_x(lp), mouse_y(lp), 0u, 0u);
         return 0;
     }
@@ -399,7 +402,10 @@ uint32_t vx_win32_poll(VxApp *a, VxEvent *out, uint32_t cap) {
     MSG msg;
     while (PeekMessageW(&msg, NULL, 0u, 0u, PM_REMOVE)) {
         if (msg.message == WM_QUIT) {
-            a->quit_requested = true;
+            if (!a->quit_requested) {
+                a->quit_requested = true;
+                push_event(a, VX_EV_CLOSE, 0u, 0, 0, 0, 0, 0u, 0u);
+            }
             continue;
         }
         (void)TranslateMessage(&msg);
@@ -523,17 +529,41 @@ bool vx_clipboard_copy_png(const uint8_t *bytes, size_t len) {
 // World picker dialog, System theme lookup, drag-drop path poll
 // ---------------------------------------------------------------------------
 
+// Returns the longest prefix of `s[0..len)` that ends on a complete UTF-8 code-point boundary.
+static size_t utf8_safe_len(const char *s, size_t len) {
+    if (!s || len == 0u) return 0u;
+    size_t start = len;
+    while (start > 0u && ((unsigned char)s[start - 1u] & 0xC0u) == 0x80u) {
+        start--;
+    }
+    if (start == 0u) return 0u;
+    unsigned char lead = (unsigned char)s[start - 1u];
+    size_t expected = 1u;
+    if ((lead & 0x80u) == 0u) {
+        expected = 1u;
+    } else if ((lead & 0xE0u) == 0xC0u) {
+        expected = 2u;
+    } else if ((lead & 0xF0u) == 0xE0u) {
+        expected = 3u;
+    } else if ((lead & 0xF8u) == 0xF0u) {
+        expected = 4u;
+    } else {
+        return start - 1u;
+    }
+    size_t seq_start = start - 1u;
+    if (len - seq_start < expected) return seq_start;
+    return len;
+}
+
 // Copies a UTF-8 string into a fixed output buffer, NUL-terminated and truncated on a code-point
-// boundary (never splits a multi-byte sequence).
+// boundary (never splits a multi-byte sequence or leaves a trailing partial sequence).
 static void copy_utf8_out(char *out, size_t out_cap, const char *src) {
     if (!out || out_cap == 0u) return;
     out[0] = '\0';
     if (!src) return;
     size_t n = strlen(src);
-    if (n >= out_cap) {
-        n = out_cap - 1u;
-        while (n > 0u && ((unsigned char)src[n] & 0xC0u) == 0x80u) n--;
-    }
+    if (n >= out_cap) n = out_cap - 1u;
+    n = utf8_safe_len(src, n);
     if (n > 0u) memcpy(out, src, n);
     out[n] = '\0';
 }
@@ -561,7 +591,7 @@ bool vx_open_folder_dialog(uint64_t handle, const char *title_utf8, char *out_ut
     if (!out_utf8 || out_cap == 0u) return false;
     if (test_world_pick(out_utf8, out_cap)) return true;
 
-    VxApp *a = (VxApp *)(uintptr_t)handle;
+    VxApp *a = vx_app_from_handle(handle);
     HWND owner = (a && a->hwnd && IsWindow(a->hwnd)) ? a->hwnd : NULL;
 
     HRESULT init_hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
@@ -715,7 +745,7 @@ bool vx_open_file_dialog(uint64_t handle, const char *title_utf8, const char *fi
     if (!out_utf8 || out_cap == 0u) return false;
     if (file_pick_hook(out_utf8, out_cap)) return true;
 
-    VxApp *a = (VxApp *)(uintptr_t)handle;
+    VxApp *a = vx_app_from_handle(handle);
     HWND owner = (a && a->hwnd && IsWindow(a->hwnd)) ? a->hwnd : NULL;
 
     HRESULT init_hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
@@ -792,7 +822,7 @@ int32_t vx_system_light_theme(void) {
 bool vx_take_dropped_path(uint64_t handle, char *out_utf8, size_t out_cap) {
     if (out_utf8 && out_cap > 0u) out_utf8[0] = '\0';
     if (!out_utf8 || out_cap == 0u) return false;
-    VxApp *a = (VxApp *)(uintptr_t)handle;
+    VxApp *a = vx_app_from_handle(handle);
     if (!a || !a->drop_pending) return false;
     copy_utf8_out(out_utf8, out_cap, a->drop_path);
     a->drop_pending = false;

@@ -164,3 +164,28 @@ test "emissive_for: all channels in range, distinct colours, radius/power orderi
     // Reversed pairs are still reported as equal / distinct correctly.
     assert near_f(1.0f32, 1.0001f32) && !near_f(0.2f32, 0.3f32)
 }
+
+test "emissive_for: lit=false returns None while lit=true and bare names stay emissive" {
+    // Unlit block states return None across bracket, pipe, and brace suffix formats.
+    assert emissive_for("minecraft:redstone_lamp[lit=false]").is_none()
+    assert emissive_for("minecraft:redstone_lamp|lit=false").is_none()
+    assert emissive_for("minecraft:redstone_lamp{lit=false}").is_none()
+    assert !is_emissive("minecraft:campfire[facing=north,lit=false,signal_fire=false,waterlogged=false]")
+    assert !is_emissive("minecraft:soul_campfire|facing=south,lit=false")
+    assert !is_emissive("minecraft:copper_bulb[lit=false,powered=true]")
+    assert !is_emissive("minecraft:waxed_oxidized_copper_bulb[lit=false,powered=false]")
+    assert !is_emissive("minecraft:candle[candles=2,lit=false,waterlogged=false]")
+    assert !is_emissive("minecraft:white_candle|candles=1,lit=false")
+    assert !is_emissive("minecraft:redstone_torch[lit=false]")
+    assert !is_emissive("minecraft:wall_redstone_torch[facing=east,lit=false]")
+
+    // Lit states and bare block names (without state suffix) stay emissive.
+    assert is_emissive("minecraft:redstone_lamp[lit=true]")
+    assert is_emissive("minecraft:redstone_lamp")
+    assert is_emissive("minecraft:campfire[facing=north,lit=true]")
+    assert is_emissive("minecraft:campfire")
+    assert is_emissive("minecraft:copper_bulb[lit=true,powered=false]")
+    assert is_emissive("minecraft:candle[candles=2,lit=true]")
+    assert is_emissive("minecraft:redstone_torch[lit=true]")
+    assert is_emissive("minecraft:lantern[waterlogged=false]")
+}

@@ -613,11 +613,13 @@ pub fn fx_arm_place(mut q: QuickState) {
 }
 
 /// Applies a pending viewport pick: casts the camera ray through `(q.fx_pick_mx, q.fx_pick_my)`
-/// from the active camera mode, raycasts the loaded voxels and moves the selected emitter to the
-/// hit block centre + 0.5. On a miss the emitter stays put, placement stays armed and a toast
-/// asks for another click. Returns true when the emitter moved (disarms placement).
-pub fn apply_fx_pick(
+/// from the active camera mode, raycasts the loaded voxels (respecting `clip`) and moves the
+/// selected emitter to the hit block centre + 0.5. On a miss the emitter stays put, placement
+/// stays armed and a toast asks for another click. Returns true when the emitter moved (disarms
+/// placement).
+pub fn apply_fx_pick_clip(
     mut q: QuickState, set: mesh.ChunkSet, registry: mcdata.BlockStateRegistry, w: f32, h: f32,
+    clip: ClipRegion,
 ) -> bool {
     if !q.fx_place_armed { return false }
     let sel: i64 = fx_active(q)
@@ -630,7 +632,7 @@ pub fn apply_fx_pick(
         q.camera_mode, q.pivot, q.azimuth, q.elevation_deg, q.distance, q.fly_pos, q.fly_yaw,
         q.fly_pitch, q.iso_size, q.fov_deg, w, h, q.fx_pick_mx, q.fx_pick_my,
     )
-    let hit = match raycast_blocks(set, registry, origin, dir, 512.0f32) {
+    let hit = match raycast_blocks_clip(set, registry, origin, dir, 512.0f32, clip) {
         .Some(hv) => hv,
         .None => {
             q.show_toast("No block under the cursor — try again (Esc cancels)", false, 2.5f32)
@@ -645,6 +647,14 @@ pub fn apply_fx_pick(
     let nm = fx_preset_name_of(e.preset_id)
     q.show_toast("Placed ${nm} at (${hit.x}, ${hit.y}, ${hit.z})", true, 2.5f32)
     true
+}
+
+/// Applies a pending viewport pick using `q.clip_region()` as the active diorama clip.
+priv fn apply_fx_pick(
+    mut q: QuickState, set: mesh.ChunkSet, registry: mcdata.BlockStateRegistry, w: f32, h: f32,
+) -> bool {
+    let clip: ClipRegion = q.clip_region()
+    apply_fx_pick_clip(mut q, set, registry, w, h, clip)
 }
 
 // ---------------------------------------------------------------------------

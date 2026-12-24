@@ -60,9 +60,49 @@ priv fn em(r: f32, g: f32, b: f32, power: f32, radius: f32) -> EmissiveSpec {
     EmissiveSpec { r: r, g: g, b: b, power: power, radius: radius }
 }
 
+/// True when `name` carries a block-state suffix (`|...`, `[...]`, `{...}`) that explicitly sets
+/// `lit=false` (e.g. `minecraft:redstone_lamp[lit=false]`, `minecraft:campfire|facing=north,lit=false`).
+priv fn state_suffix_has_lit_false(name: str) -> bool {
+    let bytes: [u8] = name
+    let delim: u64 = bytes.len
+    let i: u64 = 0u64
+    while i < bytes.len {
+        let c: u8 = bytes[i]
+        if c == 124u8 || c == 91u8 || c == 123u8 { // '|' '[' '{'
+            delim = i
+            break
+        }
+        i += 1u64
+    }
+    if delim >= bytes.len {
+        return false
+    }
+    let end: u64 = bytes.len
+    while end > delim + 1u64 && (bytes[end - 1u64] == 32u8 || bytes[end - 1u64] == 9u8) {
+        end -= 1u64
+    }
+    if end > delim + 1u64 {
+        let last: u8 = bytes[end - 1u64]
+        if last == 93u8 || last == 125u8 { // ']' '}'
+            end -= 1u64
+        }
+    }
+    if delim + 1u64 >= end {
+        return false
+    }
+    let props = parse_properties(name[delim + 1u64..end])
+    for p in props {
+        if p.key == "lit" && p.value == "false" {
+            return true
+        }
+    }
+    false
+}
+
 /// Emissive lookup for a block-state name (namespace prefix and state suffix tolerated).
-/// Returns `.None` for non-emissive blocks.
+/// Returns `.None` for non-emissive blocks or blocks whose state suffix explicitly sets `lit=false`.
 pub fn emissive_for(name: str) -> Option<EmissiveSpec> {
+    if state_suffix_has_lit_false(name) { return .None }
     let path = emissive_path(name)
     if path.len() == 0u64 { return .None }
 

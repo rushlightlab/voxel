@@ -119,39 +119,47 @@ pub fn name_is_air(name: str) -> bool {
         || name == "air" || name == "cave_air" || name == "void_air"
 }
 
-/// Transparent keyword list (kept tight on purpose): a block whose name contains one of these
-/// is never treated as an opaque neighbor even when its model is a full cube, so faces toward
-/// leaves/glass/water/ice stay visible and leaves keep their cutout canopy look.
-pub fn name_is_transparent(name: str) -> bool {
-    let keys: [str; 8] = ["leaves", "glass", "water", "lava", "ice", "pane", "slime", "honey"]
-    let i: u64 = 0u64
-    while i < 8u64 {
-        if std.text.contains(name, keys[i]) {
-            return true
-        }
-        i += 1u64
-    }
-    false
-}
-
-/// True for blocks rendered in the translucent pass (water, ice, glass/stained glass/panes,
-/// slime, honey). Matching the keyword list above keeps the two classifications consistent.
-pub fn name_is_translucent(name: str) -> bool {
-    let keys: [str; 6] = ["water", "ice", "glass", "pane", "slime", "honey"]
-    let i: u64 = 0u64
-    while i < 6u64 {
-        if std.text.contains(name, keys[i]) {
-            return true
-        }
-        i += 1u64
-    }
-    false
-}
-
 /// True for water blocks (water, flowing/waterlogged water): translucent vertices get the
 /// `VERTEX_WATER` flag so the translucent shader runs its ripple/fresnel/refraction branch.
+/// Excludes non-water blocks that merely contain `"water"` (e.g. `water_cauldron`, `waterlily`).
 pub fn name_is_water(name: str) -> bool {
-    std.text.contains(name, "water")
+    let path = mcdata.emissive_path(name)
+    path == "water" || path == "flowing_water" || path == "stationary_water"
+        || std.text.contains(path, "waterlogged")
+}
+
+/// True for blocks rendered in the translucent pass (water, ice/frosted_ice, glass/stained
+/// glass/panes, slime, honey_block). Opaque solid blocks whose names contain `"ice"` or `"honey"`
+/// (`packed_ice`, `blue_ice`, `honeycomb_block`) and non-water blocks (`water_cauldron`,
+/// `waterlily`) return false.
+pub fn name_is_translucent(name: str) -> bool {
+    if name_is_water(name) {
+        return true
+    }
+    let path = mcdata.emissive_path(name)
+    if path == "packed_ice" || path == "blue_ice" || std.text.contains(path, "honeycomb") {
+        return false
+    }
+    let keys: [str; 5] = ["ice", "glass", "pane", "slime", "honey"]
+    let i: u64 = 0u64
+    while i < 5u64 {
+        if std.text.contains(path, keys[i]) {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Transparent keyword list (kept tight on purpose): a block whose name matches is never treated
+/// as an opaque neighbor even when its model is a full cube, so faces toward leaves/glass/water/
+/// ice stay visible and leaves keep their cutout canopy look.
+pub fn name_is_transparent(name: str) -> bool {
+    if name_is_translucent(name) {
+        return true
+    }
+    let path = mcdata.emissive_path(name)
+    std.text.contains(path, "leaves") || std.text.contains(path, "lava")
 }
 
 /// Opaque-neighbor candidate: not air and not in the transparent keyword list. The final
@@ -510,14 +518,14 @@ pub fn TintLookup.from_tints(tints: mcdata.Tints) -> TintLookup {
         foliage.insert(id.clone(), tints.foliage(id))
         water.insert(id.clone(), tints.water(id))
     }
-    let special: [str; 10] = [
-        "minecraft:swamp", "minecraft:mangrove_swamp", "minecraft:warm_ocean",
-        "minecraft:lukewarm_ocean", "minecraft:deep_lukewarm_ocean", "minecraft:cold_ocean",
-        "minecraft:deep_cold_ocean", "minecraft:frozen_ocean", "minecraft:deep_frozen_ocean",
-        "minecraft:frozen_river",
+    let special: [str; 11] = [
+        "minecraft:swamp", "minecraft:mangrove_swamp", "minecraft:dark_forest",
+        "minecraft:warm_ocean", "minecraft:lukewarm_ocean", "minecraft:deep_lukewarm_ocean",
+        "minecraft:cold_ocean", "minecraft:deep_cold_ocean", "minecraft:frozen_ocean",
+        "minecraft:deep_frozen_ocean", "minecraft:frozen_river",
     ]
     let si: u64 = 0u64
-    while si < 10u64 {
+    while si < 11u64 {
         let id: str = special[si]
         if !grass.contains(id) {
             grass.insert(id.clone(), tints.grass(id))
@@ -987,7 +995,11 @@ priv fn neighbor_info(
     }
     match neighbor_state(chunk, world, wx, wy, wz) {
         .Some(nid) => {
-            let bid: u32 = info_table[nid.to_u64()]
+            let nu = nid.to_u64()
+            if nu >= table.entries.len() || nu >= info_table.len() {
+                return 0u32
+            }
+            let bid: u32 = info_table[nu]
             if ov_on {
                 mat_effective_info(ov, table, nid, bid, wx, wy, wz)
             } else {
@@ -1215,7 +1227,7 @@ priv fn mesh_chunk_impl(
                         0u32
                     } else if ov_on && su < entry_count && ov_start[su] != ov_start[su + 1u64] {
                         let cev = mat_eval_block(ov, table, sid, info, cwx, cwy, cwz)
-                        mat_info_from_eval(cev, info)
+                        if cev.active { mat_info_from_eval(cev, info) } else { info }
                     } else {
                         info
                     }
@@ -1224,7 +1236,7 @@ priv fn mesh_chunk_impl(
                     let cwy = world_y0 + ((ci >> 8u64) & 15u64).to_i32()
                     let cwz = chunk_wz0 + ((ci >> 4u64) & 15u64).to_i32()
                     let cev = mat_eval_block(ov, table, sid, info, cwx, cwy, cwz)
-                    mat_info_from_eval(cev, info)
+                    if cev.active { mat_info_from_eval(cev, info) } else { info }
                 } else {
                     info
                 }
@@ -1429,7 +1441,8 @@ priv fn mesh_chunk_impl(
                     }
                     let lu = layer.to_u64()
                     let layer_cut: bool = lu < cutout_layer_count && cutout_layers[lu]
-                    let cutout: bool = !is_trans && !clear_cutout && (sinfo & 4u32) != 0u32 && layer_cut
+                    let cutout: bool = !is_trans && !clear_cutout && layer_cut
+                        && (layer_override != MAT_LAYER_NONE || (sinfo & 4u32) != 0u32)
                     let base_flags: u8 = if is_trans {
                         if is_water {
                             gpu.VERTEX_TRANSLUCENT | gpu.VERTEX_WATER

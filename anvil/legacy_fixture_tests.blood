@@ -393,8 +393,8 @@ priv fn lf_build_house(mut w: LfWorld) {
     // Entrance decor: carved pumpkin + jack o'lantern flanking the doorway, wall torches.
     lf_set(mut w, 70i32, 64i32, 67i32, 86u8, 0u8)
     lf_set(mut w, 74i32, 64i32, 67i32, 91u8, 0u8)
-    lf_set(mut w, 71i32, 66i32, 67i32, 50u8, 2u8)
-    lf_set(mut w, 73i32, 66i32, 67i32, 50u8, 2u8)
+    lf_set(mut w, 71i32, 66i32, 67i32, 50u8, 3u8)
+    lf_set(mut w, 73i32, 66i32, 67i32, 50u8, 3u8)
 }
 
 priv fn lf_tree_leaves(mut w: LfWorld, x0: i32, z0: i32, leaf_id: u8, leaf_meta: u8, y: i32, radius: i32, trim_corners: bool, skip_trunk_top: i32) {

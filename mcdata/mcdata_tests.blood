@@ -406,6 +406,28 @@ test "multipart handles string, object, AND, OR, list, and no-when conditions" {
         .Some(m) => assert m.path == "block/or_list",
         .None => assert false,
     }
+
+    // Pipe-separated OR property values (e.g. redstone_wire "side|up") match any alternative.
+    let pack3 = Pack.new()
+    add_blockstate(mut pack3, "wire", "{\"multipart\":[{\"when\":{\"north\":\"side|up\"},\"apply\":\"block/wire_north\"},{\"when\":{\"OR\":[{\"east\":\"low|tall\"},{\"west\":\"side|up\"}]},\"apply\":\"block/wire_side\"}]}")
+    let w_side = resolve_models(pack3, state_of("wire", "north=side,east=none,west=none"))
+    assert w_side.len() == 1u64 && w_side.view_of()[0u64].path == "block/wire_north"
+    let w_up = resolve_models(pack3, state_of("wire", "north=up,east=none,west=none"))
+    assert w_up.len() == 1u64 && w_up.view_of()[0u64].path == "block/wire_north"
+    let w_both = resolve_models(pack3, state_of("wire", "north=up,east=tall,west=none"))
+    assert w_both.len() == 2u64
+    assert w_both.view_of()[0u64].path == "block/wire_north"
+    assert w_both.view_of()[1u64].path == "block/wire_side"
+    let w_none = resolve_models(pack3, state_of("wire", "north=none,east=none,west=none"))
+    // Neither part matches -> falls back to block/wire.
+    assert w_none.len() == 1u64 && w_none.view_of()[0u64].path == "block/wire"
+
+    // Malformed `when` entries must be skipped, NOT treated as unconditional matches.
+    let pack4 = Pack.new()
+    add_blockstate(mut pack4, "bad_when", "{\"multipart\":[{\"when\":null,\"apply\":\"block/bad_null\"},{\"when\":123,\"apply\":\"block/bad_num\"},{\"when\":true,\"apply\":\"block/bad_bool\"},{\"when\":{\"OR\":\"not_a_list\"},\"apply\":\"block/bad_or\"},{\"when\":{\"AND\":42},\"apply\":\"block/bad_and\"},{\"apply\":\"block/good_always\"}]}")
+    let bw = resolve_models(pack4, state_of("bad_when", ""))
+    assert bw.len() == 1u64
+    assert bw.view_of()[0u64].path == "block/good_always"
     }
 }
 

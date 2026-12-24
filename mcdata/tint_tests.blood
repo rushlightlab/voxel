@@ -167,6 +167,11 @@ test "colormaps sample by vanilla temperature/downfall coordinates" {
         assert colormap_y(-1.0f32, 0.0f32) == 255u32
         assert colormap_y(2.0f32, 1.0f32) == 0u32
         assert colormap_y(0.0f32, 0.5f32) == 255u32
+        // Vanilla clamps temperature and downfall to [0.0, 1.0] BEFORE multiplying.
+        assert colormap_y(2.0f32, 0.5f32) == 127u32
+        assert colormap_y(2.0f32, 0.25f32) == 191u32
+        assert colormap_y(0.5f32, 2.0f32) == 127u32
+        assert colormap_y(-0.5f32, -0.5f32) == 255u32
 
         let pack = tint_pack_with_gradients()
         let tints = Tints.from_pack(pack)
@@ -207,9 +212,24 @@ test "colormaps sample by vanilla temperature/downfall coordinates" {
         // Swamp / mangrove_swamp grass uses vanilla's special modifier color.
         tint_add_biome(mut pack, "swamp", "{\"temperature\":0.8,\"downfall\":0.9}")
         tint_add_biome(mut pack, "mangrove_swamp", "{\"temperature\":0.8,\"downfall\":0.9}")
+        // Dark forest applies vanilla's ((c & 0xFEFEFE) + 0x28340A) >> 1 grass modifier.
+        tint_add_biome(mut pack, "dark_forest", "{\"temperature\":0.5,\"downfall\":0.5}")
         let tints2 = Tints.from_pack(pack)
         assert tints2.grass("minecraft:swamp") == 0x6A7039u32
         assert tints2.grass("mangrove_swamp") == 0x6A7039u32
+        // Colormap at (0.5, 0.5) is 0x7FBFC0 -> ((0x7FBFC0 & 0xFEFEFE) + 0x28340A) >> 1 = 0x537965.
+        assert tints2.grass("minecraft:dark_forest") == 0x537965u32
+        assert tints2.grass("dark_forest") == 0x537965u32
+        // Foliage is not affected by the dark_forest grass modifier.
+        assert tints2.foliage("minecraft:dark_forest") == 0xBF7F07u32
+
+        // Dark forest with explicit grass_color 0x79C05A (7979098) -> vanilla #507A32.
+        let df_pack = Pack.new()
+        tint_add_biome(mut df_pack, "dark_forest", "{\"temperature\":0.7,\"downfall\":0.8,\"effects\":{\"grass_color\":7979098}}")
+        let df_tints = Tints.from_pack(df_pack)
+        assert df_tints.grass("minecraft:dark_forest") == 0x507A32u32
+        // Flat fallback dark_forest also applies the modifier: ((0x91BD59 & 0xFEFEFE) + 0x28340A) >> 1 = 0x5C7831.
+        assert Tints.flat().grass("minecraft:dark_forest") == 0x5C7831u32
     }
 }
 

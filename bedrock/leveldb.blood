@@ -158,7 +158,8 @@ pub fn parse_block_kv(block: [u8]) -> Vec<Kv> fails { DbError } {
         let (unshared, p2) = read_varint(block, p1)?
         let (vlen, p3) = read_varint(block, p2)?
         if shared > prev.len() { fail .BadBlock }
-        if unshared > block.len() - p3 { fail .Truncated }
+        if p3 > end { fail .Truncated }
+        if unshared > end - p3 { fail .Truncated }
         let key_len = shared + unshared
         if key_len > 67_108_864u64 { fail .BadBlock }
         let key: Vec<u8> = Vec.with_capacity_u8(key_len)
@@ -167,7 +168,7 @@ pub fn parse_block_kv(block: [u8]) -> Vec<Kv> fails { DbError } {
         }
         key.push_bytes(block[p3..p3 + unshared])
         let vp = p3 + unshared
-        if vlen > block.len() - vp { fail .Truncated }
+        if vlen > end - vp { fail .Truncated }
         let value: Vec<u8> = Vec.with_capacity_u8(vlen)
         if vlen > 0u64 {
             value.push_bytes(block[vp..vp + vlen])
@@ -275,6 +276,7 @@ pub fn open_table(move name: str, move bytes: Vec<u8>, max_block_bytes: u64) -> 
         }
         if off > flen || sz > flen { fail .BadHandle }
         if off + sz + 5u64 > flen { fail .BadHandle }
+        if kv.key.len() < 8u64 { fail .BadEntry }
         index_keys.push(kv.key.clone())
         block_offsets.push(off)
         block_sizes.push(sz)
@@ -456,7 +458,10 @@ pub fn decode_write_batch(record: [u8]) -> Vec<WalOp> fails { DbError } {
     let base_seq = read_u64_le(record, 0u64)
     let count = read_u32_le(record, 8u64).to_u64()
     if count > 4_194_304u64 { fail .BadBatch }
-    let out: Vec<WalOp> = Vec.with_capacity<WalOp>(count)
+    let rem = rlen - 12u64
+    if count > rem / 2u64 { fail .Truncated }
+    let init_cap = if count < 4096u64 { count } else { 4096u64 }
+    let out: Vec<WalOp> = Vec.with_capacity<WalOp>(init_cap)
     let pos: u64 = 12u64
     let i: u64 = 0u64
     while i < count {
@@ -711,17 +716,23 @@ pub fn open_store(move files: Map<str, Vec<u8>>) -> Store {
     let live_nums: Vec<u64> = []
     if manifest_name.len() > 0u64 {
         if files.remove(manifest_name.clone()) is .Some(mbytes) {
-            let recs = parse_log_records(mbytes.view_of()) catch {
-                e => {
-                    let _ = e
-                    Vec.new<Vec<u8>>()
-                },
+            let parsed_recs: Result<Vec<Vec<u8>>, DbError> = try {
+                .Ok(parse_log_records(mbytes.view_of())?)
+            } catch {
+                e => .Err(e),
             }
-            if parse_manifest_live(recs) is .Some(nums) {
-                live_nums = nums
-                manifest_ok = true
-            } else {
-                fallback = true
+            match parsed_recs {
+                .Ok(recs) => {
+                    if parse_manifest_live(recs) is .Some(nums) {
+                        live_nums = nums
+                        manifest_ok = true
+                    } else {
+                        fallback = true
+                    }
+                },
+                .Err(_) => {
+                    fallback = true
+                },
             }
         } else {
             fallback = true
@@ -835,6 +846,7 @@ pub fn open_store(move files: Map<str, Vec<u8>>) -> Store {
                 let ops = decode_write_batch(rec.view_of()) catch {
                     e => {
                         let _ = e
+                        stats.failed_logs += 1u64
                         Vec.new<WalOp>()
                     },
                 }

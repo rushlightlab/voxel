@@ -337,6 +337,8 @@ priv fn chunk_dump(mut out: str, world: bedrock.World, index: bedrock.ChunkIndex
     let tags = index.chunk_tags_of(cx, cz, 0i32)
     if tags.len() == 0u64 {
         line(mut out, "  not found in chunk index")
+        let rc = emit(out)
+        if rc != 0u8 { return rc }
         return 1u8
     }
     let tline: str = "  tags:"

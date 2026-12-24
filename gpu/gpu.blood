@@ -1317,8 +1317,8 @@ pub fn App.raw_handle(a: App) -> u64 { a.handle }
 /// Pumps Win32 messages and returns the decoded events received since the last call.
 pub fn App.poll(a: App) -> Vec<Event> needs { Vx } {
     let out: Vec<Event> = []
-    let raw: [EventRaw; 64] = [raw_event_zero(); 64]
-    let got = Vx.app_poll(a.handle, mut raw, 64u32)
+    let raw: [EventRaw; 256] = [raw_event_zero(); 256]
+    let got = Vx.app_poll(a.handle, mut raw, 256u32)
     let i: u64 = 0u64
     while i < got.to_u64() {
         let r = raw[i]
@@ -1524,29 +1524,19 @@ pub fn App.set_lights(a: App, lights: [Light]) -> Result<(), GpuError> needs { V
     if n > MAX_LIGHTS.to_u64() {
         return .Err(GpuError.LightFailed("too many lights"))
     }
-    let zero = LightRaw { pos: [0.0f32; 3], radius: 0.0f32, color: [0.0f32; 3], intensity: 0.0f32 }
-    let raw: [LightRaw; 64] = [zero; 64]
+    let raw: Vec<LightRaw> = Vec.with_capacity<LightRaw>(n)
     let i: u64 = 0u64
     while i < n {
         let l = lights[i]
-        raw[i] = LightRaw {
+        raw.push(LightRaw {
             pos: l.pos, radius: l.radius, color: l.color, intensity: l.intensity,
-        }
+        })
         i += 1u64
     }
-    if !Vx.set_lights(a.handle, raw) {
+    if !Vx.set_lights(a.handle, raw.view_of()) {
         return .Err(GpuError.LightFailed(last_error_msg()))
     }
     .Ok(())
-}
-
-/// All-zero native FX emitter record (count 0 = draws nothing).
-priv fn fx_raw_none() -> FxEmitterRaw {
-    FxEmitterRaw {
-        kind: 0u32, count: 0u32, pos: [0.0f32; 3], spread: 0.0f32, size: 0.0f32, speed: 0.0f32,
-        gravity: 0.0f32, lifetime: 1.0f32, wander: 0.0f32, twinkle: 0.0f32, color: [0.0f32; 3],
-        intensity: 0.0f32, seed: 0.0f32, streak: 0.0f32, pad: [0.0f32; 2],
-    }
 }
 
 /// Uploads the pending 3D FX emitter list (up to `MAX_FX_EMITTERS` = 16 emitters; beyond 16 are
@@ -1560,23 +1550,18 @@ pub fn App.set_fx_emitters(a: App, emitters: [FxEmitter]) -> Result<(), GpuError
     if n > MAX_FX_EMITTERS.to_u64() {
         return .Err(GpuError.FxFailed("too many FX emitters"))
     }
-    let raw: [FxEmitterRaw; 16] = [
-        fx_raw_none(), fx_raw_none(), fx_raw_none(), fx_raw_none(),
-        fx_raw_none(), fx_raw_none(), fx_raw_none(), fx_raw_none(),
-        fx_raw_none(), fx_raw_none(), fx_raw_none(), fx_raw_none(),
-        fx_raw_none(), fx_raw_none(), fx_raw_none(), fx_raw_none(),
-    ]
+    let raw: Vec<FxEmitterRaw> = Vec.with_capacity<FxEmitterRaw>(n)
     let i: u64 = 0u64
     while i < n {
         let e = emitters[i]
-        raw[i] = FxEmitterRaw {
+        raw.push(FxEmitterRaw {
             kind: e.kind, count: e.count, pos: e.pos, spread: e.spread, size: e.size, speed: e.speed,
             gravity: e.gravity, lifetime: e.lifetime, wander: e.wander, twinkle: e.twinkle,
             color: e.color, intensity: e.intensity, seed: e.seed, streak: e.streak, pad: [0.0f32; 2],
-        }
+        })
         i += 1u64
     }
-    if !Vx.set_fx_emitters(a.handle, raw) {
+    if !Vx.set_fx_emitters(a.handle, raw.view_of()) {
         return .Err(GpuError.FxFailed(last_error_msg()))
     }
     .Ok(())
@@ -1606,15 +1591,14 @@ pub fn App.ui_draw(a: App, batch: UiBatch) -> bool needs { Vx } {
     // budget (the Quick shell used under 4096).
     let max_v: u64 = UI_MAX_VERTICES.to_u64()
     let m: u64 = if n < max_v { n } else { max_v }
-    let zero = UiVertexRaw { x: 0.0f32, y: 0.0f32, u: 0.0f32, v: 0.0f32, rgba: 0u32 }
-    let raw: [UiVertexRaw; 16384] = [zero; 16384]
+    let raw: Vec<UiVertexRaw> = Vec.with_capacity<UiVertexRaw>(m)
     let i: u64 = 0u64
     while i < m {
         let v = batch.verts.view_of()[i]
-        raw[i] = UiVertexRaw { x: v.x, y: v.y, u: v.u, v: v.v, rgba: v.rgba }
+        raw.push(UiVertexRaw { x: v.x, y: v.y, u: v.u, v: v.v, rgba: v.rgba })
         i += 1u64
     }
-    Vx.ui_draw(a.handle, raw)
+    Vx.ui_draw(a.handle, raw.view_of())
 }
 
 /// Measures one line of text at `size_px` and `weight` (TEXT_REGULAR / TEXT_MEDIUM /

@@ -355,9 +355,10 @@ typedef struct VxApp {
     ID3D12RootSignature *ui_root_sig;
     ID3D12PipelineState *ui_pso;
     bool has_ui;
-    ID3D12Resource *ui_atlas;        // 1024x1024 R8G8B8A8_UNORM, PIXEL_SHADER_RESOURCE for life
-    ID3D12Resource *ui_atlas_upload; // mapped UPLOAD buffer mirroring ui_atlas (4 MB)
-    uint8_t *ui_atlas_mapped;
+    ID3D12Resource *ui_atlas;                                 // 1024x1024 R8G8B8A8_UNORM, PIXEL_SHADER_RESOURCE for life
+    uint8_t *ui_atlas_cpu;                                    // CPU-side RGBA8 mirror written by vx_text.c (4 MB)
+    ID3D12Resource *ui_atlas_upload[VX_SWAPCHAIN_BUFFERS];    // per-frame mapped UPLOAD staging buffers (4 MB each)
+    uint8_t *ui_atlas_mapped[VX_SWAPCHAIN_BUFFERS];
     ID3D12Resource *ui_vb;           // per-back-buffer UPLOAD vertex ring (VX_MAX_UI_VERTICES each)
     uint8_t *ui_vb_mapped;
     ID3D12Resource *ui_ib;           // mapped UPLOAD index buffer: quad pattern 0,1,2,0,2,3
@@ -464,6 +465,7 @@ typedef struct VxApp {
 // --- vx_gpu.c helpers used by vx_win32.c (and vice versa) ---
 void vx_set_error(const char *fmt, ...);
 void vx_log(const char *fmt, ...);
+VxApp *vx_app_from_handle(uint64_t handle);
 
 // --- vx_win32.c ---
 bool vx_win32_create_window(VxApp *a, const char *title_utf8, uint32_t w, uint32_t h);

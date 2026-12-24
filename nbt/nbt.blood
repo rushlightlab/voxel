@@ -230,12 +230,24 @@ priv fn Reader.parse_list(mut r: Reader) -> Value fails { Error } {
     let elem = r.take_u8()?
     if elem > TAG_LONG_ARRAY { fail .BadListType(elem) }
     let n = r.take_len(MAX_LIST_ITEMS)?
-    let items: Vec<Value> = Vec.with_capacity<Value>(n)
     if elem == TAG_END {
         if n > 0u64 { fail .BadListType(elem) }
-        return .List(List { elem: TAG_END, items: items })
+        return .List(List { elem: TAG_END, items: Vec.new<Value>() })
     }
+    let min_bytes: u64 = if elem == TAG_BYTE || elem == TAG_COMPOUND {
+        1u64
+    } else if elem == TAG_SHORT || elem == TAG_STRING {
+        2u64
+    } else if elem == TAG_INT || elem == TAG_FLOAT || elem == TAG_BYTE_ARRAY || elem == TAG_INT_ARRAY || elem == TAG_LONG_ARRAY {
+        4u64
+    } else if elem == TAG_LIST {
+        5u64
+    } else {
+        8u64
+    }
+    if n > (r.data.len() - r.pos) / min_bytes { fail .Truncated }
     if r.depth >= DEFAULT_MAX_DEPTH { fail .DepthExceeded }
+    let items: Vec<Value> = Vec.with_capacity<Value>(n)
     r.depth += 1u32
     for _: u64 in 0u64..n {
         items.push(r.parse_payload(elem)?)
@@ -276,6 +288,7 @@ priv fn Reader.parse_payload(mut r: Reader, tag: u8) -> Value fails { Error } {
     if tag == TAG_COMPOUND { return r.parse_compound()? }
     if tag == TAG_INT_ARRAY {
         let n = r.take_len(MAX_ARRAY_ITEMS)?
+        if n > (r.data.len() - r.pos) / 4u64 { fail .Truncated }
         let items: Vec<i32> = Vec.with_capacity<i32>(n)
         for _: u64 in 0u64..n {
             items.push(r.take_u32()?.to_i32())
@@ -284,6 +297,7 @@ priv fn Reader.parse_payload(mut r: Reader, tag: u8) -> Value fails { Error } {
     }
     if tag == TAG_LONG_ARRAY {
         let n = r.take_len(MAX_ARRAY_ITEMS)?
+        if n > (r.data.len() - r.pos) / 8u64 { fail .Truncated }
         let items: Vec<i64> = Vec.with_capacity<i64>(n)
         for _: u64 in 0u64..n {
             items.push(r.take_u64()?.to_i64())

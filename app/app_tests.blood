@@ -8799,3 +8799,176 @@ test "bedrock home button: layout, hit-testing and action" {
     }, lo)
     assert a is .OpenMcworld
 }
+
+test "studio_on_mouse_down: RK_CYCLE hits left arrow zone on the right-aligned chip" {
+    let presets = scene.builtin_presets()
+    let z = Rect.new(0.0f32, 0.0f32, 0.0f32, 0.0f32)
+    let panel = Rect.new(48.0f32, 48.0f32, 320.0f32, 1200.0f32)
+    let view = Rect.new(48.0f32, 88.0f32, 320.0f32, 1160.0f32)
+    let lo = QuickLayout {
+        w: 1280.0f32, h: 1280.0f32, topbar: z, mark: z, wordmark_x: 0.0f32,
+        world_chip: z, look_chip: z, quick_toggle: z, studio_toggle: z, render_btn: z,
+        overflow: z, canvas: z, orbit_chip: z, shot_chip: z, suggest_chip: z,
+        dock: z, recipe_chip: z, light_label_x: 0.0f32, slider: z, slider_cy: 0.0f32,
+        time_right_x: 0.0f32, filter_chip: z, aspect_chip: z, effect_chip: z, logo_chip: z,
+        statusbar: z, frame: z, studio: true,
+        rail: Rect.new(0.0f32, 48.0f32, 48.0f32, 1200.0f32),
+        panel: panel,
+        panel_view: view,
+    }
+    let q = QuickState.new()
+    q.studio = true
+    q.set_studio_tab(4u64)
+    let rows = studio_build_rows(q, panel, view)
+    let found: bool = false
+    let r_rect = z
+    let ri: u64 = 0u64
+    while ri < rows.n {
+        let r = rows.items[ri]
+        if r.vis && r.kind == RK_CYCLE && r.id == CID_C_ASPECT {
+            found = true
+            r_rect = r.rect
+            break
+        }
+        ri += 1u64
+    }
+    assert found
+    let a0 = q.aspect
+    let cy: f32 = r_rect.y + r_rect.h * 0.5f32
+    let cx: f32 = r_rect.right() - 140.0f32
+    // Clicking the ‹ arrow zone on the right-aligned chip steps backward (prev = true).
+    studio_on_mouse_down(mut q, lo, cx + 10.0f32, cy, presets.view_of(), 100u64)
+    assert q.aspect == a0.prev() && q.aspect != a0
+    // Clicking the center of the chip steps forward back to a0.
+    studio_on_mouse_down(mut q, lo, cx + 70.0f32, cy, presets.view_of(), 200u64)
+    assert q.aspect == a0
+    // Clicking the › arrow zone steps forward past a0.
+    studio_on_mouse_down(mut q, lo, cx + 130.0f32, cy, presets.view_of(), 300u64)
+    let a1 = q.aspect
+    assert a1 != a0 && a1 != a0.prev()
+    // Clicking the left label area of the row (old buggy prev zone) steps forward, not backward.
+    studio_on_mouse_down(mut q, lo, r_rect.x + 10.0f32, cy, presets.view_of(), 400u64)
+    assert q.aspect != a0 && q.aspect != a1
+}
+
+test "checked settings and materials decoders flag corrupt JSON without losing valid docs" {
+    let valid_s = encode_app_settings(AppSettings { theme: "light", studio_on: true })
+    let (s_ok, s_bad) = decode_app_settings_checked(valid_s)
+    assert !s_bad && s_ok.theme == "light" && s_ok.studio_on
+    let (s_def, s_corrupt) = decode_app_settings_checked("{not valid json")
+    assert s_corrupt && s_def.theme == "system" && !s_def.studio_on
+
+    let r = MaterialRule { id: 1u64, selector: "minecraft:stone", enabled: true }
+    let rules: Vec<MaterialRule> = []
+    rules.push(r)
+    let valid_m = encode_material_rules(rules.view_of())
+    let (m_ok, m_bad) = decode_material_rules_checked(valid_m)
+    assert !m_bad && m_ok.len() == 1u64
+    let (m_empty, m_corrupt) = decode_material_rules_checked("{\"rules\": [broken")
+    assert m_corrupt && m_empty.len() == 0u64
+}
+
+test "is_safe_version_name rejects path traversal and accepts normal version ids" {
+    assert is_safe_version_name("1.21.8")
+    assert is_safe_version_name("26.3-snapshot-1")
+    assert is_safe_version_name("1.20.4-Fabric")
+    assert !is_safe_version_name("")
+    assert !is_safe_version_name(".")
+    assert !is_safe_version_name("..")
+    assert !is_safe_version_name("../evil")
+    assert !is_safe_version_name("..\\evil")
+    assert !is_safe_version_name("1.21..2")
+    assert !is_safe_version_name("a/b")
+    assert !is_safe_version_name("a\\b")
+    assert !is_safe_version_name("C:evil")
+}
+
+test "vxshader security, UTF-8 boundary slicing, dxc fallback order, reserved slugs and ffmpeg safety" {
+    // #include rejection in .vxshader sources.
+    assert vxshader_has_include("#include \"secret.hlsl\"")
+    assert vxshader_has_include("  #  include <foo.hlsl>")
+    assert vxshader_has_include("/* ok */ #INCLUDE\"bar\"")
+    assert !vxshader_has_include("// @name Safe\n#define X 1\nfloat4 main(float2 uv : TEXCOORD0) : SV_Target { return 0; }")
+    assert !vxshader_has_include("#include_guard")
+
+    // UTF-8 boundary slice safety in vx_first_line and mat_rule_summary.
+    // "é" is 2 bytes (0xC3 0xA9), "—" is 3 bytes (0xE2 0x80 0x94).
+    let fl = vx_first_line("abc—def\nsecond", 4u64)
+    assert fl == "abc"
+    let fl2 = vx_first_line("abc—def", 6u64)
+    assert fl2 == "abc—"
+    let mr = MaterialRule { id: 1u64, selector: "minecraft:012345678901234567890—end", enabled: true }
+    let sum = mat_rule_summary(mr)
+    assert sum.len() > 0u64
+
+    // SDK version fallback order: descending numeric versions, ignoring non-version names.
+    let vers = sorted_dxc_versions_desc(["10.0.22621.0", "x64", "10.0.26100.0", "10.0.19041.0"])
+    assert vers.len() == 3u64
+    assert vers[0u64] == "10.0.26100.0" && vers[1u64] == "10.0.22621.0" && vers[2u64] == "10.0.19041.0"
+
+    // Windows reserved device names in still and shot slugs.
+    assert is_windows_reserved_name("con") && is_windows_reserved_name("prn")
+    assert is_windows_reserved_name("aux") && is_windows_reserved_name("nul")
+    assert is_windows_reserved_name("com1") && is_windows_reserved_name("com9")
+    assert is_windows_reserved_name("lpt1") && is_windows_reserved_name("lpt9")
+    assert !is_windows_reserved_name("com0") && !is_windows_reserved_name("lpt0") && !is_windows_reserved_name("console")
+    assert sanitize_slug("CON") == "con_"
+    assert sanitize_slug("COM1") == "com1_"
+    assert sanitize_slug("lpt9") == "lpt9_"
+    assert sanitize_slug("com0") == "com0"
+    assert shot_file_slug("AUX") == "aux_"
+    assert shot_file_slug("NUL!") == "nul_"
+    assert shot_file_name("PRN", StillFormat.Png) == "prn_.png"
+
+    // ffmpeg leading-dash path protection and stderr tail formatting.
+    let fa = ffmpeg_encode_args("-frames/frame-%04d.png", 24u32, "-out.mp4")
+    assert fa[7u64] == "./-frames/frame-%04d.png"
+    assert fa[fa.len() - 1u64] == "./-out.mp4"
+    assert process_stderr_tail("line1\r\nline2\n", 64u64) == "line1 line2"
+    assert process_stderr_tail("abc—def", 4u64) == "def"
+}
+
+test "scientific notation in tl_parse_f32 and .cube LUT parser" {
+    assert near(tl_parse_f32("1.2e-05") ?? 0.0f32, 0.000012f32)
+    assert near(tl_parse_f32("-3.5E+2") ?? 0.0f32, -350.0f32)
+    assert near(tl_parse_f32("5.0E-01") ?? 0.0f32, 0.5f32)
+    assert near(tl_parse_f32("1.0e+00") ?? 0.0f32, 1.0f32)
+    assert near(tl_parse_f32("0e+999") ?? 1.0f32, 0.0f32)
+    assert near(tl_parse_f32("1e-99") ?? 1.0f32, 0.0f32)
+    assert tl_parse_f32("1e").is_none()
+    assert tl_parse_f32("1e+").is_none()
+    assert tl_parse_f32("e5").is_none()
+    assert tl_parse_f32("1.2e3.4").is_none()
+    assert tl_parse_f32("1e50").is_none()
+
+    let lut: CubeLut = match parse_cube_lut(test_cube("LUT_3D_SIZE 2\n", 8u64, "1.2e-05 5.0E-01 1.0e+00\n")) {
+        .Ok(l) => l,
+        .Err(_) => CubeLut { size: 0u64, title: "", domain_min: [0.0f32, 0.0f32, 0.0f32], domain_max: [1.0f32, 1.0f32, 1.0f32], rgb: Vec.new<f32>() },
+    }
+    assert lut.size == 2u64 && lut.rgb.len() == 24u64
+    assert near(lut.rgb[0u64], 0.000012f32) && near(lut.rgb[1u64], 0.5f32) && near(lut.rgb[2u64], 1.0f32)
+    let rgba = cube_lut_to_rgba8(lut)
+    assert rgba[0u64] == 0u8 && rgba[1u64] == 128u8 && rgba[2u64] == 255u8 && rgba[3u64] == 255u8
+}
+
+test "clip-aware voxel pick raycast ignores clipped-away blocks" {
+    let registry = mcdata.BlockStateRegistry.new()
+    let stone_id = registry.intern("minecraft:stone", Vec.new<mcdata.Property>())
+    let gold_id = registry.intern("minecraft:gold_block", Vec.new<mcdata.Property>())
+    // Single chunk (0,0), section y=0: stone at (2,1,0) and gold at (6,1,0).
+    let set = mat_synthetic_set(mut registry, [(2u64 + 256u64, stone_id), (6u64 + 256u64, gold_id)])
+    // Unclipped ray from (0.5, 1.5, 0.5) along +X hits stone at x=2 first.
+    match raycast_blocks(set, registry, [0.5f32, 1.5f32, 0.5f32], [1.0f32, 0.0f32, 0.0f32], 32.0f32) {
+        .Some(h) => assert h.x == 2i32 && h.state_id == stone_id,
+        .None => assert false,
+    }
+    // Box clip covering x in [5..7], y in [0..3], z in [-1..1]: x=2 is clipped away, so ray hits gold at x=6!
+    let clip = clip_region_make(true, CLIP_SHAPE_BOX, 6.5f32, 0.5f32, 0.0f32, 1.5f32, 1.5f32, 0i32, 3i32)
+    match raycast_blocks_clip(set, registry, [0.5f32, 1.5f32, 0.5f32], [1.0f32, 0.0f32, 0.0f32], 32.0f32, clip) {
+        .Some(h) => assert h.x == 6i32 && h.y == 1i32 && h.z == 0i32 && h.state_id == gold_id,
+        .None => assert false,
+    }
+    // Clip covering only y in [10..20] excludes both blocks -> None.
+    let clip_high = clip_region_make(true, CLIP_SHAPE_BOX, 6.5f32, 0.5f32, 0.0f32, 10.0f32, 10.0f32, 10i32, 20i32)
+    assert raycast_blocks_clip(set, registry, [0.5f32, 1.5f32, 0.5f32], [1.0f32, 0.0f32, 0.0f32], 32.0f32, clip_high).is_none()
+}

@@ -685,7 +685,7 @@ pub fn vx_version_cmp(a: str, b: str) -> Ordering {
 
 /// Picks the newest version folder name from `names` (e.g. "10.0.26100.0") by numeric dotted
 /// version comparison; None when the list has no version-like name (starting with a digit).
-pub fn pick_newest_dxc_version(names: [str]) -> Option<str> {
+priv fn pick_newest_dxc_version(names: [str]) -> Option<str> {
     let best: str = ""
     let found: bool = false
     let i: u64 = 0u64
@@ -703,8 +703,38 @@ pub fn pick_newest_dxc_version(names: [str]) -> Option<str> {
     if found { .Some(best) } else { .None }
 }
 
+/// Returns all version-like folder names (starting with an ASCII digit) from `names`, sorted
+/// in descending order by numeric dotted version (`vx_version_cmp`), newest first.
+pub fn sorted_dxc_versions_desc(names: [str]) -> Vec<str> {
+    let vers: Vec<str> = Vec.new<str>()
+    let i: u64 = 0u64
+    while i < names.len() {
+        let nm: str = names[i]
+        let b: [u8] = nm
+        if b.len > 0u64 && b[0u64] >= 48u8 && b[0u64] <= 57u8 {
+            vers.push(nm.clone())
+        }
+        i += 1u64
+    }
+    let a: u64 = 0u64
+    while a < vers.len() {
+        let b2: u64 = a + 1u64
+        while b2 < vers.len() {
+            if vx_version_cmp(vers[b2], vers[a]) is .Greater {
+                let tmp: str = vers[a].clone()
+                vers[a] = vers[b2].clone()
+                vers[b2] = tmp
+            }
+            b2 += 1u64
+        }
+        a += 1u64
+    }
+    vers
+}
+
 /// Locates dxc.exe: `VOXEL_DXC` env (explicit exe path) first, then `dxc` on PATH, then the
-/// newest `C:\Program Files (x86)\Windows Kits\10\bin\<version>\x64\dxc.exe` (then the non-x86
+/// newest `C:\Program Files (x86)\Windows Kits\10\bin\<version>\x64\dxc.exe` (trying installed
+/// versions in descending order until one actually contains `x64\dxc.exe`, then the non-x86
 /// Program Files root). Returns None when no compiler exists (custom cards then surface a
 /// "dxc not found" error per card; built-in cards/LUTs still work).
 pub fn find_dxc() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
@@ -727,16 +757,16 @@ pub fn find_dxc() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
         let root: str = roots[ri]
         let ok: bool = std.sys.Fs.exists(root) catch { std.sys.IoError { .. } => false }
         if ok {
-            let entries = std.sys.Fs.list(root) catch { std.sys.IoError { .. } => continue }
+            let entries = std.sys.Fs.list(root) catch { std.sys.IoError { .. } => { ri += 1u64; continue } }
             let names: Vec<str> = Vec.new<str>()
             for e in entries { names.push(e.name.clone()) }
-            match pick_newest_dxc_version(names.view_of()) {
-                .Some(ver) => {
-                    let cand: str = std.path.join(std.path.join(std.path.join(root, ver), "x64"), "dxc.exe")
-                    let ok2: bool = std.sys.Fs.exists(cand) catch { std.sys.IoError { .. } => false }
-                    if ok2 { return .Some(cand) }
-                },
-                .None => {},
+            let vers: Vec<str> = sorted_dxc_versions_desc(names.view_of())
+            let vi: u64 = 0u64
+            while vi < vers.len() {
+                let cand: str = std.path.join(std.path.join(std.path.join(root, vers[vi]), "x64"), "dxc.exe")
+                let ok2: bool = std.sys.Fs.exists(cand) catch { std.sys.IoError { .. } => false }
+                if ok2 { return .Some(cand) }
+                vi += 1u64
             }
         }
         ri += 1u64
@@ -767,7 +797,48 @@ pub fn vx_first_line(msg: str, max_bytes: u64) -> str {
     let nl: u64 = t.find("\n") catch { NotFound {} => t.len() }
     let line: str = std.text.trim(t[0u64..nl])
     if line.len() <= max_bytes { return line }
-    line[0u64..max_bytes].clone()
+    let b: [u8] = line
+    let cut: u64 = max_bytes
+    while cut > 0u64 && (b[cut] & 0xC0u8) == 0x80u8 {
+        cut -= 1u64
+    }
+    line[0u64..cut].clone()
+}
+
+/// True when `source` contains an HLSL `#include` preprocessor directive (case-insensitive,
+/// allowing spaces/tabs between `#` and `include`). Rejecting `#include` prevents untrusted
+/// `.vxshader` files from probing or reading arbitrary local files during dxc compilation.
+pub fn vxshader_has_include(source: str) -> bool {
+    let b: [u8] = source
+    let i: u64 = 0u64
+    while i < b.len {
+        if b[i] == 35u8 {
+            let j: u64 = i + 1u64
+            while j < b.len && (b[j] == 32u8 || b[j] == 9u8) {
+                j += 1u64
+            }
+            if j + 7u64 <= b.len {
+                let c0: u8 = if b[j] >= 65u8 && b[j] <= 90u8 { b[j] + 32u8 } else { b[j] }
+                let c1: u8 = if b[j + 1u64] >= 65u8 && b[j + 1u64] <= 90u8 { b[j + 1u64] + 32u8 } else { b[j + 1u64] }
+                let c2: u8 = if b[j + 2u64] >= 65u8 && b[j + 2u64] <= 90u8 { b[j + 2u64] + 32u8 } else { b[j + 2u64] }
+                let c3: u8 = if b[j + 3u64] >= 65u8 && b[j + 3u64] <= 90u8 { b[j + 3u64] + 32u8 } else { b[j + 3u64] }
+                let c4: u8 = if b[j + 4u64] >= 65u8 && b[j + 4u64] <= 90u8 { b[j + 4u64] + 32u8 } else { b[j + 4u64] }
+                let c5: u8 = if b[j + 5u64] >= 65u8 && b[j + 5u64] <= 90u8 { b[j + 5u64] + 32u8 } else { b[j + 5u64] }
+                let c6: u8 = if b[j + 6u64] >= 65u8 && b[j + 6u64] <= 90u8 { b[j + 6u64] + 32u8 } else { b[j + 6u64] }
+                if c0 == 105u8 && c1 == 110u8 && c2 == 99u8 && c3 == 108u8 && c4 == 117u8 && c5 == 100u8 && c6 == 101u8 {
+                    let next_is_ident: bool = if j + 7u64 < b.len {
+                        let nc: u8 = b[j + 7u64]
+                        (nc >= 48u8 && nc <= 57u8) || (nc >= 65u8 && nc <= 90u8) || (nc >= 97u8 && nc <= 122u8) || nc == 95u8
+                    } else {
+                        false
+                    }
+                    if !next_is_ident { return true }
+                }
+            }
+        }
+        i += 1u64
+    }
+    false
 }
 
 /// Strips dxc's temp-file prefix from a diagnostic ("C:\...\voxel_vxshader_s0_x.hlsl:12:5:
@@ -780,18 +851,23 @@ pub fn vx_strip_temp_path(msg: str) -> str {
     msg.clone()
 }
 
-/// Compiles one `.vxshader` source with dxc at runtime: writes the prelude-wrapped HLSL to a
-/// temp file (`%TEMP%\voxel_vxshader_<tag>.hlsl`, `-Fo` temp .dxil), runs
-/// `dxc -T ps_6_0 -E main -O3 -Fo out.dxil in.hlsl` via `std.sys.Process` (argv, no shell,
-/// output captured), reads back the DXIL bytes and removes both temp files. Error text is the
-/// first line of dxc's stderr/stdout (capped ~200 bytes), or "dxc not found" / spawn failure.
+/// Compiles one `.vxshader` source with dxc at runtime: rejects `#include`, writes the
+/// prelude-wrapped HLSL to a per-invocation temp file (`%TEMP%\voxel_vxshader_<tag>_<nonce>.hlsl`,
+/// `-Fo` temp .dxil), runs `dxc -T ps_6_0 -E main -O3 -Fo out.dxil in.hlsl` via
+/// `std.sys.Process` (argv, no shell, output captured), reads back the DXIL bytes and removes
+/// both temp files. Error text is the first line of dxc's stderr/stdout (capped ~200 bytes),
+/// or "dxc not found" / spawn failure.
 pub fn compile_vxshader(
     dxc: str, source: str, tag: str,
-) -> Result<Vec<u8>, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+) -> Result<Vec<u8>, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    if vxshader_has_include(source) {
+        return .Err("custom shader cannot use #include")
+    }
     let tmp: str = std.sys.Env.var("TEMP") ?? "."
     let safe: str = vx_safe_tag(tag)
-    let hlsl_path: str = std.path.join(tmp, "voxel_vxshader_${safe}.hlsl")
-    let dxil_path: str = std.path.join(tmp, "voxel_vxshader_${safe}.dxil")
+    let nonce: u64 = std.sys.Clock.now()
+    let hlsl_path: str = std.path.join(tmp, "voxel_vxshader_${safe}_${nonce}.hlsl")
+    let dxil_path: str = std.path.join(tmp, "voxel_vxshader_${safe}_${nonce}.dxil")
     let wrapped: str = wrap_vxshader_source(source)
     std.sys.Fs.write(hlsl_path, std.bytes.of_str(wrapped)) catch {
         std.sys.IoError { .. } => { return .Err("could not write temp shader ${hlsl_path}") },

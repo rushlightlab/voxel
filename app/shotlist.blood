@@ -922,7 +922,9 @@ pub fn shot_file_slug(name: str) -> str {
         i += 1u64
     }
     if b.len() == 0u64 { return "shot" }
-    b.finish()
+    let out: str = b.finish()
+    if is_windows_reserved_name(out) { return "${out}_" }
+    out
 }
 
 /// Output file name for a shot: `<safe-name>.<ext>`.

@@ -100,10 +100,22 @@ pub fn decode_colormap(bytes: [u8]) -> Option<Colormap> {
     .Some(Colormap { width: w, height: h, rgba: pixels })
 }
 
-/// Vanilla colormap X lookup: `(int)((1.0 - temperature) * 255.0)` clamped to 0..255.
-/// Truncation toward zero matches Java's `(int)` cast; out-of-range climates clamp.
+priv fn clamp01(v: f32) -> f64 {
+    let x: f64 = v.to_f64()
+    if x < 0.0f64 {
+        0.0f64
+    } else if x > 1.0f64 {
+        1.0f64
+    } else {
+        x
+    }
+}
+
+/// Vanilla colormap X lookup: `(int)((1.0 - clamp(temperature, 0, 1)) * 255.0)`.
+/// Truncation toward zero matches Java's `(int)` cast; out-of-range climates clamp before scaling.
 pub fn colormap_x(temperature: f32) -> u32 {
-    let v: i32 = ((1.0f64 - temperature.to_f64()) * 255.0f64).to_i32()
+    let t: f64 = clamp01(temperature)
+    let v: i32 = ((1.0f64 - t) * 255.0f64).to_i32()
     if v < 0i32 {
         0u32
     } else if v > 255i32 {
@@ -113,9 +125,11 @@ pub fn colormap_x(temperature: f32) -> u32 {
     }
 }
 
-/// Vanilla colormap Y lookup: `(int)((1.0 - downfall * temperature) * 255.0)` clamped 0..255.
+/// Vanilla colormap Y lookup: `(int)((1.0 - clamp(downfall, 0, 1) * clamp(temperature, 0, 1)) * 255.0)`.
 pub fn colormap_y(temperature: f32, downfall: f32) -> u32 {
-    let v: i32 = ((1.0f64 - downfall.to_f64() * temperature.to_f64()) * 255.0f64).to_i32()
+    let t: f64 = clamp01(temperature)
+    let d: f64 = clamp01(downfall)
+    let v: i32 = ((1.0f64 - d * t) * 255.0f64).to_i32()
     if v < 0i32 {
         0u32
     } else if v > 255i32 {
@@ -358,7 +372,8 @@ pub fn Tints.has_colormaps(tint: Tints) -> bool {
 
 /// Grass tint for `biome` as packed `0x00RRGGBB`.
 /// Order: vanilla swamp/mangrove_swamp grass modifier `0x6A7039`; biome JSON
-/// `effects.grass_color`; grass colormap at the biome's (temperature, downfall); flat fallback.
+/// `effects.grass_color`; grass colormap at the biome's (temperature, downfall); flat fallback;
+/// followed by vanilla's `dark_forest` modifier `((c & 0xFEFEFE) + 0x28340A) >> 1`.
 /// Unknown biomes use climate (0.5, 0.5) (plains values).
 pub fn Tints.grass(tint: Tints, biome: str) -> u32 {
     let id = canonical_biome(biome)
@@ -366,14 +381,17 @@ pub fn Tints.grass(tint: Tints, biome: str) -> u32 {
         return TINT_GRASS_SWAMP
     }
     let climate = tint.biomes.get(id)
-    match climate.grass_color {
-        .Some(c) => return c,
-        .None => {}
+    let base: u32 = match climate.grass_color {
+        .Some(c) => c,
+        .None => match tint.grass_colormap {
+            .Some(cmap) => cmap.sample(climate.temperature, climate.downfall),
+            .None => tint.grass_fallback,
+        },
     }
-    match tint.grass_colormap {
-        .Some(cmap) => cmap.sample(climate.temperature, climate.downfall),
-        .None => tint.grass_fallback,
+    if id == "minecraft:dark_forest" {
+        return ((base & 0xFEFEFEu32) + 0x28340Au32) >> 1u32
     }
+    base
 }
 
 /// Foliage tint for `biome` as packed `0x00RRGGBB`.

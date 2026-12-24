@@ -385,8 +385,7 @@ pub fn mat_info_from_eval(e: MatEval, base_info: u32) -> u32 {
     if e.opaque_like { info = info | 1u32 }
     if e.is_trans {
         info = info | 2u32
-        let g: u32 = if e.is_water { MAT_GROUP_WATER } else { MAT_GROUP_GLASS }
-        info = info | (g << 8u32)
+        info = info | (e.group << 8u32)
     } else if (base_info & 4u32) != 0u32 && !e.clear_cutout {
         info = info | 4u32
     }

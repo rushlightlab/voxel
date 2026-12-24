@@ -204,7 +204,7 @@ fn run() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, st
             return emit(msg)
         }
     }
-    let region_dir = std.path.join(world_dir, "region")
+    let region_dir = anvil.region_dir_of(world_dir)
     let min_rx: i32 = 0i32
     let max_rx: i32 = 0i32
     let min_rz: i32 = 0i32
@@ -273,16 +273,22 @@ fn run() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, st
     line(mut out, "")
     line(mut out, "regions and chunks")
     kv(mut out, "regions", num(regions.len()))
-    let rx0 = inum(min_rx.to_i64())
-    let rx1 = inum(max_rx.to_i64())
-    let rz0 = inum(min_rz.to_i64())
-    let rz1 = inum(max_rz.to_i64())
-    kv(mut out, "region bounds", "r.$rx0..$rx1 by r.$rz0..$rz1")
-    let bx0 = inum((min_rx * 512i32).to_i64())
-    let bx1 = inum((max_rx * 512i32 + 511i32).to_i64())
-    let bz0 = inum((min_rz * 512i32).to_i64())
-    let bz1 = inum((max_rz * 512i32 + 511i32).to_i64())
-    kv(mut out, "block bounds", "x $bx0..$bx1, z $bz0..$bz1")
+    if regions.len() > 0u64 {
+        let min_rx_i64 = min_rx.to_i64()
+        let max_rx_i64 = max_rx.to_i64()
+        let min_rz_i64 = min_rz.to_i64()
+        let max_rz_i64 = max_rz.to_i64()
+        let rx0 = inum(min_rx_i64)
+        let rx1 = inum(max_rx_i64)
+        let rz0 = inum(min_rz_i64)
+        let rz1 = inum(max_rz_i64)
+        kv(mut out, "region bounds", "r.$rx0..$rx1 by r.$rz0..$rz1")
+        let bx0 = inum(min_rx_i64 * 512i64)
+        let bx1 = inum(max_rx_i64 * 512i64 + 511i64)
+        let bz0 = inum(min_rz_i64 * 512i64)
+        let bz1 = inum(max_rz_i64 * 512i64 + 511i64)
+        kv(mut out, "block bounds", "x $bx0..$bx1, z $bz0..$bz1")
+    }
     kv(mut out, "region bytes read", num(bytes_read))
     kv(mut out, "chunks decoded", num(stats.chunks))
     kv(mut out, "failed regions", num(failed_regions))

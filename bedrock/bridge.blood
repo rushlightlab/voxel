@@ -101,16 +101,17 @@ priv fn map_layer_palette(
 // Biome (dominant surface biome id -> Java biome name)
 // ---------------------------------------------------------------------------
 
-/// Dominant biome id for one chunk column: Data3D's first 512 bytes (256 LE u16 surface biome
-/// ids, B1's surface slice), else legacy Data2D's 256 trailing u8 ids, else plains (-1).
+/// Dominant biome id for one chunk column: Data3D's paletted 3D biome sections (skipping
+/// the 512-byte heightmap), else legacy Data2D's 256 trailing u8 ids, else plains (-1).
 pub fn chunk_biome(world: World, cx: i32, cz: i32, dim: i32) -> (i32, str) {
     let k3 = chunk_key(cx, cz, dim, KEY_DATA3D, false, 0i32)
     if world.store.get(k3.view_of()) is .Some(v3) {
-        if v3.len() >= 512u64 {
+        let biomes = decode_data3d_biomes(v3.view_of())
+        if biomes.len() > 0u64 {
             let counts: Map<i32, u64> = Map.new()
             let i: u64 = 0u64
-            while i < 256u64 {
-                let id = read_u16_le(v3.view_of(), i * 2u64).to_i32()
+            while i < biomes.len() {
+                let id = biomes[i]
                 let cur = counts.lookup(id) ?? 0u64
                 counts.insert(id, cur + 1u64)
                 i += 1u64
@@ -286,6 +287,47 @@ priv fn synthesize_connections(move sec: anvil.RawSection) -> anvil.RawSection {
     }
 }
 
+priv fn supports_waterlogging(st: view anvil.RawState) -> bool {
+    if find_prop(st.props.view_of(), "waterlogged") is .Some(_) {
+        return true
+    }
+    let n = st.name
+    if n.ends_with("_slab") {
+        return prop_or(st.props.view_of(), "type", "") != "double"
+    }
+    if n.ends_with("_stairs")
+        || (n.ends_with("_fence") && !n.ends_with("_fence_gate"))
+        || (n.ends_with("_wall") && !n.ends_with("_wall_sign") && !n.ends_with("_wall_banner"))
+        || n.ends_with("_trapdoor")
+        || n.ends_with("_glass_pane")
+        || n == "minecraft:glass_pane"
+        || n == "minecraft:iron_bars"
+        || n.ends_with("_sign")
+        || n == "minecraft:chain"
+        || n == "minecraft:lantern"
+        || n == "minecraft:soul_lantern"
+        || n == "minecraft:mangrove_roots"
+        || n == "minecraft:sea_pickle"
+        || n == "minecraft:conduit"
+        || n == "minecraft:small_dripleaf"
+        || n == "minecraft:rail"
+        || n == "minecraft:powered_rail"
+        || n == "minecraft:detector_rail"
+        || n == "minecraft:activator_rail"
+        || n == "minecraft:lightning_rod"
+        || (std.text.contains(n, "_coral") && !n.ends_with("_coral_block"))
+    {
+        return true
+    }
+    false
+}
+
+priv fn with_waterlogged_true(base: anvil.RawState) -> anvil.RawState {
+    let mut_props = props_set(base.props.view_of(), "waterlogged", "true")
+    mut_props.sort_by(|a: (str, str), b: (str, str)| -> Ordering { a.0.cmp(b.0) })
+    anvil.RawState { name: base.name.clone(), props: mut_props }
+}
+
 /// Decodes one overworld chunk's subchunks into mapped `anvil.RawSection`s. Legacy-only chunks
 /// (LegacyTerrain 0x30 with no SubChunkPrefix) yield no sections and `has_legacy_terrain = true`.
 pub fn decode_chunk(world: World, index: ChunkIndex, cx: i32, cz: i32, dim: i32) -> DecodedChunk {
@@ -332,7 +374,8 @@ pub fn decode_chunk(world: World, index: ChunkIndex, cx: i32, cz: i32, dim: i32)
             },
         }
         if sc.layers.len() == 0u64 {
-            sub_failed += 1u64
+            sub_ok += 1u64
+            skipped += 1u64
             continue
         }
         sub_ok += 1u64
@@ -345,13 +388,21 @@ pub fn decode_chunk(world: World, index: ChunkIndex, cx: i32, cz: i32, dim: i32)
         runtime_seen += rt0
         let mut_m1: Vec<u16> = Vec.new()
         let mut_air1: Vec<bool> = Vec.new()
+        let mut_water1: Vec<bool> = Vec.new()
         if has_l1 {
             let layer1 = sc.layers[1u64]
             let (m1, a1, rt1) = map_layer_palette(layer1, mut mut_palette, mut mut_index)
             mut_m1 = m1
             mut_air1 = a1
             runtime_seen += rt1
+            let wi: u64 = 0u64
+            while wi < mut_m1.len() {
+                let p_idx = mut_m1.view_of()[wi].to_u64()
+                mut_water1.push(p_idx < mut_palette.len() && mut_palette.view_of()[p_idx].name == "minecraft:water")
+                wi += 1u64
+            }
         }
+        let wl_cache: Map<u64, u16> = Map.new()
         let cells: Vec<u16> = Vec.with_capacity<u16>(4096u64)
         let first: u16 = 0u16
         let all_same: bool = true
@@ -370,6 +421,27 @@ pub fn decode_chunk(world: World, index: ChunkIndex, cx: i32, cz: i32, dim: i32)
                     }
                 } else {
                     mut_pi = m0.view_of()[p0]
+                    if has_l1 {
+                        let p1 = sc.layers[1u64].cell(ci).to_u64()
+                        if p1 < mut_water1.len() && mut_water1.view_of()[p1] {
+                            match wl_cache.lookup(p0) {
+                                .Some(wpi) => {
+                                    mut_pi = wpi
+                                },
+                                .None => {
+                                    let base_idx = mut_pi.to_u64()
+                                    if base_idx < mut_palette.len() && supports_waterlogging(mut_palette.view_of()[base_idx]) {
+                                        let wstate = with_waterlogged_true(clone_raw(mut_palette.view_of()[base_idx]))
+                                        let wpi = intern_raw(mut mut_palette, mut mut_index, move wstate)
+                                        wl_cache.insert(p0, wpi)
+                                        mut_pi = wpi
+                                    } else {
+                                        wl_cache.insert(p0, mut_pi)
+                                    }
+                                },
+                            }
+                        }
+                    }
                 }
             } else if mut_palette.len() > 0u64 {
                 mut_pi = 0u16
