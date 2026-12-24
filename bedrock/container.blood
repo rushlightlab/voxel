@@ -1,0 +1,414 @@
+/// Bedrock world containers: an extracted world folder (`level.dat` + `db/`) or a `.mcworld`
+/// zip archive. Junk entries (AppleDouble `._*`, `__MACOSX/`, `db_before_paste/`, `db_temp/`,
+/// `chunks.dat`, `creation.zip`, non-db files) are ignored. The world root may be a single
+/// top-level wrapper folder inside the zip.
+///
+/// The container extracts only `level.dat`, `levelname.txt` and the LevelDB files in `db/` into
+/// memory (via the zip reader's per-entry decode); everything else in the archive is skipped.
+namespace bedrock
+
+@derive(Eq, Show, Copy)
+pub enum ContainerError {
+    Io,
+    BadZip,
+    NotAWorld,
+    AmbiguousRoot,
+    MissingDb,
+}
+
+pub struct Container {
+    pub origin: str,
+    pub from_zip: bool,
+    pub root: str,
+    pub level_dat: Vec<u8>,
+    pub levelname: str,
+    pub db_files: Map<str, Vec<u8>>,
+    pub total_entries: u64,
+    pub junk_entries: u64,
+    pub ignored_entries: u64,
+}
+
+/// Zip limits generous enough for large `.mcworld` exports (which can include resource packs).
+pub fn bed_zip_options() -> zip.Options {
+    zip.Options {
+        max_entries: 131_072u64,
+        max_archive_bytes: 1_073_741_824u64,
+        max_entry_bytes: 268_435_456u64,
+        max_inflated_bytes: 1_073_741_824u64,
+        max_inflate_bytes: 268_435_456u64,
+    }
+}
+
+pub fn is_junk_path(path: str) -> bool {
+    let comps = path.split("/")
+    for c in comps {
+        let clen = c.len()
+        if clen >= 2u64 && c.byte(0u64) == 46u8 && c.byte(1u64) == 95u8 {
+            return true
+        }
+        if c == "__MACOSX" || c == "db_before_paste" || c == "db_temp" {
+            return true
+        }
+    }
+    false
+}
+
+fn all_digits(s: str) -> bool {
+    if s.len() == 0u64 { return false }
+    let i: u64 = 0u64
+    while i < s.len() {
+        let b = s.byte(i)
+        if b < 48u8 || b > 57u8 { return false }
+        i += 1u64
+    }
+    true
+}
+
+/// True for file names that belong to the LevelDB `db/` folder: `CURRENT`, `MANIFEST-*`,
+/// numeric `*.ldb` / `*.sst` / `*.log`. Rejects `LOCK`, `LOG`, `LOG.old`, `._*`, anything else.
+pub fn is_db_file_name(name: str) -> bool {
+    let n = name.len()
+    if n == 0u64 { return false }
+    if n >= 2u64 && name.byte(0u64) == 46u8 && name.byte(1u64) == 95u8 { return false }
+    if name == "CURRENT" { return true }
+    if name.starts_with("MANIFEST-") && n > 9u64 { return true }
+    if name.ends_with(".ldb") || name.ends_with(".sst") || name.ends_with(".log") {
+        let stem_len = n - 4u64
+        if stem_len == 0u64 { return false }
+        return all_digits(name[0u64..stem_len])
+    }
+    false
+}
+
+fn decode_text(raw: [u8]) -> str {
+    let s = std.text.from_utf8_lossy(raw)
+    return std.text.trim(s)
+}
+
+/// Resolves the root prefix from clean entry paths: `""` when `level.dat` is at the root, or
+/// `"<wrapper>/"` when exactly one wrapper folder holds it. Fails NotAWorld / AmbiguousRoot.
+priv fn detect_root(paths: [str]) -> str fails { ContainerError } {
+    let found: Vec<str> = []
+    for p in paths {
+        if p == "level.dat" {
+            found.push("")
+        } else {
+            if p.ends_with("/level.dat") {
+                let prefix_len = p.len() - 10u64
+                let prefix = p[0u64..prefix_len]
+                // Only direct wrapper folders: `<name>/level.dat` (exactly one slash).
+                let slashes = 0u64
+                let j: u64 = 0u64
+                while j < prefix.len() {
+                    if prefix.byte(j) == 47u8 { slashes += 1u64 }
+                    j += 1u64
+                }
+                if slashes == 0u64 {
+                    found.push("${prefix}/")
+                }
+            }
+        }
+    }
+    if found.len() == 0u64 { fail .NotAWorld }
+    if found.len() > 1u64 { fail .AmbiguousRoot }
+    return found[0u64].clone()
+}
+
+/// Builds a Container from root-relative paths (`level.dat`, `levelname.txt`, `db/<name>`).
+priv fn build_container(
+    move files: Map<str, Vec<u8>>,
+    origin: str,
+    from_zip: bool,
+    root: str,
+    total_entries: u64,
+    junk_entries: u64,
+    ignored_entries: u64,
+) -> Container fails { ContainerError } {
+    let level_dat: Vec<u8> = Vec.new<u8>()
+    let .Some(ld) = files.remove("level.dat") else {
+        fail .NotAWorld
+    }
+    level_dat = move ld
+    let levelname: str = ""
+    if files.remove("levelname.txt") is .Some(ln) {
+        levelname = decode_text(ln.view_of())
+    }
+    let db_files: Map<str, Vec<u8>> = Map.new()
+    let names: Vec<str> = []
+    let ks = files.keys_view()
+    let ki: u64 = 0u64
+    while ki < ks.len() {
+        names.push(ks[ki].clone())
+        ki += 1u64
+    }
+    for nm in names {
+        if nm.starts_with("db/") {
+            let rel = nm[3u64..nm.len()]
+            if is_db_file_name(rel) {
+                if files.remove(nm.clone()) is .Some(bytes) {
+                    db_files.insert(rel.clone(), move bytes)
+                }
+            }
+        }
+    }
+    if db_files.len() == 0u64 { fail .MissingDb }
+    Container {
+        origin: origin.clone(),
+        from_zip: from_zip,
+        root: root.clone(),
+        level_dat: level_dat,
+        levelname: levelname,
+        db_files: db_files,
+        total_entries: total_entries,
+        junk_entries: junk_entries,
+        ignored_entries: ignored_entries,
+    }
+}
+
+/// Pure in-memory container builder (tests and callers that already hold a path->bytes map).
+/// Handles wrapper folders inside the map and ignores junk entries exactly like zip/folder.
+pub fn open_from_memory(move files: Map<str, Vec<u8>>, origin: str) -> Container fails { ContainerError } {
+    let total = files.len()
+    let keys: Vec<str> = []
+    let ks = files.keys_view()
+    let ki: u64 = 0u64
+    while ki < ks.len() {
+        keys.push(ks[ki].clone())
+        ki += 1u64
+    }
+    let clean: Vec<str> = []
+    let junk: u64 = 0u64
+    for nm in keys {
+        if nm.ends_with("/") { continue }
+        if is_junk_path(nm) {
+            junk += 1u64
+            continue
+        }
+        clean.push(nm.clone())
+    }
+    let root_prefix = detect_root(clean.view_of())?
+    let root_len = root_prefix.len()
+    let rel_files: Map<str, Vec<u8>> = Map.new()
+    let ignored: u64 = 0u64
+    for nm in clean {
+        if root_len > 0u64 {
+            if !nm.starts_with(root_prefix) { continue }
+        }
+        let rel = if root_len > 0u64 { nm[root_len..nm.len()].clone() } else { nm.clone() }
+        let accept = false
+        if rel == "level.dat" || rel == "levelname.txt" {
+            accept = true
+        } else if rel.starts_with("db/") {
+            let rest = rel[3u64..rel.len()]
+            // Direct children of db/ only (ignore nested db/db/... junk paths).
+            if !rest.contains("/") && is_db_file_name(rest) {
+                accept = true
+            }
+        }
+        if accept {
+            if files.remove(nm.clone()) is .Some(bytes) {
+                rel_files.insert(rel.clone(), move bytes)
+            }
+        } else {
+            ignored += 1u64
+        }
+    }
+    return build_container(rel_files, origin, false, root_prefix, total, junk, ignored)?
+}
+
+/// Reads one entry from the zip archive, collapsing all zip errors into `.BadZip`.
+priv fn zip_entry_bytes(archive: zip.Archive, idx: u64) -> Vec<u8> fails { ContainerError } {
+    let out = zip.Archive.bytes_at(archive, idx, bed_zip_options()) catch {
+        e => {
+            let _ = e
+            fail .BadZip
+        },
+    }
+    return out
+}
+
+/// Opens a `.mcworld` archive held in memory. Only entries under the detected world root that
+/// are `level.dat`, `levelname.txt`, or direct `db/<db-file>` children are decompressed.
+pub fn open_zip_bytes(origin: str, bytes: [u8]) -> Container fails { ContainerError } {
+    let archive = zip.Archive.from_bytes_with(bytes, bed_zip_options()) catch {
+        e => {
+            let _ = e
+            fail .BadZip
+        },
+    }
+    return open_zip_archive(origin, move archive)?
+}
+
+priv fn open_zip_archive(origin: str, move archive: zip.Archive) -> Container fails { ContainerError } {
+    let entries = zip.Archive.entries(archive)
+    let total = entries.len()
+    let clean: Vec<str> = []
+    let clean_idx: Vec<u64> = []
+    let junk: u64 = 0u64
+    for i in 0..total {
+        let p = entries[i].path
+        if p.ends_with("/") { continue }
+        if is_junk_path(p) {
+            junk += 1u64
+            continue
+        }
+        clean.push(p.clone())
+        clean_idx.push(i)
+    }
+    let root_prefix = detect_root(clean.view_of())?
+    let root_len = root_prefix.len()
+    let rel_files: Map<str, Vec<u8>> = Map.new()
+    let ignored: u64 = 0u64
+    for ci in 0..clean.len() {
+        let nm = clean[ci]
+        if root_len > 0u64 {
+            if !nm.starts_with(root_prefix) {
+                ignored += 1u64
+                continue
+            }
+        }
+        let rel = if root_len > 0u64 { nm[root_len..nm.len()].clone() } else { nm.clone() }
+        let accept = false
+        if rel == "level.dat" || rel == "levelname.txt" {
+            accept = true
+        } else if rel.starts_with("db/") {
+            let rest = rel[3u64..rel.len()]
+            if !rest.contains("/") && is_db_file_name(rest) {
+                accept = true
+            }
+        }
+        if accept {
+            let bytes = zip_entry_bytes(archive, clean_idx[ci])?
+            rel_files.insert(rel.clone(), move bytes)
+        } else {
+            ignored += 1u64
+        }
+    }
+    return build_container(rel_files, origin, true, root_prefix, total, junk, ignored)?
+}
+
+/// Opens an extracted world folder: `picked` may be the world root itself or a folder holding
+/// exactly one world folder (same rule as Java worlds). Reads `level.dat`, `levelname.txt` and
+/// accepted files directly under `db/`.
+pub fn open_folder(picked: str) -> Container needs { std.sys.Fs } fails { ContainerError } {
+    let world_root = picked.clone()
+    let direct = std.sys.Fs.exists(std.path.join(picked, "level.dat")) catch {
+        e => {
+            let _ = e
+            fail .Io
+        },
+    }
+    if !direct {
+        let entries = std.sys.Fs.list(picked) catch {
+            e => {
+                let _ = e
+                fail .NotAWorld
+            },
+        }
+        let found: Vec<str> = []
+        for e in entries {
+            if e.kind is .Dir {
+                let child = std.path.join(picked, e.name)
+                let has = std.sys.Fs.exists(std.path.join(child, "level.dat")) catch {
+                    er => {
+                        let _ = er
+                        false
+                    },
+                }
+                if has { found.push(child) }
+            }
+        }
+        if found.len() == 0u64 { fail .NotAWorld }
+        if found.len() > 1u64 { fail .AmbiguousRoot }
+        world_root = found[0u64].clone()
+    }
+    let rel_files: Map<str, Vec<u8>> = Map.new()
+    let ld = std.sys.Fs.read(std.path.join(world_root, "level.dat")) catch {
+        e => {
+            let _ = e
+            fail .Io
+        },
+    }
+    rel_files.insert("level.dat", move ld)
+    let ln_res: Result<Vec<u8>, ContainerError> = try {
+        .Ok(std.sys.Fs.read(std.path.join(world_root, "levelname.txt"))?)
+    } catch {
+        e => {
+            let _ = e
+            .Err(.Io)
+        },
+    }
+    if ln_res is .Ok(ln) {
+        rel_files.insert("levelname.txt", move ln)
+    }
+    let db_dir = std.path.join(world_root, "db")
+    let db_entries = std.sys.Fs.list(db_dir) catch {
+        e => {
+            let _ = e
+            fail .MissingDb
+        },
+    }
+    let total: u64 = 1u64
+    let junk: u64 = 0u64
+    let ignored: u64 = 0u64
+    for e in db_entries {
+        total += 1u64
+        if e.kind is .Dir {
+            ignored += 1u64
+            continue
+        }
+        if !(e.kind is .File) {
+            ignored += 1u64
+            continue
+        }
+        if e.name.starts_with("._") {
+            junk += 1u64
+            continue
+        }
+        if is_db_file_name(e.name) {
+            let p = std.path.join(db_dir, e.name)
+            let raw = std.sys.Fs.read(p) catch {
+                er => {
+                    let _ = er
+                    fail .Io
+                },
+            }
+            rel_files.insert("db/${e.name}", move raw)
+        } else {
+            ignored += 1u64
+        }
+    }
+    return build_container(rel_files, picked, false, world_root, total, junk, ignored)?
+}
+
+/// Opens either a world folder or a `.mcworld` zip file. A path that can be listed is treated
+/// as a folder; otherwise its bytes are parsed as a zip archive. Missing paths fail `.Io`.
+pub fn open_container(path: str) -> Container needs { std.sys.Fs } fails { ContainerError } {
+    let exists = std.sys.Fs.exists(path) catch {
+        e => {
+            let _ = e
+            fail .Io
+        },
+    }
+    if !exists { fail .Io }
+    let listed: Result<Vec<std.sys.DirEntry>, ContainerError> = try {
+        .Ok(std.sys.Fs.list(path)?)
+    } catch {
+        e => {
+            let _ = e
+            .Err(.Io)
+        },
+    }
+    match listed {
+        .Ok(_) => open_folder(path)?,
+        .Err(_) => {
+            let raw = std.sys.Fs.read(path) catch {
+                e => {
+                    let _ = e
+                    fail .Io
+                },
+            }
+            open_zip_bytes(path, raw.view_of())?
+        },
+    }
+}

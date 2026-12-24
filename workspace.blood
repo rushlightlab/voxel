@@ -1,5 +1,5 @@
 /// Voxel workspace: pure-Blood packages share one compiler pin and are testable in WSL and on Windows.
 Workspace {
-    members: ["nbt", "anvil", "mcdata", "mesh", "scene", "gpu", "app", "tools/scan"]
+    members: ["nbt", "anvil", "mcdata", "mesh", "scene", "gpu", "app", "tools/scan", "bedrock", "tools/bedscan"]
     toolchain: "0.0.22"
 }

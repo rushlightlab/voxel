@@ -1,0 +1,104 @@
+/// Snappy block-format decoder (the raw block encoding used by LevelDB/RocksDB SSTable
+/// compression type 1: varint32 uncompressed length followed by tagged literal/copy elements).
+/// Decoding is bounded by `max_out` and validates every offset and length.
+namespace bedrock
+
+@derive(Eq, Show, Copy)
+pub enum SnappyError {
+    Truncated,
+    BadVarint,
+    BadTag,
+    BadOffset,
+    TooLarge,
+    BadLength,
+}
+
+priv fn snappy_varint(data: [u8], pos: u64) -> (u64, u64) fails { SnappyError } {
+    let p = pos
+    let result: u64 = 0u64
+    let shift: u32 = 0u32
+    let i: u32 = 0u32
+    while i < 5u32 {
+        if p >= data.len() { fail .BadVarint }
+        let b = data[p]
+        p += 1u64
+        result = result | (b.to_u64() & 0x7Fu64) << shift
+        if (b & 0x80u8) == 0u8 {
+            return (result, p)
+        }
+        shift += 7u32
+        i += 1u32
+    }
+    fail .BadVarint
+}
+
+/// Decodes one raw Snappy block. The output length must match the varint32 header and stay
+/// within `max_out`; copies may overlap (run-length style) and are expanded byte by byte.
+pub fn decode_snappy(data: [u8], max_out: u64) -> Vec<u8> fails { SnappyError } {
+    if data.len() == 0u64 { fail .Truncated }
+    let (expected, start) = snappy_varint(data, 0u64)?
+    if expected > max_out { fail .TooLarge }
+    let out: Vec<u8> = Vec.with_capacity_u8(expected)
+    let cursor: u64 = start
+    while cursor < data.len() {
+        let tag = data[cursor]
+        cursor += 1u64
+        let kind = tag & 0x03u8
+        if kind == 0u8 {
+            let lit_len = (tag >> 2u8).to_u64()
+            let real_len: u64 = 0u64
+            if lit_len < 60u64 {
+                real_len = lit_len + 1u64
+            } else {
+                let extra = lit_len - 59u64
+                if extra > 4u64 { fail .BadTag }
+                if extra > data.len() - cursor { fail .Truncated }
+                let raw: u64 = 0u64
+                let ei: u64 = 0u64
+                while ei < extra {
+                    raw = raw | (data[cursor + ei].to_u64() << (ei * 8u64))
+                    ei += 1u64
+                }
+                cursor += extra
+                real_len = raw + 1u64
+            }
+            if real_len > expected - out.len() { fail .BadLength }
+            if real_len > data.len() - cursor { fail .Truncated }
+            out.push_bytes(data[cursor..cursor + real_len])
+            cursor += real_len
+        } else {
+            let copy_len: u64 = 0u64
+            let offset: u64 = 0u64
+            if kind == 1u8 {
+                copy_len = ((tag >> 2u8) & 0x07u8).to_u64() + 4u64
+                if cursor >= data.len() { fail .Truncated }
+                offset = ((tag >> 5u8).to_u64() << 8u64) | data[cursor].to_u64()
+                cursor += 1u64
+            } else if kind == 2u8 {
+                copy_len = (tag >> 2u8).to_u64() + 1u64
+                if 2u64 > data.len() - cursor { fail .Truncated }
+                offset = data[cursor].to_u64() | (data[cursor + 1u64].to_u64() << 8u64)
+                cursor += 2u64
+            } else {
+                copy_len = (tag >> 2u8).to_u64() + 1u64
+                if 4u64 > data.len() - cursor { fail .Truncated }
+                offset = data[cursor].to_u64()
+                    | (data[cursor + 1u64].to_u64() << 8u64)
+                    | (data[cursor + 2u64].to_u64() << 16u64)
+                    | (data[cursor + 3u64].to_u64() << 24u64)
+                cursor += 4u64
+            }
+            if offset == 0u64 || offset > out.len() { fail .BadOffset }
+            if copy_len > expected - out.len() { fail .BadLength }
+            let ci: u64 = 0u64
+            while ci < copy_len {
+                let from = out.len() - offset
+                let b = out[from]
+                out.push(b)
+                ci += 1u64
+            }
+        }
+    }
+    if out.len() != expected { fail .BadLength }
+    out
+}

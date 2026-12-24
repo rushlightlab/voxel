@@ -1,0 +1,981 @@
+/// Minimal read-only LevelDB reader for Minecraft Bedrock `db/` folders.
+///
+/// Implements the public LevelDB on-disk formats from scratch:
+/// - SSTable `.ldb`/`.sst`: 48-byte footer, block handles, prefix-compressed index/data
+///   blocks with restart arrays, 5-byte block trailers (compression type + masked CRC32C).
+///   Compression: 0 = none, 1 = Snappy, 2 = zlib, 4 = raw deflate (observed in Bedrock).
+///   LevelDB magic `0xdb4775248b80fb57` and RocksDB magic `0x88e241b785f4cff7` are accepted.
+/// - WAL `.log`: 32 KiB block-framed records (7-byte header, FULL/FIRST/MIDDLE/LAST) holding
+///   WriteBatch records (put/delete ops).
+/// - MANIFEST: log-framed VersionEdit records (`CURRENT` -> manifest filename) resolving the
+///   live table numbers; any unknown/malformed tag falls back to scanning every `.ldb`/`.sst`.
+///
+/// Memory: table file bytes are held once (the compressed/on-disk size) and data blocks are
+/// inflated one at a time by the streaming merge cursor. WAL operations are held in memory and
+/// merged in key order; no global key/value map is built by `scan_next`.
+namespace bedrock
+
+pub const LEVELDB_MAGIC: u64 = 0xdb4775248b80fb57u64
+pub const ROCKSDB_MAGIC: u64 = 0x88e241b785f4cff7u64
+pub const LOG_BLOCK_SIZE: u64 = 32_768u64
+pub const MAX_BLOCK_OUT: u64 = 67_108_864u64
+pub const MAX_LOG_RECORD_BYTES: u64 = 67_108_864u64
+
+@derive(Eq, Show, Copy)
+pub enum DbError {
+    Truncated,
+    BadVarint,
+    BadFooter,
+    BadBlock,
+    BadEntry,
+    UnsupportedCompression(u8),
+    BadWal,
+    BadBatch,
+    BadManifest,
+    BadHandle,
+}
+
+// ---------------------------------------------------------------------------
+// Byte helpers
+// ---------------------------------------------------------------------------
+
+pub fn read_u16_le(data: [u8], at: u64) -> u16 {
+    data[at].to_u16() | (data[at + 1u64].to_u16() << 8u16)
+}
+
+pub fn read_u32_le(data: [u8], at: u64) -> u32 {
+    data[at].to_u32()
+        | (data[at + 1u64].to_u32() << 8u32)
+        | (data[at + 2u64].to_u32() << 16u32)
+        | (data[at + 3u64].to_u32() << 24u32)
+}
+
+pub fn read_u64_le(data: [u8], at: u64) -> u64 {
+    read_u32_le(data, at).to_u64() | (read_u32_le(data, at + 4u64).to_u64() << 32u64)
+}
+
+pub fn bytes_cmp(a: [u8], b: [u8]) -> Ordering {
+    let na = a.len()
+    let nb = b.len()
+    let n = if na < nb { na } else { nb }
+    let i: u64 = 0u64
+    while i < n {
+        if a[i] < b[i] { return Ordering.Less }
+        if a[i] > b[i] { return Ordering.Greater }
+        i += 1u64
+    }
+    if na < nb { return Ordering.Less }
+    if na > nb { return Ordering.Greater }
+    Ordering.Equal
+}
+
+pub fn read_varint(data: [u8], pos: u64) -> (u64, u64) fails { DbError } {
+    let result: u64 = 0u64
+    let shift: u32 = 0u32
+    let p = pos
+    let i: u32 = 0u32
+    while i < 10u32 {
+        if p >= data.len() { fail .Truncated }
+        let b = data[p]
+        p += 1u64
+        if shift < 64u32 {
+            result = result | ((b & 0x7Fu8).to_u64() << shift)
+        } else if (b & 0x7Fu8) != 0u8 {
+            fail .BadVarint
+        }
+        if (b & 0x80u8) == 0u8 {
+            return (result, p)
+        }
+        shift += 7u32
+        i += 1u32
+    }
+    fail .BadVarint
+}
+
+// ---------------------------------------------------------------------------
+// Snappy handled in snappy.blood; block trailer decoding
+// ---------------------------------------------------------------------------
+
+pub fn decode_block(raw: [u8], max_out: u64) -> Vec<u8> fails { DbError } {
+    if raw.len() < 5u64 { fail .Truncated }
+    let comp = raw[raw.len() - 5u64]
+    let payload = raw[0u64..raw.len() - 5u64]
+    if comp == 0u8 {
+        if payload.len() > max_out { fail .BadBlock }
+        let out: Vec<u8> = Vec.with_capacity_u8(payload.len())
+        out.push_bytes(payload)
+        return out
+    }
+    if comp == 1u8 {
+        let dec = decode_snappy(payload, max_out) catch {
+            e => {
+                let _ = e
+                fail .BadBlock
+            },
+        }
+        return dec
+    }
+    if comp == 2u8 {
+        let dec = std.compress.deflate.inflate_zlib(payload, std.compress.deflate.Options { max_out: max_out }) catch {
+            e => {
+                let _ = e
+                fail .BadBlock
+            },
+        }
+        return dec
+    }
+    if comp == 4u8 {
+        let dec = std.compress.deflate.inflate_raw(payload, max_out) catch {
+            e => {
+                let _ = e
+                fail .BadBlock
+            },
+        }
+        return dec
+    }
+    fail .UnsupportedCompression(comp)
+}
+
+/// One decoded key/value pair from a block (keys still carry the 8-byte internal trailer).
+pub struct Kv {
+    pub key: Vec<u8>,
+    pub value: Vec<u8>,
+}
+
+pub fn parse_block_kv(block: [u8]) -> Vec<Kv> fails { DbError } {
+    let nlen = block.len()
+    if nlen < 4u64 { fail .Truncated }
+    let restart_count = read_u32_le(block, nlen - 4u64).to_u64()
+    if restart_count == 0u64 { fail .BadBlock }
+    let tail = 4u64 + restart_count * 4u64
+    if tail > nlen || restart_count > 1_048_576u64 { fail .BadBlock }
+    let end = nlen - tail
+    let out: Vec<Kv> = []
+    let pos: u64 = 0u64
+    let prev: Vec<u8> = []
+    while pos < end {
+        let (shared, p1) = read_varint(block, pos)?
+        let (unshared, p2) = read_varint(block, p1)?
+        let (vlen, p3) = read_varint(block, p2)?
+        if shared > prev.len() { fail .BadBlock }
+        if unshared > block.len() - p3 { fail .Truncated }
+        let key_len = shared + unshared
+        if key_len > 67_108_864u64 { fail .BadBlock }
+        let key: Vec<u8> = Vec.with_capacity_u8(key_len)
+        if shared > 0u64 {
+            key.push_bytes(prev.view_of()[0u64..shared])
+        }
+        key.push_bytes(block[p3..p3 + unshared])
+        let vp = p3 + unshared
+        if vlen > block.len() - vp { fail .Truncated }
+        let value: Vec<u8> = Vec.with_capacity_u8(vlen)
+        if vlen > 0u64 {
+            value.push_bytes(block[vp..vp + vlen])
+        }
+        out.push(Kv { key: key.clone(), value: value })
+        prev = key
+        pos = vp + vlen
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// SSTable
+// ---------------------------------------------------------------------------
+
+pub struct InternalEntry {
+    pub key: Vec<u8>,
+    pub seq: u64,
+    pub kind: u8,
+    pub value: Vec<u8>,
+}
+
+/// One live key/value pair yielded by the streaming merge scan or point lookup.
+pub struct Entry {
+    pub key: Vec<u8>,
+    pub value: Vec<u8>,
+    pub seq: u64,
+    pub kind: u8,
+}
+
+/// Converts one internal key (user key + 8-byte trailer: kind byte + 7-byte LE sequence).
+/// LevelDB stores the trailer as little-endian `(seq << 8) | type`, so byte 0 of the trailer
+/// is the value type and bytes 1..8 are the little-endian sequence number.
+pub fn split_internal_key(ikey: [u8]) -> (Vec<u8>, u64, u8) fails { DbError } {
+    let n = ikey.len()
+    if n < 8u64 { fail .BadEntry }
+    let ul = n - 8u64
+    let user: Vec<u8> = Vec.with_capacity_u8(ul)
+    if ul > 0u64 {
+        user.push_bytes(ikey[0u64..ul])
+    }
+    let kind = ikey[ul]
+    let seq: u64 = 0u64
+    let i: u64 = 0u64
+    while i < 7u64 {
+        seq = seq | (ikey[ul + 1u64 + i].to_u64() << (i * 8u64))
+        i += 1u64
+    }
+    (user, seq, kind)
+}
+
+pub fn user_key_of(ikey: [u8]) -> [u8] {
+    ikey[0u64..ikey.len() - 8u64]
+}
+
+pub struct Table {
+    pub name: str,
+    data: Vec<u8>,
+    index_keys: Vec<Vec<u8>>,
+    block_offsets: Vec<u64>,
+    block_sizes: Vec<u64>,
+}
+
+/// Opens one SSTable from its complete file bytes. Validates the footer magic (LevelDB or
+/// RocksDB), index handle, and all data block handles; data blocks remain compressed in `data`.
+pub fn open_table(move name: str, move bytes: Vec<u8>, max_block_bytes: u64) -> Table fails { DbError } {
+    let flen = bytes.len()
+    if flen < 48u64 { fail .BadFooter }
+    let magic = read_u64_le(bytes.view_of(), flen - 8u64)
+    if magic != LEVELDB_MAGIC && magic != ROCKSDB_MAGIC { fail .BadFooter }
+    let foot_start = flen - 48u64
+    let foot = bytes.view_of()[foot_start..flen]
+    let (meta_off, p1) = read_varint(foot, 0u64)?
+    let (meta_size, p2) = read_varint(foot, p1)?
+    let _ = meta_off
+    let _ = meta_size
+    let (idx_off, p3) = read_varint(foot, p2)?
+    let (idx_size, p4) = read_varint(foot, p3)?
+    let _ = p4
+    if idx_off > flen || idx_size > flen { fail .BadHandle }
+    if idx_off + idx_size + 5u64 > flen { fail .BadHandle }
+    let index_raw = bytes.view_of()[idx_off..idx_off + idx_size + 5u64]
+    let index_block = decode_block(index_raw, max_block_bytes)?
+    let index_kv = parse_block_kv(index_block)?
+    let index_keys: Vec<Vec<u8>> = Vec.with_capacity<Vec<u8>>(index_kv.len())
+    let block_offsets: Vec<u64> = Vec.with_capacity<u64>(index_kv.len())
+    let block_sizes: Vec<u64> = Vec.with_capacity<u64>(index_kv.len())
+    for kv in index_kv {
+        let (off, q1) = read_varint(kv.value.view_of(), 0u64) catch {
+            e => {
+                let _ = e
+                fail .BadHandle
+            },
+        }
+        let (sz, _q2) = read_varint(kv.value.view_of(), q1) catch {
+            e => {
+                let _ = e
+                fail .BadHandle
+            },
+        }
+        if off > flen || sz > flen { fail .BadHandle }
+        if off + sz + 5u64 > flen { fail .BadHandle }
+        index_keys.push(kv.key.clone())
+        block_offsets.push(off)
+        block_sizes.push(sz)
+    }
+    Table {
+        name: name,
+        data: bytes,
+        index_keys: index_keys,
+        block_offsets: block_offsets,
+        block_sizes: block_sizes,
+    }
+}
+
+pub fn Table.block_count(t: Table) -> u64 {
+    t.block_offsets.len()
+}
+
+/// Decodes data block `bi` and returns its internal entries in stored order.
+pub fn Table.read_entries(t: Table, bi: u64, max_block_bytes: u64) -> Vec<InternalEntry> fails { DbError } {
+    if bi >= t.block_offsets.len() { fail .BadHandle }
+    let off = t.block_offsets[bi]
+    let sz = t.block_sizes[bi]
+    let raw = t.data.view_of()[off..off + sz + 5u64]
+    let block = decode_block(raw, max_block_bytes)?
+    let kvs = parse_block_kv(block)?
+    let out: Vec<InternalEntry> = Vec.with_capacity<InternalEntry>(kvs.len())
+    for kv in move kvs {
+        let (user, seq, kind) = split_internal_key(kv.key.view_of())?
+        out.push(InternalEntry { key: user, seq: seq, kind: kind, value: move kv.value })
+    }
+    out
+}
+
+/// Highest-sequence entry for `user_key` in this table, if present (tombstones included).
+pub fn Table.lookup(t: Table, user_key: [u8], max_block_bytes: u64) -> Option<InternalEntry> {
+    let n = t.block_count()
+    if n == 0u64 { return .None }
+    let lo: u64 = 0u64
+    let hi: u64 = n
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2u64
+        let sep = t.index_keys[mid].view_of()
+        let sep_user = sep[0u64..sep.len() - 8u64]
+        if bytes_cmp(sep_user, user_key) is Ordering.Less {
+            lo = mid + 1u64
+        } else {
+            hi = mid
+        }
+    }
+    let bi = if lo < n { lo } else { n - 1u64 }
+    let entries = t.read_entries(bi, max_block_bytes) catch {
+        e => {
+            let _ = e
+            return .None
+        },
+    }
+    let best: Option<InternalEntry> = .None
+    let best_seq: u64 = 0u64
+    let have = false
+    for e in move entries {
+        let cmp = bytes_cmp(e.key.view_of(), user_key)
+        if cmp is Ordering.Equal {
+            if !have || e.seq > best_seq {
+                best = .Some(InternalEntry { key: e.key.clone(), seq: e.seq, kind: e.kind, value: move e.value })
+                best_seq = e.seq
+                have = true
+            }
+        } else if cmp is Ordering.Greater {
+            break
+        }
+    }
+    best
+}
+
+// ---------------------------------------------------------------------------
+// WAL / Manifest record framing and WriteBatch
+// ---------------------------------------------------------------------------
+
+/// Reassembles LevelDB log records (32 KiB blocks, 7-byte headers, FULL/FIRST/MIDDLE/LAST).
+/// CRC32C values are not verified; lengths and fragment state are validated.
+pub fn parse_log_records(data: [u8]) -> Vec<Vec<u8>> fails { DbError } {
+    let records: Vec<Vec<u8>> = []
+    let pending: Vec<u8> = []
+    let noisy_fragment = false
+    let pos: u64 = 0u64
+    let total = data.len()
+    while pos < total {
+        let block_off = pos % LOG_BLOCK_SIZE
+        let rem = LOG_BLOCK_SIZE - block_off
+        if rem < 7u64 {
+            let step = if rem < total - pos { rem } else { total - pos }
+            pos += step
+            continue
+        }
+        if total - pos < 7u64 { fail .BadWal }
+        let length = read_u16_le(data, pos + 4u64).to_u64()
+        let typ = data[pos + 6u64]
+        if typ == 0u8 && length == 0u64 {
+            // Zero padding at the tail of a block (or preallocated zero tail): skip the rest.
+            let step = if rem < total - pos { rem } else { total - pos }
+            pos += step
+            continue
+        }
+        if 7u64 + length > rem { fail .BadWal }
+        if pos + 7u64 + length > total { fail .BadWal }
+        let payload = data[pos + 7u64..pos + 7u64 + length]
+        pos += 7u64 + length
+        if typ == 1u8 {
+            if noisy_fragment { fail .BadWal }
+            let rec: Vec<u8> = Vec.with_capacity_u8(length)
+            rec.push_bytes(payload)
+            records.push(rec)
+        } else if typ == 2u8 {
+            if noisy_fragment { fail .BadWal }
+            pending.clear()
+            pending.push_bytes(payload)
+            noisy_fragment = true
+        } else if typ == 3u8 {
+            if !noisy_fragment { fail .BadWal }
+            if pending.len() + length > MAX_LOG_RECORD_BYTES { fail .BadWal }
+            pending.push_bytes(payload)
+        } else if typ == 4u8 {
+            if !noisy_fragment { fail .BadWal }
+            if pending.len() + length > MAX_LOG_RECORD_BYTES { fail .BadWal }
+            pending.push_bytes(payload)
+            let rec: Vec<u8> = Vec.with_capacity_u8(pending.len())
+            rec.push_bytes(pending.view_of())
+            records.push(rec)
+            pending.clear()
+            noisy_fragment = false
+        } else {
+            fail .BadWal
+        }
+    }
+    if noisy_fragment { fail .BadWal }
+    records
+}
+
+pub struct WalOp {
+    pub key: Vec<u8>,
+    pub seq: u64,
+    pub kind: u8,
+    pub value: Vec<u8>,
+}
+
+/// Decodes one WriteBatch payload (`sequence: u64 LE`, `count: u32 LE`, then put/delete ops).
+pub fn decode_write_batch(record: [u8]) -> Vec<WalOp> fails { DbError } {
+    let rlen = record.len()
+    if rlen < 12u64 { fail .BadBatch }
+    let base_seq = read_u64_le(record, 0u64)
+    let count = read_u32_le(record, 8u64).to_u64()
+    if count > 4_194_304u64 { fail .BadBatch }
+    let out: Vec<WalOp> = Vec.with_capacity<WalOp>(count)
+    let pos: u64 = 12u64
+    let i: u64 = 0u64
+    while i < count {
+        if pos >= rlen { fail .Truncated }
+        let tag = record[pos]
+        pos += 1u64
+        if tag == 1u8 {
+            let (klen, p1) = read_varint(record, pos)?
+            if klen > rlen - p1 { fail .Truncated }
+            let key: Vec<u8> = Vec.with_capacity_u8(klen)
+            if klen > 0u64 { key.push_bytes(record[p1..p1 + klen]) }
+            let p2 = p1 + klen
+            let (vlen, p3) = read_varint(record, p2)?
+            if vlen > rlen - p3 { fail .Truncated }
+            let value: Vec<u8> = Vec.with_capacity_u8(vlen)
+            if vlen > 0u64 { value.push_bytes(record[p3..p3 + vlen]) }
+            pos = p3 + vlen
+            out.push(WalOp { key: key, seq: base_seq + i, kind: 1u8, value: value })
+        } else if tag == 0u8 {
+            let (klen, p1) = read_varint(record, pos)?
+            if klen > rlen - p1 { fail .Truncated }
+            let key: Vec<u8> = Vec.with_capacity_u8(klen)
+            if klen > 0u64 { key.push_bytes(record[p1..p1 + klen]) }
+            pos = p1 + klen
+            out.push(WalOp { key: key, seq: base_seq + i, kind: 0u8, value: Vec.new<u8>() })
+        } else {
+            fail .BadBatch
+        }
+        i += 1u64
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// MANIFEST VersionEdit parsing
+// ---------------------------------------------------------------------------
+
+priv fn skip_slice(data: [u8], pos: u64) -> Option<u64> {
+    let (n, p) = read_varint(data, pos) catch {
+        e => {
+            let _ = e
+            return .None
+        },
+    }
+    if n > data.len() - p { return .None }
+    .Some(p + n)
+}
+
+priv fn skip_varint(data: [u8], pos: u64) -> Option<u64> {
+    let (_v, p) = read_varint(data, pos) catch {
+        e => {
+            let _ = e
+            return .None
+        },
+    }
+    .Some(p)
+}
+
+/// Applies one VersionEdit record to the live-table map. Returns false on any unknown tag,
+/// malformed varint/slice, or truncation so the caller can fall back to scanning all files.
+priv fn apply_version_edit(rec: [u8], mut live: Map<u64, bool>) -> bool {
+    let rlen = rec.len()
+    let pos: u64 = 0u64
+    while pos < rlen {
+        let (tag, p1) = read_varint(rec, pos) catch {
+            e => {
+                let _ = e
+                return false
+            },
+        }
+        pos = p1
+        if tag == 1u64 {
+            let .Some(np) = skip_slice(rec, pos) else { return false }
+            pos = np
+        } else if tag == 2u64 || tag == 3u64 || tag == 4u64 || tag == 9u64 {
+            let .Some(np) = skip_varint(rec, pos) else { return false }
+            pos = np
+        } else if tag == 5u64 {
+            let .Some(p2) = skip_varint(rec, pos) else { return false }
+            let .Some(p3) = skip_slice(rec, p2) else { return false }
+            pos = p3
+        } else if tag == 6u64 {
+            let .Some(p2) = skip_varint(rec, pos) else { return false }
+            let (fnum, p3) = read_varint(rec, p2) catch {
+                e => {
+                    let _ = e
+                    return false
+                },
+            }
+            live.remove(fnum)
+            pos = p3
+        } else if tag == 7u64 {
+            let .Some(p2) = skip_varint(rec, pos) else { return false }
+            let (fnum, p3) = read_varint(rec, p2) catch {
+                e => {
+                    let _ = e
+                    return false
+                },
+            }
+            let .Some(p4) = skip_varint(rec, p3) else { return false }
+            let .Some(p5) = skip_slice(rec, p4) else { return false }
+            let .Some(p6) = skip_slice(rec, p5) else { return false }
+            live.insert(fnum, true)
+            pos = p6
+        } else if tag >= 100u64 {
+            // RocksDB extended VersionEdit tags are not supported here: request fallback.
+            return false
+        } else {
+            return false
+        }
+    }
+    true
+}
+
+priv fn parse_manifest_live(records: Vec<Vec<u8>>) -> Option<Vec<u64>> {
+    let live: Map<u64, bool> = Map.new()
+    for rec in records {
+        if !apply_version_edit(rec.view_of(), mut live) {
+            return .None
+        }
+    }
+    let out: Vec<u64> = []
+    let keys = live.keys_view()
+    let i: u64 = 0u64
+    while i < keys.len() {
+        let num = keys[i]
+        if live.lookup(num) ?? false {
+            out.push(num)
+        }
+        i += 1u64
+    }
+    out.sort_by(|a: u64, b: u64| -> Ordering {
+        if a < b {
+            Ordering.Less
+        } else if a > b {
+            Ordering.Greater
+        } else {
+            Ordering.Equal
+        }
+    })
+    .Some(out)
+}
+
+priv fn parse_table_num(name: str, suffix: str) -> Option<u64> {
+    if name.starts_with("._") { return .None }
+    if !name.ends_with(suffix) { return .None }
+    let slen = suffix.len()
+    let nlen = name.len()
+    if nlen <= slen { return .None }
+    let stem_len = nlen - slen
+    if stem_len > 18u64 { return .None }
+    let stem = name[0u64..stem_len]
+    let i: u64 = 0u64
+    while i < stem_len {
+        let b = stem.byte(i)
+        if b < 48u8 || b > 57u8 { return .None }
+        i += 1u64
+    }
+    let v = std.num.parse_u64(stem) catch {
+        e => {
+            let _ = e
+            return .None
+        },
+    }
+    return .Some(v)
+}
+
+priv fn is_table_name(name: str) -> bool {
+    parse_table_num(name, ".ldb").is_some() || parse_table_num(name, ".sst").is_some()
+}
+
+priv fn is_log_name(name: str) -> bool {
+    if name.starts_with("._") { return false }
+    parse_table_num(name, ".log").is_some()
+}
+
+// ---------------------------------------------------------------------------
+// Store: open, streaming merge scan, point lookup
+// ---------------------------------------------------------------------------
+
+@derive(Copy)
+pub struct StoreStats {
+    pub tables: u64 = 0u64,
+    pub live_tables: u64 = 0u64,
+    pub wal_records: u64 = 0u64,
+    pub wal_ops: u64 = 0u64,
+    pub manifest_ok: bool = false,
+    pub fallback_scan: bool = false,
+    pub missing_tables: u64 = 0u64,
+    pub failed_tables: u64 = 0u64,
+    pub failed_logs: u64 = 0u64,
+}
+
+struct TableCursor {
+    table: Table,
+    next_block: u64,
+    entries: Vec<InternalEntry>,
+    pos: u64,
+    done: bool,
+}
+
+pub struct Store {
+    pub stats: StoreStats,
+    pub manifest_name: str,
+    pub table_names: Vec<str>,
+    iters: Vec<TableCursor>,
+    wal: Vec<WalOp>,
+    wal_pos: u64,
+    scan_done: bool,
+}
+
+fn cursor_fill(mut c: TableCursor, max_block_bytes: u64) {
+    while c.pos >= c.entries.len() {
+        if c.done { return }
+        if c.next_block >= c.table.block_count() {
+            c.done = true
+            c.entries = Vec.new<InternalEntry>()
+            c.pos = 0u64
+            return
+        }
+        let bi = c.next_block
+        c.next_block += 1u64
+        let loaded = c.table.read_entries(bi, max_block_bytes) catch {
+            e => {
+                let _ = e
+                Vec.new<InternalEntry>()
+            },
+        }
+        c.entries = loaded
+        c.pos = 0u64
+    }
+}
+
+priv fn cursor_advance(mut c: TableCursor, max_block_bytes: u64) {
+    c.pos += 1u64
+    cursor_fill(mut c, max_block_bytes)
+}
+
+pub fn open_store(move files: Map<str, Vec<u8>>) -> Store {
+    let stats = StoreStats {}
+    let manifest_name: str = ""
+    let manifest_ok = false
+    let fallback = false
+
+    // CURRENT -> manifest name.
+    if files.remove("CURRENT") is .Some(cur) {
+        let text = std.text.from_utf8_lossy(cur.view_of())
+        manifest_name = std.text.trim(text)
+    }
+
+    // Parse MANIFEST's VersionEdit records when CURRENT names one present in the store.
+    let live_nums: Vec<u64> = []
+    if manifest_name.len() > 0u64 {
+        if files.remove(manifest_name.clone()) is .Some(mbytes) {
+            let recs = parse_log_records(mbytes.view_of()) catch {
+                e => {
+                    let _ = e
+                    Vec.new<Vec<u8>>()
+                },
+            }
+            if parse_manifest_live(recs) is .Some(nums) {
+                live_nums = nums
+                manifest_ok = true
+            } else {
+                fallback = true
+            }
+        } else {
+            fallback = true
+        }
+    } else {
+        fallback = true
+    }
+
+    // Collect table names to open.
+    let table_names: Vec<str> = []
+    if manifest_ok {
+        let all_names: Vec<str> = []
+        let ks = files.keys_view()
+        let ki: u64 = 0u64
+        while ki < ks.len() {
+            all_names.push(ks[ki].clone())
+            ki += 1u64
+        }
+        for num in live_nums {
+            let found = for nm in all_names {
+                let is_ldb = parse_table_num(nm, ".ldb")
+                let is_sst = parse_table_num(nm, ".sst")
+                let matches = if is_ldb is .Some(v) {
+                    v == num
+                } else if is_sst is .Some(v) {
+                    v == num
+                } else {
+                    false
+                }
+                if matches {
+                    table_names.push(nm.clone())
+                    break true
+                }
+            } else {
+                false
+            }
+            if !found {
+                stats.missing_tables += 1u64
+            }
+        }
+        table_names.sort_by(|a: str, b: str| -> Ordering { a.cmp(b) })
+    } else {
+        let ks = files.keys_view()
+        let ki: u64 = 0u64
+        while ki < ks.len() {
+            let nm = ks[ki]
+            if is_table_name(nm) {
+                table_names.push(nm.clone())
+            }
+            ki += 1u64
+        }
+        table_names.sort_by(|a: str, b: str| -> Ordering { a.cmp(b) })
+    }
+
+    // Open tables (missing referenced files were already skipped; corrupt ones are counted).
+    let cursors: Vec<TableCursor> = []
+    let opened_names: Vec<str> = []
+    for nm in table_names {
+        if files.remove(nm.clone()) is .Some(bytes) {
+            let opened: Result<Table, DbError> = try {
+                .Ok(open_table(nm.clone(), move bytes, MAX_BLOCK_OUT)?)
+            } catch {
+                e => .Err(e),
+            }
+            match opened {
+                .Ok(t) => {
+                    opened_names.push(nm.clone())
+                    let c = TableCursor {
+                        table: t,
+                        next_block: 0u64,
+                        entries: Vec.new<InternalEntry>(),
+                        pos: 0u64,
+                        done: false,
+                    }
+                    cursors.push(c)
+                },
+                .Err(_) => {
+                    stats.failed_tables += 1u64
+                },
+            }
+        }
+    }
+    stats.tables = cursors.len()
+    stats.live_tables = stats.tables
+    stats.manifest_ok = manifest_ok
+    stats.fallback_scan = fallback
+
+    // Replay every numeric `.log` present (newest sequence wins in the merge).
+    let log_names: Vec<str> = []
+    let ks2 = files.keys_view()
+    let ki2: u64 = 0u64
+    while ki2 < ks2.len() {
+        if is_log_name(ks2[ki2]) {
+            log_names.push(ks2[ki2].clone())
+        }
+        ki2 += 1u64
+    }
+    log_names.sort_by(|a: str, b: str| -> Ordering { a.cmp(b) })
+    let wal: Vec<WalOp> = []
+    for lname in log_names {
+        if files.remove(lname.clone()) is .Some(lbytes) {
+            let recs = parse_log_records(lbytes.view_of()) catch {
+                e => {
+                    let _ = e
+                    stats.failed_logs += 1u64
+                    Vec.new<Vec<u8>>()
+                },
+            }
+            stats.wal_records += recs.len()
+            for rec in recs {
+                let ops = decode_write_batch(rec.view_of()) catch {
+                    e => {
+                        let _ = e
+                        Vec.new<WalOp>()
+                    },
+                }
+                for op in move ops {
+                    stats.wal_ops += 1u64
+                    wal.push(move op)
+                }
+            }
+        }
+    }
+    wal.sort_by(|a: WalOp, b: WalOp| -> Ordering {
+        bytes_cmp(a.key.view_of(), b.key.view_of())
+    })
+
+    Store {
+        stats: stats,
+        manifest_name: manifest_name,
+        table_names: opened_names,
+        iters: cursors,
+        wal: wal,
+        wal_pos: 0u64,
+        scan_done: false,
+    }
+}
+
+/// Rewinds the streaming scanner so `scan_next` can be called again from the first key.
+pub fn Store.reset_scan(mut store: Store) {
+    let i: u64 = 0u64
+    while i < store.iters.len() {
+        store.iters[i].next_block = 0u64
+        store.iters[i].entries = Vec.new<InternalEntry>()
+        store.iters[i].pos = 0u64
+        store.iters[i].done = false
+        i += 1u64
+    }
+    store.wal_pos = 0u64
+    store.scan_done = false
+}
+
+/// Returns the next live (highest-sequence, non-tombstone) key/value pair in key order.
+/// Tables and the WAL vector are merged lazily: only one inflated data block per table and the
+/// sorted WAL ops are resident. Returns `.None` when exhausted.
+pub fn Store.scan_next(mut store: Store) -> Option<Entry> {
+    if store.scan_done { return .None }
+    // Prime cursors once.
+    let ci: u64 = 0u64
+    while ci < store.iters.len() {
+        cursor_fill(mut store.iters[ci], MAX_BLOCK_OUT)
+        ci += 1u64
+    }
+    while true {
+        // Find the minimum current user key across cursors and WAL.
+        let have = false
+        let min_key: Vec<u8> = Vec.new<u8>()
+        let i: u64 = 0u64
+        while i < store.iters.len() {
+            let valid = !store.iters[i].done && store.iters[i].pos < store.iters[i].entries.len()
+            if valid {
+                let k = store.iters[i].entries[store.iters[i].pos].key.view_of()
+                if !have || bytes_cmp(k, min_key.view_of()) is Ordering.Less {
+                    min_key = Vec.new<u8>()
+                    min_key.push_bytes(k)
+                    have = true
+                }
+            }
+            i += 1u64
+        }
+        if store.wal_pos < store.wal.len() {
+            let k = store.wal[store.wal_pos].key.view_of()
+            if !have || bytes_cmp(k, min_key.view_of()) is Ordering.Less {
+                min_key = Vec.new<u8>()
+                min_key.push_bytes(k)
+                have = true
+            }
+        }
+        if !have {
+            store.scan_done = true
+            return .None
+        }
+
+        // Consume every entry with this user key and remember the highest sequence.
+        let best_seq: u64 = 0u64
+        let best_kind: u8 = 0u8
+        let best_val: Vec<u8> = Vec.new<u8>()
+        let any = false
+        let j: u64 = 0u64
+        while j < store.iters.len() {
+            let keep = true
+            while keep {
+                let valid = !store.iters[j].done && store.iters[j].pos < store.iters[j].entries.len()
+                if !valid { break }
+                let same = bytes_cmp(store.iters[j].entries[store.iters[j].pos].key.view_of(), min_key.view_of()) is Ordering.Equal
+                if !same { break }
+                let e_seq = store.iters[j].entries[store.iters[j].pos].seq
+                let e_kind = store.iters[j].entries[store.iters[j].pos].kind
+                if !any || e_seq > best_seq {
+                    best_seq = e_seq
+                    best_kind = e_kind
+                    best_val = Vec.new<u8>()
+                    best_val.push_bytes(store.iters[j].entries[store.iters[j].pos].value.view_of())
+                    any = true
+                }
+                cursor_advance(mut store.iters[j], MAX_BLOCK_OUT)
+            }
+            j += 1u64
+        }
+        let wkeep = true
+        while wkeep {
+            if store.wal_pos >= store.wal.len() { break }
+            let w_op = store.wal[store.wal_pos].key.view_of()
+            if !(bytes_cmp(w_op, min_key.view_of()) is Ordering.Equal) { break }
+            let w_seq = store.wal[store.wal_pos].seq
+            let w_kind = store.wal[store.wal_pos].kind
+            if !any || w_seq > best_seq {
+                best_seq = w_seq
+                best_kind = w_kind
+                best_val = Vec.new<u8>()
+                best_val.push_bytes(store.wal[store.wal_pos].value.view_of())
+                any = true
+            }
+            store.wal_pos += 1u64
+        }
+        if any && best_kind == 1u8 {
+            return .Some(Entry { key: min_key, value: best_val, seq: best_seq, kind: best_kind })
+        }
+        // Tombstone or no live value: continue with the next user key.
+    }
+    .None
+}
+
+/// Point lookup: scans live tables' indexes and the WAL for the highest sequence entry for
+/// `user_key`. Tombstones hide older table values (returns `.None`).
+pub fn Store.get(store: Store, user_key: [u8]) -> Option<Vec<u8>> {
+    let best_seq: u64 = 0u64
+    let best_kind: u8 = 0u8
+    let best_val: Vec<u8> = Vec.new<u8>()
+    let any = false
+    let i: u64 = 0u64
+    while i < store.iters.len() {
+        let found = store.iters[i].table.lookup(user_key, MAX_BLOCK_OUT)
+        if found is .Some(e) {
+            if !any || e.seq > best_seq {
+                best_seq = e.seq
+                best_kind = e.kind
+                best_val = e.value
+                any = true
+            }
+        }
+        i += 1u64
+    }
+    // WAL binary search lower bound by key; examine all equal keys.
+    let n = store.wal.len()
+    let lo: u64 = 0u64
+    let hi: u64 = n
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2u64
+        if bytes_cmp(store.wal[mid].key.view_of(), user_key) is Ordering.Less {
+            lo = mid + 1u64
+        } else {
+            hi = mid
+        }
+    }
+    let wi = lo
+    while wi < n && (bytes_cmp(store.wal[wi].key.view_of(), user_key) is Ordering.Equal) {
+        let op = store.wal[wi]
+        if !any || op.seq > best_seq {
+            best_seq = op.seq
+            best_kind = op.kind
+            best_val = op.value.clone()
+            any = true
+        }
+        wi += 1u64
+    }
+    if any && best_kind == 1u8 {
+        return .Some(best_val)
+    }
+    .None
+}

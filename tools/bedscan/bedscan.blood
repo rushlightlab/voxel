@@ -1,0 +1,707 @@
+namespace bedscan
+
+struct NameCount {
+    count: u64,
+    name: str,
+}
+
+@derive(Copy)
+struct IdCount {
+    count: u64,
+    id: i32,
+}
+
+struct Options {
+    path: str,
+    top: u64,
+    errors: u64,
+    has_chunks: bool,
+    chunk_x: i32,
+    chunk_z: i32,
+    has_blocks: bool,
+    blocks_has_y: bool,
+    block_x: i32,
+    block_z: i32,
+    block_y: i32,
+}
+
+priv fn num(v: u64) -> str {
+    let s: str = ""
+    s.push_u64(v)
+    s
+}
+
+priv fn inum(v: i64) -> str {
+    let s: str = ""
+    s.push_i64(v)
+    s
+}
+
+priv fn line(mut s: str, text: str) {
+    s.push(text)
+    s.push("\n")
+}
+
+priv fn hex2(v: u8) -> str {
+    let digits = "0123456789abcdef"
+    let s: str = "0x"
+    s.push(digits[(v >> 4u8).to_u64()..(v >> 4u8).to_u64() + 1u64])
+    s.push(digits[(v & 0x0Fu8).to_u64()..(v & 0x0Fu8).to_u64() + 1u64])
+    s
+}
+
+priv fn emit(s: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out(std.bytes.of_str(s).view_of()) catch {
+        std.sys.IoError { .. } => return 1u8,
+    }
+    0u8
+}
+
+priv fn container_label(e: bedrock.ContainerError) -> str {
+    match e {
+        .Io => "missing file or unreadable path",
+        .BadZip => "not a valid .mcworld zip archive",
+        .NotAWorld => "not a Bedrock world (no level.dat found)",
+        .AmbiguousRoot => "several world roots found in the container",
+        .MissingDb => "no LevelDB db/ files found",
+    }
+}
+
+priv fn container_code(e: bedrock.ContainerError) -> u8 {
+    match e {
+        .Io | .BadZip | .NotAWorld | .AmbiguousRoot | .MissingDb => 2u8,
+    }
+}
+
+priv fn le_label(e: bedrock.LeNbtError) -> str {
+    match e {
+        .Truncated => "truncated LE-NBT",
+        .BadTag(_) => "bad LE-NBT tag",
+        .BadListType(_) => "bad LE-NBT list type",
+        .NegativeLength => "negative LE-NBT length",
+        .DepthExceeded => "LE-NBT depth limit",
+        .TooLarge => "LE-NBT length cap exceeded",
+        .EmptyInput => "empty LE-NBT input",
+    }
+}
+
+priv fn parse_i32_arg(s: str) -> Option<i32> {
+    let v = std.num.parse_i64(s) catch {
+        std.Malformed { .. } => return .None,
+        std.Overflow {} => return .None,
+    }
+    if v < -2_147_483_648i64 || v > 2_147_483_647i64 { return .None }
+    return .Some(v.to_i32())
+}
+
+priv fn parse_u64_arg(s: str) -> Option<u64> {
+    let v = std.num.parse_u64(s) catch {
+        std.Malformed { .. } => return .None,
+        std.Overflow {} => return .None,
+    }
+    return .Some(v)
+}
+
+priv fn usage() -> str {
+    return "usage: bedscan <bfworld.mcworld|world-folder> [--top N] [--chunks CX CZ] [--blocks CX CZ [Y]] [--errors N]\n"
+}
+
+priv fn parse_args(args: Vec<str>) -> Result<Options, str> {
+    let opts = Options {
+        path: "",
+        top: 15u64,
+        errors: 5u64,
+        has_chunks: false,
+        chunk_x: 0i32,
+        chunk_z: 0i32,
+        has_blocks: false,
+        blocks_has_y: false,
+        block_x: 0i32,
+        block_z: 0i32,
+        block_y: 0i32,
+    }
+    let mut_have_path = false
+    let i: u64 = 0u64
+    let n = args.len()
+    while i < n {
+        let a = args[i]
+        if a == "--top" {
+            if i + 1u64 >= n { return .Err("--top needs a number") }
+            let .Some(v) = parse_u64_arg(args[i + 1u64]) else { return .Err("--top needs a number") }
+            opts.top = v
+            i += 2u64
+        } else if a == "--errors" {
+            if i + 1u64 >= n { return .Err("--errors needs a number") }
+            let .Some(v) = parse_u64_arg(args[i + 1u64]) else { return .Err("--errors needs a number") }
+            opts.errors = v
+            i += 2u64
+        } else if a == "--chunks" {
+            if i + 2u64 >= n { return .Err("--chunks needs CX CZ") }
+            let .Some(cx) = parse_i32_arg(args[i + 1u64]) else { return .Err("--chunks needs integer CX CZ") }
+            let .Some(cz) = parse_i32_arg(args[i + 2u64]) else { return .Err("--chunks needs integer CX CZ") }
+            opts.has_chunks = true
+            opts.chunk_x = cx
+            opts.chunk_z = cz
+            i += 3u64
+        } else if a == "--blocks" {
+            if i + 2u64 >= n { return .Err("--blocks needs CX CZ [Y]") }
+            let .Some(cx) = parse_i32_arg(args[i + 1u64]) else { return .Err("--blocks needs integer CX CZ [Y]") }
+            let .Some(cz) = parse_i32_arg(args[i + 2u64]) else { return .Err("--blocks needs integer CX CZ [Y]") }
+            opts.has_blocks = true
+            opts.block_x = cx
+            opts.block_z = cz
+            opts.block_y = 0i32
+            i += 3u64
+            if i < n && !args[i].starts_with("--") {
+                if parse_i32_arg(args[i]) is .Some(y) {
+                    opts.block_y = y
+                    opts.blocks_has_y = true
+                    i += 1u64
+                }
+            }
+        } else if a.starts_with("--") {
+            return .Err("unknown flag")
+        } else if !mut_have_path {
+            opts.path = a.clone()
+            mut_have_path = true
+            i += 1u64
+        } else {
+            return .Err("unexpected extra argument")
+        }
+    }
+    if !mut_have_path { return .Err("missing world path") }
+    return .Ok(opts)
+}
+
+fn is_air(name: str) -> bool {
+    return name == "minecraft:air" || name == "minecraft:cave_air" || name == "minecraft:void_air"
+}
+
+priv fn sorted_names(m: Map<str, u64>, include_air: bool) -> Vec<NameCount> {
+    let out: Vec<NameCount> = []
+    let keys = m.keys_view()
+    let i: u64 = 0u64
+    while i < keys.len() {
+        let nm = keys[i]
+        if include_air || !is_air(nm) {
+            out.push(NameCount { count: m.lookup(nm) ?? 0u64, name: nm.clone() })
+        }
+        i += 1u64
+    }
+    out.sort_by(|a: NameCount, b: NameCount| -> Ordering {
+        if a.count > b.count {
+            Ordering.Less
+        } else if a.count < b.count {
+            Ordering.Greater
+        } else {
+            a.name.cmp(b.name)
+        }
+    })
+    out
+}
+
+priv fn sorted_ids(m: Map<i32, u64>) -> Vec<IdCount> {
+    let out: Vec<IdCount> = []
+    let keys = m.keys_view()
+    let i: u64 = 0u64
+    while i < keys.len() {
+        out.push(IdCount { count: m.lookup(keys[i]) ?? 0u64, id: keys[i] })
+        i += 1u64
+    }
+    out.sort_by(|a: IdCount, b: IdCount| -> Ordering {
+        if a.count > b.count {
+            Ordering.Less
+        } else if a.count < b.count {
+            Ordering.Greater
+        } else if a.id < b.id {
+            Ordering.Less
+        } else if a.id > b.id {
+            Ordering.Greater
+        } else {
+            Ordering.Equal
+        }
+    })
+    out
+}
+
+priv fn sorted_u8(m: Map<u8, u64>) -> Vec<(u8, u64)> {
+    let out: Vec<(u8, u64)> = []
+    let keys = m.keys_view()
+    let i: u64 = 0u64
+    while i < keys.len() {
+        out.push((keys[i], m.lookup(keys[i]) ?? 0u64))
+        i += 1u64
+    }
+    out.sort_by(|a: (u8, u64), b: (u8, u64)| -> Ordering {
+        if a.0 < b.0 {
+            Ordering.Less
+        } else if a.0 > b.0 {
+            Ordering.Greater
+        } else {
+            Ordering.Equal
+        }
+    })
+    out
+}
+
+priv fn sorted_mapi32(m: Map<i32, u64>) -> Vec<(i32, u64)> {
+    let out: Vec<(i32, u64)> = []
+    let keys = m.keys_view()
+    let i: u64 = 0u64
+    while i < keys.len() {
+        out.push((keys[i], m.lookup(keys[i]) ?? 0u64))
+        i += 1u64
+    }
+    out.sort_by(|a: (i32, u64), b: (i32, u64)| -> Ordering {
+        if a.0 < b.0 {
+            Ordering.Less
+        } else if a.0 > b.0 {
+            Ordering.Greater
+        } else {
+            Ordering.Equal
+        }
+    })
+    out
+}
+
+priv fn layer_summary(layer: bedrock.BlockLayer) -> str {
+    let n = layer.palette.len()
+    let out: str = ""
+    if n == 0u64 { return "empty" }
+    if layer.uniform {
+        let def = layer.palette[0]
+        out.push("uniform ")
+        out.push(def.state_key())
+        return out
+    }
+    let counts: Vec<u64> = Vec.with_capacity<u64>(n)
+    let i: u64 = 0u64
+    while i < n {
+        counts.push(0u64)
+        i += 1u64
+    }
+    if layer.indices.len() > 0u64 {
+        let ci: u64 = 0u64
+        while ci < layer.indices.len() {
+            let pi = layer.indices[ci].to_u64()
+            if pi < n { counts[pi] += 1u64 }
+            ci += 1u64
+        }
+    }
+    out.push("bits=${num(layer.bits.to_u64())} palette=${num(n)} top=")
+    let shown: u64 = 0u64
+    while shown < 3u64 {
+        let best: u64 = 0u64
+        let best_c: u64 = 0u64
+        let have = false
+        let j: u64 = 0u64
+        while j < n {
+            if counts[j] > best_c {
+                best_c = counts[j]
+                best = j
+                have = true
+            }
+            j += 1u64
+        }
+        if !have { break }
+        if shown > 0u64 { out.push(", ") }
+        let def = layer.palette[best]
+        out.push(def.state_key())
+        out.push("=")
+        out.push_u64(best_c)
+        counts[best] = 0u64
+        shown += 1u64
+    }
+    out
+}
+
+priv fn chunk_dump(mut out: str, world: bedrock.World, index: bedrock.ChunkIndex, cx: i32, cz: i32) -> u8 needs { std.sys.Stdio } {
+    line(mut out, "")
+    line(mut out, "chunk (${inum(cx.to_i64())}, ${inum(cz.to_i64())}) overworld")
+    let tags = index.chunk_tags_of(cx, cz, 0i32)
+    if tags.len() == 0u64 {
+        line(mut out, "  not found in chunk index")
+        return 1u8
+    }
+    let tline: str = "  tags:"
+    for t in tags {
+        tline.push(" ${hex2(t.0)}=${num(t.1)}")
+    }
+    line(mut out, tline)
+    let ys = index.chunk_ys_of(cx, cz, 0i32)
+    if ys.len() == 0u64 {
+        line(mut out, "  subchunks: none (legacy terrain or no SubChunkPrefix records)")
+    } else {
+        let yl: str = "  subchunk y:"
+        for y in ys {
+            yl.push(" ${inum(y.to_i64())}")
+        }
+        line(mut out, yl)
+        for y in ys {
+            let key = bedrock.chunk_key(cx, cz, 0i32, bedrock.KEY_SUBCHUNK, true, y)
+            if world.store.get(key.view_of()) is .Some(val) {
+                let dec: Result<bedrock.SubChunk, bedrock.SubChunkError> = try {
+                    .Ok(bedrock.decode_subchunk(val.view_of())?)
+                } catch {
+                    e => .Err(e),
+                }
+                match dec {
+                    .Ok(sc) => {
+                        let sl: str = "    y=${inum(y.to_i64())} version=${num(sc.version.to_u64())} layers=${num(sc.layers.len())}"
+                        line(mut out, sl)
+                        let li: u64 = 0u64
+                        while li < sc.layers.len() {
+                            let lsum = layer_summary(sc.layers[li])
+                            line(mut out, "      layer${num(li)}: ${lsum}")
+                            li += 1u64
+                        }
+                    },
+                    .Err(e) => {
+                        let _ = e
+                        line(mut out, "    y=${inum(y.to_i64())} unsupported/unreadable subchunk")
+                    },
+                }
+            } else {
+                line(mut out, "    y=${inum(y.to_i64())} missing value")
+            }
+        }
+    }
+    let rc = emit(out)
+    if rc != 0u8 { return rc }
+    return 0u8
+}
+
+priv fn blocks_dump(mut out: str, world: bedrock.World, cx: i32, cz: i32, y: i32) -> u8 needs { std.sys.Stdio } {
+    line(mut out, "")
+    line(mut out, "subchunk (${inum(cx.to_i64())}, ${inum(cz.to_i64())}, ${inum(y.to_i64())}) overworld")
+    let key = bedrock.chunk_key(cx, cz, 0i32, bedrock.KEY_SUBCHUNK, true, y)
+    let .Some(val) = world.store.get(key.view_of()) else {
+        line(mut out, "  no SubChunkPrefix record at that y")
+        let rc = emit(out)
+        if rc != 0u8 { return rc }
+        return 1u8
+    }
+    let dec: Result<bedrock.SubChunk, bedrock.SubChunkError> = try {
+        .Ok(bedrock.decode_subchunk(val.view_of())?)
+    } catch {
+        e => .Err(e),
+    }
+    match dec {
+        .Ok(sc) => {
+            line(mut out, "  version: ${num(sc.version.to_u64())}  layers: ${num(sc.layers.len())}")
+            let counts: Map<str, u64> = Map.new()
+            let states: Map<str, u64> = Map.new()
+            let li: u64 = 0u64
+            while li < sc.layers.len() {
+                let layer = sc.layers[li]
+                let n = layer.palette.len()
+                let lc: Vec<u64> = Vec.with_capacity<u64>(n)
+                let k: u64 = 0u64
+                while k < n {
+                    lc.push(0u64)
+                    k += 1u64
+                }
+                if layer.uniform {
+                    lc[0u64] = bedrock.SUBCHUNK_CELLS
+                } else {
+                    let ci: u64 = 0u64
+                    while ci < layer.indices.len() {
+                        let pi = layer.indices[ci].to_u64()
+                        if pi < n { lc[pi] += 1u64 }
+                        ci += 1u64
+                    }
+                }
+                let j: u64 = 0u64
+                while j < n {
+                    let c = lc[j]
+                    if c > 0u64 {
+                        let def = layer.palette[j]
+                        let nm: str = if def.is_runtime {
+                            "runtime:${inum(def.runtime_id.to_i64())}"
+                        } else {
+                            def.name.clone()
+                        }
+                        if !is_air(nm) {
+                            bedrock.bump_name(mut counts, nm, c)
+                            let sk = def.state_key()
+                            bedrock.bump_name(mut states, sk, c)
+                        }
+                    }
+                    j += 1u64
+                }
+                li += 1u64
+            }
+            let names = sorted_names(counts, false)
+            if names.len() == 0u64 {
+                line(mut out, "  blocks: (all air)")
+            } else {
+                let bl: str = "  blocks:"
+                for nc in names {
+                    bl.push(" ${nc.name}=${num(nc.count)}")
+                }
+                line(mut out, bl)
+                let sl: str = "  states:"
+                let st = sorted_names(states, false)
+                let si: u64 = 0u64
+                while si < st.len() && si < 12u64 {
+                    sl.push(" ${st[si].name}=${num(st[si].count)}")
+                    si += 1u64
+                }
+                line(mut out, sl)
+            }
+        },
+        .Err(e) => {
+            let _ = e
+            line(mut out, "  unsupported legacy/unreadable subchunk")
+            let rc = emit(out)
+            if rc != 0u8 { return rc }
+            return 1u8
+        },
+    }
+    let rc = emit(out)
+    if rc != 0u8 { return rc }
+    return 0u8
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.Clock.Live } {
+        run()
+    }
+}
+
+fn run() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } {
+    let args = std.os.args()
+    let parsed = parse_args(args)
+    let opts = match parsed {
+        .Ok(v) => v,
+        .Err(msg) => {
+            let m = "error: ${msg}\n"
+            m.push(usage())
+            let rc = emit(m)
+            if rc != 0u8 { return rc }
+            return 2u8
+        },
+    }
+
+    let t0 = std.sys.Clock.now()
+    let cres: Result<bedrock.Container, bedrock.ContainerError> = try {
+        .Ok(bedrock.open_container(opts.path)?)
+    } catch {
+        e => .Err(e),
+    }
+    let c = match cres {
+        .Ok(v) => v,
+        .Err(e) => {
+            let msg = "error: ${container_label(e)}\n"
+            let rc = emit(msg)
+            if rc != 0u8 { return rc }
+            return container_code(e)
+        },
+    }
+    let t1 = std.sys.Clock.now()
+    let ires: Result<bedrock.WorldInfo, bedrock.LeNbtError> = try {
+        .Ok(bedrock.read_world_info(c.level_dat.view_of())?)
+    } catch {
+        e => .Err(e),
+    }
+    let info = match ires {
+        .Ok(v) => v,
+        .Err(e) => {
+            let msg = "error: ${le_label(e)} in level.dat\n"
+            let rc = emit(msg)
+            if rc != 0u8 { return rc }
+            return 1u8
+        },
+    }
+    let t2 = std.sys.Clock.now()
+    let origin = c.origin.clone()
+    let from_zip = c.from_zip
+    let root = c.root.clone()
+    let ln_txt = c.levelname.clone()
+    let total_entries = c.total_entries
+    let junk_entries = c.junk_entries
+    let ignored_entries = c.ignored_entries
+    let store = bedrock.open_store(move c.db_files)
+    let t3 = std.sys.Clock.now()
+    let mut_info = info
+    if mut_info.name.len() == 0u64 && ln_txt.len() > 0u64 {
+        mut_info.name = ln_txt.clone()
+    }
+    let world = bedrock.World {
+        origin: origin,
+        from_zip: from_zip,
+        root: root.clone(),
+        info: mut_info,
+        store: store,
+        levelname_txt: ln_txt.clone(),
+        total_entries: total_entries,
+        junk_entries: junk_entries,
+        ignored_entries: ignored_entries,
+    }
+    let result = world.scan()
+    let t4 = std.sys.Clock.now()
+    let index = result.index
+    let inv = result.inv
+    let db = world.store.stats
+    let winfo = world.info
+
+    let out: str = ""
+    line(mut out, "bedrock world: ${opts.path}")
+    let cont_kind = if from_zip { "zip (.mcworld)" } else { "folder" }
+    let root_text = if root.len() == 0u64 { "(root)" } else { root.clone() }
+    line(mut out, "  container: ${cont_kind}  root: ${root_text}  entries: ${num(total_entries)} (junk ${num(junk_entries)}, ignored ${num(ignored_entries)})")
+    let sy_text = if winfo.spawn_y_valid { inum(winfo.spawn_y.to_i64()) } else { "${inum(winfo.spawn_y.to_i64())} (invalid; fallback 64)" }
+    line(mut out, "  name: ${winfo.name}  storage: ${inum(winfo.storage_version.to_i64())}  network: ${inum(winfo.network_version.to_i64())}  generator: ${inum(winfo.generator.to_i64())}  spawn: ${inum(winfo.spawn_x.to_i64())} ${sy_text} ${inum(winfo.spawn_z.to_i64())}  seed: ${inum(winfo.random_seed)}")
+    line(mut out, "  versions: inventory ${winfo.inventory_version}  world ${inum(winfo.world_version.to_i64())}  min-client ${winfo.minimum_client_version}  flat-layers ${if winfo.flat_world_layers { "yes" } else { "no" }}  last-played ${inum(winfo.last_played)}")
+    if ln_txt.len() > 0u64 && ln_txt != winfo.name {
+        line(mut out, "  levelname.txt: ${ln_txt}")
+    }
+    let manifest_kind = if db.manifest_ok { "manifest ${world.store.manifest_name}" } else { "fallback scan (no usable manifest)" }
+    let live_list: str = ""
+    let ti: u64 = 0u64
+    while ti < world.store.table_names.len() {
+        if ti > 0u64 { live_list.push(", ") }
+        live_list.push(world.store.table_names[ti])
+        if ti >= 11u64 && world.store.table_names.len() > 12u64 {
+            live_list.push(", ...")
+            break
+        }
+        ti += 1u64
+    }
+    line(mut out, "  db: ${num(db.tables)} tables, ${num(db.wal_records)} WAL records, ${num(index.key_records + index.special_keys)} keys  (live tables: ${live_list})")
+    line(mut out, "  db detail: ${manifest_kind}, WAL ops ${num(db.wal_ops)}, missing ${num(db.missing_tables)}, failed tables ${num(db.failed_tables)}, failed logs ${num(db.failed_logs)}")
+    let chunks_line: str = "  chunks: ${num(index.chunks_overworld)}"
+    if index.has_bounds {
+        chunks_line.push("  bounds x ${inum(index.min_x.to_i64())}..${inum(index.max_x.to_i64())} z ${inum(index.min_z.to_i64())}..${inum(index.max_z.to_i64())}")
+    }
+    if inv.has_y {
+        chunks_line.push("  y subchunks: ${inum(inv.min_y.to_i64())}..${inum(inv.max_y.to_i64())}")
+    } else {
+        chunks_line.push("  y subchunks: none")
+    }
+    line(mut out, chunks_line)
+    let dims_line: str = "  dims: total chunks ${num(index.chunks_total)}"
+    let dk = sorted_mapi32(index.chunks_by_dim)
+    for d in dk {
+        dims_line.push("  dim${inum(d.0.to_i64())}=${num(d.1)}")
+    }
+    let dr = sorted_mapi32(index.dim_records)
+    if dr.len() > 0u64 {
+        dims_line.push("  records:")
+        for d in dr {
+            dims_line.push(" dim${inum(d.0.to_i64())}=${num(d.1)}")
+        }
+    }
+    line(mut out, dims_line)
+    let tag_line: str = "  key tags:"
+    for tg in sorted_u8(index.key_tags) {
+        tag_line.push(" ${hex2(tg.0)}=${num(tg.1)}")
+    }
+    tag_line.push("  special=${num(index.special_keys)}")
+    line(mut out, tag_line)
+    let ver_line: str = "  subchunk versions:"
+    let mut_legacy: u64 = 0u64
+    let mut_unsupported: u64 = 0u64
+    for vv in sorted_u8(inv.subchunk_versions) {
+        if vv.0 == 9u8 {
+            ver_line.push(" v9=${num(vv.1)}")
+        } else if vv.0 == 8u8 {
+            ver_line.push(" v8=${num(vv.1)}")
+        } else if vv.0 < 8u8 {
+            mut_legacy += vv.1
+        } else {
+            mut_unsupported += vv.1
+        }
+    }
+    ver_line.push(" legacy=${num(mut_legacy)}")
+    if mut_unsupported > 0u64 {
+        ver_line.push(" other=${num(mut_unsupported)}")
+    }
+    if inv.subchunks_failed > 0u64 {
+        ver_line.push(" failed=${num(inv.subchunks_failed)}")
+    }
+    line(mut out, ver_line)
+    let leg_line: str = "  subchunks: ${num(inv.subchunks)} records, ${num(inv.subchunks_ok)} decoded, ${num(inv.layers)} layers, legacy terrain 0x30 records: ${num(inv.legacy_terrain)}"
+    line(mut out, leg_line)
+    let top = sorted_names(inv.blocks, false)
+    let bl: str = "  blocks: ${num(top.len())} distinct non-air names, ${num(inv.states.len())} distinct states, ${num(inv.air_cells)} air cells"
+    if inv.runtime_blocks > 0u64 {
+        bl.push(", runtime-only blocks ${num(inv.runtime_blocks)}")
+    }
+    line(mut out, bl)
+    let topn = opts.top
+    let ti2: u64 = 0u64
+    let shown: u64 = 0u64
+    let tl: str = "  top:"
+    while ti2 < top.len() && shown < topn {
+        let nc = top[ti2]
+        if shown > 0u64 { tl.push(",") }
+        tl.push(" ${nc.name} ${num(nc.count)}")
+        shown += 1u64
+        ti2 += 1u64
+    }
+    if shown == 0u64 {
+        tl.push(" (none decoded)")
+    }
+    line(mut out, tl)
+    let bline: str = "  biomes:"
+    let bids = sorted_ids(inv.biomes)
+    let bi: u64 = 0u64
+    let bshown = if topn < 8u64 { topn } else { 8u64 }
+    while bi < bids.len() && bi < bshown {
+        if bi > 0u64 { bline.push(",") }
+        bline.push(" id${inum(bids[bi].id.to_i64())}=${num(bids[bi].count)}")
+        bi += 1u64
+    }
+    if bids.len() == 0u64 { bline.push(" (none)") }
+    bline.push("  (Data3D records ${num(inv.data3d_records)}, Data2D ${num(inv.data2d_records)})")
+    line(mut out, bline)
+    let eline: str = "  entities: ${num(inv.entity_records)} records  block entities: ${num(inv.block_entity_records)} records  pending ticks: ${num(inv.pending_tick_records)}  other records: ${num(inv.other_records)}"
+    line(mut out, eline)
+    let beids = sorted_names(inv.block_entity_ids, true)
+    if beids.len() > 0u64 {
+        let be: str = "  block entity ids:"
+        let k: u64 = 0u64
+        while k < beids.len() && k < 8u64 {
+            be.push(" ${beids[k].name}=${num(beids[k].count)}")
+            k += 1u64
+        }
+        line(mut out, be)
+    }
+    if opts.errors > 0u64 && inv.subchunk_errors.len() > 0u64 {
+        let errs = sorted_names(inv.subchunk_errors, true)
+        let el: str = "  subchunk errors:"
+        let k: u64 = 0u64
+        while k < errs.len() && k < opts.errors {
+            el.push(" ${errs[k].name}=${num(errs[k].count)}")
+            k += 1u64
+        }
+        line(mut out, el)
+    }
+    let ms_c = (t1 - t0) / 1_000_000u64
+    let ms_l = (t2 - t1) / 1_000_000u64
+    let ms_d = (t3 - t2) / 1_000_000u64
+    let ms_s = (t4 - t3) / 1_000_000u64
+    let ms_t = (t4 - t0) / 1_000_000u64
+    line(mut out, "  timings: container ${num(ms_c)} ms, level.dat ${num(ms_l)} ms, db open ${num(ms_d)} ms, scan ${num(ms_s)} ms, total ${num(ms_t)} ms")
+
+    if opts.has_chunks {
+        let rc = chunk_dump(mut out, world, index, opts.chunk_x, opts.chunk_z)
+        if rc != 0u8 { return rc }
+        return 0u8
+    }
+    if opts.has_blocks {
+        let mut_y = opts.block_y
+        if !opts.blocks_has_y {
+            // [Y] omitted: default to the lowest SubChunkPrefix stored for this chunk.
+            let ys = index.chunk_ys_of(opts.block_x, opts.block_z, 0i32)
+            if ys.len() > 0u64 { mut_y = ys[0u64] }
+        }
+        let rc = blocks_dump(mut out, world, opts.block_x, opts.block_z, mut_y)
+        if rc != 0u8 { return rc }
+        return 0u8
+    }
+    let rc = emit(out)
+    if rc != 0u8 { return rc }
+    return 0u8
+}

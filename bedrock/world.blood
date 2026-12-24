@@ -1,0 +1,998 @@
+/// Bedrock world metadata, chunk key parsing, subchunk decoding and inventory scans.
+///
+/// Key format (empirical, all five sample worlds): overworld chunk records are 9 bytes
+/// `[x: i32 LE][z: i32 LE][tag: u8]`, plus `[y: i8]` for SubChunkPrefix (tag 0x2f) = 10 bytes.
+/// Non-overworld dimensions (observed dim 1 and 2 in the 66 MB sample) insert a 4-byte
+/// little-endian dimension id before the tag: 13 bytes `[x][z][dim][tag]`, 14 bytes for
+/// SubChunkPrefix `[x][z][dim][tag][y]`. All other keys are string/non-chunk special keys
+/// (`~local_player`, `actorprefix...`, `structuretemplate_...`, `map_...`, entity digests).
+///
+/// Subchunk payloads (tags 0x2f):
+///   byte 0: version (8 or 9 seen in real worlds; below 8 = legacy numeric, unsupported)
+///   byte 1: layer count (1 or 2)
+///   version 9 only: byte 2 = signed y index (same value as the key's y byte)
+///   per layer:
+///     header byte = (bits_per_block << 1) | runtime_palette_flag
+///     bits == 0: one LE-NBT compound (uniform block, no palette count, no index data)
+///     bits > 0: 4096 indices packed in 32-bit little-endian words, `floor(32 / bits)`
+///               indices per word with the high bits of each word unused/padded; then
+///               `i32 LE` palette count, then palette entries (LE-NBT root compounds, or
+///               `i32 LE` runtime ids when the runtime flag is set / the first entry byte is
+///               not 0x0a). Note real v8 worlds also carry NBT palettes; runtime-id palettes
+///               are supported and exposed through `BlockDef.runtime_id` / `Inventory.runtime`.
+/// Version 8 payloads have no y byte in the payload; the key's y byte is authoritative.
+namespace bedrock
+
+pub const KEY_DATA3D: u8 = 0x2bu8
+pub const KEY_VERSION: u8 = 0x2cu8
+pub const KEY_DATA2D: u8 = 0x2du8
+pub const KEY_SUBCHUNK: u8 = 0x2fu8
+pub const KEY_LEGACY_TERRAIN: u8 = 0x30u8
+pub const KEY_BLOCK_ENTITY: u8 = 0x31u8
+pub const KEY_ENTITY: u8 = 0x32u8
+pub const KEY_PENDING_TICKS: u8 = 0x33u8
+pub const KEY_BLOCK_EXTRA: u8 = 0x34u8
+pub const KEY_BIOME_STATE: u8 = 0x35u8
+pub const KEY_FINALIZED_STATE: u8 = 0x36u8
+pub const KEY_LEGACY_76: u8 = 0x76u8
+pub const KEY_LEGACY_77: u8 = 0x77u8
+
+pub const SUBCHUNK_CELLS: u64 = 4096u64
+
+@derive(Eq, Show, Copy)
+pub enum WorldError {
+    Container(ContainerError),
+    Nbt(LeNbtError),
+    Db(DbError),
+}
+
+@derive(Eq, Show, Copy)
+pub enum SubChunkError {
+    Truncated,
+    UnsupportedVersion(u8),
+    BadHeader,
+    BadBits(u8),
+    TooLarge,
+    BadPalette,
+    BadNbt,
+}
+
+// ---------------------------------------------------------------------------
+// World info (level.dat)
+// ---------------------------------------------------------------------------
+
+pub struct WorldInfo {
+    pub name: str,
+    pub storage_version: i32,
+    pub world_version: i32,
+    pub network_version: i32,
+    pub inventory_version: str,
+    pub minimum_client_version: str,
+    pub generator: i32,
+    pub spawn_x: i32,
+    pub spawn_y: i32,
+    pub spawn_z: i32,
+    pub spawn_y_valid: bool,
+    pub random_seed: i64,
+    pub last_played: i64,
+    pub flat_world_layers: bool,
+    pub flat_world_layers_raw: str,
+}
+
+priv fn sub_i64(root: LeRoot, key: str, fallback: i64) -> i64 {
+    let .Some(v) = root.get(key) else {
+        return fallback
+    }
+    v.as_i64() ?? fallback
+}
+
+priv fn sub_str(root: LeRoot, key: str, fallback: str) -> str {
+    let .Some(v) = root.get(key) else {
+        return fallback.clone()
+    }
+    v.as_str() ?? fallback.clone()
+}
+
+fn version_value_to_str(v: LeValue) -> str {
+    match v {
+        .List(list) => {
+            let out: str = ""
+            let i: u64 = 0u64
+            while i < list.items.len() {
+                if i > 0u64 { out.push(".") }
+                let n = list.items[i].as_i64() ?? 0i64
+                out.push_i64(n)
+                i += 1u64
+            }
+            return out
+        },
+        .Str(s) => return s.clone(),
+        .Int(x) => {
+            let out: str = ""
+            out.push_i64(x.to_i64())
+            return out
+        },
+        .Long(x) => {
+            let out: str = ""
+            out.push_i64(x)
+            return out
+        },
+        _ => {
+            return ""
+        },
+    }
+}
+
+pub fn read_world_info(level_dat: [u8]) -> WorldInfo fails { LeNbtError } {
+    let root = parse_level_dat(level_dat)?
+    let name = sub_str(root, "LevelName", "")
+    let inv_version = sub_str(root, "InventoryVersion", "")
+    let min_version: str = ""
+    if root.get("MinimumCompatibleClientVersion") is .Some(mv) {
+        min_version = version_value_to_str(mv)
+    }
+    let spawn_y = sub_i64(root, "SpawnY", 0i64).to_i32()
+    let spawn_y_valid = spawn_y != 32767i32 && spawn_y >= -2048i32 && spawn_y <= 4096i32
+    let flat_present = false
+    let flat_raw: str = ""
+    if root.get("FlatWorldLayers") is .Some(fv) {
+        if fv.as_str() is .Some(s) {
+            flat_raw = s.clone()
+            let t = std.text.trim(s)
+            if t.len() > 0u64 && t != "null" {
+                flat_present = true
+            }
+        }
+    }
+    WorldInfo {
+        name: name,
+        storage_version: sub_i64(root, "StorageVersion", 0i64).to_i32(),
+        world_version: sub_i64(root, "WorldVersion", 0i64).to_i32(),
+        network_version: sub_i64(root, "NetworkVersion", 0i64).to_i32(),
+        inventory_version: inv_version,
+        minimum_client_version: min_version,
+        generator: sub_i64(root, "Generator", 0i64).to_i32(),
+        spawn_x: sub_i64(root, "SpawnX", 0i64).to_i32(),
+        spawn_y: spawn_y,
+        spawn_z: sub_i64(root, "SpawnZ", 0i64).to_i32(),
+        spawn_y_valid: spawn_y_valid,
+        random_seed: sub_i64(root, "RandomSeed", 0i64),
+        last_played: sub_i64(root, "LastPlayed", 0i64),
+        flat_world_layers: flat_present,
+        flat_world_layers_raw: flat_raw,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Chunk key parsing
+// ---------------------------------------------------------------------------
+
+@derive(Copy)
+pub struct KeyInfo {
+    pub is_chunk: bool,
+    pub x: i32,
+    pub z: i32,
+    pub dim: i32,
+    pub tag: u8,
+    pub has_y: bool,
+    pub y: i32,
+}
+
+pub fn is_chunk_tag(tag: u8) -> bool {
+    (tag >= 0x2bu8 && tag <= 0x45u8) || tag == 0x76u8 || tag == 0x77u8
+}
+
+fn all_printable_ascii(key: [u8]) -> bool {
+    let i: u64 = 0u64
+    while i < key.len() {
+        let b = key[i]
+        if b < 32u8 || b > 126u8 { return false }
+        i += 1u64
+    }
+    true
+}
+
+fn coord_plausible(v: i32) -> bool {
+    let w = v.to_i64()
+    w >= -10_000_000i64 && w <= 10_000_000i64
+}
+
+priv fn special_key() -> KeyInfo {
+    KeyInfo { is_chunk: false, x: 0i32, z: 0i32, dim: 0i32, tag: 0u8, has_y: false, y: 0i32 }
+}
+
+/// Splits a raw LevelDB world key into chunk coordinates/dimension/tag or marks it special.
+pub fn parse_key(key: [u8]) -> KeyInfo {
+    let n = key.len()
+    if n == 9u64 || n == 10u64 {
+        let tag = key[8]
+        if !is_chunk_tag(tag) { return special_key() }
+        if all_printable_ascii(key) { return special_key() }
+        let x = read_u32_le(key, 0u64).to_i32()
+        let z = read_u32_le(key, 4u64).to_i32()
+        if !coord_plausible(x) || !coord_plausible(z) { return special_key() }
+        let has_y = false
+        let y = 0i32
+        if n == 10u64 {
+            if tag != KEY_SUBCHUNK { return special_key() }
+            has_y = true
+            y = key[9].to_i8().to_i32()
+        }
+        return KeyInfo { is_chunk: true, x: x, z: z, dim: 0i32, tag: tag, has_y: has_y, y: y }
+    }
+    if n == 13u64 || n == 14u64 {
+        let tag = key[12]
+        if !is_chunk_tag(tag) { return special_key() }
+        if all_printable_ascii(key) { return special_key() }
+        let dim = read_u32_le(key, 8u64).to_i32()
+        if dim < -1i32 || dim > 8i32 { return special_key() }
+        let x = read_u32_le(key, 0u64).to_i32()
+        let z = read_u32_le(key, 4u64).to_i32()
+        if !coord_plausible(x) || !coord_plausible(z) { return special_key() }
+        let has_y = false
+        let y = 0i32
+        if n == 14u64 {
+            if tag != KEY_SUBCHUNK { return special_key() }
+            has_y = true
+            y = key[13].to_i8().to_i32()
+        }
+        return KeyInfo { is_chunk: true, x: x, z: z, dim: dim, tag: tag, has_y: has_y, y: y }
+    }
+    special_key()
+}
+
+pub fn push_i32_le(mut out: Vec<u8>, v: i32) {
+    let u = v.to_u32()
+    out.push((u & 0xFFu32).to_u8())
+    out.push(((u >> 8u32) & 0xFFu32).to_u8())
+    out.push(((u >> 16u32) & 0xFFu32).to_u8())
+    out.push(((u >> 24u32) & 0xFFu32).to_u8())
+}
+
+/// Builds the LevelDB key for one chunk record. Overworld (`dim == 0`) omits the dimension
+/// prefix; non-overworld dimensions insert `dim: i32 LE` before the tag. `y` is appended only
+/// when `has_y` is true (SubChunkPrefix records).
+pub fn chunk_key(x: i32, z: i32, dim: i32, tag: u8, has_y: bool, y: i32) -> Vec<u8> {
+    let out: Vec<u8> = []
+    push_i32_le(mut out, x)
+    push_i32_le(mut out, z)
+    if dim != 0i32 {
+        push_i32_le(mut out, dim)
+    }
+    out.push(tag)
+    if has_y {
+        out.push(y.to_i8().to_u8())
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Subchunk decoding
+// ---------------------------------------------------------------------------
+
+/// One palette entry: named block + sorted states, or a runtime-id-only entry (name empty).
+pub struct BlockDef {
+    pub name: str,
+    pub props: Vec<(str, str)>,
+    pub runtime_id: i32,
+    pub is_runtime: bool,
+}
+
+pub struct BlockLayer {
+    pub bits: u8,
+    pub runtime_flag: bool,
+    pub uniform: bool,
+    pub palette: Vec<BlockDef>,
+    /// Empty when `uniform` (all 4096 cells are palette index 0); otherwise 4096 palette
+    /// indices in Bedrock section order `y * 256 + z * 16 + x`.
+    pub indices: Vec<u32>,
+}
+
+pub struct SubChunk {
+    pub version: u8,
+    pub y: i32,
+    pub has_y: bool,
+    pub layers: Vec<BlockLayer>,
+}
+
+pub fn BlockLayer.cell(l: BlockLayer, i: u64) -> u32 {
+    if l.uniform { return 0u32 }
+    if i >= l.indices.len() { return 0u32 }
+    return l.indices[i]
+}
+
+/// Canonical `name[k=v,...]` key for a block definition (properties sorted by key).
+pub fn BlockDef.state_key(def: BlockDef) -> str {
+    if def.is_runtime {
+        let s: str = "runtime:"
+        s.push_i64(def.runtime_id.to_i64())
+        return s
+    }
+    if def.props.len() == 0u64 {
+        return def.name.clone()
+    }
+    let s: str = def.name.clone()
+    s.push("[")
+    let i: u64 = 0u64
+    while i < def.props.len() {
+        if i > 0u64 { s.push(",") }
+        let p = def.props[i]
+        s.push(p.0)
+        s.push("=")
+        s.push(p.1)
+        i += 1u64
+    }
+    s.push("]")
+    s
+}
+
+fn nbt_scalar_str(v: LeValue) -> str {
+    match v {
+        .Str(s) => return s.clone(),
+        .Byte(b) => {
+            if b != 0i8 { return "true" }
+            return "false"
+        },
+        .Short(x) => return std.text.show(x),
+        .Int(x) => return std.text.show(x),
+        .Long(x) => return std.text.show(x),
+        .Float(x) => return std.text.show(x),
+        .Double(x) => return std.text.show(x),
+        _ => return "",
+    }
+}
+
+priv fn block_def_from_nbt(root: LeRoot) -> BlockDef {
+    let name: str = ""
+    if root.value.compound_get("name") is .Some(nv) {
+        name = nv.as_str() ?? ""
+    }
+    let props: Vec<(str, str)> = []
+    if root.value.compound_get("states") is .Some(sv) {
+        if sv is .Compound(pm) {
+            let keys: Vec<str> = []
+            for k in pm.keys_view() {
+                keys.push(k.clone())
+            }
+            keys.sort_by(|a: str, b: str| -> Ordering { a.cmp(b) })
+            for k in keys {
+                if pm.get_view(k) is .Some(pv) {
+                    props.push((k.clone(), nbt_scalar_str(pv)))
+                }
+            }
+        }
+    }
+    BlockDef { name: name, props: props, runtime_id: -1i32, is_runtime: false }
+}
+
+priv fn decode_storage(v: [u8], pos_in: u64) -> (BlockLayer, u64) fails { SubChunkError } {
+    if pos_in >= v.len() { fail .Truncated }
+    let hdr = v[pos_in]
+    let pos = pos_in + 1u64
+    let bits = hdr >> 1u8
+    let runtime_flag = (hdr & 1u8) != 0u8
+    if bits == 0u8 {
+        let parsed = parse_root_at(v, pos) catch {
+            e => {
+                let _ = e
+                fail .BadPalette
+            },
+        }
+        let (root, endp) = parsed
+        let def = block_def_from_nbt(root)
+        let palette: Vec<BlockDef> = []
+        palette.push(def)
+        let indices: Vec<u32> = []
+        return (BlockLayer { bits: 0u8, runtime_flag: runtime_flag, uniform: true, palette: palette, indices: indices }, endp)
+    }
+    if bits > 16u8 { fail .BadBits(bits) }
+    let bits_u = bits.to_u64()
+    let per = 32u64 / bits_u
+    if per == 0u64 { fail .BadBits(bits) }
+    let words = (SUBCHUNK_CELLS + per - 1u64) / per
+    let idx_bytes = words * 4u64
+    if idx_bytes > v.len() - pos { fail .Truncated }
+    let idx_start = pos
+    pos += idx_bytes
+    if v.len() - pos < 4u64 { fail .Truncated }
+    let raw_pcount = read_u32_le(v, pos)
+    if raw_pcount > 0x7FFF_FFFFu32 { fail .BadPalette }
+    let pcount = raw_pcount.to_u64()
+    if pcount == 0u64 || pcount > 65_536u64 { fail .BadPalette }
+    pos += 4u64
+
+    let palette: Vec<BlockDef> = Vec.with_capacity<BlockDef>(pcount)
+    let is_runtime_palette = runtime_flag || pos >= v.len() || v[pos] != LE_TAG_COMPOUND
+    if is_runtime_palette {
+        if pcount * 4u64 > v.len() - pos { fail .Truncated }
+        let pi: u64 = 0u64
+        while pi < pcount {
+            let id = read_u32_le(v, pos + pi * 4u64).to_i32()
+            palette.push(BlockDef { name: "", props: Vec.new<(str, str)>(), runtime_id: id, is_runtime: true })
+            pi += 1u64
+        }
+        pos += pcount * 4u64
+    } else {
+        let pi: u64 = 0u64
+        while pi < pcount {
+            let parsed = parse_root_at(v, pos) catch {
+                e => {
+                    let _ = e
+                    fail .BadPalette
+                },
+            }
+            let (root, endp) = parsed
+            palette.push(block_def_from_nbt(root))
+            pos = endp
+            pi += 1u64
+        }
+    }
+    let mask: u32 = (1u32 << bits.to_u32()) - 1u32
+    let indices: Vec<u32> = Vec.with_capacity<u32>(SUBCHUNK_CELLS)
+    let ci: u64 = 0u64
+    while ci < SUBCHUNK_CELLS {
+        let wi = ci / per
+        let sh = ((ci % per) * bits_u).to_u32()
+        let word = read_u32_le(v, idx_start + wi * 4u64)
+        let raw_pi = (word >> sh) & mask
+        if raw_pi.to_u64() < pcount {
+            indices.push(raw_pi)
+        } else {
+            indices.push(0u32)
+        }
+        ci += 1u64
+    }
+    return (BlockLayer {
+        bits: bits,
+        runtime_flag: runtime_flag,
+        uniform: false,
+        palette: palette,
+        indices: indices,
+    }, pos)
+}
+
+/// Decodes one SubChunkPrefix payload (versions 8 and 9: layered paletted storages, including
+/// the uniform `bits == 0` single-block storage and runtime-id palettes). Legacy versions
+/// (0..7) fail with `UnsupportedVersion(version)`.
+pub fn decode_subchunk(v: [u8]) -> SubChunk fails { SubChunkError } {
+    let n = v.len()
+    if n < 2u64 { fail .Truncated }
+    let version = v[0]
+    if version != 8u8 && version != 9u8 {
+        fail .UnsupportedVersion(version)
+    }
+    let layer_count = v[1].to_u64()
+    if layer_count == 0u64 || layer_count > 16u64 { fail .BadHeader }
+    let pos: u64 = 2u64
+    let has_y = false
+    let y: i32 = 0i32
+    if version >= 9u8 {
+        if n < 3u64 { fail .Truncated }
+        y = v[2].to_i8().to_i32()
+        has_y = true
+        pos = 3u64
+    }
+    let layers: Vec<BlockLayer> = []
+    let li: u64 = 0u64
+    while li < layer_count {
+        if pos >= n { fail .Truncated }
+        let res = decode_storage(v, pos)?
+        let (layer, endp) = res
+        layers.push(layer)
+        pos = endp
+        li += 1u64
+    }
+    SubChunk { version: version, y: y, has_y: has_y, layers: layers }
+}
+
+// ---------------------------------------------------------------------------
+// World handle
+// ---------------------------------------------------------------------------
+
+pub struct World {
+    pub origin: str,
+    pub from_zip: bool,
+    pub root: str,
+    pub info: WorldInfo,
+    pub store: Store,
+    pub levelname_txt: str,
+    pub total_entries: u64,
+    pub junk_entries: u64,
+    pub ignored_entries: u64,
+}
+
+pub fn open_world(path: str) -> World needs { std.sys.Fs } fails { WorldError } {
+    let c_res: Result<Container, WorldError> = try {
+        .Ok(open_container(path)?)
+    } catch {
+        e => {
+            let _ = e
+            .Err(.Container(e))
+        },
+    }
+    let c = match c_res {
+        .Ok(v) => v,
+        .Err(e) => fail e,
+    }
+    let info_res: Result<WorldInfo, WorldError> = try {
+        .Ok(read_world_info(c.level_dat.view_of())?)
+    } catch {
+        e => .Err(.Nbt(e)),
+    }
+    let info = match info_res {
+        .Ok(v) => v,
+        .Err(e) => fail e,
+    }
+    if info.name.len() == 0u64 && c.levelname.len() > 0u64 {
+        info.name = c.levelname.clone()
+    }
+    let store = open_store(move c.db_files)
+    World {
+        origin: c.origin.clone(),
+        from_zip: c.from_zip,
+        root: c.root.clone(),
+        info: info,
+        store: store,
+        levelname_txt: c.levelname.clone(),
+        total_entries: c.total_entries,
+        junk_entries: c.junk_entries,
+        ignored_entries: c.ignored_entries,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Chunk index
+// ---------------------------------------------------------------------------
+
+@derive(Eq, Hash, Show, Copy)
+pub struct ChunkCoord {
+    pub x: i32,
+    pub z: i32,
+    pub dim: i32,
+}
+
+pub struct ChunkEntry {
+    pub x: i32,
+    pub z: i32,
+    pub dim: i32,
+    pub tag_counts: Map<u8, u64>,
+    pub subchunk_ys: Vec<i32>,
+}
+
+pub struct ChunkIndex {
+    pub map: Map<ChunkCoord, u64>,
+    pub entries: Vec<ChunkEntry>,
+    pub key_tags: Map<u8, u64>,
+    pub dim_records: Map<i32, u64>,
+    pub chunks_by_dim: Map<i32, u64>,
+    pub special_keys: u64,
+    pub key_records: u64,
+    pub has_bounds: bool,
+    pub min_x: i32,
+    pub max_x: i32,
+    pub min_z: i32,
+    pub max_z: i32,
+    pub chunks_overworld: u64,
+    pub chunks_total: u64,
+}
+
+pub fn new_chunk_index() -> ChunkIndex {
+    ChunkIndex {
+        map: Map.new<ChunkCoord, u64>(),
+        entries: Vec.new<ChunkEntry>(),
+        key_tags: Map.new<u8, u64>(),
+        dim_records: Map.new<i32, u64>(),
+        chunks_by_dim: Map.new<i32, u64>(),
+        special_keys: 0u64,
+        key_records: 0u64,
+        has_bounds: false,
+        min_x: 0i32,
+        max_x: 0i32,
+        min_z: 0i32,
+        max_z: 0i32,
+        chunks_overworld: 0u64,
+        chunks_total: 0u64,
+    }
+}
+
+pub fn bump_name(mut m: Map<str, u64>, key: str, add: u64) {
+    let cur = m.lookup(key) ?? 0u64
+    m.insert(key.clone(), cur + add)
+}
+
+priv fn bump_u8(mut m: Map<u8, u64>, key: u8, add: u64) {
+    let cur = m.lookup(key) ?? 0u64
+    m.insert(key, cur + add)
+}
+
+priv fn bump_i32(mut m: Map<i32, u64>, key: i32, add: u64) {
+    let cur = m.lookup(key) ?? 0u64
+    m.insert(key, cur + add)
+}
+
+priv fn index_add(mut idx: ChunkIndex, info: KeyInfo) {
+    idx.key_records += 1u64
+    bump_u8(mut idx.key_tags, info.tag, 1u64)
+    bump_i32(mut idx.dim_records, info.dim, 1u64)
+    let coord = ChunkCoord { x: info.x, z: info.z, dim: info.dim }
+    let ci: u64 = 0u64
+    if idx.map.lookup(coord) is .Some(existing) {
+        ci = existing
+    } else {
+        ci = idx.entries.len()
+        idx.entries.push(ChunkEntry {
+            x: info.x,
+            z: info.z,
+            dim: info.dim,
+            tag_counts: Map.new<u8, u64>(),
+            subchunk_ys: Vec.new<i32>(),
+        })
+        idx.map.insert(coord, ci)
+        bump_i32(mut idx.chunks_by_dim, info.dim, 1u64)
+    }
+    let cur_tag = idx.entries[ci].tag_counts.lookup(info.tag) ?? 0u64
+    idx.entries[ci].tag_counts.insert(info.tag, cur_tag + 1u64)
+    if info.tag == KEY_SUBCHUNK && info.has_y {
+        idx.entries[ci].subchunk_ys.push(info.y)
+    }
+    if info.dim == 0i32 {
+        if !idx.has_bounds {
+            idx.has_bounds = true
+            idx.min_x = info.x
+            idx.max_x = info.x
+            idx.min_z = info.z
+            idx.max_z = info.z
+        } else {
+            if info.x < idx.min_x { idx.min_x = info.x }
+            if info.x > idx.max_x { idx.max_x = info.x }
+            if info.z < idx.min_z { idx.min_z = info.z }
+            if info.z > idx.max_z { idx.max_z = info.z }
+        }
+    }
+}
+
+priv fn index_finalize(mut idx: ChunkIndex) {
+    idx.chunks_total = idx.entries.len()
+    idx.chunks_overworld = idx.chunks_by_dim.lookup(0i32) ?? 0u64
+    let i: u64 = 0u64
+    while i < idx.entries.len() {
+        idx.entries[i].subchunk_ys.sort_by(|a: i32, b: i32| -> Ordering {
+            if a < b {
+                Ordering.Less
+            } else if a > b {
+                Ordering.Greater
+            } else {
+                Ordering.Equal
+            }
+        })
+        i += 1u64
+    }
+}
+
+pub fn ChunkIndex.find(idx: ChunkIndex, x: i32, z: i32, dim: i32) -> Option<u64> {
+    let coord = ChunkCoord { x: x, z: z, dim: dim }
+    return idx.map.lookup(coord)
+}
+
+pub fn ChunkIndex.chunk_tags_of(idx: ChunkIndex, x: i32, z: i32, dim: i32) -> Vec<(u8, u64)> {
+    let out: Vec<(u8, u64)> = []
+    let .Some(ci) = idx.find(x, z, dim) else {
+        return out
+    }
+    let tc = idx.entries[ci].tag_counts
+    let ks = tc.keys_view()
+    let i: u64 = 0u64
+    while i < ks.len() {
+        out.push((ks[i], tc.lookup(ks[i]) ?? 0u64))
+        i += 1u64
+    }
+    out.sort_by(|a: (u8, u64), b: (u8, u64)| -> Ordering {
+        if a.0 < b.0 {
+            Ordering.Less
+        } else if a.0 > b.0 {
+            Ordering.Greater
+        } else {
+            Ordering.Equal
+        }
+    })
+    out
+}
+
+pub fn ChunkIndex.chunk_ys_of(idx: ChunkIndex, x: i32, z: i32, dim: i32) -> Vec<i32> {
+    let out: Vec<i32> = []
+    let .Some(ci) = idx.find(x, z, dim) else {
+        return out
+    }
+    let ys = idx.entries[ci].subchunk_ys
+    let i: u64 = 0u64
+    while i < ys.len() {
+        out.push(ys[i])
+        i += 1u64
+    }
+    out
+}
+
+/// Chunk coordinates present in the inclusive rectangle [min_x..max_x] x [min_z..max_z] for
+/// one dimension (used by the app later to stream around the camera).
+pub fn ChunkIndex.chunks_in_rect(
+    idx: ChunkIndex,
+    min_x: i32,
+    max_x: i32,
+    min_z: i32,
+    max_z: i32,
+    dim: i32,
+) -> Vec<ChunkCoord> {
+    let out: Vec<ChunkCoord> = []
+    let i: u64 = 0u64
+    while i < idx.entries.len() {
+        let e = idx.entries[i]
+        if e.dim == dim && e.x >= min_x && e.x <= max_x && e.z >= min_z && e.z <= max_z {
+            out.push(ChunkCoord { x: e.x, z: e.z, dim: e.dim })
+        }
+        i += 1u64
+    }
+    out
+}
+
+pub fn ChunkIndex.chunks_near(idx: ChunkIndex, cx: i32, cz: i32, radius: i32, dim: i32) -> Vec<ChunkCoord> {
+    return idx.chunks_in_rect(cx - radius, cx + radius, cz - radius, cz + radius, dim)
+}
+
+// ---------------------------------------------------------------------------
+// Inventory scan
+// ---------------------------------------------------------------------------
+
+pub struct Inventory {
+    pub chunks: u64,
+    pub chunks_all_dims: u64,
+    pub subchunks: u64,
+    pub subchunks_ok: u64,
+    pub subchunks_failed: u64,
+    pub subchunk_versions: Map<u8, u64>,
+    pub subchunk_errors: Map<str, u64>,
+    pub legacy_terrain: u64,
+    pub layers: u64,
+    pub has_y: bool,
+    pub min_y: i32,
+    pub max_y: i32,
+    pub blocks: Map<str, u64>,
+    pub states: Set<str>,
+    pub runtime_ids: Map<i32, u64>,
+    pub runtime_blocks: u64,
+    pub air_cells: u64,
+    pub biomes: Map<i32, u64>,
+    pub data3d_records: u64,
+    pub data2d_records: u64,
+    pub block_entity_records: u64,
+    pub block_entity_ids: Map<str, u64>,
+    pub entity_records: u64,
+    pub pending_tick_records: u64,
+    pub other_records: u64,
+}
+
+pub fn new_inventory() -> Inventory {
+    Inventory {
+        chunks: 0u64,
+        chunks_all_dims: 0u64,
+        subchunks: 0u64,
+        subchunks_ok: 0u64,
+        subchunks_failed: 0u64,
+        subchunk_versions: Map.new<u8, u64>(),
+        subchunk_errors: Map.new<str, u64>(),
+        legacy_terrain: 0u64,
+        layers: 0u64,
+        has_y: false,
+        min_y: 0i32,
+        max_y: 0i32,
+        blocks: Map.new<str, u64>(),
+        states: Set.new<str>(),
+        runtime_ids: Map.new<i32, u64>(),
+        runtime_blocks: 0u64,
+        air_cells: 0u64,
+        biomes: Map.new<i32, u64>(),
+        data3d_records: 0u64,
+        data2d_records: 0u64,
+        block_entity_records: 0u64,
+        block_entity_ids: Map.new<str, u64>(),
+        entity_records: 0u64,
+        pending_tick_records: 0u64,
+        other_records: 0u64,
+    }
+}
+
+fn is_air_name(name: str) -> bool {
+    return name == "minecraft:air" || name == "minecraft:cave_air" || name == "minecraft:void_air"
+}
+
+priv fn subchunk_err_label(e: SubChunkError) -> str {
+    match e {
+        .Truncated => "truncated",
+        .UnsupportedVersion(_) => "unsupported_version",
+        .BadHeader => "bad_header",
+        .BadBits(_) => "bad_bits",
+        .TooLarge => "too_large",
+        .BadPalette => "bad_palette",
+        .BadNbt => "bad_nbt",
+    }
+}
+
+priv fn count_layer(mut inv: Inventory, layer: BlockLayer) {
+    let n = layer.palette.len()
+    if n == 0u64 { return }
+    let counts: Vec<u64> = Vec.with_capacity<u64>(n)
+    let pi0: u64 = 0u64
+    while pi0 < n {
+        counts.push(0u64)
+        pi0 += 1u64
+    }
+    if layer.uniform {
+        counts[0u64] = SUBCHUNK_CELLS
+    } else {
+        let ci: u64 = 0u64
+        while ci < layer.indices.len() {
+            let pi = layer.indices[ci].to_u64()
+            if pi < n { counts[pi] += 1u64 }
+            ci += 1u64
+        }
+    }
+    let i: u64 = 0u64
+    while i < n {
+        let c = counts[i]
+        if c > 0u64 {
+            let def = layer.palette[i]
+            if def.is_runtime {
+                inv.runtime_blocks += c
+                bump_i32(mut inv.runtime_ids, def.runtime_id, c)
+                let sk = def.state_key()
+                let _ = inv.states.insert(move sk)
+            } else {
+                let nm = def.name
+                bump_name(mut inv.blocks, nm, c)
+                if is_air_name(nm) { inv.air_cells += c }
+                let sk = def.state_key()
+                let _ = inv.states.insert(move sk)
+            }
+        }
+        i += 1u64
+    }
+}
+
+priv fn scan_record(mut inv: Inventory, info: KeyInfo, value: [u8]) {
+    if info.tag == KEY_SUBCHUNK {
+        if value.len() == 0u64 {
+            inv.subchunks_failed += 1u64
+            bump_name(mut inv.subchunk_errors, "empty", 1u64)
+            return
+        }
+        inv.subchunks += 1u64
+        let ver = value[0]
+        bump_u8(mut inv.subchunk_versions, ver, 1u64)
+        let decoded: Result<SubChunk, SubChunkError> = try {
+            .Ok(decode_subchunk(value)?)
+        } catch {
+            e => .Err(e),
+        }
+        match decoded {
+            .Ok(sc) => {
+                inv.subchunks_ok += 1u64
+                let y = if info.has_y { info.y } else if sc.has_y { sc.y } else { 0i32 }
+                if !inv.has_y {
+                    inv.has_y = true
+                    inv.min_y = y
+                    inv.max_y = y
+                } else {
+                    if y < inv.min_y { inv.min_y = y }
+                    if y > inv.max_y { inv.max_y = y }
+                }
+                for layer in sc.layers {
+                    inv.layers += 1u64
+                    count_layer(mut inv, layer)
+                }
+            },
+            .Err(e) => {
+                inv.subchunks_failed += 1u64
+                let label = subchunk_err_label(e)
+                bump_name(mut inv.subchunk_errors, label, 1u64)
+            },
+        }
+    } else if info.tag == KEY_LEGACY_TERRAIN {
+        inv.legacy_terrain += 1u64
+    } else if info.tag == KEY_DATA3D {
+        inv.data3d_records += 1u64
+        // Surface slice: first 512 bytes are 256 little-endian u16 biome ids.
+        if value.len() >= 512u64 {
+            let i: u64 = 0u64
+            while i < 256u64 {
+                let b = read_u16_le(value, i * 2u64).to_i32()
+                bump_i32(mut inv.biomes, b, 1u64)
+                i += 1u64
+            }
+        }
+    } else if info.tag == KEY_DATA2D {
+        inv.data2d_records += 1u64
+        // 768-byte legacy Data2D: 256 i16 heightmap (512 bytes) + 256 u8 biome ids.
+        if value.len() == 768u64 {
+            let i: u64 = 0u64
+            while i < 256u64 {
+                let b = value[512u64 + i].to_i32()
+                bump_i32(mut inv.biomes, b, 1u64)
+                i += 1u64
+            }
+        }
+    } else if info.tag == KEY_BLOCK_ENTITY {
+        inv.block_entity_records += 1u64
+        if value.len() > 0u64 && value[0] == LE_TAG_COMPOUND {
+            let parsed: Result<(LeRoot, u64), LeNbtError> = try {
+                .Ok(parse_root_at(value, 0u64)?)
+            } catch {
+                e => .Err(e),
+            }
+            if parsed is .Ok(res) {
+                let (root, _end) = res
+                if root.value.compound_get("id") is .Some(idv) {
+                    if idv.as_str() is .Some(idstr) {
+                        bump_name(mut inv.block_entity_ids, idstr, 1u64)
+                    }
+                }
+            }
+        }
+    } else if info.tag == KEY_ENTITY {
+        inv.entity_records += 1u64
+    } else if info.tag == KEY_PENDING_TICKS {
+        inv.pending_tick_records += 1u64
+    } else {
+        inv.other_records += 1u64
+    }
+}
+
+pub struct ScanResult {
+    pub index: ChunkIndex,
+    pub inv: Inventory,
+}
+
+/// Streams every live key once: builds the chunk index (all dimensions) and decodes overworld
+/// subchunks/blocks/biomes/block-entities into the inventory.
+pub fn World.scan(mut world: World) -> ScanResult {
+    world.store.reset_scan()
+    let index = new_chunk_index()
+    let inv = new_inventory()
+    while true {
+        let .Some(entry) = world.store.scan_next() else {
+            break
+        }
+        let info = parse_key(entry.key.view_of())
+        if !info.is_chunk {
+            index.special_keys += 1u64
+            continue
+        }
+        index_add(mut index, info)
+        if info.dim == 0i32 {
+            scan_record(mut inv, info, entry.value.view_of())
+        }
+    }
+    index_finalize(mut index)
+    inv.chunks = index.chunks_overworld
+    inv.chunks_all_dims = index.chunks_total
+    // Keep special-key count in both places.
+    return ScanResult { index: index, inv: inv }
+}
+
+/// Lighter scan that only builds the chunk index (keys + tag/size metadata, no subchunk
+/// decoding). Useful for the app's chunk lookup tables on very large worlds.
+pub fn World.build_index(mut world: World) -> ChunkIndex {
+    world.store.reset_scan()
+    let index = new_chunk_index()
+    while true {
+        let .Some(entry) = world.store.scan_next() else {
+            break
+        }
+        let info = parse_key(entry.key.view_of())
+        if !info.is_chunk {
+            index.special_keys += 1u64
+            continue
+        }
+        index_add(mut index, info)
+    }
+    index_finalize(mut index)
+    return index
+}

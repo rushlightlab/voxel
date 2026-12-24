@@ -1,0 +1,1396 @@
+namespace bedrock
+
+// ===========================================================================
+// Shared synthetic builders (little-endian primitives, NBT, SSTable, WAL)
+// ===========================================================================
+
+priv fn t_u8(mut out: Vec<u8>, v: u8) {
+    out.push(v)
+}
+
+priv fn t_u16_le(mut out: Vec<u8>, v: u16) {
+    out.push((v & 0xFFu16).to_u8())
+    out.push((v >> 8u16).to_u8())
+}
+
+priv fn t_u32_le(mut out: Vec<u8>, v: u32) {
+    out.push((v & 0xFFu32).to_u8())
+    out.push(((v >> 8u32) & 0xFFu32).to_u8())
+    out.push(((v >> 16u32) & 0xFFu32).to_u8())
+    out.push(((v >> 24u32) & 0xFFu32).to_u8())
+}
+
+priv fn t_u64_le(mut out: Vec<u8>, v: u64) {
+    t_u32_le(mut out, v.to_u32())
+    t_u32_le(mut out, (v >> 32u64).to_u32())
+}
+
+priv fn t_i64_le(mut out: Vec<u8>, v: i64) {
+    t_u64_le(mut out, v.to_u64())
+}
+
+priv fn t_str_le(mut out: Vec<u8>, s: str) {
+    let b = std.bytes.of_str(s)
+    t_u16_le(mut out, s.len().to_u16())
+    out.push_bytes(b.view_of())
+}
+
+priv fn t_named_int(mut out: Vec<u8>, name: str, v: i32) {
+    t_u8(mut out, LE_TAG_INT)
+    t_str_le(mut out, name)
+    t_u32_le(mut out, v.to_u32())
+}
+
+priv fn t_named_str(mut out: Vec<u8>, name: str, v: str) {
+    t_u8(mut out, LE_TAG_STRING)
+    t_str_le(mut out, name)
+    t_str_le(mut out, v)
+}
+
+/// Root compound with byte, short, int, long, float, double, string, lists, arrays and nested.
+priv fn t_sample_nbt() -> Vec<u8> {
+    let b: Vec<u8> = []
+    t_u8(mut b, LE_TAG_COMPOUND)
+    t_str_le(mut b, "")
+    t_u8(mut b, LE_TAG_BYTE)
+    t_str_le(mut b, "byte")
+    t_u8(mut b, 0xFFu8)
+    t_u8(mut b, LE_TAG_SHORT)
+    t_str_le(mut b, "short")
+    t_u16_le(mut b, (-1234i16).to_u16())
+    t_named_int(mut b, "int", -100000i32)
+    t_u8(mut b, LE_TAG_LONG)
+    t_str_le(mut b, "long")
+    t_i64_le(mut b, -1234567890123i64)
+    t_u8(mut b, LE_TAG_FLOAT)
+    t_str_le(mut b, "float")
+    t_u32_le(mut b, std.f32.to_bits(1.5f32))
+    t_u8(mut b, LE_TAG_DOUBLE)
+    t_str_le(mut b, "double")
+    t_u64_le(mut b, std.f64.to_bits(-3.25f64))
+    t_named_str(mut b, "greeting", "hello")
+    // list of ints [1, -2, 3]
+    t_u8(mut b, LE_TAG_LIST)
+    t_str_le(mut b, "nums")
+    t_u8(mut b, LE_TAG_INT)
+    t_u32_le(mut b, 3u32)
+    t_u32_le(mut b, 1u32)
+    t_u32_le(mut b, (-2i32).to_u32())
+    t_u32_le(mut b, 3u32)
+    // list of compounds [{name:"a"},{name:"b"}]
+    t_u8(mut b, LE_TAG_LIST)
+    t_str_le(mut b, "items")
+    t_u8(mut b, LE_TAG_COMPOUND)
+    t_u32_le(mut b, 2u32)
+    t_named_str(mut b, "name", "a")
+    t_u8(mut b, LE_TAG_END)
+    t_named_str(mut b, "name", "b")
+    t_u8(mut b, LE_TAG_END)
+    // byte array [1,2,255]
+    t_u8(mut b, LE_TAG_BYTE_ARRAY)
+    t_str_le(mut b, "bytes")
+    t_u32_le(mut b, 3u32)
+    t_u8(mut b, 1u8)
+    t_u8(mut b, 2u8)
+    t_u8(mut b, 255u8)
+    // int array [-1, 7]
+    t_u8(mut b, LE_TAG_INT_ARRAY)
+    t_str_le(mut b, "ints")
+    t_u32_le(mut b, 2u32)
+    t_u32_le(mut b, (-1i32).to_u32())
+    t_u32_le(mut b, 7u32)
+    // long array [1, -5]
+    t_u8(mut b, LE_TAG_LONG_ARRAY)
+    t_str_le(mut b, "longs")
+    t_u32_le(mut b, 2u32)
+    t_i64_le(mut b, 1i64)
+    t_i64_le(mut b, -5i64)
+    // nested compound {x: 42, deep: {flag: 1}}
+    t_u8(mut b, LE_TAG_COMPOUND)
+    t_str_le(mut b, "nested")
+    t_named_int(mut b, "x", 42i32)
+    t_u8(mut b, LE_TAG_COMPOUND)
+    t_str_le(mut b, "deep")
+    t_u8(mut b, LE_TAG_BYTE)
+    t_str_le(mut b, "flag")
+    t_u8(mut b, 1u8)
+    t_u8(mut b, LE_TAG_END)
+    t_u8(mut b, LE_TAG_END)
+    t_u8(mut b, LE_TAG_END)
+    b
+}
+
+priv fn t_parse_nbt_err(data: [u8]) -> LeNbtError {
+    let res: Result<LeRoot, LeNbtError> = try { .Ok(parse_root(data)?) } catch { e => .Err(e) }
+    match res {
+        .Ok(_) => {
+            assert false
+            .Truncated
+        },
+        .Err(e) => e,
+    }
+}
+
+priv fn t_varint(mut out: Vec<u8>, v: u64) {
+    let x = v
+    while x >= 128u64 {
+        out.push(((x & 0x7Fu64) | 0x80u64).to_u8())
+        x = x >> 7u64
+    }
+    out.push(x.to_u8())
+}
+
+priv fn t_slice(mut out: Vec<u8>, s: [u8]) {
+    t_varint(mut out, s.len())
+    out.push_bytes(s)
+}
+
+priv fn t_internal_key(user: [u8], seq: u64, kind: u8) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_bytes(user)
+    out.push(kind)
+    let i: u64 = 0u64
+    while i < 7u64 {
+        out.push(((seq >> (i * 8u64)) & 0xFFu64).to_u8())
+        i += 1u64
+    }
+    out
+}
+
+/// Prefix-compressed block with a restart point at every entry and 4-byte restart count.
+priv fn t_prefix_block(entries: Vec<(Vec<u8>, Vec<u8>)>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let restarts: Vec<u32> = []
+    let prev: Vec<u8> = []
+    for ent in entries {
+        restarts.push(out.len().to_u32())
+        let k = ent.0.clone()
+        let v = ent.1.clone()
+        let maxn = if prev.len() < k.len() { prev.len() } else { k.len() }
+        let mut_shared: u64 = 0u64
+        while mut_shared < maxn && prev[mut_shared] == k[mut_shared] {
+            mut_shared += 1u64
+        }
+        t_varint(mut out, mut_shared)
+        t_varint(mut out, k.len() - mut_shared)
+        t_varint(mut out, v.len())
+        if k.len() > mut_shared {
+            out.push_bytes(k.view_of()[mut_shared..k.len()])
+        }
+        out.push_bytes(v.view_of())
+        prev.clear()
+        prev.push_bytes(k.view_of())
+    }
+    let rcount = restarts.len().to_u32()
+    let ri: u64 = 0u64
+    while ri < restarts.len() {
+        t_u32_le(mut out, restarts[ri])
+        ri += 1u64
+    }
+    t_u32_le(mut out, rcount)
+    out
+}
+
+priv fn t_snappy_literals(input: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    t_varint(mut out, input.len())
+    let pos: u64 = 0u64
+    while pos < input.len() {
+        let rem = input.len() - pos
+        let chunk = if rem > 60u64 { 60u64 } else { rem }
+        out.push(((chunk - 1u64) << 2u64).to_u8())
+        out.push_bytes(input[pos..pos + chunk])
+        pos += chunk
+    }
+    out
+}
+
+/// Compresses block bytes with compression type 0/1/2/4 and appends the 5-byte trailer.
+priv fn t_trailer_block(raw: [u8], comp: u8) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if comp == 0u8 {
+        out.push_bytes(raw)
+    } else if comp == 1u8 {
+        let enc = t_snappy_literals(raw)
+        out.push_bytes(enc.view_of())
+    } else if comp == 2u8 {
+        let enc = std.compress.deflate.deflate_zlib(raw)
+        out.push_bytes(enc.view_of())
+    } else if comp == 4u8 {
+        let enc = std.compress.deflate.deflate(raw)
+        out.push_bytes(enc.view_of())
+    } else {
+        out.push_bytes(raw)
+    }
+    out.push(comp)
+    out.push(0u8)
+    out.push(0u8)
+    out.push(0u8)
+    out.push(0u8)
+    out
+}
+priv fn t_last_key_of_block(raw: [u8]) -> Vec<u8> {
+    // Parse prefix-compressed entries (without trailer) and return the final full key.
+    let nlen = raw.len()
+    if nlen < 4u64 { return Vec.new<u8>() }
+    let rcount = read_u32_le(raw, nlen - 4u64).to_u64()
+    let end = nlen - 4u64 - rcount * 4u64
+    let out: Vec<u8> = []
+    let pos: u64 = 0u64
+    let prev: Vec<u8> = []
+    while pos < end {
+        let (shared, p1) = read_varint(raw, pos) catch { e => { let _ = e; return out } }
+        let (unshared, p2) = read_varint(raw, p1) catch { e => { let _ = e; return out } }
+        let (vlen, p3) = read_varint(raw, p2) catch { e => { let _ = e; return out } }
+        let key: Vec<u8> = []
+        key.push_bytes(prev.view_of()[0u64..shared])
+        key.push_bytes(raw[p3..p3 + unshared])
+        prev.clear()
+        prev.push_bytes(key.view_of())
+        pos = p3 + unshared + vlen
+    }
+    return prev
+}
+
+/// Clean SSTable builder: entries sorted by internal key, one data block, optional compression.
+priv fn t_sstable_clean(entries: Vec<(Vec<u8>, Vec<u8>)>, comp: u8) -> Vec<u8> {
+    let raw_block = t_prefix_block(entries)
+    let data_block = t_trailer_block(raw_block.view_of(), comp)
+    let data_size = data_block.len() - 5u64
+    let last_key = t_last_key_of_block(raw_block.view_of())
+    let idx_entries: Vec<(Vec<u8>, Vec<u8>)> = []
+    let handle: Vec<u8> = []
+    t_varint(mut handle, 0u64)
+    t_varint(mut handle, data_size)
+    idx_entries.push((last_key, handle))
+    let idx_raw = t_prefix_block(idx_entries)
+    let idx_block = t_trailer_block(idx_raw.view_of(), 0u8)
+    let index_off = data_block.len()
+    let idx_size = idx_block.len() - 5u64
+    let out: Vec<u8> = []
+    out.push_bytes(data_block.view_of())
+    out.push_bytes(idx_block.view_of())
+    let footer: Vec<u8> = []
+    t_varint(mut footer, 0u64)
+    t_varint(mut footer, 0u64)
+    t_varint(mut footer, index_off)
+    t_varint(mut footer, idx_size)
+    while footer.len() < 40u64 {
+        footer.push(0u8)
+    }
+    t_u64_le(mut footer, LEVELDB_MAGIC)
+    out.push_bytes(footer.view_of())
+    out
+}
+
+priv fn t_log_record(payload: [u8], typ: u8) -> Vec<u8> {
+    let out: Vec<u8> = []
+    t_u32_le(mut out, 0u32) // CRC (not verified)
+    t_u16_le(mut out, payload.len().to_u16())
+    out.push(typ)
+    out.push_bytes(payload)
+    out
+}
+
+priv fn t_wal_batch(seq: u64, ops: Vec<(u8, Vec<u8>, Vec<u8>)>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    t_u64_le(mut out, seq)
+    let count = ops.len().to_u32()
+    t_u32_le(mut out, count)
+    for op in ops {
+        let tag = op.0
+        let k = op.1.clone()
+        let v = op.2.clone()
+        out.push(tag)
+        t_varint(mut out, k.len())
+        out.push_bytes(k.view_of())
+        if tag == 1u8 {
+            t_varint(mut out, v.len())
+            out.push_bytes(v.view_of())
+        }
+    }
+    out
+}
+
+priv fn t_edit_new_file(mut out: Vec<u8>, level: u32, fnum: u64, fsize: u64, smallest: str, largest: str) {
+    t_varint(mut out, 7u64)
+    t_varint(mut out, level.to_u64())
+    t_varint(mut out, fnum)
+    t_varint(mut out, fsize)
+    t_slice(mut out, std.bytes.of_str(smallest).view_of())
+    t_slice(mut out, std.bytes.of_str(largest).view_of())
+}
+
+priv fn t_edit_del_file(mut out: Vec<u8>, level: u32, fnum: u64) {
+    t_varint(mut out, 6u64)
+    t_varint(mut out, level.to_u64())
+    t_varint(mut out, fnum)
+}
+
+priv fn t_memory_files() -> Map<str, Vec<u8>> {
+    Map.new<str, Vec<u8>>()
+}
+
+priv fn t_put_file(mut files: Map<str, Vec<u8>>, name: str, bytes: Vec<u8>) {
+    files.insert(name.clone(), bytes.clone())
+}
+
+// ===========================================================================
+// LE-NBT tests
+// ===========================================================================
+
+test "le nbt parses all scalar, list, array and nested compound values" {
+    let raw = t_sample_nbt()
+    let root = parse_root(raw.view_of())?
+    assert root.name == ""
+    let .Some(vb) = root.get("byte") else { assert false; return }
+    assert vb.as_i64() == .Some(-1i64)
+    let .Some(vs) = root.get("short") else { assert false; return }
+    assert vs.as_i64() == .Some(-1234i64)
+    let .Some(vi) = root.get("int") else { assert false; return }
+    assert vi.as_i64() == .Some(-100000i64)
+    let .Some(vl) = root.get("long") else { assert false; return }
+    assert vl.as_i64() == .Some(-1234567890123i64)
+    let .Some(vf) = root.get("float") else { assert false; return }
+    let f = vf.as_f64() ?? 0.0f64
+    assert f > 1.49f64 && f < 1.51f64
+    let .Some(vd) = root.get("double") else { assert false; return }
+    let d = vd.as_f64() ?? 0.0f64
+    assert d < -3.24f64 && d > -3.26f64
+    assert root.get("greeting").is_some()
+    let .Some(g) = root.get("greeting") else { assert false; return }
+    assert g.as_str_view() == .Some("hello")
+    let .Some(nums_v) = root.get("nums") else { assert false; return }
+    if nums_v is .List(list) {
+        assert list.elem == LE_TAG_INT
+        assert list.items.len() == 3u64
+        assert list.items[0u64].as_i64() == .Some(1i64)
+        assert list.items[1u64].as_i64() == .Some(-2i64)
+        assert list.items[2u64].as_i64() == .Some(3i64)
+    } else {
+        assert false
+    }
+    let .Some(items_v) = root.get("items") else { assert false; return }
+    if items_v is .List(items) {
+        assert items.items.len() == 2u64
+        if items.items[1u64].compound_get("name") is .Some(nv) {
+            assert nv.as_str_view() == .Some("b")
+        } else {
+            assert false
+        }
+    } else {
+        assert false
+    }
+    let .Some(ba_v) = root.get("bytes") else { assert false; return }
+    if ba_v is .ByteArray(ba) {
+        assert ba.len() == 3u64
+        assert ba[0u64] == 1u8 && ba[1u64] == 2u8 && ba[2u64] == 255u8
+    } else {
+        assert false
+    }
+    let .Some(ia_v) = root.get("ints") else { assert false; return }
+    if ia_v is .IntArray(ia) {
+        assert ia.len() == 2u64 && ia[0u64] == -1i32 && ia[1u64] == 7i32
+    } else {
+        assert false
+    }
+    let .Some(la_v) = root.get("longs") else { assert false; return }
+    if la_v is .LongArray(la) {
+        assert la.len() == 2u64 && la[0u64] == 1i64 && la[1u64] == -5i64
+    } else {
+        assert false
+    }
+    let .Some(nested) = root.get("nested") else { assert false; return }
+    if nested.compound_get("x") is .Some(xv) {
+        assert xv.as_i64() == .Some(42i64)
+    } else {
+        assert false
+    }
+    if nested.compound_get("deep") is .Some(deep) {
+        if deep.compound_get("flag") is .Some(fv) {
+            assert fv.as_bool() == .Some(true)
+        } else {
+            assert false
+        }
+    } else {
+        assert false
+    }
+}
+
+test "le nbt level.dat header and headerless roots" {
+    let payload = t_sample_nbt()
+    let with_header: Vec<u8> = []
+    t_u32_le(mut with_header, 10u32)
+    t_u32_le(mut with_header, payload.len().to_u32())
+    with_header.push_bytes(payload.view_of())
+    let r1 = parse_level_dat(with_header.view_of())?
+    assert r1.get("int").is_some()
+    let r2 = parse_level_dat(payload.view_of())?
+    assert r2.get("greeting").is_some()
+    // Truncated header payload is an error, never an empty/default root.
+    let trunc_res: Result<LeRoot, LeNbtError> = try {
+        .Ok(parse_level_dat(with_header.view_of()[0u64..40u64])?)
+    } catch { e => .Err(e) }
+    assert trunc_res is .Err(.Truncated)
+    // Header version present but payload length beyond the buffer.
+    let badhdr: Vec<u8> = []
+    t_u32_le(mut badhdr, 10u32)
+    t_u32_le(mut badhdr, 500u32)
+    t_u32_le(mut badhdr, 0u32)
+    let bad_res: Result<LeRoot, LeNbtError> = try { .Ok(parse_level_dat(badhdr.view_of())?) } catch { e => .Err(e) }
+    assert bad_res is .Err(.Truncated)
+}
+
+test "le nbt rejects truncated, malformed, over-cap and deeply nested inputs" {
+    let raw = t_sample_nbt()
+    assert t_parse_nbt_err(raw.view_of()[0u64..raw.len() - 1u64]) is .Truncated
+    let empty: Vec<u8> = []
+    assert t_parse_nbt_err(empty.view_of()) is .EmptyInput
+    // Not a compound root.
+    let badroot: Vec<u8> = [1u8, 0u8, 0u8, 7u8]
+    assert t_parse_nbt_err(badroot.view_of()) is .BadTag(1u8)
+    // Unknown nested tag.
+    let badtag: Vec<u8> = [10u8, 0u8, 0u8, 99u8, 1u8, 0u8, 65u8, 0u8]
+    assert t_parse_nbt_err(badtag.view_of()) is .BadTag(99u8)
+    // Negative list count.
+    let neg: Vec<u8> = [10u8, 0u8, 0u8, 9u8, 1u8, 0u8, 65u8, 3u8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8]
+    assert t_parse_nbt_err(neg.view_of()) is .NegativeLength
+    // Huge list count over cap.
+    let huge: Vec<u8> = [10u8, 0u8, 0u8, 9u8, 1u8, 0u8, 65u8, 3u8, 0u8, 0u8, 0u8, 2u8]
+    assert t_parse_nbt_err(huge.view_of()) is .TooLarge
+    // Non-empty list of TAG_End.
+    let endlist: Vec<u8> = [10u8, 0u8, 0u8, 9u8, 1u8, 0u8, 65u8, 0u8, 1u8, 0u8, 0u8, 0u8]
+    assert t_parse_nbt_err(endlist.view_of()) is .BadListType(0u8)
+    // Negative int-array length.
+    let negarr: Vec<u8> = [10u8, 0u8, 0u8, 11u8, 1u8, 0u8, 65u8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8]
+    assert t_parse_nbt_err(negarr.view_of()) is .NegativeLength
+    // Nested compounds past the depth cap.
+    let deep: Vec<u8> = []
+    t_u8(mut deep, LE_TAG_COMPOUND)
+    t_str_le(mut deep, "")
+    let k: u64 = 0u64
+    while k < 600u64 {
+        t_u8(mut deep, LE_TAG_COMPOUND)
+        t_str_le(mut deep, "a")
+        k += 1u64
+    }
+    assert t_parse_nbt_err(deep.view_of()) is .DepthExceeded
+}
+
+test "le nbt parses palette compounds at an offset and reports consumed bytes" {
+    let blob: Vec<u8> = []
+    t_u32_le(mut blob, 2u32)
+    let p1: Vec<u8> = []
+    t_u8(mut p1, LE_TAG_COMPOUND)
+    t_str_le(mut p1, "")
+    t_named_str(mut p1, "name", "minecraft:dirt")
+    t_named_int(mut p1, "version", 7i32)
+    t_u8(mut p1, LE_TAG_END)
+    let p2: Vec<u8> = []
+    t_u8(mut p2, LE_TAG_COMPOUND)
+    t_str_le(mut p2, "")
+    t_named_str(mut p2, "name", "minecraft:stone")
+    t_u8(mut p2, LE_TAG_END)
+    blob.push_bytes(p1.view_of())
+    blob.push_bytes(p2.view_of())
+    let (r1, e1) = parse_root_at(blob.view_of(), 4u64)?
+    assert e1 == 4u64 + p1.len()
+    let .Some(n1) = r1.get("name") else { assert false; return }
+    assert n1.as_str_view() == .Some("minecraft:dirt")
+    let (r2, e2) = parse_root_at(blob.view_of(), e1)?
+    assert e2 == blob.len()
+    let .Some(n2) = r2.get("name") else { assert false; return }
+    assert n2.as_str_view() == .Some("minecraft:stone")
+}
+
+// ===========================================================================
+// Snappy tests
+// ===========================================================================
+
+test "snappy decodes literals, overlapping copies and 2-byte copies" {
+    // Literal-only round trip.
+    let src = b"abcabcabcabcabcabcabcabcabcabc"
+    let enc = t_snappy_literals(src)
+    let dec = decode_snappy(enc.view_of(), 1024u64)?
+    assert std.bytes.eq(dec.view_of(), src)
+    // 12-byte output: literal "abc" + copy length 9 offset 3 (kind 1, overlaps).
+    let copy1: Vec<u8> = [12u8, 8u8, 97u8, 98u8, 99u8, 0x15u8, 3u8]
+    let d1 = decode_snappy(copy1.view_of(), 1024u64)?
+    assert std.bytes.eq(d1.view_of(), b"abcabcabcabc")
+    // 6-byte output: literal "ab" + kind2 copy length 4 offset 2 -> "ababab".
+    let copy2: Vec<u8> = [6u8, 4u8, 97u8, 98u8, 0x0Eu8, 2u8, 0u8]
+    let d2 = decode_snappy(copy2.view_of(), 1024u64)?
+    assert std.bytes.eq(d2.view_of(), b"ababab")
+}
+
+test "snappy rejects malformed or oversized blocks" {
+    let empty: Vec<u8> = []
+    let r1: Result<Vec<u8>, SnappyError> = try { .Ok(decode_snappy(empty.view_of(), 16u64)?) } catch { e => .Err(e) }
+    assert r1 is .Err(.Truncated)
+    // Header says 100 bytes but max_out is 10.
+    let big: Vec<u8> = [100u8, 0u8]
+    let r2: Result<Vec<u8>, SnappyError> = try { .Ok(decode_snappy(big.view_of(), 10u64)?) } catch { e => .Err(e) }
+    assert r2 is .Err(.TooLarge)
+    // Copy with zero offset.
+    let bad_off: Vec<u8> = [4u8, 0u8, 97u8, 0x01u8, 0u8]
+    let r3: Result<Vec<u8>, SnappyError> = try { .Ok(decode_snappy(bad_off.view_of(), 16u64)?) } catch { e => .Err(e) }
+    assert r3 is .Err(.BadOffset)
+    // Literal claims more bytes than input holds.
+    let trunc: Vec<u8> = [5u8, 8u8, 97u8, 98u8]
+    let r4: Result<Vec<u8>, SnappyError> = try { .Ok(decode_snappy(trunc.view_of(), 16u64)?) } catch { e => .Err(e) }
+    assert r4 is .Err(.Truncated)
+    // Output length mismatch.
+    let mismatch: Vec<u8> = [5u8, 4u8, 97u8, 98u8]
+    let r5: Result<Vec<u8>, SnappyError> = try { .Ok(decode_snappy(mismatch.view_of(), 16u64)?) } catch { e => .Err(e) }
+    assert r5 is .Err(.BadLength)
+}
+
+// ===========================================================================
+// SSTable, WAL, manifest and Store tests
+// ===========================================================================
+
+test "sstable decodes none, snappy, zlib and raw-deflate blocks and resolves entries" {
+    let entries: Vec<(Vec<u8>, Vec<u8>)> = []
+    entries.push((t_internal_key(b"alpha", 5u64, 1u8), std.bytes.of_str("A5")))
+    entries.push((t_internal_key(b"beta", 8u64, 1u8), std.bytes.of_str("B8")))
+    entries.push((t_internal_key(b"beta", 3u64, 1u8), std.bytes.of_str("B3")))
+    entries.push((t_internal_key(b"gamma", 2u64, 0u8), Vec.new<u8>()))
+    for comp in [0u8, 1u8, 2u8, 4u8] {
+        let table_bytes = t_sstable_clean(entries, comp)
+        let t = open_table("000001.ldb", move table_bytes, MAX_BLOCK_OUT)?
+        assert t.block_count() == 1u64
+        let got = t.read_entries(0u64, MAX_BLOCK_OUT)?
+        assert got.len() == 4u64
+        assert std.bytes.eq(got[0u64].key.view_of(), b"alpha")
+        assert got[0u64].seq == 5u64 && got[0u64].kind == 1u8
+        assert std.bytes.eq(got[0u64].value.view_of(), b"A5")
+        assert std.bytes.eq(got[1u64].key.view_of(), b"beta")
+        assert got[1u64].seq == 8u64
+        assert got[2u64].seq == 3u64
+        assert got[3u64].kind == 0u8
+        // Point lookup picks the highest sequence.
+        let hit = t.lookup(b"beta", MAX_BLOCK_OUT)
+        if hit is .Some(e) {
+            assert e.seq == 8u64
+            assert std.bytes.eq(e.value.view_of(), b"B8")
+        } else {
+            assert false
+        }
+        assert t.lookup(b"missing", MAX_BLOCK_OUT).is_none()
+    }
+}
+
+test "sstable footer validation rejects garbage and bad handles" {
+    let garbage = std.bytes.of_str("not an sstable at all, definitely too short")
+    let r1: Result<Table, DbError> = try { .Ok(open_table("x.ldb", garbage, MAX_BLOCK_OUT)?) } catch { e => .Err(e) }
+    assert r1 is .Err(.BadFooter)
+    let mut_bad: Vec<u8> = []
+    let k: u64 = 0u64
+    while k < 64u64 {
+        mut_bad.push(0u8)
+        k += 1u64
+    }
+    let r2: Result<Table, DbError> = try { .Ok(open_table("x.ldb", mut_bad, MAX_BLOCK_OUT)?) } catch { e => .Err(e) }
+    assert r2 is .Err(.BadFooter)
+}
+
+test "wal log records reassemble full and fragmented records across blocks" {
+    // FULL record in block 0.
+    let log: Vec<u8> = []
+    let full = t_log_record(b"hello", 1u8)
+    log.push_bytes(full.view_of())
+    // FIRST + LAST fragments split across a 32 KiB boundary (with zero padding after FIRST).
+    let p1 = t_log_record(b"frag-one-", 2u8)
+    log.push_bytes(p1.view_of())
+    let pad_to = LOG_BLOCK_SIZE - log.len()
+    let z: u64 = 0u64
+    while z < pad_to {
+        log.push(0u8)
+        z += 1u64
+    }
+    let p2 = t_log_record(b"frag-two", 4u8)
+    log.push_bytes(p2.view_of())
+    // FIRST + MIDDLE + LAST fragments within the same block.
+    let mid0 = t_log_record(b"frag-", 2u8)
+    log.push_bytes(mid0.view_of())
+    let mid = t_log_record(b"mid-", 3u8)
+    log.push_bytes(mid.view_of())
+    let tail = t_log_record(b"three", 4u8)
+    log.push_bytes(tail.view_of())
+    let recs = parse_log_records(log.view_of())?
+    assert recs.len() == 3u64
+    assert std.bytes.eq(recs[0u64].view_of(), b"hello")
+    assert std.bytes.eq(recs[1u64].view_of(), b"frag-one-frag-two")
+    assert std.bytes.eq(recs[2u64].view_of(), b"frag-mid-three")
+}
+
+test "wal write batch decodes puts and deletes with incrementing sequences" {
+    let ops: Vec<(u8, Vec<u8>, Vec<u8>)> = []
+    ops.push((1u8, std.bytes.of_str("a"), std.bytes.of_str("one")))
+    ops.push((0u8, std.bytes.of_str("b"), Vec.new<u8>()))
+    ops.push((1u8, std.bytes.of_str("c"), std.bytes.of_str("three")))
+    let rec = t_wal_batch(100u64, ops)
+    let out = decode_write_batch(rec.view_of())?
+    assert out.len() == 3u64
+    assert out[0u64].seq == 100u64 && out[0u64].kind == 1u8
+    assert std.bytes.eq(out[0u64].key.view_of(), b"a")
+    assert std.bytes.eq(out[0u64].value.view_of(), b"one")
+    assert out[1u64].seq == 101u64 && out[1u64].kind == 0u8
+    assert out[2u64].seq == 102u64 && std.bytes.eq(out[2u64].value.view_of(), b"three")
+    // Truncated batch.
+    let bad: Vec<u8> = [0u8, 0u8]
+    let r: Result<Vec<WalOp>, DbError> = try { .Ok(decode_write_batch(bad.view_of())?) } catch { e => .Err(e) }
+    assert r is .Err(.BadBatch)
+}
+
+test "store merges tables and WAL, resolves sequences, applies tombstones and manifest" {
+    let files = t_memory_files()
+    // Table 1: key a seq 5 put, key k seq 3 put, key gone seq 2 put.
+    let e1: Vec<(Vec<u8>, Vec<u8>)> = []
+    e1.push((t_internal_key(b"a", 5u64, 1u8), std.bytes.of_str("old")))
+    e1.push((t_internal_key(b"gone", 2u64, 1u8), std.bytes.of_str("bye")))
+    e1.push((t_internal_key(b"k", 3u64, 1u8), std.bytes.of_str("v3")))
+    t_put_file(mut files, "000001.ldb", t_sstable_clean(e1, 0u8))
+    // Table 2: key k seq 7 put, key gone seq 9 tombstone, key z seq 1 put.
+    let e2: Vec<(Vec<u8>, Vec<u8>)> = []
+    e2.push((t_internal_key(b"gone", 9u64, 0u8), Vec.new<u8>()))
+    e2.push((t_internal_key(b"k", 7u64, 1u8), std.bytes.of_str("v7")))
+    e2.push((t_internal_key(b"z", 1u64, 1u8), std.bytes.of_str("zz")))
+    t_put_file(mut files, "000002.ldb", t_sstable_clean(e2, 4u8))
+    // Manifest live set: file 1 and 2.
+    let edits: Vec<u8> = []
+    t_edit_new_file(mut edits, 0u32, 1u64, 100u64, "a", "k")
+    t_edit_new_file(mut edits, 0u32, 2u64, 100u64, "k", "z")
+    let edits2: Vec<u8> = []
+    t_edit_del_file(mut edits2, 0u32, 9u64)
+    let manifest: Vec<u8> = []
+    manifest.push_bytes(t_log_record(edits.view_of(), 1u8).view_of())
+    manifest.push_bytes(t_log_record(edits2.view_of(), 1u8).view_of())
+    t_put_file(mut files, "MANIFEST-000010", manifest)
+    t_put_file(mut files, "CURRENT", std.bytes.of_str("MANIFEST-000010\n"))
+    // WAL: delete a (seq 20), put b (seq 21), put k (seq 22).
+    let ops: Vec<(u8, Vec<u8>, Vec<u8>)> = []
+    ops.push((0u8, std.bytes.of_str("a"), Vec.new<u8>()))
+    ops.push((1u8, std.bytes.of_str("b"), std.bytes.of_str("bee")))
+    ops.push((1u8, std.bytes.of_str("k"), std.bytes.of_str("v22")))
+    let wal: Vec<u8> = []
+    wal.push_bytes(t_log_record(t_wal_batch(20u64, ops).view_of(), 1u8).view_of())
+    t_put_file(mut files, "000003.log", wal)
+    let store = open_store(move files)
+    assert store.stats.manifest_ok
+    assert !store.stats.fallback_scan
+    assert store.stats.tables == 2u64
+    assert store.stats.wal_records == 1u64
+    assert store.stats.wal_ops == 3u64
+    let out: Vec<(str, str)> = []
+    while true {
+        let .Some(ent) = store.scan_next() else { break }
+        let ks = std.text.from_utf8_lossy(ent.key.view_of())
+        let vs = std.text.from_utf8_lossy(ent.value.view_of())
+        out.push((ks, vs))
+    }
+    assert out.len() == 3u64
+    assert out[0u64].0 == "b" && out[0u64].1 == "bee"
+    assert out[1u64].0 == "k" && out[1u64].1 == "v22"
+    assert out[2u64].0 == "z" && out[2u64].1 == "zz"
+    // Point lookups: tombstoned key hidden, newer values win.
+    assert store.get(std.bytes.of_str("a").view_of()).is_none()
+    assert store.get(std.bytes.of_str("gone").view_of()).is_none()
+    if store.get(std.bytes.of_str("k").view_of()) is .Some(v) {
+        assert std.bytes.eq(v.view_of(), b"v22")
+    } else {
+        assert false
+    }
+    if store.get(std.bytes.of_str("z").view_of()) is .Some(v) {
+        assert std.bytes.eq(v.view_of(), b"zz")
+    } else {
+        assert false
+    }
+    // Resetting the scan reproduces the same entries.
+    store.reset_scan()
+    let count2: u64 = 0u64
+    while store.scan_next() is .Some(_) {
+        count2 += 1u64
+    }
+    assert count2 == 3u64
+}
+
+test "manifest deleted file excluded, missing files tolerated, unknown tags fall back" {
+    let e1: Vec<(Vec<u8>, Vec<u8>)> = []
+    e1.push((t_internal_key(b"one", 1u64, 1u8), std.bytes.of_str("1")))
+    let e2: Vec<(Vec<u8>, Vec<u8>)> = []
+    e2.push((t_internal_key(b"two", 1u64, 1u8), std.bytes.of_str("2")))
+    // Manifest: new files 1, 2 and deleted 2; plus missing file 7.
+    let files = t_memory_files()
+    t_put_file(mut files, "000001.ldb", t_sstable_clean(e1, 0u8))
+    t_put_file(mut files, "000002.ldb", t_sstable_clean(e2, 0u8))
+    let edits: Vec<u8> = []
+    t_edit_new_file(mut edits, 0u32, 1u64, 50u64, "one", "one")
+    t_edit_new_file(mut edits, 0u32, 2u64, 50u64, "two", "two")
+    t_edit_new_file(mut edits, 0u32, 7u64, 50u64, "missing", "missing")
+    t_edit_del_file(mut edits, 0u32, 2u64)
+    let manifest: Vec<u8> = []
+    manifest.push_bytes(t_log_record(edits.view_of(), 1u8).view_of())
+    t_put_file(mut files, "MANIFEST-000020", manifest)
+    t_put_file(mut files, "CURRENT", std.bytes.of_str("MANIFEST-000020\n"))
+    let store = open_store(move files)
+    assert store.stats.manifest_ok
+    assert store.stats.live_tables == 1u64
+    assert store.stats.missing_tables == 1u64
+    let seen: Vec<str> = []
+    while store.scan_next() is .Some(ent) {
+        seen.push(std.text.from_utf8_lossy(ent.key.view_of()))
+    }
+    assert seen.len() == 1u64 && seen[0u64] == "one"
+
+    // Unknown manifest tag (100) forces fallback scanning of all .ldb files present.
+    let files2 = t_memory_files()
+    t_put_file(mut files2, "000001.ldb", t_sstable_clean(e1, 0u8))
+    t_put_file(mut files2, "000002.ldb", t_sstable_clean(e2, 0u8))
+    let bad_edit: Vec<u8> = []
+    t_varint(mut bad_edit, 100u64)
+    t_varint(mut bad_edit, 0u64)
+    let manifest2: Vec<u8> = []
+    manifest2.push_bytes(t_log_record(bad_edit.view_of(), 1u8).view_of())
+    t_put_file(mut files2, "MANIFEST-000021", manifest2)
+    t_put_file(mut files2, "CURRENT", std.bytes.of_str("MANIFEST-000021\n"))
+    let store2 = open_store(move files2)
+    assert !store2.stats.manifest_ok
+    assert store2.stats.fallback_scan
+    assert store2.stats.tables == 2u64
+    let n: u64 = 0u64
+    while store2.scan_next() is .Some(_) {
+        n += 1u64
+    }
+    assert n == 2u64
+}
+
+// ===========================================================================
+// Subchunk / bit-packed storage tests
+// ===========================================================================
+
+priv fn t_pack_indices(indices: Vec<u32>, bits: u8) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let per = 32u64 / bits.to_u64()
+    let words = (SUBCHUNK_CELLS + per - 1u64) / per
+    let w: u64 = 0u64
+    while w < words {
+        let word: u32 = 0u32
+        let j: u64 = 0u64
+        while j < per {
+            let cell = w * per + j
+            if cell < SUBCHUNK_CELLS {
+                let sh = (j * bits.to_u64()).to_u32()
+                let v = if cell < indices.len() { indices[cell] } else { 0u32 }
+                word = word | (v << sh)
+            }
+            j += 1u64
+        }
+        t_u32_le(mut out, word)
+        w += 1u64
+    }
+    out
+}
+
+priv fn t_block_nbt(name: str, props: Vec<(str, str)>, version: i32) -> Vec<u8> {
+    let out: Vec<u8> = []
+    t_u8(mut out, LE_TAG_COMPOUND)
+    t_str_le(mut out, "")
+    t_named_str(mut out, "name", name)
+    if props.len() > 0u64 {
+        t_u8(mut out, LE_TAG_COMPOUND)
+        t_str_le(mut out, "states")
+        for p in props {
+            t_u8(mut out, LE_TAG_STRING)
+            t_str_le(mut out, p.0)
+            t_str_le(mut out, p.1)
+        }
+        t_u8(mut out, LE_TAG_END)
+    }
+    t_named_int(mut out, "version", version)
+    t_u8(mut out, LE_TAG_END)
+    out
+}
+
+priv fn t_nbt_layer(bits: u8, indices: Vec<u32>, names: Vec<str>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push((bits << 1u8))
+    out.push_bytes(t_pack_indices(indices, bits).view_of())
+    t_u32_le(mut out, names.len().to_u32())
+    for nm in names {
+        let entry = t_block_nbt(nm, Vec.new<(str, str)>(), 7i32)
+        out.push_bytes(entry.view_of())
+    }
+    out
+}
+
+test "subchunk bit packing round-trips for bits 1..8 and 16 (word padded)" {
+    let bits_list: Vec<u8> = [1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 16u8]
+    for bits in bits_list {
+        let n: u64 = if bits == 1u8 {
+            2u64
+        } else if bits == 2u8 {
+            4u64
+        } else if bits == 3u8 {
+            8u64
+        } else if bits == 4u8 {
+            16u64
+        } else if bits == 5u8 {
+            7u64
+        } else if bits == 6u8 {
+            17u64
+        } else if bits == 7u8 {
+            9u64
+        } else if bits == 8u8 {
+            37u64
+        } else {
+            2u64
+        }
+        let names: Vec<str> = []
+        let i: u64 = 0u64
+        while i < n {
+            let s: str = "minecraft:b"
+            s.push_u64(i)
+            names.push(s)
+            i += 1u64
+        }
+        let indices: Vec<u32> = []
+        let c: u64 = 0u64
+        while c < SUBCHUNK_CELLS {
+            indices.push(((c * 13u64 + 5u64) % n).to_u32())
+            c += 1u64
+        }
+        let layer = t_nbt_layer(bits, indices, names)
+        let sc_payload: Vec<u8> = [9u8, 1u8, 3u8]
+        sc_payload.push_bytes(layer.view_of())
+        let sc = decode_subchunk(sc_payload.view_of())?
+        assert sc.version == 9u8
+        assert sc.has_y && sc.y == 3i32
+        assert sc.layers.len() == 1u64
+        let l = sc.layers[0u64]
+        assert l.bits == bits
+        assert l.palette.len() == n
+        assert l.indices.len() == SUBCHUNK_CELLS
+        assert !l.uniform
+        let check: u64 = 0u64
+        while check < SUBCHUNK_CELLS {
+            let want = ((check * 13u64 + 5u64) % n).to_u32()
+            assert l.cell(check) == want
+            assert l.indices[check] == want
+            check += 1u64
+        }
+        let lname = l.palette[1u64].name
+        let want_name: str = "minecraft:b1"
+        if n > 1u64 { assert lname == want_name } else { assert lname == "minecraft:b0" }
+    }
+}
+
+test "subchunk nbt palette decodes name, sorted states and canonical state key" {
+    let props: Vec<(str, str)> = []
+    props.push(("waterlogged", "false"))
+    props.push(("axis", "y"))
+    let entry = t_block_nbt("minecraft:oak_log", props, 123i32)
+    let payload: Vec<u8> = [9u8, 1u8, 0u8, 4u8] // version 9, 1 layer, y=0, bits=2 (header 4)
+    // 4-bit indices for 4096 cells all 0 -> words = 512; fill with zeros then patch? Simpler use bits 1.
+    let payload2: Vec<u8> = [9u8, 1u8, 0u8, 2u8] // bits=1, header=2
+    payload2.push_bytes(t_pack_indices(Vec.new<u32>(), 1u8).view_of())
+    t_u32_le(mut payload2, 1u32)
+    payload2.push_bytes(entry.view_of())
+    let sc = decode_subchunk(payload2.view_of())?
+    assert sc.layers.len() == 1u64
+    let l = sc.layers[0u64]
+    assert l.bits == 1u8
+    assert l.palette.len() == 1u64
+    let def = l.palette[0u64]
+    assert def.name == "minecraft:oak_log"
+    assert def.props.len() == 2u64
+    assert def.props[0u64].0 == "axis" && def.props[0u64].1 == "y"
+    assert def.props[1u64].0 == "waterlogged" && def.props[1u64].1 == "false"
+    assert def.state_key() == "minecraft:oak_log[axis=y,waterlogged=false]"
+    assert l.cell(0u64) == 0u32
+    let _ = payload
+}
+
+test "subchunk uniform bits=0, multi-layer and runtime-id palettes" {
+    // Uniform layer: version 9, 1 layer, y = -4 (0xfc), header 0, one dirt compound.
+    let uniform = t_block_nbt("minecraft:dirt", Vec.new<(str, str)>(), 7i32)
+    let p1: Vec<u8> = [9u8, 1u8, 0xFCu8, 0u8]
+    p1.push_bytes(uniform.view_of())
+    let sc1 = decode_subchunk(p1.view_of())?
+    assert sc1.y == -4i32
+    assert sc1.layers.len() == 1u64
+    let l1 = sc1.layers[0u64]
+    assert l1.bits == 0u8 && l1.uniform
+    assert l1.palette[0u64].name == "minecraft:dirt"
+    assert l1.cell(0u64) == 0u32 && l1.cell(4095u64) == 0u32
+
+    // Two layers: layer0 named NBT (2 blocks), layer1 water uniform.
+    let names: Vec<str> = ["minecraft:stone", "minecraft:air"]
+    let idx: Vec<u32> = []
+    let c: u64 = 0u64
+    while c < SUBCHUNK_CELLS {
+        idx.push(if c % 2u64 == 0u64 { 0u32 } else { 1u32 })
+        c += 1u64
+    }
+    let l0 = t_nbt_layer(1u8, idx, names)
+    let water = t_block_nbt("minecraft:water", Vec.new<(str, str)>(), 7i32)
+    let p2: Vec<u8> = [9u8, 2u8, 2u8]
+    p2.push_bytes(l0.view_of())
+    p2.push(0u8)
+    p2.push_bytes(water.view_of())
+    let sc2 = decode_subchunk(p2.view_of())?
+    assert sc2.layers.len() == 2u64
+    assert sc2.layers[0u64].palette[0u64].name == "minecraft:stone"
+    assert sc2.layers[1u64].uniform && sc2.layers[1u64].palette[0u64].name == "minecraft:water"
+
+    // Version 8 runtime-id palette: header = (2 << 1) | 1 = 5, 4 runtime ids.
+    let ids: Vec<u32> = [10u32, 20u32, 30u32, 40u32]
+    let ridx: Vec<u32> = []
+    let c2: u64 = 0u64
+    while c2 < SUBCHUNK_CELLS {
+        ridx.push((c2 % 4u64).to_u32())
+        c2 += 1u64
+    }
+    let p3: Vec<u8> = [8u8, 1u8, 5u8]
+    p3.push_bytes(t_pack_indices(ridx, 2u8).view_of())
+    t_u32_le(mut p3, 4u32)
+    for id in ids {
+        t_u32_le(mut p3, id)
+    }
+    let sc3 = decode_subchunk(p3.view_of())?
+    assert sc3.version == 8u8 && !sc3.has_y
+    let l3 = sc3.layers[0u64]
+    assert l3.palette.len() == 4u64
+    assert l3.palette[0u64].is_runtime && l3.palette[0u64].runtime_id == 10i32
+    assert l3.palette[3u64].runtime_id == 40i32
+    assert l3.palette[2u64].state_key() == "runtime:30"
+    assert l3.cell(3u64) == 3u32
+}
+
+test "subchunk rejects legacy versions, truncation and bad palette counts" {
+    let legacy: Vec<u8> = [7u8, 1u8, 0u8]
+    let r1: Result<SubChunk, SubChunkError> = try { .Ok(decode_subchunk(legacy.view_of())?) } catch { e => .Err(e) }
+    assert r1 is .Err(.UnsupportedVersion(7u8))
+    let short: Vec<u8> = [9u8]
+    let r2: Result<SubChunk, SubChunkError> = try { .Ok(decode_subchunk(short.view_of())?) } catch { e => .Err(e) }
+    assert r2 is .Err(.Truncated)
+    // Layer header claims 4 bits but payload ends before indices.
+    let trunc: Vec<u8> = [9u8, 1u8, 0u8, 8u8, 0u8, 0u8]
+    let r3: Result<SubChunk, SubChunkError> = try { .Ok(decode_subchunk(trunc.view_of())?) } catch { e => .Err(e) }
+    assert r3 is .Err(.Truncated)
+    // bits=0 but no compound.
+    let bad_uniform: Vec<u8> = [9u8, 1u8, 0u8, 0u8]
+    let r4: Result<SubChunk, SubChunkError> = try { .Ok(decode_subchunk(bad_uniform.view_of())?) } catch { e => .Err(e) }
+    assert r4 is .Err(.BadPalette)
+    // Negative palette count after indices.
+    let negp: Vec<u8> = [9u8, 1u8, 0u8, 2u8]
+    negp.push_bytes(t_pack_indices(Vec.new<u32>(), 1u8).view_of())
+    t_u32_le(mut negp, 0xFFFF_FFFFu32)
+    let r5: Result<SubChunk, SubChunkError> = try { .Ok(decode_subchunk(negp.view_of())?) } catch { e => .Err(e) }
+    assert r5 is .Err(.BadPalette)
+}
+
+// ===========================================================================
+// Container tests
+// ===========================================================================
+
+test "container filters apple double, macosx and nested junk entries" {
+    let files = t_memory_files()
+    t_put_file(mut files, "level.dat", std.bytes.of_str("LEVEL"))
+    t_put_file(mut files, "levelname.txt", std.bytes.of_str("  My Test World \n"))
+    t_put_file(mut files, "db/CURRENT", std.bytes.of_str("MANIFEST-000001\n"))
+    t_put_file(mut files, "db/MANIFEST-000001", std.bytes.of_str("m"))
+    t_put_file(mut files, "db/000841.ldb", std.bytes.of_str("table"))
+    t_put_file(mut files, "db/._000842.ldb", std.bytes.of_str("junk"))
+    t_put_file(mut files, "db/000835.log", std.bytes.of_str("log"))
+    t_put_file(mut files, "db/LOCK", std.bytes.of_str("lock"))
+    t_put_file(mut files, "db/LOG", std.bytes.of_str("logfile"))
+    t_put_file(mut files, "db/LOG.old", std.bytes.of_str("logold"))
+    t_put_file(mut files, "db/notes.txt", std.bytes.of_str("ignored"))
+    t_put_file(mut files, "db/db/._CURRENT", std.bytes.of_str("nested junk"))
+    t_put_file(mut files, "._level.dat", std.bytes.of_str("appledouble"))
+    t_put_file(mut files, "._levelname.txt", std.bytes.of_str("appledouble"))
+    t_put_file(mut files, "__MACOSX/db/000841.ldb", std.bytes.of_str("macosx"))
+    t_put_file(mut files, "db_before_paste/CURRENT", std.bytes.of_str("old"))
+    t_put_file(mut files, "chunks.dat", std.bytes.of_str("extra"))
+    t_put_file(mut files, "creation.zip", std.bytes.of_str("extra"))
+    let c = open_from_memory(move files, "test.mcworld")?
+    assert c.levelname == "My Test World"
+    assert c.db_files.len() == 4u64
+    let cur = c.db_files.lookup("CURRENT")
+    assert cur.is_some()
+    assert c.db_files.contains("000841.ldb")
+    assert c.db_files.contains("000835.log")
+    assert !c.db_files.contains("LOCK")
+    assert !c.db_files.contains("LOG")
+    assert !c.db_files.contains("LOG.old")
+    assert !c.db_files.contains("notes.txt")
+    assert !c.db_files.contains("._000842.ldb")
+    assert !c.db_files.contains("000842.ldb")
+    assert c.junk_entries == 6u64
+    assert !is_db_file_name("LOCK")
+    assert !is_db_file_name("LOG")
+    assert !is_db_file_name("LOG.old")
+    assert is_db_file_name("CURRENT")
+    assert is_db_file_name("MANIFEST-000842")
+    assert is_db_file_name("020633.ldb")
+    assert is_db_file_name("000001.sst")
+    assert is_db_file_name("020638.log")
+    assert !is_db_file_name("._000001.ldb")
+    assert !is_db_file_name("db_before_paste")
+}
+
+test "container finds single wrapper folder and rejects missing/ambiguous roots" {
+    let files = t_memory_files()
+    t_put_file(mut files, "MyWorld/level.dat", std.bytes.of_str("LEVEL"))
+    t_put_file(mut files, "MyWorld/db/CURRENT", std.bytes.of_str("MANIFEST-000001\n"))
+    t_put_file(mut files, "MyWorld/._junk", std.bytes.of_str("junk"))
+    t_put_file(mut files, "MyWorld/db/000001.ldb", std.bytes.of_str("t"))
+    let c = open_from_memory(move files, "wrapped.mcworld")?
+    assert c.root == "MyWorld/"
+    assert c.db_files.len() == 2u64
+    assert c.db_files.contains("CURRENT") && c.db_files.contains("000001.ldb")
+
+    // No level.dat -> NotAWorld.
+    let f2 = t_memory_files()
+    t_put_file(mut f2, "db/CURRENT", std.bytes.of_str("x"))
+    let r2: Result<Container, ContainerError> = try { .Ok(open_from_memory(move f2, "x")?) } catch { e => .Err(e) }
+    assert r2 is .Err(.NotAWorld)
+    // Two wrapper roots -> AmbiguousRoot.
+    let f3 = t_memory_files()
+    t_put_file(mut f3, "A/level.dat", std.bytes.of_str("L"))
+    t_put_file(mut f3, "A/db/CURRENT", std.bytes.of_str("c"))
+    t_put_file(mut f3, "B/level.dat", std.bytes.of_str("L"))
+    t_put_file(mut f3, "B/db/CURRENT", std.bytes.of_str("c"))
+    let r3: Result<Container, ContainerError> = try { .Ok(open_from_memory(move f3, "x")?) } catch { e => .Err(e) }
+    assert r3 is .Err(.AmbiguousRoot)
+    // level.dat but no db files -> MissingDb.
+    let f4 = t_memory_files()
+    t_put_file(mut f4, "level.dat", std.bytes.of_str("L"))
+    let r4: Result<Container, ContainerError> = try { .Ok(open_from_memory(move f4, "x")?) } catch { e => .Err(e) }
+    assert r4 is .Err(.MissingDb)
+}
+
+test "containers open real zips and worlds through memory" {
+    // Synthetic .mcworld zip with junk entries and one tiny world db (CURRENT only, no tables).
+    let z = zip.Archive.new()
+    z.put("level.dat", t_level_dat_bytes("Zip Test", 10i32, 1i32, 766i32, 0i32, 10i32, 64i32, 20i32, 42i64), .Deflated)?
+    z.put("levelname.txt", b"Zip Test\n", .Stored)?
+    z.put("._level.dat", b"junk", .Stored)?
+    z.put("db/CURRENT", b"MANIFEST-000001\n", .Stored)?
+    z.put("db/MANIFEST-000001", b"", .Stored)?
+    z.put("db/._junk", b"junk", .Stored)?
+    z.put("__MACOSX/._level.dat", b"junk", .Stored)?
+    z.put("db_before_paste/CURRENT", b"old", .Stored)?
+    let zip_bytes = zip.Archive.to_bytes(z)
+    let c = open_zip_bytes("synthetic.mcworld", zip_bytes.view_of())?
+    assert c.from_zip
+    assert c.root == ""
+    assert c.db_files.len() == 2u64
+    assert c.junk_entries == 4u64
+    assert c.levelname == "Zip Test"
+    // Junk alone is rejected as not a world.
+    let z2 = zip.Archive.new()
+    z2.put("foo.txt", b"x", .Stored)?
+    z2.put("._level.dat", b"x", .Stored)?
+    let b2 = zip.Archive.to_bytes(z2)
+    let r: Result<Container, ContainerError> = try { .Ok(open_zip_bytes("junk.mcworld", b2.view_of())?) } catch { e => .Err(e) }
+    assert r is .Err(.NotAWorld)
+}
+
+// ===========================================================================
+// Workspace-level synthetic world + level.dat/world info tests
+// ===========================================================================
+
+priv fn t_level_dat_bytes(
+    name: str,
+    storage: i32,
+    world_ver: i32,
+    network: i32,
+    generator: i32,
+    spawn_x: i32,
+    spawn_y: i32,
+    spawn_z: i32,
+    seed: i64,
+) -> Vec<u8> {
+    let payload: Vec<u8> = []
+    t_u8(mut payload, LE_TAG_COMPOUND)
+    t_str_le(mut payload, "")
+    t_named_str(mut payload, "LevelName", name)
+    t_named_int(mut payload, "StorageVersion", storage)
+    t_named_int(mut payload, "WorldVersion", world_ver)
+    t_named_int(mut payload, "NetworkVersion", network)
+    t_named_str(mut payload, "InventoryVersion", "1.21.50")
+    t_u8(mut payload, LE_TAG_LIST)
+    t_str_le(mut payload, "MinimumCompatibleClientVersion")
+    t_u8(mut payload, LE_TAG_INT)
+    t_u32_le(mut payload, 5u32)
+    let vv: Vec<i32> = [1i32, 21i32, 50i32, 0i32, 0i32]
+    for v in vv {
+        t_u32_le(mut payload, v.to_u32())
+    }
+    t_named_int(mut payload, "Generator", generator)
+    t_named_int(mut payload, "SpawnX", spawn_x)
+    t_named_int(mut payload, "SpawnY", spawn_y)
+    t_named_int(mut payload, "SpawnZ", spawn_z)
+    t_u8(mut payload, LE_TAG_LONG)
+    t_str_le(mut payload, "RandomSeed")
+    t_i64_le(mut payload, seed)
+    t_u8(mut payload, LE_TAG_LONG)
+    t_str_le(mut payload, "LastPlayed")
+    t_i64_le(mut payload, 1700000000i64)
+    t_named_str(mut payload, "FlatWorldLayers", "{\"biome_id\":1}")
+    t_u8(mut payload, LE_TAG_END)
+    let out: Vec<u8> = []
+    t_u32_le(mut out, 10u32)
+    t_u32_le(mut out, payload.len().to_u32())
+    out.push_bytes(payload.view_of())
+    out
+}
+
+test "world info reads level.dat fields, invalid spawn height and flat layers" {
+    let bytes = t_level_dat_bytes("Test World", 10i32, 1i32, 766i32, 2i32, 100i32, 70i32, -50i32, 123456789i64)
+    let info = read_world_info(bytes.view_of())?
+    assert info.name == "Test World"
+    assert info.storage_version == 10i32
+    assert info.world_version == 1i32
+    assert info.network_version == 766i32
+    assert info.inventory_version == "1.21.50"
+    assert info.minimum_client_version == "1.21.50.0.0"
+    assert info.generator == 2i32
+    assert info.spawn_x == 100i32 && info.spawn_y == 70i32 && info.spawn_z == -50i32
+    assert info.spawn_y_valid
+    assert info.random_seed == 123456789i64
+    assert info.last_played == 1700000000i64
+    assert info.flat_world_layers
+    let b2 = t_level_dat_bytes("No Spawn", 9i32, 0i32, 0i32, 1i32, 0i32, 32767i32, 0i32, -5i64)
+    let i2 = read_world_info(b2.view_of())?
+    assert !i2.spawn_y_valid
+    assert i2.spawn_y == 32767i32
+}
+
+test "chunk key parsing handles overworld, dimensions, subchunk y and special keys" {
+    let k1 = chunk_key(12i32, -34i32, 0i32, KEY_DATA3D, false, 0i32)
+    assert k1.len() == 9u64
+    let i1 = parse_key(k1.view_of())
+    assert i1.is_chunk && i1.x == 12i32 && i1.z == -34i32 && i1.dim == 0i32 && i1.tag == KEY_DATA3D && !i1.has_y
+    let k2 = chunk_key(12i32, -34i32, 0i32, KEY_SUBCHUNK, true, -4i32)
+    assert k2.len() == 10u64
+    let i2 = parse_key(k2.view_of())
+    assert i2.is_chunk && i2.tag == KEY_SUBCHUNK && i2.has_y && i2.y == -4i32
+    let k3 = chunk_key(71i32, 154i32, 1i32, KEY_DATA2D, false, 0i32)
+    assert k3.len() == 13u64
+    let i3 = parse_key(k3.view_of())
+    assert i3.is_chunk && i3.dim == 1i32 && i3.x == 71i32 && i3.z == 154i32 && i3.tag == KEY_DATA2D
+    let k4 = chunk_key(-5i32, 6i32, 2i32, KEY_SUBCHUNK, true, 19i32)
+    assert k4.len() == 14u64
+    let i4 = parse_key(k4.view_of())
+    assert i4.is_chunk && i4.dim == 2i32 && i4.has_y && i4.y == 19i32
+    // String / special keys are not mistaken for coordinates.
+    let sp1 = std.bytes.of_str("~local_player")
+    assert !parse_key(sp1.view_of()).is_chunk
+    let sp2 = std.bytes.of_str("map_4294967296")
+    assert !parse_key(sp2.view_of()).is_chunk
+    let sp3 = std.bytes.of_str("Overworld")
+    assert !parse_key(sp3.view_of()).is_chunk
+    let sp4 = std.bytes.of_str("365676064")
+    assert !parse_key(sp4.view_of()).is_chunk
+    let sp5 = std.bytes.of_str("structuretemplate_mystructure:B")
+    assert !parse_key(sp5.view_of()).is_chunk
+}
+
+test "synthetic world scan builds chunk index, decodes subchunks, biomes and block entities" {
+    // Build a tiny store: one table with chunk (0,0) data, subchunks y=0 (stone/air) and y=1
+    // (uniform dirt), Data3D biome slice, one block entity; a dim1 chunk key.
+    let files = t_memory_files()
+    let entries: Vec<(Vec<u8>, Vec<u8>)> = []
+    let kdata3d = chunk_key(0i32, 0i32, 0i32, KEY_DATA3D, false, 0i32)
+    let d3: Vec<u8> = []
+    let bi: u64 = 0u64
+    while bi < 256u64 {
+        t_u16_le(mut d3, 4u16)
+        bi += 1u64
+    }
+    entries.push((t_internal_key(kdata3d.view_of(), 1u64, 1u8), d3))
+    let ksub0 = chunk_key(0i32, 0i32, 0i32, KEY_SUBCHUNK, true, 0i32)
+    let names: Vec<str> = ["minecraft:stone", "minecraft:air"]
+    let idx: Vec<u32> = []
+    let ci: u64 = 0u64
+    while ci < SUBCHUNK_CELLS {
+        idx.push(if ci < 2048u64 { 0u32 } else { 1u32 })
+        ci += 1u64
+    }
+    let layer0 = t_nbt_layer(1u8, idx, names)
+    let payload0: Vec<u8> = [9u8, 1u8, 0u8]
+    payload0.push_bytes(layer0.view_of())
+    entries.push((t_internal_key(ksub0.view_of(), 2u64, 1u8), payload0))
+    let ksub1 = chunk_key(0i32, 0i32, 0i32, KEY_SUBCHUNK, true, 1i32)
+    let dirt_entry = t_block_nbt("minecraft:dirt", Vec.new<(str, str)>(), 7i32)
+    let payload1: Vec<u8> = [9u8, 1u8, 1u8, 0u8]
+    payload1.push_bytes(dirt_entry.view_of())
+    entries.push((t_internal_key(ksub1.view_of(), 3u64, 1u8), payload1))
+    let kbe = chunk_key(0i32, 0i32, 0i32, KEY_BLOCK_ENTITY, false, 0i32)
+    // Block entity compound with id "Chest".
+    let be_val: Vec<u8> = []
+    t_u8(mut be_val, LE_TAG_COMPOUND)
+    t_str_le(mut be_val, "")
+    t_named_str(mut be_val, "id", "Chest")
+    t_u8(mut be_val, LE_TAG_END)
+    entries.push((t_internal_key(kbe.view_of(), 4u64, 1u8), be_val))
+    let kdim = chunk_key(5i32, 6i32, 1i32, KEY_SUBCHUNK, true, 2i32)
+    let p_dim: Vec<u8> = [8u8, 1u8, 2u8]
+    p_dim.push_bytes(t_nbt_layer(1u8, Vec.new<u32>(), ["minecraft:netherrack"]).view_of())
+    entries.push((t_internal_key(kdim.view_of(), 5u64, 1u8), p_dim))
+    // Sort entries by internal key order (user key bytewise then seq desc). The keys above
+    // may not be sorted; sort with bytes_cmp on full internal key since seqs differ.
+    entries.sort_by(|a: (Vec<u8>, Vec<u8>), b: (Vec<u8>, Vec<u8>)| -> Ordering {
+        bytes_cmp(a.0.view_of(), b.0.view_of())
+    })
+    t_put_file(mut files, "000001.ldb", t_sstable_clean(entries, 0u8))
+    let store = open_store(move files)
+    let info = WorldInfo {
+        name: "Synthetic",
+        storage_version: 10i32,
+        world_version: 1i32,
+        network_version: 766i32,
+        inventory_version: "1.21.50",
+        minimum_client_version: "1.21.50.0.0",
+        generator: 2i32,
+        spawn_x: 0i32,
+        spawn_y: 64i32,
+        spawn_z: 0i32,
+        spawn_y_valid: true,
+        random_seed: 1i64,
+        last_played: 0i64,
+        flat_world_layers: false,
+        flat_world_layers_raw: "",
+    }
+    let world = World {
+        origin: "synthetic",
+        from_zip: false,
+        root: "",
+        info: info,
+        store: store,
+        levelname_txt: "",
+        total_entries: 0u64,
+        junk_entries: 0u64,
+        ignored_entries: 0u64,
+    }
+    let res = world.scan()
+    let idx = res.index
+    assert idx.chunks_overworld == 1u64
+    assert idx.chunks_total == 2u64
+    assert idx.has_bounds && idx.min_x == 0i32 && idx.max_x == 0i32
+    assert (idx.key_tags.lookup(KEY_SUBCHUNK) ?? 0u64) == 3u64
+    assert idx.find(0i32, 0i32, 0i32).is_some()
+    assert idx.find(5i32, 6i32, 1i32).is_some()
+    let tags = idx.chunk_tags_of(0i32, 0i32, 0i32)
+    assert tags.len() == 3u64
+    assert tags[0u64].0 == KEY_DATA3D && tags[0u64].1 == 1u64
+    assert tags[1u64].0 == KEY_SUBCHUNK && tags[1u64].1 == 2u64
+    assert tags[2u64].0 == KEY_BLOCK_ENTITY && tags[2u64].1 == 1u64
+    let ys = idx.chunk_ys_of(0i32, 0i32, 0i32)
+    assert ys.len() == 2u64 && ys[0u64] == 0i32 && ys[1u64] == 1i32
+    let near = idx.chunks_near(0i32, 0i32, 1i32, 0i32)
+    assert near.len() == 1u64
+    let inv = res.inv
+    assert inv.chunks == 1u64
+    assert inv.subchunks == 2u64
+    assert inv.subchunks_ok == 2u64
+    assert (inv.subchunk_versions.lookup(9u8) ?? 0u64) == 2u64
+    assert inv.min_y == 0i32 && inv.max_y == 1i32
+    assert (inv.blocks.lookup("minecraft:stone") ?? 0u64) == 2048u64
+    assert (inv.blocks.lookup("minecraft:air") ?? 0u64) == 2048u64
+    assert (inv.blocks.lookup("minecraft:dirt") ?? 0u64) == 4096u64
+    assert inv.air_cells == 2048u64
+    assert (inv.biomes.lookup(4i32) ?? 0u64) == 256u64
+    assert inv.block_entity_records == 1u64
+    assert (inv.block_entity_ids.lookup("Chest") ?? 0u64) == 1u64
+    // Store point lookup still works after scanning.
+    let hay = world.store.get(ksub0.view_of())
+    assert hay.is_some()
+}
+
+test "env gated real Bedrock worlds open, scan and decode blocks (VOXEL_BEDROCK_DIR)" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let .Some(dir) = std.sys.Env.var("VOXEL_BEDROCK_DIR") else {
+            // Skipped (no sample folder requested): confirm the guard branch is the reason.
+            assert std.sys.Env.var("VOXEL_BEDROCK_DIR").is_none()
+            return
+        }
+        let entries = std.sys.Fs.list(dir) catch {
+            std.sys.IoError { .. } => {
+                assert false
+                return
+            },
+        }
+        let names: Vec<str> = []
+        for e in entries {
+            if e.kind is .File && e.name.ends_with(".mcworld") {
+                names.push(e.name.clone())
+            }
+        }
+        assert names.len() > 0u64
+        for nm in names {
+            let path = std.path.join(dir, nm)
+            let wres: Result<World, WorldError> = try { .Ok(open_world(path)?) } catch { e => .Err(e) }
+            match wres {
+                .Ok(world) => {
+                    assert world.info.name.len() > 0u64
+                    // Fast key-only index pass over every world.
+                    let idx = world.build_index()
+                    assert idx.chunks_total > 0u64
+                    assert idx.key_records > 0u64
+                    assert idx.key_tags.lookup(KEY_SUBCHUNK).is_some() || idx.key_tags.lookup(KEY_LEGACY_TERRAIN).is_some()
+                    // Decode at least one overworld SubChunkPrefix value per modern world.
+                    let decoded_one = false
+                    let saw_named = false
+                    let ci: u64 = 0u64
+                    while ci < idx.entries.len() && !decoded_one {
+                        let e = idx.entries[ci]
+                        if e.dim == 0i32 && e.subchunk_ys.len() > 0u64 {
+                            let y = e.subchunk_ys[0u64]
+                            let key = chunk_key(e.x, e.z, 0i32, KEY_SUBCHUNK, true, y)
+                            if world.store.get(key.view_of()) is .Some(val) {
+                                if val.len() > 0u64 && (val[0] == 8u8 || val[0] == 9u8) {
+                                    let dres: Result<SubChunk, SubChunkError> = try {
+                                        .Ok(decode_subchunk(val.view_of())?)
+                                    } catch { er => .Err(er) }
+                                    if dres is .Ok(sc) {
+                                        decoded_one = true
+                                        for layer in sc.layers {
+                                            for def in layer.palette {
+                                                if !def.is_runtime && def.name.starts_with("minecraft:") {
+                                                    saw_named = true
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        ci += 1u64
+                    }
+                    if idx.key_tags.lookup(KEY_SUBCHUNK).is_some() {
+                        assert decoded_one
+                        assert saw_named
+                    }
+                    // Full inventory scan on a small world exercises the whole pipeline.
+                    if idx.chunks_total < 4000u64 {
+                        let res = world.scan()
+                        assert res.index.chunks_total > 0u64
+                        assert res.inv.subchunks > 0u64
+                        assert res.inv.subchunks_ok > 0u64
+                        assert res.inv.blocks.len() > 0u64
+                        assert res.inv.states.len() > 0u64
+                        assert res.inv.air_cells > 0u64
+                        assert res.inv.blocks.lookup("minecraft:air").is_some()
+                    }
+                },
+                .Err(_) => {
+                    assert false
+                },
+            }
+        }
+    }
+}

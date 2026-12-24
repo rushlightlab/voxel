@@ -1,0 +1,10 @@
+/// `bedrock`: Minecraft Bedrock Edition world access - little-endian NBT, minimal read-only
+/// LevelDB (SSTable + WAL + manifest), `.mcworld`/folder containers, chunk key parsing, subchunk
+/// decoding and world inventory scans. Pure Blood; filesystem access is capability-gated.
+Package {
+    name: "bedrock"
+    src: "."
+    caps: []
+    test_caps: [.Fs, .Env]
+    deps: [Dep { name: "zip", source: .Blood }]
+}

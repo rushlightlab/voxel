@@ -1,0 +1,301 @@
+/// Little-endian NBT (Bedrock Edition) reader.
+///
+/// Wire format: standard tag IDs 0..12 (1 byte); named tags carry a `u16` LE byte length +
+/// UTF-8 name, except list elements and array elements which are unnamed. All numeric types
+/// are little-endian: i8, i16, i32, i64, f32, f64. Lists are `elem_type: u8` + `count: i32 LE`
+/// + elements (compounds in lists have no name); arrays are `count: i32 LE` + elements.
+///
+/// Every count is checked against explicit caps and the remaining input length, and nesting is
+/// capped, so malformed input fails with `Error` instead of allocating or trapping.
+namespace bedrock
+
+pub const LE_DEFAULT_MAX_DEPTH: u32 = 512u32
+pub const LE_MAX_LIST_ITEMS: u64 = 16_777_216u64
+pub const LE_MAX_ARRAY_ITEMS: u64 = 16_777_216u64
+pub const LE_MAX_STRING_BYTES: u64 = 1_048_576u64
+
+pub const LE_TAG_END: u8 = 0u8
+pub const LE_TAG_BYTE: u8 = 1u8
+pub const LE_TAG_SHORT: u8 = 2u8
+pub const LE_TAG_INT: u8 = 3u8
+pub const LE_TAG_LONG: u8 = 4u8
+pub const LE_TAG_FLOAT: u8 = 5u8
+pub const LE_TAG_DOUBLE: u8 = 6u8
+pub const LE_TAG_BYTE_ARRAY: u8 = 7u8
+pub const LE_TAG_STRING: u8 = 8u8
+pub const LE_TAG_LIST: u8 = 9u8
+pub const LE_TAG_COMPOUND: u8 = 10u8
+pub const LE_TAG_INT_ARRAY: u8 = 11u8
+pub const LE_TAG_LONG_ARRAY: u8 = 12u8
+
+@derive(Eq, Show, Copy)
+pub enum LeNbtError {
+    Truncated,
+    BadTag(u8),
+    BadListType(u8),
+    NegativeLength,
+    DepthExceeded,
+    TooLarge,
+    EmptyInput,
+}
+
+/// A homogeneous NBT list: `elem` is the element tag type and `items` each hold that payload.
+pub struct LeList {
+    pub elem: u8,
+    pub items: Vec<LeValue>,
+}
+
+/// Any LE-NBT payload, tagged by variant.
+pub enum LeValue {
+    Byte(i8),
+    Short(i16),
+    Int(i32),
+    Long(i64),
+    Float(f32),
+    Double(f64),
+    ByteArray(Vec<u8>),
+    Str(str),
+    List(LeList),
+    Compound(Map<str, LeValue>),
+    IntArray(Vec<i32>),
+    LongArray(Vec<i64>),
+}
+
+/// A parsed root: the root compound's name (usually empty) and its value.
+pub struct LeRoot {
+    pub name: str,
+    pub value: LeValue,
+}
+
+// ---------------------------------------------------------------------------
+// Value accessors (the enum is matched by borrow; strings clone or return views)
+// ---------------------------------------------------------------------------
+
+pub fn LeValue.as_i64(v: LeValue) -> Option<i64> {
+    match v {
+        .Byte(x) => .Some(x.to_i64()),
+        .Short(x) => .Some(x.to_i64()),
+        .Int(x) => .Some(x.to_i64()),
+        .Long(x) => .Some(x),
+        _ => .None,
+    }
+}
+
+pub fn LeValue.as_f64(v: LeValue) -> Option<f64> {
+    match v {
+        .Float(x) => .Some(x.to_f64()),
+        .Double(x) => .Some(x),
+        _ => .None,
+    }
+}
+
+pub fn LeValue.as_bool(v: LeValue) -> Option<bool> {
+    match v {
+        .Byte(x) => .Some(x != 0i8),
+        _ => .None,
+    }
+}
+
+pub fn LeValue.as_str(v: LeValue) -> Option<str> {
+    match v {
+        .Str(s) => .Some(s.clone()),
+        _ => .None,
+    }
+}
+
+pub fn LeValue.as_str_view(v: LeValue) -> Option<view str> {
+    match v {
+        .Str(s) => .Some(s),
+        _ => .None,
+    }
+}
+
+/// Borrows the entry named `key` when `v` is a compound.
+pub fn LeValue.compound_get(v: LeValue, key: str) -> Option<view LeValue> {
+    if v is .Compound(m) {
+        m.get_view(key)
+    } else {
+        .None
+    }
+}
+
+/// Borrows the entry named `key` on the root compound.
+pub fn LeRoot.get(r: LeRoot, key: str) -> Option<view LeValue> {
+    r.value.compound_get(key)
+}
+
+// ---------------------------------------------------------------------------
+// Reader
+// ---------------------------------------------------------------------------
+
+@derive(Copy)
+struct LeReader {
+    data: [u8],
+    pos: u64,
+    depth: u32,
+}
+
+priv fn LeReader.take_u8(mut r: LeReader) -> u8 fails { LeNbtError } {
+    if r.pos >= r.data.len() { fail .Truncated }
+    let b = r.data[r.pos]
+    r.pos += 1u64
+    b
+}
+
+priv fn LeReader.take_u16(mut r: LeReader) -> u16 fails { LeNbtError } {
+    let lo = r.take_u8()?.to_u16()
+    let hi = r.take_u8()?.to_u16()
+    lo | (hi << 8u16)
+}
+
+priv fn LeReader.take_u32(mut r: LeReader) -> u32 fails { LeNbtError } {
+    let b0 = r.take_u8()?.to_u32()
+    let b1 = r.take_u8()?.to_u32()
+    let b2 = r.take_u8()?.to_u32()
+    let b3 = r.take_u8()?.to_u32()
+    b0 | (b1 << 8u32) | (b2 << 16u32) | (b3 << 24u32)
+}
+
+priv fn LeReader.take_u64(mut r: LeReader) -> u64 fails { LeNbtError } {
+    let lo = r.take_u32()?.to_u64()
+    let hi = r.take_u32()?.to_u64()
+    lo | (hi << 32u64)
+}
+
+/// Reads an i32 LE length prefix and rejects negative, over-cap or input-longer values.
+priv fn LeReader.take_len(mut r: LeReader, max_items: u64) -> u64 fails { LeNbtError } {
+    let raw = r.take_u32()?
+    if raw > 0x7FFF_FFFFu32 { fail .NegativeLength }
+    let n = raw.to_u64()
+    if n > max_items { fail .TooLarge }
+    n
+}
+
+priv fn LeReader.take_vec(mut r: LeReader, n: u64) -> Vec<u8> fails { LeNbtError } {
+    if n > r.data.len() - r.pos { fail .Truncated }
+    let out: Vec<u8> = Vec.with_capacity_u8(n)
+    out.push_bytes(r.data[r.pos..r.pos + n])
+    r.pos += n
+    out
+}
+
+priv fn LeReader.read_string(mut r: LeReader) -> str fails { LeNbtError } {
+    let n = r.take_u16()?.to_u64()
+    if n > LE_MAX_STRING_BYTES { fail .TooLarge }
+    if n > r.data.len() - r.pos { fail .Truncated }
+    let out = std.text.from_utf8_lossy(r.data[r.pos..r.pos + n])
+    r.pos += n
+    out
+}
+
+priv fn LeReader.parse_list(mut r: LeReader) -> LeValue fails { LeNbtError } {
+    let elem = r.take_u8()?
+    if elem > LE_TAG_LONG_ARRAY { fail .BadListType(elem) }
+    let n = r.take_len(LE_MAX_LIST_ITEMS)?
+    let items: Vec<LeValue> = Vec.with_capacity<LeValue>(n)
+    if elem == LE_TAG_END {
+        if n > 0u64 { fail .BadListType(elem) }
+        return .List(LeList { elem: LE_TAG_END, items: items })
+    }
+    if r.depth >= LE_DEFAULT_MAX_DEPTH { fail .DepthExceeded }
+    r.depth += 1u32
+    for _: u64 in 0u64..n {
+        items.push(r.parse_payload(elem)?)
+    }
+    r.depth -= 1u32
+    .List(LeList { elem: elem, items: items })
+}
+
+priv fn LeReader.parse_compound(mut r: LeReader) -> LeValue fails { LeNbtError } {
+    if r.depth >= LE_DEFAULT_MAX_DEPTH { fail .DepthExceeded }
+    r.depth += 1u32
+    let map: Map<str, LeValue> = Map.new()
+    while true {
+        let tag = r.take_u8()?
+        if tag == LE_TAG_END { break }
+        if tag > LE_TAG_LONG_ARRAY { fail .BadTag(tag) }
+        let name = r.read_string()?
+        let value = r.parse_payload(tag)?
+        map.insert(name, value)
+    }
+    r.depth -= 1u32
+    .Compound(map)
+}
+
+priv fn LeReader.parse_payload(mut r: LeReader, tag: u8) -> LeValue fails { LeNbtError } {
+    if tag == LE_TAG_BYTE { return .Byte(r.take_u8()?.to_i8()) }
+    if tag == LE_TAG_SHORT { return .Short(r.take_u16()?.to_i16()) }
+    if tag == LE_TAG_INT { return .Int(r.take_u32()?.to_i32()) }
+    if tag == LE_TAG_LONG { return .Long(r.take_u64()?.to_i64()) }
+    if tag == LE_TAG_FLOAT { return .Float(std.f32.from_bits(r.take_u32()?)) }
+    if tag == LE_TAG_DOUBLE { return .Double(std.f64.from_bits(r.take_u64()?)) }
+    if tag == LE_TAG_BYTE_ARRAY {
+        let n = r.take_len(LE_MAX_ARRAY_ITEMS)?
+        return .ByteArray(r.take_vec(n)?)
+    }
+    if tag == LE_TAG_STRING { return .Str(r.read_string()?) }
+    if tag == LE_TAG_LIST { return r.parse_list()? }
+    if tag == LE_TAG_COMPOUND { return r.parse_compound()? }
+    if tag == LE_TAG_INT_ARRAY {
+        let n = r.take_len(LE_MAX_ARRAY_ITEMS)?
+        if n > (r.data.len() - r.pos) / 4u64 { fail .Truncated }
+        let items: Vec<i32> = Vec.with_capacity<i32>(n)
+        for _: u64 in 0u64..n {
+            items.push(r.take_u32()?.to_i32())
+        }
+        return .IntArray(items)
+    }
+    if tag == LE_TAG_LONG_ARRAY {
+        let n = r.take_len(LE_MAX_ARRAY_ITEMS)?
+        if n > (r.data.len() - r.pos) / 8u64 { fail .Truncated }
+        let items: Vec<i64> = Vec.with_capacity<i64>(n)
+        for _: u64 in 0u64..n {
+            items.push(r.take_u64()?.to_i64())
+        }
+        return .LongArray(items)
+    }
+    fail .BadTag(tag)
+}
+
+/// Parses one root compound starting at `pos` (`TAG_Compound` byte, root name, payload) and
+/// returns the parsed root plus the offset one past its end. Used for palette entries, which
+/// are bare LE-NBT compounds concatenated with a preceding `i32 LE` palette count.
+pub fn parse_root_at(data: [u8], pos: u64) -> (LeRoot, u64) fails { LeNbtError } {
+    if pos >= data.len() { fail .EmptyInput }
+    let r = LeReader { data: data, pos: pos, depth: 0u32 }
+    let tag = r.take_u8()?
+    if tag != LE_TAG_COMPOUND { fail .BadTag(tag) }
+    let name = r.read_string()?
+    let value = r.parse_payload(LE_TAG_COMPOUND)?
+    (LeRoot { name: name, value: value }, r.pos)
+}
+
+/// Parses one uncompressed root compound from offset 0 (`tag byte`, root name, payload).
+pub fn parse_root(data: [u8]) -> LeRoot fails { LeNbtError } {
+    if data.len() == 0u64 { fail .EmptyInput }
+    let (root, _end) = parse_root_at(data, 0u64)?
+    root
+}
+
+/// Parses a Bedrock `level.dat`: an 8-byte header (`u32 LE version`, usually 10, then
+/// `u32 LE payload_len`) followed by an LE-NBT root compound. Also tolerates headerless
+/// raw root compounds (e.g. palette blobs) when the header does not match exactly.
+pub fn parse_level_dat(data: [u8]) -> LeRoot fails { LeNbtError } {
+    if data.len() == 0u64 { fail .EmptyInput }
+    if data.len() >= 4u64 {
+        let version = data[0].to_u32() | (data[1].to_u32() << 8u32)
+            | (data[2].to_u32() << 16u32) | (data[3].to_u32() << 24u32)
+        // A raw LE-NBT root compound begins with byte 0x0a and (usually) a zero name length;
+        // read as a u32 LE version that yields a huge value (>= 0x0100000a), whereas the
+        // Bedrock level.dat header version is a small integer (8 or 10 in real worlds).
+        if version >= 1u32 && version <= 100u32 {
+            if data.len() < 12u64 { fail .Truncated }
+            let plen = data[4].to_u32() | (data[5].to_u32() << 8u32)
+                | (data[6].to_u32() << 16u32) | (data[7].to_u32() << 24u32)
+            if plen == 0u32 || plen.to_u64() > data.len() - 8u64 { fail .Truncated }
+            let (root, _end) = parse_root_at(data, 8u64)?
+            return root
+        }
+    }
+    return parse_root(data)?
+}

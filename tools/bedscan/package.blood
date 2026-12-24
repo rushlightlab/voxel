@@ -1,0 +1,7 @@
+/// `bedscan`: CLI inspector for Bedrock Edition worlds (`.mcworld` files or folders).
+Package {
+    name: "bedscan"
+    src: "."
+    entry: "bedscan.main"
+    deps: [Dep { name: "bedrock" }]
+}

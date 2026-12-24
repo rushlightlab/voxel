@@ -158,7 +158,9 @@ Settings, material rules, saved shots and caches live in `%LOCALAPPDATA%\Voxel\`
 | `scene/` | Pure scene model: presets, camera, frames, watermark layout, settings, `.voxel` JSON (`scene`, `scene_tests`) |
 | `gpu/` | Blood wrapper over the native D3D12/Win32 shim; HLSL shaders in `gpu/shaders/` ([gpu/README.md](gpu/README.md)) |
 | `app/` | `voxel.exe`: CLI, world/stream runtime, Quick mode + Studio UI, stills, DXR driver, animations, shots, settings ([app/README.md](app/README.md)) |
-| `tools/scan/` | CLI world scanner (world info, block inventory, biomes, block entities, timings) |
+| `bedrock/` | Bedrock Edition world decoder (read-only): `.mcworld`/folder container, little-endian NBT, LevelDB (SSTable/WAL/MANIFEST), chunk/subchunk palettes ([bedrock/README.md](bedrock/README.md)) |
+| `tools/scan/` | CLI world scanner for Java worlds (world info, block inventory, biomes, block entities, timings) |
+| `tools/bedscan/` | CLI inspector for Bedrock worlds (`.mcworld` or folder): versions, chunks, subchunk formats, block inventory |
 | `design/` | App icon assets (`design/icon/`) and curated screenshots (`design/screens/`) |
 | `docs/` | [docs/building.md](docs/building.md) — toolchain, build, shader rebuild, debugging |
 
@@ -175,6 +177,10 @@ scripted UI runs.
 
 ## Known gaps
 
+- **Bedrock Edition worlds:** the read-only decoder (`bedrock/`) and `bedscan` CLI are in place (`.mcworld`
+  and folder containers, LE-NBT, LevelDB, v8/v9 subchunk palettes, chunk index), but the renderer/app does
+  not open Bedrock worlds yet — that needs the Bedrock asset/model mapping and legacy/runtime-ID
+  block-name tables (in progress).
 - Entities are not rendered (static blocks, block models and block entities only); block-entity detail is
   limited (no signs/skulls/banners).
 - LabPBR resource-pack `_n`/`_s`/`_e` maps are not read; surface relief is derived procedurally.
