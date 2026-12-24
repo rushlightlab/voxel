@@ -308,6 +308,20 @@ priv fn usage() -> str {
     s.push("                rgb_split, sketch; AMOUNT/PARAM 0..1 (default 0.8 / per-card default)\n")
     s.push("  --style-color R,G,B  effect-card outline/tint ink colour (display sRGB 0..1 floats or\n")
     s.push("                0..255 bytes; default black) for Cel / Sketch (also ink for Halftone/Sketch)\n")
+    s.push("  --style hlsl:<name>[,AMOUNT[,P0[,P1[,P2[,P3]]]]]  custom .vxshader HLSL effect card\n")
+    s.push("                (alias custom:<name>): case-insensitive match on @name or file stem;\n")
+    s.push("                unknown name exits 2 with the available list; takes precedence over recipe/settings\n")
+    s.push("  --shader-dir DIR  custom .vxshader folder (default %LOCALAPPDATA%\\Voxel\\shaders, or\n")
+    s.push("                env VOXEL_SHADERS); cards are compiled at runtime with dxc (VOXEL_DXC ->\n")
+    s.push("                PATH -> newest Windows Kits bin\\x64\\dxc.exe); errors show in Studio\n")
+    s.push("  --lut PATH|off  3D .cube LUT (2..64 cube): path, file name/stem in the LUT folder, or off\n")
+    s.push("  --lut-strength S  LUT blend 0..1 (default 1.0)\n")
+    s.push("  --lut-dir DIR    .cube folder (default %LOCALAPPDATA%\\Voxel\\luts)\n")
+    s.push("  --split-shadow T  split-tone shadow tint: off|teal|blue|purple|warm\n")
+    s.push("  --split-highlight T  split-tone highlight tint: off|warm|cream|cool\n")
+    s.push("  --split-strength S / --split-balance B  split toning strength 0..1 (default 0.6) /\n")
+    s.push("                balance luma 0.2..0.8 (default 0.5)\n")
+    s.push("  --sharpen S / --clarity S  unsharp sharpening / wide-radius local contrast 0..1\n")
     s.push("  --mat RULE    per-block/per-zone material override (repeatable, world mode); syntax:\n")
     s.push("                SELECTOR:key=value,... e.g. \"blue_stained_glass:class=water,scope=connected,at=500,70,900\"\n")
     s.push("                or \"lantern:intensity=4,radius=24,scope=single,at=10,64,20\"\n")
@@ -2140,7 +2154,7 @@ priv fn build_region_resources(
     match app.texarray_create(mesh.TEX_SIZE, mesh.TEX_SIZE, rs.layers, rs.table.textures.rgba.view_of()) {
         .Ok(t) => { rs.tex_id = t },
         .Err(e) => {
-            let detail: str = match e { .CreateFailed(m) => m, .UploadFailed(m) => m, .StillFailed(m) => m, .LightFailed(m) => m }
+            let detail: str = match e { .CreateFailed(m) => m, .UploadFailed(m) => m, .StillFailed(m) => m, .LightFailed(m) => m, .StyleFailed(m) => m }
             return .Err("texture array upload failed: ${detail}")
         },
     }
@@ -2184,7 +2198,7 @@ priv fn build_region_resources(
                     rs.indices += mb.indices.len()
                 },
                 .Err(e) => {
-                    let detail: str = match e { .CreateFailed(m) => m, .UploadFailed(m) => m, .StillFailed(m) => m, .LightFailed(m) => m }
+                    let detail: str = match e { .CreateFailed(m) => m, .UploadFailed(m) => m, .StillFailed(m) => m, .LightFailed(m) => m, .StyleFailed(m) => m }
                     cleanup_meshes(app, rs.mesh_ids, rs.trans_mesh_ids, rs.tex_id)
                     rs.tex_id = gpu.TexArrayId { raw: 0u64 }
                     return .Err("chunk mesh upload failed: ${detail}")
@@ -2202,7 +2216,7 @@ priv fn build_region_resources(
                     rs.trans_verts += mb.translucent_vertices.len()
                 },
                 .Err(e) => {
-                    let detail: str = match e { .CreateFailed(m) => m, .UploadFailed(m) => m, .StillFailed(m) => m, .LightFailed(m) => m }
+                    let detail: str = match e { .CreateFailed(m) => m, .UploadFailed(m) => m, .StillFailed(m) => m, .LightFailed(m) => m, .StyleFailed(m) => m }
                     cleanup_meshes(app, rs.mesh_ids, rs.trans_mesh_ids, rs.tex_id)
                     rs.tex_id = gpu.TexArrayId { raw: 0u64 }
                     return .Err("chunk translucent mesh upload failed: ${detail}")
@@ -2527,6 +2541,7 @@ priv fn gpu_err_detail(e: gpu.GpuError) -> str {
         .UploadFailed(m) => m.clone(),
         .StillFailed(m) => m.clone(),
         .LightFailed(m) => m.clone(),
+        .StyleFailed(m) => m.clone(),
     }
 }
 
@@ -2910,6 +2925,176 @@ priv fn commit_world(
     })
 }
 
+/// Loads custom `.vxshader` cards from `dir` (up to 16): scans `*.vxshader`, parses the header,
+/// compiles the prelude-wrapped HLSL with dxc at runtime and registers the DXIL into the app's
+/// custom PSO slot `i`. Failed cards are kept in the list with `compiled = false` and their
+/// first-line dxc error so Studio / the CLI can surface them; built-in cards and LUTs keep
+/// working. Clears any previously registered custom PSOs first.
+priv fn load_custom_cards(app: gpu.App, dir: str, dxc: Option<str>) -> Vec<CustomCard> needs { std.sys.Fs, std.sys.Env, std.sys.Process, gpu.Vx } {
+    let out: Vec<CustomCard> = Vec.new<CustomCard>()
+    let _cleared: bool = app.clear_custom_styles()
+    let files: Vec<str> = scan_dir_ext(dir, ".vxshader")
+    let i: u64 = 0u64
+    while i < files.len() && i < 16u64 {
+        let path: str = files[i]
+        let stem: str = vx_file_stem(path)
+        let hdr: VxHeader = VxHeader { name: "", params: vx_params_zero(), param_count: 0u64 }
+        let card: CustomCard = custom_card_new(hdr, path, stem, stem)
+        card.slot = i.to_u32()
+        let src_res: Result<str, str> = try {
+            .Ok(std.sys.Fs.read_text(path)?)
+        } catch {
+            std.sys.IoError { .. } => .Err("could not read ${path}"),
+            std.Malformed { .. } => .Err("file is not valid UTF-8"),
+        }
+        match src_res {
+            .Ok(src) => {
+                let h2: VxHeader = parse_vxshader_header(src)
+                card.param_count = h2.param_count
+                let disp: str = if h2.name.len() > 0u64 { h2.name.clone() } else { stem.clone() }
+                card.name = disp
+                let vi: u64 = 0u64
+                while vi < 4u64 {
+                    card.params[vi].id = h2.params[vi].id.clone()
+                    card.params[vi].min = h2.params[vi].min
+                    card.params[vi].max = h2.params[vi].max
+                    card.params[vi].default = h2.params[vi].default
+                    card.values[vi] = if vi < h2.param_count { h2.params[vi].default } else { 0.0f32 }
+                    vi += 1u64
+                }
+                match dxc {
+                    .Some(d) => {
+                        let tag: str = "s${i}_${stem}"
+                        match compile_vxshader(d, src, tag) {
+                            .Ok(dxil) => {
+                                match app.register_custom_style(i.to_u32(), dxil) {
+                                    .Ok(_) => { card.compiled = true },
+                                    .Err(e) => { card.error = gpu_err_detail(e) },
+                                }
+                            },
+                            .Err(msg) => { card.error = msg },
+                        }
+                    },
+                    .None => { card.error = "dxc not found (set VOXEL_DXC or install the Windows SDK)" },
+                }
+            },
+            .Err(msg) => { card.error = msg },
+        }
+        custom_card_finish_labels(mut card)
+        out.push(card)
+        i += 1u64
+    }
+    out
+}
+
+/// Writes one startup/reload summary line for the custom card list + one `vxshader <file>:
+/// <error>` line per failed card (stdout; also visible in Studio → Finishing).
+priv fn log_custom_cards(q: QuickState, dir: str) needs { std.sys.Stdio } {
+    let msg: str = "custom cards: ${q.custom_cards.len()} from ${dir} (${q.custom_info_txt})\n"
+    let _ = write_out(msg)
+    let i: u64 = 0u64
+    while i < q.custom_cards.len() {
+        let c = q.custom_cards.view_of()[i]
+        if !c.compiled {
+            let e: str = "vxshader "
+            e.push(vx_file_name(c.file))
+            e.push(": ")
+            e.push(c.error)
+            e.push("\n")
+            let _ = write_out(e)
+        }
+        i += 1u64
+    }
+}
+
+/// Uploads the LUT selected by `q.lut_idx` to the GPU when it differs from `q.lut_path`
+/// (parses the .cube, converts to the N x N*N RGBA8 strip, calls App.set_lut). Selection None
+/// clears the LUT. Logs a one-line result; a bad/missing file clears the bound LUT and keeps
+/// the app alive.
+priv fn sync_lut(app: gpu.App, mut q: QuickState) -> bool needs { std.sys.Fs, gpu.Vx, std.sys.Stdio } {
+    let want: str = if q.lut_idx > 0u64 && q.lut_idx <= q.lut_files.len() {
+        q.lut_files.view_of()[q.lut_idx - 1u64].clone()
+    } else {
+        ""
+    }
+    if want == q.lut_path { return true }
+    if want.len() == 0u64 {
+        let _ = app.clear_lut()
+        q.lut_path = ""
+        return true
+    }
+    let text_res: Result<str, str> = try {
+        .Ok(std.sys.Fs.read_text(want)?)
+    } catch {
+        std.sys.IoError { .. } => .Err("could not read ${want}"),
+        std.Malformed { .. } => .Err("file is not valid UTF-8"),
+    }
+    match text_res {
+        .Ok(text) => {
+            match parse_cube_lut(text) {
+                .Ok(lut) => {
+                    let sz: u32 = lut.size.to_u32()
+                    let rgba: Vec<u8> = cube_lut_to_rgba8(lut)
+                    match app.set_lut(rgba, sz) {
+                        .Ok(_) => {
+                            q.lut_path = want.clone()
+                            let msg: str = "lut: loaded "
+                            msg.push(vx_file_name(want))
+                            msg.push(" (size ${sz})\n")
+                            let _ = write_out(msg)
+                            return true
+                        },
+                        .Err(e) => {
+                            let _ = app.clear_lut()
+                            q.lut_path = ""
+                            let msg: str = "lut "
+                            msg.push(vx_file_name(want))
+                            msg.push(": ")
+                            msg.push(gpu_err_detail(e))
+                            msg.push("\n")
+                            let _ = write_out(msg)
+                            return false
+                        },
+                    }
+                },
+                .Err(m) => {
+                    let _ = app.clear_lut()
+                    q.lut_path = ""
+                    let msg: str = "lut "
+                    msg.push(vx_file_name(want))
+                    msg.push(": ")
+                    msg.push(m)
+                    msg.push("\n")
+                    let _ = write_out(msg)
+                    return false
+                },
+            }
+        },
+        .Err(m) => {
+            let _ = app.clear_lut()
+            q.lut_path = ""
+            let msg: str = "lut "
+            msg.push(vx_file_name(want))
+            msg.push(": ")
+            msg.push(m)
+            msg.push("\n")
+            let _ = write_out(msg)
+            return false
+        },
+    }
+}
+
+/// Index of `path` in `files` (case-insensitive file-name match), or 0 when absent.
+pub fn lut_index_of(files: [str], path: str) -> u64 {
+    let name: str = vx_file_name(path)
+    let i: u64 = 0u64
+    while i < files.len() {
+        if vx_eq_ci(vx_file_name(files[i]), name) { return i + 1u64 }
+        i += 1u64
+    }
+    0u64
+}
+
 priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.mem.Arena, std.tasks.Tasks, gpu.Vx, std.sys.Process } {
     let args = std.os.args()
     let demo: str = "mesh"
@@ -3006,6 +3191,31 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     let has_style_arg: bool = false
     let style_color_arg: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
     let has_style_color_arg: bool = false
+    // Custom .vxshader effect cards + 3D LUT (M23): --style hlsl:<name>[,AMOUNT[,P0..P3]],
+    // --shader-dir DIR, --lut PATH|off, --lut-strength S, --lut-dir DIR.
+    let hlsl_arg: HlslStyleArg = HlslStyleArg {
+        name: "", amount: 0.8f32, has_amount: false,
+        params: [0.0f32, 0.0f32, 0.0f32, 0.0f32], has_param: [false, false, false, false],
+    }
+    let has_hlsl_arg: bool = false
+    let shader_dir_arg: str = ""
+    let lut_arg: str = ""
+    let has_lut_arg: bool = false
+    let lut_strength_arg: f32 = 1.0f32
+    let has_lut_strength_arg: bool = false
+    let lut_dir_arg: str = ""
+    let has_lut_dir_arg: bool = false
+    // Split toning + sharpen/clarity CLI overrides (M23; also persisted in settings).
+    let split_shadow_arg: i64 = -1i64
+    let split_highlight_arg: i64 = -1i64
+    let split_strength_arg: f32 = split_strength_default()
+    let has_split_strength_arg: bool = false
+    let split_balance_arg: f32 = split_balance_default()
+    let has_split_balance_arg: bool = false
+    let sharpen_arg: f32 = 0.0f32
+    let has_sharpen_arg: bool = false
+    let clarity_arg: f32 = 0.0f32
+    let has_clarity_arg: bool = false
     let cli_mat_rules: Vec<MaterialRule> = Vec.new<MaterialRule>()
     let has_mat_arg: bool = false
     // Diorama clip region flags (world mode): --clip, --clip-y, --clip-center, --no-clip.
@@ -3490,17 +3700,124 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             }
             ai += 1u64
         } else if a == "--style" && ai + 1u64 < args.len() {
-            match parse_style_arg(args[ai + 1u64]) {
-                .Some(sa) => {
-                    style_arg = sa
-                    has_style_arg = true
+            let sv: str = args[ai + 1u64]
+            if style_is_hlsl_spec(sv) {
+                match parse_style_arg_hlsl(sv) {
+                    .Some(ha) => {
+                        hlsl_arg = ha
+                        has_hlsl_arg = true
+                    },
+                    .None => {
+                        let _ = write_out("error: --style hlsl:<name>[,AMOUNT[,P0[,P1[,P2[,P3]]]]] (or custom:<name>): name required, AMOUNT 0..1, params floats\n")
+                        return 2u8
+                    },
+                }
+            } else {
+                match parse_style_arg(sv) {
+                    .Some(sa) => {
+                        style_arg = sa
+                        has_style_arg = true
+                    },
+                    .None => {
+                        let _ = write_out("error: --style expects KIND[,AMOUNT[,PARAM]] with KIND off|none|cel|toon|pixelate|posterize|halftone|dither|crt|rgb_split|sketch, or hlsl:<name>[,AMOUNT[,P0..P3]] for a custom .vxshader card\n")
+                        return 2u8
+                    },
+                }
+            }
+            ai += 1u64
+        } else if a == "--shader-dir" && ai + 1u64 < args.len() {
+            shader_dir_arg = args[ai + 1u64].clone()
+            ai += 1u64
+        } else if a == "--lut" && ai + 1u64 < args.len() {
+            lut_arg = args[ai + 1u64].clone()
+            has_lut_arg = true
+            ai += 1u64
+        } else if a == "--lut-strength" && ai + 1u64 < args.len() {
+            match tl_parse_f32(args[ai + 1u64]) {
+                .Some(v) => {
+                    lut_strength_arg = style_clamp01(v)
+                    has_lut_strength_arg = true
                 },
                 .None => {
-                    let _ = write_out("error: --style expects KIND[,AMOUNT[,PARAM]] with KIND off|none|cel|toon|pixelate|posterize|halftone|dither|crt|rgb_split|sketch and AMOUNT/PARAM 0..1\n")
+                    let _ = write_out("error: --lut-strength expects a number 0..1\n")
                     return 2u8
                 },
             }
             ai += 1u64
+        } else if a == "--lut-dir" && ai + 1u64 < args.len() {
+            lut_dir_arg = args[ai + 1u64].clone()
+            has_lut_dir_arg = true
+            ai += 1u64
+        } else if a == "--split-shadow" && ai + 1u64 < args.len() {
+            match resolve_split_shadow_arg(args[ai + 1u64]) {
+                .Some(v) => {
+                    split_shadow_arg = v.to_i64()
+                    ai += 1u64
+                },
+                .None => {
+                    let _ = write_out("error: --split-shadow expects off, teal, blue, purple or warm\n")
+                    return 2u8
+                },
+            }
+        } else if a == "--split-highlight" && ai + 1u64 < args.len() {
+            match resolve_split_highlight_arg(args[ai + 1u64]) {
+                .Some(v) => {
+                    split_highlight_arg = v.to_i64()
+                    ai += 1u64
+                },
+                .None => {
+                    let _ = write_out("error: --split-highlight expects off, warm, cream or cool\n")
+                    return 2u8
+                },
+            }
+        } else if a == "--split-strength" && ai + 1u64 < args.len() {
+            match tl_parse_f32(args[ai + 1u64]) {
+                .Some(v) => {
+                    split_strength_arg = style_clamp01(v)
+                    has_split_strength_arg = true
+                    ai += 1u64
+                },
+                .None => {
+                    let _ = write_out("error: --split-strength expects a number 0..1\n")
+                    return 2u8
+                },
+            }
+        } else if a == "--split-balance" && ai + 1u64 < args.len() {
+            match tl_parse_f32(args[ai + 1u64]) {
+                .Some(v) => {
+                    split_balance_arg = clamp_f(v, 0.2f32, 0.8f32)
+                    has_split_balance_arg = true
+                    ai += 1u64
+                },
+                .None => {
+                    let _ = write_out("error: --split-balance expects a number 0..1 (0.2..0.8 used)\n")
+                    return 2u8
+                },
+            }
+        } else if a == "--sharpen" && ai + 1u64 < args.len() {
+            match tl_parse_f32(args[ai + 1u64]) {
+                .Some(v) => {
+                    sharpen_arg = style_clamp01(v)
+                    has_sharpen_arg = true
+                    ai += 1u64
+                },
+                .None => {
+                    let _ = write_out("error: --sharpen expects a number 0..1\n")
+                    return 2u8
+                },
+            }
+        } else if a == "--clarity" && ai + 1u64 < args.len() {
+            match tl_parse_f32(args[ai + 1u64]) {
+                .Some(v) => {
+                    clarity_arg = style_clamp01(v)
+                    has_clarity_arg = true
+                    ai += 1u64
+                },
+                .None => {
+                    let _ = write_out("error: --clarity expects a number 0..1\n")
+                    return 2u8
+                },
+            }
         } else if a == "--style-color" && ai + 1u64 < args.len() {
             match parse_style_color_arg(args[ai + 1u64]) {
                 .Some(c) => {
@@ -3777,7 +4094,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             let detail: str = match e {
                 .CreateFailed(m) => m,
                 .UploadFailed(m) => m,
-                .StillFailed(m) => m, .LightFailed(m) => m,
+                .StillFailed(m) => m, .LightFailed(m) => m, .StyleFailed(m) => m,
             }
             let msg: str = "error: could not create the window/GPU device: "
             msg.push(detail)
@@ -3864,7 +4181,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         if style_arg.has_param { q.style_param = style_arg.param }
         if q.style_kind == 0u64 { q.style_amount = 0.0f32 }
         q.settings_rev += 1u64
-    } else if !no_settings && !has_recipe_arg {
+    } else if !has_hlsl_arg && !no_settings && !has_recipe_arg {
         q.style_kind = loaded_settings.style_kind.to_u64() % style_kind_count()
         q.style_amount = style_clamp01(loaded_settings.style_amount)
         q.style_param = style_clamp01(loaded_settings.style_param)
@@ -3874,6 +4191,32 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     if has_style_color_arg {
         q.style_rgb = style_color_arg
     }
+    // Grade tail persisted in settings (not touched by recipes or --style; LUT name resolved
+    // once the LUT folder is scanned below).
+    if !no_settings {
+        q.lut_strength = style_clamp01(loaded_settings.lut_strength)
+        q.split_shadow = loaded_settings.split_shadow.to_u64() % split_shadow_count()
+        q.shadow_tint = split_shadow_rgb(q.split_shadow)
+        q.split_highlight = loaded_settings.split_highlight.to_u64() % split_highlight_count()
+        q.highlight_tint = split_highlight_rgb(q.split_highlight)
+        q.split_strength = style_clamp01(loaded_settings.split_strength)
+        q.split_balance = clamp_f(loaded_settings.split_balance, 0.2f32, 0.8f32)
+        q.sharpen = style_clamp01(loaded_settings.sharpen)
+        q.clarity = style_clamp01(loaded_settings.clarity)
+    }
+    // Explicit CLI overrides for the grade tail (win over settings).
+    if split_shadow_arg >= 0i64 {
+        q.split_shadow = split_shadow_arg.to_u64() % split_shadow_count()
+        q.shadow_tint = split_shadow_rgb(q.split_shadow)
+    }
+    if split_highlight_arg >= 0i64 {
+        q.split_highlight = split_highlight_arg.to_u64() % split_highlight_count()
+        q.highlight_tint = split_highlight_rgb(q.split_highlight)
+    }
+    if has_split_strength_arg { q.split_strength = split_strength_arg }
+    if has_split_balance_arg { q.split_balance = clamp_f(split_balance_arg, 0.2f32, 0.8f32) }
+    if has_sharpen_arg { q.sharpen = sharpen_arg }
+    if has_clarity_arg { q.clarity = clarity_arg }
     if has_aspect_arg {
         q.aspect = aspect_arg
     } else if !no_settings && !has_recipe_arg {
@@ -4107,6 +4450,114 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         q.mat_rules.push(r)
         ri1 += 1u64
     }
+
+    // --- Custom .vxshader effect cards + 3D LUT (M23) ---
+    // Drop-in folders default to %LOCALAPPDATA%\Voxel\shaders and \luts; --shader-dir /
+    // VOXEL_SHADERS and --lut-dir override. Custom cards are compiled at runtime with dxc
+    // (VOXEL_DXC -> PATH -> newest Windows Kits bin) and registered into PSO slots 0..15;
+    // failures stay in the list with their error (Studio row + "vxshader <file>: <err>" log).
+    let data_root: str = app_data_dir()
+    let env_shaders: str = std.sys.Env.var("VOXEL_SHADERS") ?? ""
+    let shader_dir: str = if shader_dir_arg.len() > 0u64 {
+        shader_dir_arg.clone()
+    } else if env_shaders.len() > 0u64 {
+        env_shaders.clone()
+    } else {
+        std.path.join(data_root, custom_shaders_rel())
+    }
+    let lut_dir: str = if has_lut_dir_arg {
+        lut_dir_arg.clone()
+    } else {
+        std.path.join(data_root, custom_luts_rel())
+    }
+    let dxc_path: Option<str> = find_dxc()
+    q.custom_cards = load_custom_cards(app, shader_dir, dxc_path)
+    q.style_custom_refresh()
+    log_custom_cards(q, shader_dir)
+    // Style precedence: --style hlsl:... > recipe > settings > none (resolved against the
+    // loaded cards by exact name / stem, else case-insensitive substring; unknown -> exit 2).
+    if has_hlsl_arg {
+        match resolve_custom_card(q.custom_cards.view_of(), hlsl_arg.name) {
+            .Some(idx) => {
+                q.style_set_custom(idx.to_i64())
+                if hlsl_arg.has_amount {
+                    q.style_amount = hlsl_arg.amount
+                } else if q.style_amount < 0.05f32 {
+                    q.style_amount = style_default_amount()
+                }
+                if hlsl_arg.has_param[0u64] { q.style_param = clamp_vx_param(hlsl_arg.params[0u64]) }
+                if hlsl_arg.has_param[1u64] { q.style_param2 = clamp_vx_param(hlsl_arg.params[1u64]) }
+                if hlsl_arg.has_param[2u64] { q.style_param3 = clamp_vx_param(hlsl_arg.params[2u64]) }
+                if hlsl_arg.has_param[3u64] { q.style_param4 = clamp_vx_param(hlsl_arg.params[3u64]) }
+                let c = q.custom_cards.view_of()[idx]
+                if !c.compiled {
+                    let m: str = "vxshader "
+                    m.push(vx_file_name(c.file))
+                    m.push(": ")
+                    m.push(c.error)
+                    m.push("\ncustom card failed to compile; selected without a custom pass\n")
+                    let _ = write_out(m)
+                }
+                q.settings_rev += 1u64
+            },
+            .None => {
+                let m: str = "error: --style hlsl: no custom card matches '"
+                m.push(hlsl_arg.name)
+                m.push("' in ${shader_dir}; available: ")
+                m.push(custom_card_names_summary(q.custom_cards.view_of()))
+                m.push("\n")
+                let _ = write_out(m)
+                app.destroy()
+                return 2u8
+            },
+        }
+    }
+    // LUT folder scan + selection: --lut PATH|off > settings lut_name > None.
+    q.lut_files = scan_dir_ext(lut_dir, ".cube")
+    if has_lut_arg {
+        let low: str = std.text.lower(std.text.trim(lut_arg))
+        if low == "off" || low == "none" || low == "0" {
+            q.lut_idx = 0u64
+        } else {
+            let found: bool = false
+            match resolve_lut_file(q.lut_files.view_of(), lut_arg) {
+                .Some(p) => {
+                    q.lut_idx = lut_index_of(q.lut_files.view_of(), p)
+                    found = true
+                },
+                .None => {},
+            }
+            if !found {
+                // Explicit path outside the LUT folder (e.g. app\luts\teal_orange.cube):
+                // accept when it exists as a file and add it to the cycle list.
+                let ex: bool = std.sys.Fs.exists(lut_arg) catch { std.sys.IoError { .. } => false }
+                if ex {
+                    q.lut_files.push(lut_arg.clone())
+                    q.lut_idx = q.lut_files.len()
+                } else {
+                    let m: str = "error: --lut: '${lut_arg}' not found in ${lut_dir} (${q.lut_files.len()} .cube file(s)); pass a path, a file name/stem, or off\n"
+                    let _ = write_out(m)
+                    app.destroy()
+                    return 2u8
+                }
+            }
+        }
+    } else if !no_settings && !has_recipe_arg && loaded_settings.lut_name.len() > 0u64 {
+        let ex: bool = std.sys.Fs.exists(loaded_settings.lut_name) catch { std.sys.IoError { .. } => false }
+        if ex && (std.text.contains(loaded_settings.lut_name, "\\") || std.text.contains(loaded_settings.lut_name, "/")) {
+            q.lut_files.push(loaded_settings.lut_name.clone())
+            q.lut_idx = q.lut_files.len()
+        } else {
+            match resolve_lut_file(q.lut_files.view_of(), loaded_settings.lut_name) {
+                .Some(p) => { q.lut_idx = lut_index_of(q.lut_files.view_of(), p) },
+                .None => { q.lut_idx = 0u64 },
+            }
+        }
+    }
+    if has_lut_strength_arg { q.lut_strength = lut_strength_arg }
+    q.lut_refresh()
+    let _ = sync_lut(app, mut q)
+    let lut_prev_idx: u64 = q.lut_idx
 
     let cur_w: u32 = st0.width
     let cur_h: u32 = st0.height
@@ -4349,6 +4800,47 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         }
         if app.should_quit() { running = false }
         if !running { break }
+        // --- Studio → Finishing "Reload custom cards" / "Reload LUTs" / LUT cycle change (M23):
+        //     between frames. A custom reload re-scans + recompiles + re-registers the .vxshader
+        //     folder and keeps the same card selected when its stem still exists. ---
+        if q.custom_reload_requested {
+            q.custom_reload_requested = false
+            let keep_stem: str = ""
+            if q.custom_card_active() { keep_stem = q.custom_cards.view_of()[q.style_custom.to_u64()].stem.clone() }
+            q.custom_cards = load_custom_cards(app, shader_dir, dxc_path)
+            let sel: i64 = -1i64
+            if keep_stem.len() > 0u64 {
+                let si: u64 = 0u64
+                while si < q.custom_cards.len() {
+                    if q.custom_cards.view_of()[si].stem == keep_stem { sel = si.to_i64() }
+                    si += 1u64
+                }
+            }
+            q.style_custom = sel
+            q.style_custom_refresh()
+            log_custom_cards(q, shader_dir)
+        }
+        if q.lut_reload_requested {
+            q.lut_reload_requested = false
+            let cur_name: str = ""
+            if q.lut_idx > 0u64 && q.lut_idx <= q.lut_files.len() {
+                cur_name = vx_file_name(q.lut_files.view_of()[q.lut_idx - 1u64]).clone()
+            }
+            q.lut_files = scan_dir_ext(lut_dir, ".cube")
+            q.lut_idx = 0u64
+            if cur_name.len() > 0u64 {
+                match resolve_lut_file(q.lut_files.view_of(), cur_name) {
+                    .Some(p) => { q.lut_idx = lut_index_of(q.lut_files.view_of(), p) },
+                    .None => {},
+                }
+            }
+            q.lut_refresh()
+            lut_prev_idx = 0xFFFFFFFFFFFFFFFFu64
+        }
+        if q.lut_idx != lut_prev_idx {
+            lut_prev_idx = q.lut_idx
+            let _ = sync_lut(app, mut q)
+        }
         // --- Pending world loads / mode switches (home actions, world chip, Studio "Open
         //     world…", recent rows, drag & drop). Runs between frames so the modal folder picker
         //     blocks cleanly and the next frame already renders the new world / demo. ---

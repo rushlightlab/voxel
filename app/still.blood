@@ -1060,7 +1060,7 @@ priv fn render_still_encoded(
                 let detail: str = match e {
                     .CreateFailed(m) => m,
                     .UploadFailed(m) => m,
-                    .StillFailed(m) => m, .LightFailed(m) => m,
+                    .StillFailed(m) => m, .LightFailed(m) => m, .StyleFailed(m) => m,
                 }
                 return .Err("still render failed: ${detail}")
             },

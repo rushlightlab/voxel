@@ -101,6 +101,20 @@ pub struct LightRig {
     pub style_param: f32,
     pub style_param2: f32,
     pub style_rgb: [f32; 3],
+    /// Custom .vxshader card (-1 none, else PSO slot 0..15; takes precedence over style_kind)
+    /// and its params 2/3 (params 0/1 ride in style_param/style_param2).
+    pub style_custom: i32,
+    pub style_param3: f32,
+    pub style_param4: f32,
+    /// Requested grade tail: 3D LUT blend 0..1, split toning (strength, balance, shadow and
+    /// highlight tint colours with 0.5 = neutral), sharpen 0..1 and clarity 0..1.
+    pub lut_strength: f32,
+    pub split_strength: f32,
+    pub split_balance: f32,
+    pub shadow_tint: [f32; 3],
+    pub highlight_tint: [f32; 3],
+    pub sharpen: f32,
+    pub clarity: f32,
     /// Default camera filter id for this rig (reset when the preset is selected).
     pub filter_id: str,
 }
@@ -261,6 +275,16 @@ pub fn time_rig(t: f32) -> LightRig {
         style_param: 0.5f32,
         style_param2: 0.5f32,
         style_rgb: [0.0f32, 0.0f32, 0.0f32],
+        style_custom: -1i32,
+        style_param3: 0.5f32,
+        style_param4: 0.5f32,
+        lut_strength: 0.0f32,
+        split_strength: 0.0f32,
+        split_balance: 0.5f32,
+        shadow_tint: [0.5f32, 0.5f32, 0.5f32],
+        highlight_tint: [0.5f32, 0.5f32, 0.5f32],
+        sharpen: 0.0f32,
+        clarity: 0.0f32,
         filter_id: "natural",
     }
 }
@@ -564,6 +588,16 @@ priv fn rig_neutral() -> LightRig {
         style_param: 0.5f32,
         style_param2: 0.5f32,
         style_rgb: [0.0f32, 0.0f32, 0.0f32],
+        style_custom: -1i32,
+        style_param3: 0.5f32,
+        style_param4: 0.5f32,
+        lut_strength: 0.0f32,
+        split_strength: 0.0f32,
+        split_balance: 0.5f32,
+        shadow_tint: [0.5f32, 0.5f32, 0.5f32],
+        highlight_tint: [0.5f32, 0.5f32, 0.5f32],
+        sharpen: 0.0f32,
+        clarity: 0.0f32,
         filter_id: "natural",
     }
 }
@@ -1786,6 +1820,16 @@ pub fn time_in_rig(base: LightRig, t: f32) -> LightRig {
         style_param: base.style_param,
         style_param2: base.style_param2,
         style_rgb: base.style_rgb,
+        style_custom: base.style_custom,
+        style_param3: base.style_param3,
+        style_param4: base.style_param4,
+        lut_strength: base.lut_strength,
+        split_strength: base.split_strength,
+        split_balance: base.split_balance,
+        shadow_tint: base.shadow_tint,
+        highlight_tint: base.highlight_tint,
+        sharpen: base.sharpen,
+        clarity: base.clarity,
         filter_id: base.filter_id.clone(),
     }
 }
@@ -1874,6 +1918,16 @@ pub fn rig_to_params(
         style_param: rig.style_param,
         style_param2: rig.style_param2,
         style_rgb: rig.style_rgb,
+        style_param3: rig.style_param3,
+        style_param4: rig.style_param4,
+        style_custom_slot: if rig.style_custom >= 0i32 { rig.style_custom.to_f32() + 1.0f32 } else { 0.0f32 },
+        lut_strength: rig.lut_strength,
+        split_strength: rig.split_strength,
+        split_balance: rig.split_balance,
+        shadow_tint: rig.shadow_tint,
+        highlight_tint: rig.highlight_tint,
+        sharpen: rig.sharpen,
+        clarity: rig.clarity,
     }
 }
 
@@ -2576,6 +2630,15 @@ pub fn resolve_fx_arg(arg: str) -> Option<u64> {
 /// None (see apply_recipe).
 pub fn QuickState.style_set_kind(mut q: QuickState, kind: u64) {
     let k: u64 = kind % style_kind_count()
+    // Selecting any built-in card clears a custom .vxshader selection.
+    if q.style_custom >= 0i64 {
+        q.style_custom = -1i64
+        q.style_param = style_default_param(k)
+        q.style_kind = k
+        if k != 0u64 && q.style_amount < 0.05f32 { q.style_amount = style_default_amount() }
+        q.settings_rev += 1u64
+        return
+    }
     if k != q.style_kind {
         q.style_kind = k
         q.style_param = style_default_param(k)
@@ -2584,10 +2647,132 @@ pub fn QuickState.style_set_kind(mut q: QuickState, kind: u64) {
     }
 }
 
-/// Cycles the effect card (next when prev is false, previous when true).
+/// Cycles the built-in effect card (next when prev is false, previous when true).
 pub fn QuickState.cycle_style_card(mut q: QuickState, prev: bool) {
     let next: u64 = if prev { prev_style_kind(q.style_kind) } else { next_style_kind(q.style_kind) }
     q.style_set_kind(next)
+}
+
+/// True when a loaded custom card is selected.
+pub fn QuickState.custom_card_active(q: QuickState) -> bool {
+    q.style_custom >= 0i64 && q.style_custom.to_u64() < q.custom_cards.len()
+}
+
+/// Combined card-cycle position: 0..8 built-ins (None, Cel .. Sketch), then 9.. = custom cards.
+pub fn QuickState.style_card_pos(q: QuickState) -> u64 {
+    if q.custom_card_active() { return 9u64 + q.style_custom.to_u64() }
+    q.style_kind % style_kind_count()
+}
+
+/// Total entries in the card cycle (9 built-ins + loaded custom cards).
+pub fn QuickState.style_card_total(q: QuickState) -> u64 {
+    9u64 + q.custom_cards.len()
+}
+
+/// Selects a custom card by index: clears the built-in card, lifts amount to the 0.8 default
+/// when it was 0, and loads the card's declared parameter defaults into style_param..style_param4.
+pub fn QuickState.style_set_custom(mut q: QuickState, idx: i64) {
+    if idx < 0i64 || idx.to_u64() >= q.custom_cards.len() {
+        q.style_custom = -1i64
+        return
+    }
+    let i: u64 = idx.to_u64()
+    if q.style_custom != idx || q.style_kind != 0u64 {
+        let c = q.custom_cards.view_of()[i]
+        q.style_custom = idx
+        q.style_kind = 0u64
+        q.style_param = if c.param_count > 0u64 { c.params[0u64].default } else { 0.0f32 }
+        q.style_param2 = if c.param_count > 1u64 { c.params[1u64].default } else { 0.0f32 }
+        q.style_param3 = if c.param_count > 2u64 { c.params[2u64].default } else { 0.0f32 }
+        q.style_param4 = if c.param_count > 3u64 { c.params[3u64].default } else { 0.0f32 }
+        if q.style_amount < 0.05f32 { q.style_amount = style_default_amount() }
+        q.settings_rev += 1u64
+    }
+}
+
+/// Sets the combined card-cycle position (mod total): 0..8 built-in cards, 9.. = custom cards.
+pub fn QuickState.style_set_card_pos(mut q: QuickState, pos: u64) {
+    let total: u64 = q.style_card_total()
+    let p: u64 = pos % total
+    if p < 9u64 {
+        q.style_set_kind(p)
+    } else {
+        q.style_set_custom((p - 9u64).to_i64())
+    }
+}
+
+/// Cycles the whole card list (built-ins then custom cards, wraps) — Studio Card cycle. With no
+/// custom cards loaded this is exactly the built-in cycle (None -> Cel -> ... -> Sketch -> None).
+pub fn QuickState.cycle_style_card_custom(mut q: QuickState, prev: bool) {
+    if q.custom_cards.len() == 0u64 {
+        q.cycle_style_card(prev)
+        return
+    }
+    let total: u64 = q.style_card_total()
+    let pos: u64 = q.style_card_pos() % total
+    let next: u64 = if prev { (pos + total - 1u64) % total } else { (pos + 1u64) % total }
+    q.style_set_card_pos(next)
+}
+
+/// Rebuilds the cached custom-card info/error strings ("Custom cards: N loaded (M failed)",
+/// first failure text) after loading/reloading cards.
+pub fn QuickState.style_custom_refresh(mut q: QuickState) {
+    let loaded: u64 = 0u64
+    let failed: u64 = 0u64
+    let first_err: str = ""
+    let first_name: str = ""
+    let i: u64 = 0u64
+    while i < q.custom_cards.len() {
+        let c = q.custom_cards.view_of()[i]
+        if c.compiled {
+            loaded += 1u64
+        } else {
+            failed += 1u64
+            if first_err.len() == 0u64 {
+                first_name = c.stem.clone()
+                first_err = c.error.clone()
+            }
+        }
+        i += 1u64
+    }
+    q.custom_info_txt = "Custom cards: ${loaded} loaded (${failed} failed)"
+    if failed > 0u64 {
+        let e: str = "${first_name}: ${first_err}"
+        q.custom_error_txt = e
+    } else {
+        q.custom_error_txt = ""
+    }
+    if !q.custom_card_active() && q.style_custom >= 0i64 { q.style_custom = -1i64 }
+}
+
+/// Rebuilds the cached LUT info string from lut_files / lut_idx (call on load / cycle / reload).
+pub fn QuickState.lut_refresh(mut q: QuickState) {
+    if q.lut_files.len() == 0u64 {
+        q.lut_idx = 0u64
+    } else if q.lut_idx > q.lut_files.len() {
+        q.lut_idx = 0u64
+    }
+    if q.lut_idx == 0u64 {
+        q.lut_info_txt = "LUT: none (${q.lut_files.len()} files)"
+    } else {
+        let name: str = vx_file_name(q.lut_files.view_of()[q.lut_idx - 1u64])
+        q.lut_info_txt = "${name} · ${q.lut_files.len()} file(s)"
+    }
+}
+
+/// Resets the requested grade tail (LUT, split tone, sharpen, clarity) to defaults.
+pub fn QuickState.grade_reset(mut q: QuickState) {
+    q.lut_idx = 0u64
+    q.lut_strength = 1.0f32
+    q.split_shadow = 0u64
+    q.split_highlight = 0u64
+    q.split_strength = split_strength_default()
+    q.split_balance = split_balance_default()
+    q.shadow_tint = [0.5f32, 0.5f32, 0.5f32]
+    q.highlight_tint = [0.5f32, 0.5f32, 0.5f32]
+    q.sharpen = 0.0f32
+    q.clarity = 0.0f32
+    q.lut_refresh()
 }
 
 /// Cycles the Cel/Sketch outline colour (Black -> Ink navy -> Neon amber -> White) and resolves
@@ -2605,8 +2790,11 @@ pub fn QuickState.style_reset(mut q: QuickState) {
     q.style_amount = style_default_amount()
     q.style_param = style_default_param(0u64)
     q.style_param2 = 0.5f32
+    q.style_param3 = 0.5f32
+    q.style_param4 = 0.5f32
     q.style_outline = 0u64
     q.style_rgb = style_outline_rgb(0u64)
+    q.style_custom = -1i64
 }
 
 /// FX override floors when a layer is switched on: flare -> max(base, 0.75), leak -> max(base,
@@ -2677,6 +2865,36 @@ pub struct QuickState {
     pub style_param2: f32,
     pub style_outline: u64,
     pub style_rgb: [f32; 3],
+    /// Custom .vxshader card selection: -1 none, else index into `custom_cards` (takes
+    /// precedence over `style_kind`). Params 0..3 are stored in style_param / style_param2 /
+    /// style_param3 / style_param4 as ACTUAL values (min..max from the card header).
+    pub style_custom: i64,
+    pub style_param3: f32,
+    pub style_param4: f32,
+    /// Loaded custom .vxshader cards (filled by the app loop at startup / Reload; cached labels,
+    /// no per-frame string building) and the cached "Custom cards: N loaded (M failed)" info
+    /// text + first error text shown in Studio → Finishing.
+    pub custom_cards: Vec<CustomCard>,
+    pub custom_reload_requested: bool,
+    pub custom_info_txt: str,
+    pub custom_error_txt: str,
+    /// LUT drop-in folder scan (`.cube` paths, index 0 = None in the Studio cycle), selected
+    /// cycle index, the path currently uploaded to the GPU ("" = none) and cached info text.
+    pub lut_files: Vec<str>,
+    pub lut_idx: u64,
+    pub lut_path: str,
+    pub lut_reload_requested: bool,
+    pub lut_info_txt: str,
+    pub lut_strength: f32,
+    /// Split toning + sharpen/clarity (Studio → Finishing).
+    pub split_shadow: u64,
+    pub split_highlight: u64,
+    pub split_strength: f32,
+    pub split_balance: f32,
+    pub shadow_tint: [f32; 3],
+    pub highlight_tint: [f32; 3],
+    pub sharpen: f32,
+    pub clarity: f32,
     pub aspect: FrameAspect,
     // --- Find a shot (auto scout) candidates from the latest region scan (fixed-size) ---
     pub shot_n: u64,
@@ -2909,6 +3127,27 @@ pub fn QuickState.new() -> QuickState {
         style_param2: 0.5f32,
         style_outline: 0u64,
         style_rgb: [0.0f32, 0.0f32, 0.0f32],
+        style_custom: -1i64,
+        style_param3: 0.5f32,
+        style_param4: 0.5f32,
+        custom_cards: Vec.new<CustomCard>(),
+        custom_reload_requested: false,
+        custom_info_txt: "Custom cards: 0 loaded (0 failed)",
+        custom_error_txt: "",
+        lut_files: Vec.new<str>(),
+        lut_idx: 0u64,
+        lut_path: "",
+        lut_reload_requested: false,
+        lut_info_txt: "",
+        lut_strength: 1.0f32,
+        split_shadow: 0u64,
+        split_highlight: 0u64,
+        split_strength: split_strength_default(),
+        split_balance: split_balance_default(),
+        shadow_tint: [0.5f32, 0.5f32, 0.5f32],
+        highlight_tint: [0.5f32, 0.5f32, 0.5f32],
+        sharpen: 0.0f32,
+        clarity: 0.0f32,
         aspect: FrameAspect.Wide16x9,
         shot_n: 0u64,
         shot_idx: 0u64,
@@ -3169,12 +3408,33 @@ pub fn QuickState.current_rig(q: QuickState) -> LightRig {
     let tweaked = apply_tweaks(merged, q.tweaks)
     let out = apply_fx(apply_filter(tweaked, filter_at(q.filter_idx)), q.fx_layer)
     // Effect card: stamped after filter/FX so it is never scaled by a camera filter and stays
-    // independent of the look preset.
-    out.style_kind = q.style_kind.to_u32()
+    // independent of the look preset. A selected custom card takes precedence over style_kind:
+    // its four params are ACTUAL values (not clamped to 0..1), amount stays 0..1.
+    let cust: bool = q.custom_card_active()
+    out.style_custom = if cust { q.custom_cards.view_of()[q.style_custom.to_u64()].slot.to_i32() } else { -1i32 }
+    out.style_kind = if cust { 0u32 } else { q.style_kind.to_u32() }
     out.style_amount = style_clamp01(q.style_amount)
-    out.style_param = style_clamp01(q.style_param)
-    out.style_param2 = style_clamp01(q.style_param2)
+    if cust {
+        out.style_param = clamp_vx_param(q.style_param)
+        out.style_param2 = clamp_vx_param(q.style_param2)
+        out.style_param3 = clamp_vx_param(q.style_param3)
+        out.style_param4 = clamp_vx_param(q.style_param4)
+    } else {
+        out.style_param = style_clamp01(q.style_param)
+        out.style_param2 = style_clamp01(q.style_param2)
+        out.style_param3 = 0.5f32
+        out.style_param4 = 0.5f32
+    }
     out.style_rgb = q.style_rgb
+    // Requested grade tail: LUT blend, split toning, sharpen, clarity (all independent of the
+    // look/filter/FX chain; 0/false keeps the composite byte-identical).
+    out.lut_strength = style_clamp01(q.lut_strength)
+    out.split_strength = style_clamp01(q.split_strength)
+    out.split_balance = if q.split_balance < 0.05f32 { 0.05f32 } else if q.split_balance > 0.95f32 { 0.95f32 } else { q.split_balance }
+    out.shadow_tint = q.shadow_tint
+    out.highlight_tint = q.highlight_tint
+    out.sharpen = style_clamp01(q.sharpen)
+    out.clarity = style_clamp01(q.clarity)
     out
 }
 

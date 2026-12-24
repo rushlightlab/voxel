@@ -31,9 +31,12 @@
 //                   highlight taps along 0/60/120 deg),
 //                   bloom add tinted by halation (warm red-orange), exposure, ACES (Narkowicz),
 //                   contrast around 0.5, lift + gamma, saturation around luma + mono desaturate,
-//                   warmth + RGB tint, optional underwater tint (camera below g_water2.y),
-//                   vignette, display-space light leaks (3 edge-anchored procedural colour
-//                   blobs, screen-weighted add), animated film grain (stronger in shadows).
+//                   sharpen (9-tap unsharp) / clarity (8-tap ring) on the HDR scene before
+//                   particles, split toning after mono before warmth, warmth + RGB tint, optional
+//                   underwater tint (camera below g_water2.y), display-referred 3D LUT (t5 strip,
+//                   manual trilinear in sRGB-encoded space, lerp by g_style2.w), vignette,
+//                   display-space light leaks (3 edge-anchored procedural colour blobs,
+//                   screen-weighted add), animated film grain (stronger in shadows).
 //   6. fxaa_ps      LDR intermediate (t0, raw sRGB bytes via a UNORM SRV) -> swapchain/still
 //                   sRGB RTV: FXAA 3.11-lite luma edge detect + directional blur (~9 taps),
 //                   computed in encoded (perceptual) space, then decoded to linear before the
@@ -45,15 +48,21 @@
 //     p1 = (warmth, vignette, aspect, exposure)
 //     p2 = (blur dir x, blur dir y, src texel x, src texel y) for bloom passes; for godray_ps:
 //          p2 = (sun_uv.x, sun_uv.y, sun_visible, screen_aspect)
-//   b1 root CBV: 576 B SceneConstants (inv_view_proj, camera_pos, g_filters, g_grade_tint, g_dof,
+//   b1 root CBV: 688 B SceneConstants (inv_view_proj, camera_pos, g_filters, g_grade_tint, g_dof,
 //                g_tilt, g_extra = emissive/leaf/godray params, g_sky_extra.zw = screen size,
 //                g_water2.y = water_level for the underwater tint, g_clouds/g_particles for the
 //                particles pass, g_lens_sun = sun_uv.x/sun_uv.y/sun_visible/aspect,
-//                g_fx = lens_flare/leak/leak_phase/star_filter)
-//   t0 / t1 / t2 / t3 / t4 descriptor tables: 1 SRV each (pixel visibility) — HDR scene (or the
-//     quarter bloom source for godray_ps), half bloom, quarter bloom, scene depth (R32_FLOAT
-//     view of D32_FLOAT, heap slot 67), god-ray target (quarter-res RGBA16F)
+//                g_fx = lens_flare/leak/leak_phase/star_filter, g_style/g_style_rgb effect card,
+//                g_style2 = style_param3/4, custom slot+1, lut_strength, g_grade2 = split
+//                strength/balance, sharpen, clarity, g_split_sh/g_split_hi = tint colours)
+//   t0 / t1 / t2 / t3 / t4 / t5 descriptor tables: 1 SRV each (pixel visibility) — HDR scene (or
+//     the quarter bloom source for godray_ps), half bloom, quarter bloom, scene depth (R32_FLOAT
+//     view of D32_FLOAT, heap slot 67), god-ray target (quarter-res RGBA16F), LUT strip
+//     (N x N*N RGB8 UNORM, SRV heap slot 77; 1x1 dummy until vx_set_lut)
 //   s0 static sampler: linear, clamp, pixel visibility
+// User-authored custom effect cards (.vxshader, app/style.blood) use their own root signature
+// and PSO (root constants b0 = 24 dwords, t0 SRV = the graded LDR intermediate, s0 linear
+// clamp sampler, RTV format B8G8R8A8_UNORM), not this file.
 //
 // Compiled offline to signed SM 6.0 DXIL by gpu/shaders/build.ps1 -> gpu/native/post_dxil.inc.
 
@@ -98,6 +107,10 @@ cbuffer PostScene : register(b1) {
     float4 g_pt;       // x pt_samples, y pt_bounces, z path_traced flag, w reserved (layout spacer; post ignores it)
     float4 g_style;    // x style_kind (0 none, 1 cel .. 8 sketch), y amount 0..1, z param 0..1, w param2 0..1
     float4 g_style_rgb; // rgb outline/tint colour (display sRGB 0..1), w custom flag
+    float4 g_style2;   // x style_param3, y style_param4, z custom card slot+1 (0 = none), w lut_strength 0..1
+    float4 g_grade2;   // x split_strength 0..1, y split_balance 0.05..0.95, z sharpen 0..1, w clarity 0..1
+    float4 g_split_sh; // rgb shadow tint colour (0.5 = neutral), w reserved
+    float4 g_split_hi; // rgb highlight tint colour (0.5 = neutral), w reserved
 };
 
 Texture2D<float4> t_src : register(t0);
@@ -105,6 +118,7 @@ Texture2D<float4> t_bloom_half : register(t1);
 Texture2D<float4> t_bloom_quarter : register(t2);
 Texture2D<float> t_depth : register(t3);
 Texture2D<float4> t_godray : register(t4);
+Texture2D<float4> t_lut : register(t5); // 3D LUT strip: width N, height N*N (row = b*N + g, col = r), RGB8 UNORM
 SamplerState s_linear : register(s0);
 
 struct PostVSOut {
@@ -120,6 +134,25 @@ PostVSOut post_vs(uint vid : SV_VertexID) {
     return o;
 }
 
+// Fullscreen VS for custom .vxshader effect cards (their own root signature/PSO, see
+// vx_style_register_custom in vx_gpu.c). It declares uv (TEXCOORD0) BEFORE SV_Position so the
+// output registers are TEXCOORD0 @0, SV_Position @1 — matching the input signature of a minimal
+// user pixel shader `float4 main(float2 uv : TEXCOORD0) : SV_Target` (whose single input the
+// compiler assigns to register 0). post_vs above puts SV_Position @0 and TEXCOORD0 @1, which
+// such a one-input pixel shader would reject at PSO creation (stage linkage error).
+struct CustomVSOut {
+    float2 uv : TEXCOORD0;
+    float4 pos : SV_Position;
+};
+
+CustomVSOut custom_vs(uint vid : SV_VertexID) {
+    float2 uv = float2((float)((vid << 1u) & 2u), (float)(vid & 2u)); // (0,0) (2,0) (0,2)
+    CustomVSOut o;
+    o.uv = uv;
+    o.pos = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0);
+    return o;
+}
+
 float3 aces_narkowicz(float3 x) {
     const float a = 2.51;
     const float b = 0.03;
@@ -127,6 +160,20 @@ float3 aces_narkowicz(float3 x) {
     const float d = 0.59;
     const float e = 0.14;
     return saturate((x * (a * x + b)) / (x * (c * x + d) + e));
+}
+
+// sRGB OETF / EOTF (used by the display-referred LUT pass and by fxaa_ps).
+float3 srgb_to_linear(float3 c) {
+    float3 lo = c / 12.92;
+    float3 hi = pow((max(c, float3(0.0, 0.0, 0.0)) + 0.055) / 1.055, 2.4);
+    return lerp(hi, lo, step(c, float3(0.04045, 0.04045, 0.04045)));
+}
+
+float3 linear_to_srgb(float3 c) {
+    float3 x = saturate(c);
+    float3 lo = x * 12.92;
+    float3 hi = 1.055 * pow(max(x, float3(1e-7, 1e-7, 1e-7)), 1.0 / 2.4) - 0.055;
+    return lerp(lo, hi, step(float3(0.0031308, 0.0031308, 0.0031308), x));
 }
 
 // 1. Bright-pass + 4-tap half-res downsample of the HDR scene. Soft-knee threshold keeps a
@@ -725,6 +772,39 @@ float4 composite_ps(PostVSOut i) : SV_Target {
         alpha = acc_a / wsum;
     }
 
+    // --- Sharpen + clarity (linear HDR scene, before tonemap). Sharpen = 9-tap unsharp mask
+    //     (centre - 3x3 box average) at +-1 px; clarity = 8-tap wide ring (radius 10 px scaled by
+    //     height / 720) local-contrast unsharp. Both skipped entirely when 0. ---
+    if (g_grade2.z > 0.0005 || g_grade2.w > 0.0005) {
+        float2 texel = 1.0 / screen_sz;
+        if (g_grade2.z > 0.0005) {
+            float3 sum = hdr;
+            [unroll] for (int sy = -1; sy <= 1; sy++) {
+                [unroll] for (int sx = -1; sx <= 1; sx++) {
+                    if (sx != 0 || sy != 0) {
+                        float2 suv = clamp(i.uv + float2((float)sx, (float)sy) * texel,
+                                           float2(0.0005, 0.0005), float2(0.9995, 0.9995));
+                        sum += t_src.SampleLevel(s_linear, suv, 0).rgb;
+                    }
+                }
+            }
+            float3 avg = sum * (1.0 / 9.0);
+            hdr = max(hdr + (hdr - avg) * (g_grade2.z * 0.55), 0.0);
+        }
+        if (g_grade2.w > 0.0005) {
+            float rad = 10.0 * (screen_sz.y / 720.0);
+            float3 ring = float3(0.0, 0.0, 0.0);
+            [unroll] for (int k = 0; k < 8; k++) {
+                float ang = (float)k * 0.7853981634;
+                float2 suv = clamp(i.uv + float2(cos(ang), sin(ang)) * rad * texel,
+                                   float2(0.0005, 0.0005), float2(0.9995, 0.9995));
+                ring += t_src.SampleLevel(s_linear, suv, 0).rgb;
+            }
+            ring *= 0.125;
+            hdr = max(hdr + (hdr - ring) * (g_grade2.w * 0.30), 0.0);
+        }
+    }
+
     // --- Atmosphere / weather particles (linear HDR over the DOF result, pre-exposure/bloom) ---
     if (g_clouds.z > 0.5 && g_clouds.w > 0.001) {
         float4 parts = particles_at(i);
@@ -767,6 +847,20 @@ float4 composite_ps(PostVSOut i) : SV_Target {
     float luma2 = dot(c, float3(0.2126, 0.7152, 0.0722));
     c = lerp(c, float3(luma2, luma2, luma2), mono);
 
+    // --- Split toning: luma-weighted multiplicative shadow / highlight tints (0.5 = neutral).
+    //     Shadow weight falls from 1 at black to 0 at the balance luma; highlight weight rises
+    //     from 0 at the balance luma to 1 at white. Each tint gain is 2 * tint colour. ---
+    float split_strength = saturate(g_grade2.x);
+    if (split_strength > 0.0005) {
+        float l3 = saturate(dot(c, float3(0.2126, 0.7152, 0.0722)));
+        float sb = clamp(g_grade2.y, 0.05, 0.95);
+        float w_sh = 1.0 - smoothstep(0.0, sb, l3);
+        float w_hi = smoothstep(sb, 1.0, l3);
+        float3 sh_gain = lerp(float3(1.0, 1.0, 1.0), g_split_sh.rgb * 2.0, w_sh * split_strength);
+        float3 hi_gain = lerp(float3(1.0, 1.0, 1.0), g_split_hi.rgb * 2.0, w_hi * split_strength);
+        c = max(c * sh_gain * hi_gain, 0.0);
+    }
+
     // --- Warmth channel gains + RGB tint multiplier ---
     c.r *= 1.0 + p1.x;
     c.b *= 1.0 - p1.x;
@@ -777,6 +871,32 @@ float4 composite_ps(PostVSOut i) : SV_Target {
     if (g_water2.y > -900.0 && g_camera_pos.y < g_water2.y) {
         float uw = saturate((g_water2.y - g_camera_pos.y) * 0.8) * 0.55;
         c = lerp(c, c * float3(0.64, 0.86, 1.0) + float3(0.0, 0.020, 0.045), uw);
+    }
+
+    // --- 3D LUT (.cube imported as an N x N*N UNORM strip): display-referred lookup in encoded
+    //     sRGB space (encode -> manual trilinear across two slices -> lerp by strength -> decode
+    //     so the sRGB RTV encodes once). Requires a 2+ texel LUT texture; skipped when 0. ---
+    float lut_strength = saturate(g_style2.w);
+    if (lut_strength > 0.0005) {
+        uint lw;
+        uint lh;
+        t_lut.GetDimensions(lw, lh);
+        float n = (float)lw;
+        if (n >= 2.0 && (uint)lh >= (uint)lw * (uint)lw) {
+            float3 enc = linear_to_srgb(c);
+            float3 f = enc * (n - 1.0);
+            float b0 = floor(f.z);
+            float b1 = min(b0 + 1.0, n - 1.0);
+            float fb = f.z - b0;
+            float inv_n = 1.0 / n;
+            float inv_nn = 1.0 / (n * n);
+            float2 uv0 = float2((f.x + 0.5) * inv_n, (b0 * n + f.y + 0.5) * inv_nn);
+            float2 uv1 = float2((f.x + 0.5) * inv_n, (b1 * n + f.y + 0.5) * inv_nn);
+            float3 l0 = t_lut.SampleLevel(s_linear, uv0, 0).rgb;
+            float3 l1 = t_lut.SampleLevel(s_linear, uv1, 0).rgb;
+            float3 graded = lerp(enc, lerp(l0, l1, fb), lut_strength);
+            c = srgb_to_linear(saturate(graded));
+        }
     }
 
     // --- Vignette: soft falloff from the center, aspect-corrected so it stays circular-ish ---
@@ -818,12 +938,6 @@ float4 composite_ps(PostVSOut i) : SV_Target {
 // The filtered encoded colour is decoded back to linear so the sRGB RTV encodes it exactly once.
 float fxaa_luma(float3 c) {
     return dot(c, float3(0.299, 0.587, 0.114));
-}
-
-float3 srgb_to_linear(float3 c) {
-    float3 lo = c / 12.92;
-    float3 hi = pow((c + 0.055) / 1.055, 2.4);
-    return lerp(hi, lo, step(c, float3(0.04045, 0.04045, 0.04045)));
 }
 
 float4 fxaa_sample(float2 uv, float2 inv) {

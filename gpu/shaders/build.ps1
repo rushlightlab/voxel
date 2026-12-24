@@ -112,6 +112,7 @@ $targets = @(
         Src = 'post.hlsl'; Inc = 'post_dxil.inc'
         Specs = @(
             @{ Entry = 'post_vs'; Profile = 'vs_6_0' },
+            @{ Entry = 'custom_vs'; Profile = 'vs_6_0' },
             @{ Entry = 'bright_ps'; Profile = 'ps_6_0' },
             @{ Entry = 'down_ps'; Profile = 'ps_6_0' },
             @{ Entry = 'blur_ps'; Profile = 'ps_6_0' },

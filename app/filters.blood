@@ -264,6 +264,16 @@ pub fn apply_filter(rig: LightRig, spec: FilterSpec) -> LightRig {
         style_param: rig.style_param,
         style_param2: rig.style_param2,
         style_rgb: rig.style_rgb,
+        style_custom: rig.style_custom,
+        style_param3: rig.style_param3,
+        style_param4: rig.style_param4,
+        lut_strength: rig.lut_strength,
+        split_strength: rig.split_strength,
+        split_balance: rig.split_balance,
+        shadow_tint: rig.shadow_tint,
+        highlight_tint: rig.highlight_tint,
+        sharpen: rig.sharpen,
+        clarity: rig.clarity,
         filter_id: rig.filter_id.clone(),
     }
 }

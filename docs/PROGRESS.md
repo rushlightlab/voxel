@@ -106,7 +106,7 @@ is left uncommitted:
 | **M4** Realism + core finishing | Partial | HDR RGBA16F pipeline + 7-pass post (bloom ½+¼, exposure, ACES, contrast/saturation/warmth/vignette), water + glass/ice shader (fresnel, analytic sky/sun reflection, depth refraction + Beer-Lambert absorption, rippled normals), sky fbm clouds + moon + stars, `--elev` (`m5-water.png`, `m5-sky.png`, `m5-night.png`). Studio backdrops (StudioWhite/Solid/Gradient) + mist band/cloud sea, 10 camera filters + grain/halation/mono/lift/tint, DOF + tilt-shift, 8 preset rigs wired to chip + `--preset`/`--filter` (`still-diorama-card.png`, `m6-diorama.png`, `m6-noir.png`, `m6-pastel.png`, `m6-snow-spires.png`). Emissive blocks as coloured local lights (658 emissive candidates radius 4, nearest 64 uploaded per frame), backlit foliage translucency, quarter-res god rays, `--azimuth`/`--time`/`--lights` flags (`m7-lights-night.png`, `m7-godrays-golden.png`, `m7-foliage-golden.png`, `m7-lights-ui.png`). Realism pass 5 done: water SSR + caustics + foam + underwater tint + calm/ocean moods, derived micro-PBR relief/specular + metal family (`VERTEX_METAL`, 1,213 metal blocks), FXAA LDR intermediate pass (`m8-water-golden.png`, `m8-water-day.png`, `m8-water-calm-night.png`, `m8-fxaa-on/off.png`). |
 | **M5** Editor + Quick + Finishing UI | Partial | Quick mode UI over the live world: top bar, chips, dock, **working Light slider**, preset chip, aspect chip (16:9 ↔ 1:1 guide), hover/press states, DirectWrite Geist text, dark/light themes (`m5-ui.png`, `m5-ui-1x1.png`). **Not yet:** Studio rail + panels, popovers, Finishing stack UI, Recipes, Find-a-shot, watermarks UI, adapter selector, persistence, shortcuts beyond RMB/wheel/F9. |
 | **M6** Output | Mostly | Real offscreen still up to 8192, templates/border/dim/credits/logo overlays, `Render 4K` + `F9` + toast, CLI `--render/--size/--template/--credits/--logo/--mark/--out` (`still-golden.png`, `still-card-1x1.png`, `still-cinema-odd.png`); M14: `--samples` 1..32 linear-light accumulation, PNG/JPG/WebP + quality, transparent-background alpha matte (`--transparent`), 7-recipe batch (CLI `--batch`/`--batch-recipes`/`--batch-size` + in-app queue), `--headless`, clipboard copy + open folder, `--clock` deterministic stills (`m14-*` captures). **Not yet:** named shots list (save/re-render one/all), time-budget accumulation/progress/cancel, EXR/16-bit output, Studio quality slider, lossy WebP. |
-| **M7** Octane-class + extras | Partial | DXR 1.1 path-traced stills Phase 1 (`--renderer pathtrace`, see Extras checklist; raster remains default/live/fallback) + M21 polish (2026-12-23: à-trous denoiser with primary-hit guides, per-mesh BLAS cache, PT mist band/cloud sea + volumetric cloud slab in Miss, leaf translucency; `pt_denoise` default on). Still open: DOF/tilt-shift parity, micro-PBR/caustics/water absorption, custom HLSL cards, EXR, live PT viewport, LOD, legacy asset layout, entity rendering. |
+| **M7** Octane-class + extras | Partial | DXR 1.1 path-traced stills Phase 1 (`--renderer pathtrace`, see Extras checklist; raster remains default/live/fallback) + M21 polish (2026-12-23: à-trous denoiser with primary-hit guides, per-mesh BLAS cache, PT mist band/cloud sea + volumetric cloud slab in Miss, leaf translucency; `pt_denoise` default on). Still open: DOF/tilt-shift parity, micro-PBR/caustics/water absorption, EXR, live PT viewport, LOD, legacy asset layout, entity rendering (custom HLSL cards landed in M23 below). |
 
 ---
 
@@ -122,7 +122,7 @@ is left uncommitted:
 - [x] **Volumetric clouds** — ray-marched cloud slab in `gpu/shaders/sky.hlsl` (20 jittered steps, 3D value-noise fbm shaped by cover/height, 3 sun-transmittance taps with Beer-Lambert + powder + ambient + silver lining, moonlit night, wind drift, `cloud_altitude`/`cloud_thickness`/`cloud_cover`/`cloud_speed`, fast path cover <= 0.01, backdrop skip; `m10-clouds-day.png`, `m10-snow-spires.png`). PT parity for the cloud slab + mist band landed in M21 below. Still open: vanilla cloud layer option, cloud shadows on terrain, cloud occlusion of god rays.
 - [x] **Atmosphere particles** — procedural camera-volume particles in `post.hlsl` composite after DOF/pre-exposure (`particles_at`: snow flakes + big soft bokeh discs, dust motes/sparkles with backlit glow + pastel pink variant, embers; `particle_kind/amount/size/speed/bokeh`, depth-culled via scene depth, `--particles on|off|snow|dust|embers`; `m10-snow-spires.png`, `m10-golden-dust.png`, `m10-pastel-sparkles.png`, `m10-ui.png`). Still open: rain/wetness, ash/petal presets, per-particle DOF bloom feed.
 - [ ] **TAA / supersample**: temporal jitter + resolve (beyond FXAA); optional 2× supersample.
-- [ ] **Tone/grade extras**: AgX option, split toning, curves/HSL, `.cube` LUT; before/after `V`.
+- [~] **Tone/grade extras**: split toning (shadow/highlight tint cycles + balance/strength) and `.cube` LUT import (+ strength) done in M23 below; still open: AgX option, curves/HSL editor, before/after `V`.
 - [~] **Backdrops**: Transparent alpha-matte backdrop done (M14, `backdrop_kind = 4`, `--transparent`); Image backdrop still open; clamp/mist tuning for studio-white cards.
 
 ### Editor / UX (M5 remainder)
@@ -408,11 +408,63 @@ is left uncommitted:
       2x3 + cel/pixelate/halftone/crt/rgb-split/dither/posterize/sketch, `m19-ui-style.png`
       (+ none/ink). Still open: single card only (no reorderable stack/masks), no watercolour
       card, no outline-thickness slider, custom colours not persisted, no Quick chip.
-- [ ] Custom `.vxshader` HLSL post-effect cards (NOT implemented - documented gap: no drop-in
-      shaders folder / runtime dxc compile / custom PSO cache / Studio cycle / `--style
-      hlsl:<name>`; contract hooks reserved: `style_param2` -> `g_style.w`, `g_style_rgb.w`
-      flag, styled LDR target RTV 11 / SRV 76, existing post root signature for a user `ps_6_0`
-      PSO; see `gpu/README.md` "Stylised effect cards" and `app/README.md` M19 gaps).
+- [x] **Finishing depth: custom `.vxshader` HLSL cards, `.cube` LUT import, split toning, sharpen/clarity**
+      (2026-12-23, M23): (1) **Custom `.vxshader` cards**: drop-in folder `%LOCALAPPDATA%\Voxel\shaders`
+      (`--shader-dir` / env `VOXEL_SHADERS`, samples `app/vxshader_samples/` neon_heat / dream_glow /
+      lomo_frame), header directives `@name` + up to 4 × `@param id min max default`, fixed prelude
+      (`cbuffer CustomCard b0`: `g_res`, `g_time_amt`, `g_p0` = 4 actual param values, `g_p1`, `g_col`,
+      `g_extra`; `g_src t0` graded LDR sRGB-encoded, `g_samp s0` linear clamp), runtime dxc compile
+      (`find_dxc`: `VOXEL_DXC` -> PATH -> newest Windows Kits `bin\*\x64\dxc.exe`; `-T ps_6_0 -E main -O3
+      -Qstrip_debug -Qstrip_reflect` via `std.sys.Process` argv, temp files cleaned, first-line error with
+      temp path stripped); native custom root signature (`b0` root constants 24 DWORDs, `t0` table, `s0`
+      static sampler) + `custom_pso[0..15]` (`B8G8R8A8_UNORM`, VS `custom_vs` in `post.hlsl` so
+      `float2 uv : TEXCOORD0` matches, writes `ldr_styled` through UNORM RTV 12 then `fxaa_ps` always
+      runs); `vx_style_register_custom`/`vx_style_clear_custom`, `App.register_custom_style`/
+      `clear_custom_styles`, `GpuError.StyleFailed`; `SceneParams` 576 -> 656 B (`style_param3` @576,
+      `style_param4` @580, `style_custom_slot` @584, `lut_strength` @588, `split_strength` @592,
+      `split_balance` @596, `shadow_tint[3]` @600, `highlight_tint[3]` @612, `sharpen` @624, `clarity`
+      @628; `pad7[2]`/`pad8[4]`), `VxSceneGpu` 624 -> 688 B (`style2` @624, `grade2` @640, `split_sh`
+      @656, `split_hi` @672); SRV heap 77 -> 78 (`VX_SRV_LUT_SLOT` 77), RTV heap 12 -> 13 (UNORM styled
+      RTV 12); Studio Finishing Effect card: Card cycle built-ins + custom (`Custom: <name>`, failed =
+      `Custom: <name> (error)`), dynamic param sliders (header label/min/max/default), Param hint,
+      Active summary, **Reload custom cards** button (re-scan + recompile + re-register, keeps
+      selection), `Custom cards: N loaded (M failed)` info row + Shader error row; startup/reload log
+      `custom cards: …` + `vxshader <file>: <error>`; CLI `--style hlsl:<name>[,AMOUNT[,P0..P3]]`
+      (alias `custom:`; unknown -> exit 2 listing available), `--shader-dir DIR`; custom selection
+      not persisted (gap). (2) **`.cube` LUT**: `parse_cube_lut` (LUT_3D_SIZE 2..64, TITLE,
+      DOMAIN_MIN/MAX, comments, N³ RGB lines, line-numbered errors, 1D rejected), `cube_lut_to_rgba8`
+      strip (N x N*N, row = b*N+g, col = r), native `vx_set_lut`/`vx_clear_lut` (R8G8B8A8_UNORM strip,
+      SRV 77, 1x1 dummy at init), post root sig + tables `t5` (8 root params), composite display-referred
+      manual-trilinear LUT (linear_to_srgb -> 2 slice samples -> lerp by strength -> srgb_to_linear)
+      after underwater tint / before vignette; samples `app/luts/` teal_orange / warm_film / bleach_cool
+      (17³); CLI `--lut PATH|off`, `--lut-strength S`, `--lut-dir DIR`; Studio Finishing LUT section
+      (cycle None + .cube files, LUT strength, Reload LUTs, LUT files info); settings `lut_name`
+      (resolved on start), `lut_strength`. (3) **Split toning + sharpen/clarity** in composite:
+      shadow/highlight tint weights by luma around `split_balance` (`w_sh = 1 - smoothstep(0, sb, l)`,
+      `w_hi = smoothstep(sb, 1, l)`, multiplicative gains `2*tint`, 0.5 neutral) after mono / before
+      warmth; sharpen 9-tap unsharp `* 0.55` + clarity 8-tap ring radius 10 px×h/720 `* 0.30` on linear
+      HDR after DOF / before particles; Studio Finishing `Split toning & detail` (Shadow tint Off/Teal/
+      Blue/Purple/Warm brown, Highlight tint Off/Warm/Cream/Cool, Split balance 0.2..0.8, Split
+      strength 0..1 default 0.6, Sharpen, Clarity); CLI `--split-shadow`, `--split-highlight`,
+      `--split-strength`, `--split-balance`, `--sharpen`, `--clarity`; settings `split_shadow`,
+      `split_highlight`, `split_strength`, `split_balance`, `sharpen`, `clarity` (`grade_reset` in
+      reset-all). Verified: 221 tests (+5: vxshader header/wrapper/dxc lookup, `--style hlsl:` args,
+      custom selection/cycle/Studio rows+sliders/rig stamping, cube parser/conversion, LUT+split+
+      sharpen cycles/sliders/settings), `blood check gpu app` ok, lint 0, build ok, runtime dxc compile
+      3/3 samples, bad shader surfaced + app alive (exit 0), `--style hlsl:nope` exit 2 with available
+      list, `--frames 60` custom+LUT exit 0 (0 D3D12 debug errors; only pre-existing ClearRenderTargetView
+      warnings), no-feature still byte-identical (`--clock 2.0`, `--style off --lut off`), PT 16 spp +
+      custom + LUT 531 ms, JPG + transparent (alpha via `src.a`) spot checks, 20 s idle flat
+      (419.0 -> 418.9 MB world custom+LUT+split+sharpen; 406.5 -> 406.4 MB Studio Finishing, spread
+      0.1 MB), scripted `target\m23-ui-test.ps1` exit 0 (Finishing capture, fix card + Reload 3 loaded
+      1 failed -> 4 loaded 0 failed live, prev-cycle to Custom: Lomo Frame styled live view, F9 still,
+      WM_CLOSE, no leftover voxel/dxc), captures `m23-lut-before.png` / `m23-lut-teal-orange.png`,
+      `m23-custom-neon.png`, `m23-custom-glow.png`, `m23-pt-custom.png`, `m23-split-tone.png`,
+      `m23-sharpen.png`, `m23-ui-finishing.png` (+ `-reloaded`, `-cycle`), `m23-ui-still.png`. Still open:
+      per-card param / custom-card selection persistence, >16 cards, shader hot-reload watcher,
+      reflection-driven UI (header only), extra shader textures/includes, single-pass only; LUT: single
+      3D LUT (2..64), no 1D shaper/`.3dl`/PNG LUTs, no curves/HSL editor, no AgX, no before/after `V`;
+      split tone has no colour wheels/midtone range; no lens dirt/overlay images.
 - [x] **Camera paths & timeline + image-sequence / MP4 export** (2026-12-23, M18): `app/timeline.blood`
       (pure/tested) — `PathEase { Linear, Smooth }` (smoothstep), `CameraKey { time_s, eye, target,
       fov_deg }`, `CameraPose`, `CameraPath { keys, duration_s (2..120 s UI, default 12), easing }`

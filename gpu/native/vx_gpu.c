@@ -27,7 +27,7 @@ _Static_assert(offsetof(VxWorldVertex, flags) == 15u, "VxWorldVertex.flags offse
 _Static_assert(offsetof(VxWorldVertex, uv) == 16u, "VxWorldVertex.uv offset");
 _Static_assert(offsetof(VxWorldVertex, layer) == 24u, "VxWorldVertex.layer offset");
 _Static_assert(offsetof(VxWorldVertex, tint) == 28u, "VxWorldVertex.tint offset");
-_Static_assert(sizeof(VxSceneParams) == 576u, "VxSceneParams ABI size");
+_Static_assert(sizeof(VxSceneParams) == 656u, "VxSceneParams ABI size");
 _Static_assert(offsetof(VxSceneParams, light_view_proj) == 168u, "VxSceneParams.light_view_proj offset");
 _Static_assert(offsetof(VxSceneParams, time_seconds) == 232u, "VxSceneParams.time_seconds offset");
 _Static_assert(offsetof(VxSceneParams, moon_dir) == 268u, "VxSceneParams.moon_dir offset");
@@ -41,7 +41,7 @@ _Static_assert(offsetof(VxSceneParams, tint_rgb) == 352u, "VxSceneParams.tint_rg
 _Static_assert(offsetof(VxSceneParams, halation) == 364u, "VxSceneParams.halation offset");
 _Static_assert(offsetof(VxSceneParams, dof_enabled) == 372u, "VxSceneParams.dof_enabled offset");
 _Static_assert(offsetof(VxSceneParams, tilt_shift) == 388u, "VxSceneParams.tilt_shift offset");
-_Static_assert(sizeof(VxSceneGpu) == 624u, "VxSceneGpu matches 624-byte cbuffer struct");
+_Static_assert(sizeof(VxSceneGpu) == 688u, "VxSceneGpu matches 688-byte cbuffer struct");
 _Static_assert(VX_SCENE_CB_BYTES >= sizeof(VxSceneGpu) && (VX_SCENE_CB_BYTES % 256u) == 0u,
                "VxSceneGpu fits its 256-byte-aligned cbuffer slot");
 _Static_assert(offsetof(VxSceneGpu, camera_pos) == 128u, "VxSceneGpu.camera_pos offset");
@@ -68,7 +68,11 @@ _Static_assert(offsetof(VxSceneGpu, fx) == 560u, "VxSceneGpu.fx offset");
 _Static_assert(offsetof(VxSceneGpu, pt) == 576u, "VxSceneGpu.pt offset");
 _Static_assert(offsetof(VxSceneGpu, style) == 592u, "VxSceneGpu.style offset");
 _Static_assert(offsetof(VxSceneGpu, style_rgb) == 608u, "VxSceneGpu.style_rgb offset");
-_Static_assert(sizeof(VxSceneGpu) == 624u, "VxSceneGpu matches 624-byte cbuffer struct");
+_Static_assert(offsetof(VxSceneGpu, style2) == 624u, "VxSceneGpu.style2 offset");
+_Static_assert(offsetof(VxSceneGpu, grade2) == 640u, "VxSceneGpu.grade2 offset");
+_Static_assert(offsetof(VxSceneGpu, split_sh) == 656u, "VxSceneGpu.split_sh offset");
+_Static_assert(offsetof(VxSceneGpu, split_hi) == 672u, "VxSceneGpu.split_hi offset");
+_Static_assert(sizeof(VxSceneGpu) == 688u, "VxSceneGpu matches 688-byte cbuffer struct");
 _Static_assert(sizeof(VxPtGpu) == 352u, "VxPtGpu matches 352-byte PtScene cbuffer struct");
 _Static_assert(offsetof(VxPtGpu, pt) == 304u, "VxPtGpu.pt offset");
 _Static_assert(offsetof(VxPtGpu, pt2) == 320u, "VxPtGpu.pt2 offset");
@@ -106,7 +110,17 @@ _Static_assert(offsetof(VxSceneParams, style_param) == 528u, "VxSceneParams.styl
 _Static_assert(offsetof(VxSceneParams, style_param2) == 532u, "VxSceneParams.style_param2 offset");
 _Static_assert(offsetof(VxSceneParams, style_rgb) == 536u, "VxSceneParams.style_rgb offset");
 _Static_assert(offsetof(VxSceneParams, pt_denoise) == 560u, "VxSceneParams.pt_denoise offset");
-_Static_assert(sizeof(VxSceneParams) == 576u, "VxSceneParams ABI size");
+_Static_assert(offsetof(VxSceneParams, style_param3) == 576u, "VxSceneParams.style_param3 offset");
+_Static_assert(offsetof(VxSceneParams, style_param4) == 580u, "VxSceneParams.style_param4 offset");
+_Static_assert(offsetof(VxSceneParams, style_custom_slot) == 584u, "VxSceneParams.style_custom_slot offset");
+_Static_assert(offsetof(VxSceneParams, lut_strength) == 588u, "VxSceneParams.lut_strength offset");
+_Static_assert(offsetof(VxSceneParams, split_strength) == 592u, "VxSceneParams.split_strength offset");
+_Static_assert(offsetof(VxSceneParams, split_balance) == 596u, "VxSceneParams.split_balance offset");
+_Static_assert(offsetof(VxSceneParams, shadow_tint) == 600u, "VxSceneParams.shadow_tint offset");
+_Static_assert(offsetof(VxSceneParams, highlight_tint) == 612u, "VxSceneParams.highlight_tint offset");
+_Static_assert(offsetof(VxSceneParams, sharpen) == 624u, "VxSceneParams.sharpen offset");
+_Static_assert(offsetof(VxSceneParams, clarity) == 628u, "VxSceneParams.clarity offset");
+_Static_assert(sizeof(VxSceneParams) == 656u, "VxSceneParams ABI size");
 _Static_assert(sizeof(VxLight) == 32u, "VxLight ABI size");
 _Static_assert(VX_MAX_LIGHTS * sizeof(VxLight) == VX_LIGHT_CB_BYTES, "light buffer holds VX_MAX_LIGHTS");
 _Static_assert(VX_SWAPCHAIN_BUFFERS == 3u, "RTV slots 3..7 assume 3 swapchain buffers");
@@ -120,10 +134,12 @@ _Static_assert(VX_RTV_STILL_SLOT == VX_SWAPCHAIN_BUFFERS + 5u, "still RTV slot f
 _Static_assert(VX_RTV_GODRAY_SLOT == VX_SWAPCHAIN_BUFFERS + 6u, "god-ray RTV slot follows the still slot");
 _Static_assert(VX_RTV_LDR_SLOT == VX_SWAPCHAIN_BUFFERS + 7u, "LDR RTV slot follows the god-ray slot");
 _Static_assert(VX_RTV_LDR_STYLED_SLOT == VX_SWAPCHAIN_BUFFERS + 8u, "styled LDR RTV slot follows the LDR slot");
+_Static_assert(VX_RTV_LDR_STYLED_UNORM_SLOT == VX_SWAPCHAIN_BUFFERS + 9u, "custom-card UNORM RTV follows the styled LDR slot");
 _Static_assert(VX_SRV_UI_IMAGE_SLOT + 1u == VX_SRV_GODRAY_SLOT, "god-ray SRV slot follows the still image slot");
 _Static_assert(VX_SRV_GODRAY_SLOT + 1u == VX_SRV_LDR_COLOR_SLOT, "LDR SRV slot follows the god-ray slot");
 _Static_assert(VX_SRV_LDR_COLOR_SLOT + 1u == VX_SRV_LDR_STYLED_SLOT, "styled LDR SRV slot follows the LDR slot");
-_Static_assert(VX_SRV_LDR_STYLED_SLOT + 1u == VX_SRV_HEAP_CAP, "SRV heap ends with the styled LDR slot");
+_Static_assert(VX_SRV_LDR_STYLED_SLOT + 1u == VX_SRV_LUT_SLOT, "LUT SRV slot follows the styled LDR slot");
+_Static_assert(VX_SRV_LUT_SLOT + 1u == VX_SRV_HEAP_CAP, "SRV heap ends with the LUT slot");
 
 static uint32_t overlay_rtv_slot(VxApp *a);
 static void ui_upload_dirty_atlas(VxApp *a);
@@ -137,6 +153,7 @@ static ID3D12Resource *create_buffer_resource(ID3D12Device *dev, D3D12_HEAP_TYPE
 static D3D12_CPU_DESCRIPTOR_HANDLE srv_cpu_handle(VxApp *a, uint32_t slot);
 static bool upload_begin(VxApp *a);
 static bool upload_end(VxApp *a);
+static bool lut_make_dummy(VxApp *a);
 static void barrier_transition(ID3D12GraphicsCommandList *cmd, ID3D12Resource *res, D3D12_RESOURCE_STATES before,
                                D3D12_RESOURCE_STATES after);
 
@@ -835,14 +852,14 @@ static bool create_water_pipeline(VxApp *a) {
 }
 
 // HDR post chain: root constants b0 (12 dwords: threshold/intensity/sat/contrast, warmth/
-// vignette/aspect/exposure, blur dir + source texel), five 1-SRV tables (t0 source, t1 half
-// bloom, t2 quarter bloom, t3 scene depth for DOF/particles, t4 god rays), root CBV b1 (scene
-// constants for DOF/filters/particles) and one linear clamp sampler s0. Passes that write the
-// RGBA16F targets use bright/down/blur/godray PSOs; composite_ps also composites the procedural
-// atmosphere particles in linear HDR (after DOF, pre-exposure); the final composite targets the
-// swapchain (or still) sRGB RTV.
+// vignette/aspect/exposure, blur dir + source texel), six 1-SRV tables (t0 source, t1 half
+// bloom, t2 quarter bloom, t3 scene depth for DOF/particles, t4 god rays, t5 LUT strip), root
+// CBV b1 (scene constants for DOF/filters/particles/LUT/split/sharpen) and one linear clamp
+// sampler s0. Passes that write the RGBA16F targets use bright/down/blur/godray PSOs;
+// composite_ps also composites the procedural atmosphere particles in linear HDR (after DOF,
+// pre-exposure); the final composite targets the swapchain (or still) sRGB RTV.
 static bool create_post_pipeline(VxApp *a) {
-    D3D12_ROOT_PARAMETER params[7];
+    D3D12_ROOT_PARAMETER params[8];
     memset(params, 0, sizeof(params));
     params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     params[0].Constants.ShaderRegister = 0u;
@@ -850,12 +867,12 @@ static bool create_post_pipeline(VxApp *a) {
     params[0].Constants.Num32BitValues = VX_POST_CONST_DWORDS;
     params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 
-    D3D12_DESCRIPTOR_RANGE ranges[5];
+    D3D12_DESCRIPTOR_RANGE ranges[6];
     memset(ranges, 0, sizeof(ranges));
-    for (uint32_t i = 0u; i < 5u; i++) {
+    for (uint32_t i = 0u; i < 6u; i++) {
         ranges[i].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
         ranges[i].NumDescriptors = 1u;
-        ranges[i].BaseShaderRegister = i; // t0 source, t1 half bloom, t2 quarter bloom, t3 depth, t4 god rays
+        ranges[i].BaseShaderRegister = i; // t0 source, t1 half bloom, t2 quarter bloom, t3 depth, t4 god rays, t5 LUT
         ranges[i].RegisterSpace = 0u;
         ranges[i].OffsetInDescriptorsFromTableStart = 0u;
         params[1u + i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
@@ -863,10 +880,10 @@ static bool create_post_pipeline(VxApp *a) {
         params[1u + i].DescriptorTable.pDescriptorRanges = &ranges[i];
         params[1u + i].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
     }
-    params[6].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
-    params[6].Descriptor.ShaderRegister = 1u;
-    params[6].Descriptor.RegisterSpace = 0u;
-    params[6].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    params[7].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+    params[7].Descriptor.ShaderRegister = 1u;
+    params[7].Descriptor.RegisterSpace = 0u;
+    params[7].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
     D3D12_STATIC_SAMPLER_DESC smp;
     memset(&smp, 0, sizeof(smp));
@@ -883,7 +900,7 @@ static bool create_post_pipeline(VxApp *a) {
 
     D3D12_ROOT_SIGNATURE_DESC rsd;
     memset(&rsd, 0, sizeof(rsd));
-    rsd.NumParameters = 7u;
+    rsd.NumParameters = 8u;
     rsd.pParameters = params;
     rsd.NumStaticSamplers = 1u;
     rsd.pStaticSamplers = &smp;
@@ -1628,7 +1645,17 @@ static void create_ldr_views_at(VxApp *a, ID3D12Resource *res, uint32_t rtv_slot
 static void create_scene_views(VxApp *a) {
     if (!a || !a->device || !a->rtv_heap || !a->srv_heap) return;
     if (a->ldr_color) create_ldr_views_at(a, a->ldr_color, VX_RTV_LDR_SLOT, VX_SRV_LDR_COLOR_SLOT);
-    if (a->ldr_styled) create_ldr_views_at(a, a->ldr_styled, VX_RTV_LDR_STYLED_SLOT, VX_SRV_LDR_STYLED_SLOT);
+    if (a->ldr_styled) {
+        create_ldr_views_at(a, a->ldr_styled, VX_RTV_LDR_STYLED_SLOT, VX_SRV_LDR_STYLED_SLOT);
+        // Second RTV view of the same resource with the plain UNORM format: custom .vxshader
+        // cards write sRGB-encoded bytes straight through it (no hardware encode/decode).
+        D3D12_RENDER_TARGET_VIEW_DESC ru;
+        memset(&ru, 0, sizeof(ru));
+        ru.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        ru.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
+        ID3D12Device_CreateRenderTargetView(a->device, a->ldr_styled, &ru,
+                                            rtv_handle(a, VX_RTV_LDR_STYLED_UNORM_SLOT));
+    }
     if (a->hdr_scene) create_hdr_rtv_srv(a, a->hdr_scene, VX_RTV_HDR_SLOT, VX_SRV_HDR_SCENE_SLOT);
     if (a->bloom_half[0]) create_hdr_rtv_srv(a, a->bloom_half[0], VX_RTV_BLOOM_HALF_A_SLOT, VX_SRV_BLOOM_HALF_A_SLOT);
     if (a->bloom_half[1]) create_hdr_rtv_srv(a, a->bloom_half[1], VX_RTV_BLOOM_HALF_B_SLOT, VX_SRV_BLOOM_HALF_B_SLOT);
@@ -2366,7 +2393,7 @@ static bool init_gpu(VxApp *a, int32_t adapter_index, uint32_t flags) {
     D3D12_DESCRIPTOR_HEAP_DESC rhd;
     memset(&rhd, 0, sizeof(rhd));
     rhd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
-    rhd.NumDescriptors = VX_SWAPCHAIN_BUFFERS + 9u; // back buffers + HDR scene + 4 bloom + still + god-ray + LDR + styled LDR targets
+    rhd.NumDescriptors = VX_SWAPCHAIN_BUFFERS + 10u; // back buffers + HDR scene + 4 bloom + still + god-ray + LDR + styled LDR + custom-card UNORM styled LDR targets
     rhd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
     rhd.NodeMask = 0u;
     hr = ID3D12Device_CreateDescriptorHeap(a->device, &rhd, &IID_ID3D12DescriptorHeap, (void **)&a->rtv_heap);
@@ -2521,6 +2548,9 @@ static bool init_gpu(VxApp *a, int32_t adapter_index, uint32_t flags) {
         a->has_water = false;
         vx_log("HDR scene targets unavailable; vx_scene_begin will fail");
     }
+    // Initial LUT binding: 1x1 white dummy texel at SRV slot 77 (post composite t5 is always
+    // bound; a real LUT arrives later via vx_set_lut).
+    if (a->srv_heap && !lut_make_dummy(a)) vx_log("dummy LUT upload failed; %s", g_last_error);
 
     if (create_ui_pipeline(a) && create_ui_resources(a)) {
         a->has_ui = true;
@@ -3184,6 +3214,295 @@ bool vx_texarray_destroy(uint64_t handle, uint64_t tex_id) {
 }
 
 // ---------------------------------------------------------------------------
+// 3D LUT strip (SRV slot 77) and custom .vxshader effect-card PSOs
+// ---------------------------------------------------------------------------
+
+static void create_lut_srv(VxApp *a, ID3D12Resource *res) {
+    if (!a || !a->device || !a->srv_heap || !res) return;
+    D3D12_SHADER_RESOURCE_VIEW_DESC srv;
+    memset(&srv, 0, sizeof(srv));
+    srv.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    srv.Texture2D.MostDetailedMip = 0u;
+    srv.Texture2D.MipLevels = 1u;
+    srv.Texture2D.PlaneSlice = 0u;
+    srv.Texture2D.ResourceMinLODClamp = 0.0f;
+    ID3D12Device_CreateShaderResourceView(a->device, res, &srv, srv_cpu_handle(a, VX_SRV_LUT_SLOT));
+}
+
+// Creates an R8G8B8A8_UNORM texture `w x h` (w = LUT size N, h = N*N rows... or 1x1 dummy),
+// stages `rgba` (tightly packed, top-down) through a 256-byte-row-pitch UPLOAD buffer, copies on
+// the upload command list, transitions to PIXEL_SHADER_RESOURCE, rebinds SRV slot 77 and
+// releases the previous LUT resource. On any failure the previous LUT stays bound.
+static bool lut_upload_raw(VxApp *a, uint32_t w, uint32_t h, const uint8_t *rgba) {
+    if (!a || !a->device || !a->srv_heap || w == 0u || h == 0u || !rgba) {
+        vx_set_error("vx_set_lut: invalid app handle or texture size");
+        return false;
+    }
+    uint64_t row = align_up_u64((uint64_t)w * 4u, 256u);
+    uint64_t total = row * (uint64_t)h;
+    ID3D12Resource *staging = create_buffer_resource(a->device, D3D12_HEAP_TYPE_UPLOAD,
+                                                     D3D12_RESOURCE_STATE_GENERIC_READ, total);
+    if (!staging) {
+        vx_set_error("vx_set_lut: staging buffer allocation failed");
+        return false;
+    }
+    void *mapped = NULL;
+    if (FAILED(ID3D12Resource_Map(staging, 0u, NULL, &mapped)) || !mapped) {
+        vx_set_error("vx_set_lut: Map(staging) failed");
+        COM_RELEASE(staging);
+        return false;
+    }
+    for (uint32_t y = 0u; y < h; y++) {
+        memcpy((uint8_t *)mapped + (size_t)y * (size_t)row, rgba + (size_t)y * (size_t)w * 4u,
+               (size_t)w * 4u);
+    }
+    ID3D12Resource_Unmap(staging, 0u, NULL);
+
+    D3D12_HEAP_PROPERTIES hp;
+    memset(&hp, 0, sizeof(hp));
+    hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+    hp.CreationNodeMask = 1u;
+    hp.VisibleNodeMask = 1u;
+    D3D12_RESOURCE_DESC td;
+    memset(&td, 0, sizeof(td));
+    td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    td.Width = w;
+    td.Height = h;
+    td.DepthOrArraySize = 1u;
+    td.MipLevels = 1u;
+    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    td.SampleDesc.Count = 1u;
+    td.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+    td.Flags = D3D12_RESOURCE_FLAG_NONE;
+    ID3D12Resource *res = NULL;
+    HRESULT hr = ID3D12Device_CreateCommittedResource(a->device, &hp, D3D12_HEAP_FLAG_NONE, &td,
+                                                      D3D12_RESOURCE_STATE_COPY_DEST, NULL,
+                                                      &IID_ID3D12Resource, (void **)&res);
+    if (FAILED(hr) || !res) {
+        vx_set_error("vx_set_lut: CreateCommittedResource failed (0x%08lX)", (unsigned long)hr);
+        COM_RELEASE(res);
+        COM_RELEASE(staging);
+        return false;
+    }
+    if (!upload_begin(a)) {
+        COM_RELEASE(res);
+        COM_RELEASE(staging);
+        return false;
+    }
+    D3D12_TEXTURE_COPY_LOCATION src;
+    memset(&src, 0, sizeof(src));
+    src.pResource = staging;
+    src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    src.PlacedFootprint.Offset = 0u;
+    src.PlacedFootprint.Footprint.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    src.PlacedFootprint.Footprint.Width = w;
+    src.PlacedFootprint.Footprint.Height = h;
+    src.PlacedFootprint.Footprint.Depth = 1u;
+    src.PlacedFootprint.Footprint.RowPitch = (UINT)row;
+    D3D12_TEXTURE_COPY_LOCATION dst;
+    memset(&dst, 0, sizeof(dst));
+    dst.pResource = res;
+    dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    dst.SubresourceIndex = 0u;
+    ID3D12GraphicsCommandList_CopyTextureRegion(a->upload_cmd, &dst, 0u, 0u, 0u, &src, NULL);
+    barrier_transition(a->upload_cmd, res, D3D12_RESOURCE_STATE_COPY_DEST,
+                       D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    bool ok = upload_end(a);
+    COM_RELEASE(staging);
+    if (!ok) {
+        COM_RELEASE(res);
+        return false;
+    }
+    ID3D12Resource *old = a->lut_tex;
+    a->lut_tex = res;
+    create_lut_srv(a, res);
+    COM_RELEASE(old);
+    return true;
+}
+
+// Uploads the 1x1 white dummy LUT used as the initial SRV 77 binding (t5 is always bound).
+static bool lut_make_dummy(VxApp *a) {
+    const uint8_t white[4] = { 255u, 255u, 255u, 255u };
+    return lut_upload_raw(a, 1u, 1u, white);
+}
+
+bool vx_set_lut(uint64_t handle, const uint8_t *rgba, size_t rgba_len, uint32_t size) {
+    g_last_error[0] = '\0';
+    VxApp *a = app_from_handle(handle);
+    if (!a || !a->device) {
+        vx_set_error("vx_set_lut: invalid app handle");
+        return false;
+    }
+    if (size < 2u || size > 64u) {
+        vx_set_error("vx_set_lut: LUT size must be in 2..64 (got %u)", size);
+        return false;
+    }
+    uint64_t need = (uint64_t)size * (uint64_t)size * (uint64_t)size * 4u;
+    if (!rgba || (uint64_t)rgba_len != need) {
+        vx_set_error("vx_set_lut: rgba buffer must be exactly %llu bytes (size^3 x 4)",
+                     (unsigned long long)need);
+        return false;
+    }
+    return lut_upload_raw(a, size, size * size, rgba);
+}
+
+bool vx_clear_lut(uint64_t handle) {
+    g_last_error[0] = '\0';
+    VxApp *a = app_from_handle(handle);
+    if (!a || !a->device) {
+        vx_set_error("vx_clear_lut: invalid app handle");
+        return false;
+    }
+    return lut_make_dummy(a);
+}
+
+// Custom effect-card root signature (created lazily on the first register): root constants b0 =
+// 24 DWORDs (6 float4: g_res, g_time_amt, g_p0, g_p1, g_col, g_extra), one 1-SRV descriptor
+// table t0 (pixel visibility: the graded LDR intermediate) and one static linear clamp sampler
+// s0 (pixel visibility).
+static bool ensure_custom_root_sig(VxApp *a) {
+    if (a->custom_root_sig) return true;
+    D3D12_ROOT_PARAMETER params[2];
+    memset(params, 0, sizeof(params));
+    params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    params[0].Constants.ShaderRegister = 0u;
+    params[0].Constants.RegisterSpace = 0u;
+    params[0].Constants.Num32BitValues = 24u;
+    params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    D3D12_DESCRIPTOR_RANGE range;
+    memset(&range, 0, sizeof(range));
+    range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+    range.NumDescriptors = 1u;
+    range.BaseShaderRegister = 0u;
+    range.RegisterSpace = 0u;
+    range.OffsetInDescriptorsFromTableStart = 0u;
+    params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    params[1].DescriptorTable.NumDescriptorRanges = 1u;
+    params[1].DescriptorTable.pDescriptorRanges = &range;
+    params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+
+    D3D12_STATIC_SAMPLER_DESC smp;
+    memset(&smp, 0, sizeof(smp));
+    smp.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+    smp.AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    smp.AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    smp.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    smp.ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
+    smp.BorderColor = D3D12_STATIC_BORDER_COLOR_TRANSPARENT_BLACK;
+    smp.MinLOD = 0.0f;
+    smp.MaxLOD = D3D12_FLOAT32_MAX;
+    smp.ShaderRegister = 0u;
+    smp.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+
+    D3D12_ROOT_SIGNATURE_DESC rsd;
+    memset(&rsd, 0, sizeof(rsd));
+    rsd.NumParameters = 2u;
+    rsd.pParameters = params;
+    rsd.NumStaticSamplers = 1u;
+    rsd.pStaticSamplers = &smp;
+    rsd.Flags = D3D12_ROOT_SIGNATURE_FLAG_NONE;
+
+    ID3DBlob *sig = NULL;
+    ID3DBlob *err = NULL;
+    HRESULT hr = D3D12SerializeRootSignature(&rsd, D3D_ROOT_SIGNATURE_VERSION_1_0, &sig, &err);
+    if (FAILED(hr) || !sig) {
+        vx_set_error("custom style root signature serialize failed (0x%08lX): %s", (unsigned long)hr,
+                     (err && ID3D10Blob_GetBufferPointer(err)) ? (const char *)ID3D10Blob_GetBufferPointer(err) : "");
+        COM_RELEASE(err);
+        return false;
+    }
+    COM_RELEASE(err);
+    hr = ID3D12Device_CreateRootSignature(a->device, 0u, ID3D10Blob_GetBufferPointer(sig),
+                                          ID3D10Blob_GetBufferSize(sig), &IID_ID3D12RootSignature,
+                                          (void **)&a->custom_root_sig);
+    COM_RELEASE(sig);
+    if (FAILED(hr) || !a->custom_root_sig) {
+        vx_set_error("custom style CreateRootSignature failed (0x%08lX)", (unsigned long)hr);
+        COM_RELEASE(a->custom_root_sig);
+        return false;
+    }
+    return true;
+}
+
+bool vx_style_register_custom(uint64_t handle, uint32_t slot, const uint8_t *dxil, size_t dxil_len) {
+    g_last_error[0] = '\0';
+    VxApp *a = app_from_handle(handle);
+    if (!a || !a->device) {
+        vx_set_error("vx_style_register_custom: invalid app handle");
+        return false;
+    }
+    if (slot >= VX_MAX_CUSTOM_STYLES) {
+        vx_set_error("vx_style_register_custom: slot %u out of range (max %u)", slot, VX_MAX_CUSTOM_STYLES - 1u);
+        return false;
+    }
+    if (!dxil || dxil_len < 28u || dxil[0] != 'D' || dxil[1] != 'X' || dxil[2] != 'B' || dxil[3] != 'C') {
+        vx_set_error("vx_style_register_custom: bytecode is not a DXBC/DXIL container");
+        return false;
+    }
+    if (!a->has_post || !a->post_root_sig) {
+        vx_set_error("vx_style_register_custom: post pipeline unavailable");
+        return false;
+    }
+    if (!ensure_custom_root_sig(a)) return false;
+
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC d;
+    memset(&d, 0, sizeof(d));
+    d.pRootSignature = a->custom_root_sig;
+    // custom_vs (uv @0, SV_Position @1) matches the minimal user PS input `float2 uv : TEXCOORD0`.
+    d.VS.pShaderBytecode = vx_dxil_custom_vs;
+    d.VS.BytecodeLength = sizeof(vx_dxil_custom_vs);
+    d.PS.pShaderBytecode = dxil;
+    d.PS.BytecodeLength = dxil_len;
+    d.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+    d.SampleMask = UINT_MAX;
+    d.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+    d.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+    d.RasterizerState.DepthClipEnable = FALSE;
+    d.DepthStencilState.DepthEnable = FALSE;
+    d.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+    d.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS;
+    d.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    d.NumRenderTargets = 1u;
+    d.RTVFormats[0] = DXGI_FORMAT_B8G8R8A8_UNORM; // raw UNORM view of ldr_styled (RTV slot 12)
+    d.SampleDesc.Count = 1u;
+    d.SampleDesc.Quality = 0u;
+    ID3D12PipelineState *pso = NULL;
+    HRESULT hr = ID3D12Device_CreateGraphicsPipelineState(a->device, &d, &IID_ID3D12PipelineState,
+                                                          (void **)&pso);
+    if (a->custom_pso[slot]) wait_gpu_idle(a);
+    COM_RELEASE(a->custom_pso[slot]);
+    if (FAILED(hr) || !pso) {
+        vx_set_error("vx_style_register_custom: CreateGraphicsPipelineState failed (0x%08lX)", (unsigned long)hr);
+        pt_log_debug_messages(a, "custom-style");
+        COM_RELEASE(pso);
+        return false;
+    }
+    a->custom_pso[slot] = pso;
+    vx_log("custom effect card registered in slot %u (%zu DXIL bytes)", slot, dxil_len);
+    return true;
+}
+
+bool vx_style_clear_custom(uint64_t handle) {
+    g_last_error[0] = '\0';
+    VxApp *a = app_from_handle(handle);
+    if (!a || !a->device) {
+        vx_set_error("vx_style_clear_custom: invalid app handle");
+        return false;
+    }
+    bool any = false;
+    for (uint32_t i = 0u; i < VX_MAX_CUSTOM_STYLES; i++) {
+        if (a->custom_pso[i]) any = true;
+    }
+    if (any) wait_gpu_idle(a);
+    for (uint32_t i = 0u; i < VX_MAX_CUSTOM_STYLES; i++) COM_RELEASE(a->custom_pso[i]);
+    COM_RELEASE(a->custom_root_sig);
+    if (a->scene_custom_slot >= 0) a->scene_custom_slot = -1;
+    return true;
+}
+
+// ---------------------------------------------------------------------------
 // Lifecycle
 // ---------------------------------------------------------------------------
 
@@ -3233,6 +3552,9 @@ static void release_app(VxApp *a) {
     COM_RELEASE(a->post_fxaa_pso);
     COM_RELEASE(a->post_style_pso);
     COM_RELEASE(a->post_root_sig);
+    for (uint32_t i = 0u; i < VX_MAX_CUSTOM_STYLES; i++) COM_RELEASE(a->custom_pso[i]);
+    COM_RELEASE(a->custom_root_sig);
+    COM_RELEASE(a->lut_tex);
     COM_RELEASE(a->sky_pso);
     COM_RELEASE(a->sky_root_sig);
     COM_RELEASE(a->shadow_pso);
@@ -3307,6 +3629,7 @@ uint64_t vx_app_create(const char *title_utf8, uint32_t width, uint32_t height, 
     }
     a->width = width;
     a->height = height;
+    a->scene_custom_slot = -1;
     *slot = a;
 
     if (!vx_win32_create_window(a, title_utf8, width, height)) {
@@ -3630,12 +3953,68 @@ static void post_draw_fullscreen(VxApp *a, ID3D12PipelineState *pso, uint32_t rt
     if (t2_slot != UINT32_MAX) ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(cmd, 3u, srv_gpu_handle(a, t2_slot));
     if (t3_slot != UINT32_MAX) ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(cmd, 4u, srv_gpu_handle(a, t3_slot));
     if (t4_slot != UINT32_MAX) ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(cmd, 5u, srv_gpu_handle(a, t4_slot));
-    ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(cmd, 6u, a->scene_cb_va);
+    // t5 (LUT strip) is always bound: the dummy 1x1 texel when a pass does not use it, the real
+    // LUT (SRV 77) for composite_ps.
+    ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(cmd, 6u, srv_gpu_handle(a, VX_SRV_LUT_SLOT));
+    ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(cmd, 7u, a->scene_cb_va);
     ID3D12GraphicsCommandList_IASetPrimitiveTopology(cmd, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     ID3D12GraphicsCommandList_DrawInstanced(cmd, 3u, 1u, 0u, 0u);
     if (target) {
         barrier_transition(cmd, target, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     }
+}
+
+// Custom .vxshader effect-card pass: binds the custom root signature (root constants b0 = 24
+// dwords: g_res, g_time_amt, g_p0, g_p1, g_col, g_extra; t0 table = graded LDR intermediate SRV
+// 75; static linear clamp s0), targets ldr_styled through its raw UNORM RTV view (slot 12) so
+// the shader's sRGB-encoded output bytes land untouched, then restores the post root signature.
+// The caller then runs fxaa_ps from SRV 76 to the swapchain/still target.
+static void post_draw_custom(VxApp *a, uint32_t slot, ID3D12PipelineState *pso) {
+    ID3D12GraphicsCommandList *cmd = a->cmd;
+    float w = (float)(a->width > 0u ? a->width : 1u);
+    float h = (float)(a->height > 0u ? a->height : 1u);
+    float cc[24];
+    memset(cc, 0, sizeof(cc));
+    cc[0] = w;
+    cc[1] = h;
+    cc[2] = 1.0f / w;
+    cc[3] = 1.0f / h;
+    cc[4] = a->scene_style_time;
+    cc[5] = a->scene_style_amount;
+    cc[6] = 0.0f;
+    cc[7] = 0.0f;
+    cc[8] = a->scene_style_p[0];
+    cc[9] = a->scene_style_p[1];
+    cc[10] = a->scene_style_p[2];
+    cc[11] = a->scene_style_p[3];
+    cc[12] = 0.0f;
+    cc[13] = 0.0f;
+    cc[14] = 0.0f;
+    cc[15] = 0.0f;
+    cc[16] = a->scene_style_col[0];
+    cc[17] = a->scene_style_col[1];
+    cc[18] = a->scene_style_col[2];
+    cc[19] = 1.0f; // custom flag
+    cc[20] = w / h;
+    cc[21] = 0.0f;
+    cc[22] = 0.0f;
+    cc[23] = 0.0f;
+    (void)slot;
+    barrier_transition(cmd, a->ldr_styled, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                       D3D12_RESOURCE_STATE_RENDER_TARGET);
+    D3D12_CPU_DESCRIPTOR_HANDLE rtv = rtv_handle(a, VX_RTV_LDR_STYLED_UNORM_SLOT);
+    ID3D12GraphicsCommandList_OMSetRenderTargets(cmd, 1u, &rtv, FALSE, NULL);
+    ID3D12GraphicsCommandList_SetGraphicsRootSignature(cmd, a->custom_root_sig);
+    ID3D12GraphicsCommandList_SetPipelineState(cmd, pso);
+    ID3D12GraphicsCommandList_SetGraphicsRoot32BitConstants(cmd, 0u, 24u, cc, 0u);
+    ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(cmd, 1u, srv_gpu_handle(a, VX_SRV_LDR_COLOR_SLOT));
+    ID3D12GraphicsCommandList_IASetPrimitiveTopology(cmd, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ID3D12GraphicsCommandList_DrawInstanced(cmd, 3u, 1u, 0u, 0u);
+    barrier_transition(cmd, a->ldr_styled, D3D12_RESOURCE_STATE_RENDER_TARGET,
+                       D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    // Restore the post layout for the following fxaa_ps draw (overlay_rtv is already bound; the
+    // caller re-binds the RTV before drawing fxaa).
+    ID3D12GraphicsCommandList_SetGraphicsRootSignature(cmd, a->post_root_sig);
 }
 
 // Bloom + composite: hdr_scene (PSR) -> half bright -> half blur H/V -> quarter down -> quarter
@@ -3688,18 +4067,34 @@ static bool run_post(VxApp *a) {
     float p_ray[4] = { a->scene_godray[0], a->scene_godray[1], a->scene_godray[2], a->scene_godray[3] };
     post_draw_fullscreen(a, a->post_godray_pso, VX_RTV_GODRAY_SLOT, a->godray_target, p_ray,
                          VX_SRV_BLOOM_QUARTER_A_SLOT, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX);
-    // 7. Composite: HDR (DOF/tilt-shift) + bloom (halation) + god rays -> exposure -> ACES ->
-    //    grade -> vignette -> grain. With FXAA or a style card on, composite writes the LDR
-    //    intermediate (sRGB RTV 10). With a style card active, style_ps (t0 = SRV 75, raw sRGB
-    //    bytes) applies the card onto the styled LDR target (RTV 11) when FXAA is on, or onto
-    //    the swapchain (or still) sRGB RTV directly when FXAA is off; fxaa_ps then reads the
-    //    styled target (SRV 76) or, with no style card, the LDR intermediate (SRV 75). With no
-    //    style card and FXAA off, composite writes the sRGB RTV directly (unchanged path).
+    // 7. Composite: HDR (DOF/tilt-shift, sharpen/clarity) + particles + finishing FX + bloom
+    //    (halation) + god rays -> exposure -> ACES -> grade -> split tone -> warmth/tint ->
+    //    underwater -> LUT -> vignette -> leaks -> grain. With FXAA, a built-in style card or a
+    //    custom card on, composite writes the LDR intermediate (sRGB RTV 10).
+    //    - Built-in card (style_ps): reads SRV 75, writes the styled LDR target sRGB RTV 11 when
+    //      FXAA is on, or the swapchain/still sRGB RTV directly when FXAA is off; fxaa_ps then
+    //      reads SRV 76 (styled) or SRV 75 (no card).
+    //    - Custom .vxshader card (precedence over built-in): post_draw_custom writes the styled
+    //      LDR target through its raw UNORM RTV view 12 (g_src = SRV 75, sRGB-encoded bytes
+    //      straight through), and fxaa_ps ALWAYS runs from SRV 76 to the swapchain/still target
+    //      (even when the FXAA setting is off) so the custom pass has a single output path.
+    //    - No card and FXAA off: composite writes the sRGB RTV directly (unchanged path).
     float p_comp[4] = { 0.0f, 0.0f, inv_w, inv_h };
     bool use_fxaa = a->scene_fxaa && a->ldr_color && a->post_fxaa_pso;
-    bool use_style = a->scene_style && a->ldr_color && a->post_style_pso;
+    int cslot = a->scene_custom_slot;
+    bool use_custom = cslot >= 0 && (uint32_t)cslot < VX_MAX_CUSTOM_STYLES && a->custom_root_sig &&
+                      a->custom_pso[cslot] && a->ldr_color && a->ldr_styled && a->post_fxaa_pso;
+    bool use_style = !use_custom && a->scene_style && a->ldr_color && a->post_style_pso;
     bool styled_mid = use_style && a->ldr_styled;
-    if (use_style || use_fxaa) {
+    if (use_custom) {
+        post_draw_fullscreen(a, a->post_composite_pso, VX_RTV_LDR_SLOT, a->ldr_color, p_comp,
+                             VX_SRV_HDR_SCENE_SLOT, VX_SRV_BLOOM_HALF_A_SLOT, VX_SRV_BLOOM_QUARTER_A_SLOT,
+                             VX_SRV_SCENE_DEPTH_SLOT, VX_SRV_GODRAY_SLOT);
+        post_draw_custom(a, (uint32_t)cslot, a->custom_pso[cslot]);
+        float p_fxaa[4] = { inv_w, inv_h, 0.0f, 0.0f };
+        post_draw_fullscreen(a, a->post_fxaa_pso, overlay_rtv_slot(a), NULL, p_fxaa,
+                             VX_SRV_LDR_STYLED_SLOT, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX);
+    } else if (use_style || use_fxaa) {
         post_draw_fullscreen(a, a->post_composite_pso, VX_RTV_LDR_SLOT, a->ldr_color, p_comp,
                              VX_SRV_HDR_SCENE_SLOT, VX_SRV_BLOOM_HALF_A_SLOT, VX_SRV_BLOOM_QUARTER_A_SLOT,
                              VX_SRV_SCENE_DEPTH_SLOT, VX_SRV_GODRAY_SLOT);
@@ -4085,21 +4480,77 @@ static void pack_scene_state(VxApp *a, const VxSceneParams *params, bool shadow_
     g.pt[1] = clampf(params->pt_bounces, 1.0f, (float)VX_PT_MAX_BOUNCES);
     g.pt[2] = pt_mode ? 1.0f : 0.0f;
     g.pt[3] = 0.0f;
-    // Stylised effect-card tail: kind rounded + clamped 0..8, amount/param/param2 0..1, ink rgb
-    // clamped 0..1. A card is active when kind >= 1 and amount > 0.0005 (kind 0 = no style draw).
+    // Stylised effect-card tail: kind rounded + clamped 0..8, amount 0..1, ink rgb clamped 0..1.
+    // Custom .vxshader cards: style_custom_slot = slot + 1 (rounded + clamped 0..16, 0 = none);
+    // they take precedence over the built-in card, and their 4 params are actual values clamped
+    // to -64..64. Built-in cards clamp param/param2 to 0..1.
     {
         uint32_t skind = (uint32_t)(clampf(params->style_kind, 0.0f, 8.0f) + 0.5f);
         if (skind > 8u) skind = 8u;
+        uint32_t cslot1 = (uint32_t)(clampf(params->style_custom_slot, 0.0f, (float)VX_MAX_CUSTOM_STYLES) + 0.5f);
+        if (cslot1 > VX_MAX_CUSTOM_STYLES) cslot1 = VX_MAX_CUSTOM_STYLES;
+        float amt = clampf(params->style_amount, 0.0f, 1.0f);
+        float pc0 = params->style_param;
+        float pc1 = params->style_param2;
+        float pc2 = params->style_param3;
+        float pc3 = params->style_param4;
+        if (cslot1 > 0u) {
+            pc0 = clampf(pc0, -64.0f, 64.0f);
+            pc1 = clampf(pc1, -64.0f, 64.0f);
+            pc2 = clampf(pc2, -64.0f, 64.0f);
+            pc3 = clampf(pc3, -64.0f, 64.0f);
+        } else {
+            pc0 = clampf(pc0, 0.0f, 1.0f);
+            pc1 = clampf(pc1, 0.0f, 1.0f);
+            pc2 = clampf(pc2, 0.0f, 1.0f);
+            pc3 = clampf(pc3, 0.0f, 1.0f);
+        }
         g.style[0] = (float)skind;
-        g.style[1] = clampf(params->style_amount, 0.0f, 1.0f);
-        g.style[2] = clampf(params->style_param, 0.0f, 1.0f);
-        g.style[3] = clampf(params->style_param2, 0.0f, 1.0f);
+        g.style[1] = amt;
+        g.style[2] = pc0;
+        g.style[3] = pc1;
         g.style_rgb[0] = clampf(params->style_rgb[0], 0.0f, 1.0f);
         g.style_rgb[1] = clampf(params->style_rgb[1], 0.0f, 1.0f);
         g.style_rgb[2] = clampf(params->style_rgb[2], 0.0f, 1.0f);
-        g.style_rgb[3] = 0.0f;
-        a->scene_style = skind >= 1u && g.style[1] > 0.0005f;
+        g.style_rgb[3] = cslot1 > 0u ? 1.0f : 0.0f;
+        g.style2[0] = pc2;
+        g.style2[1] = pc3;
+        g.style2[2] = (float)cslot1;
+        g.style2[3] = clampf(params->lut_strength, 0.0f, 1.0f);
+        a->scene_custom_slot = -1;
+        if (cslot1 > 0u) {
+            int cs = (int)cslot1 - 1;
+            if (cs >= 0 && (uint32_t)cs < VX_MAX_CUSTOM_STYLES && a->custom_pso[cs] && amt > 0.0005f) {
+                a->scene_custom_slot = cs;
+            }
+            a->scene_style = false; // custom cards take precedence over the built-in card
+        } else {
+            a->scene_style = skind >= 1u && amt > 0.0005f;
+        }
+        a->scene_style_time = g.sky_extra[1];
+        a->scene_style_amount = amt;
+        a->scene_style_p[0] = pc0;
+        a->scene_style_p[1] = pc1;
+        a->scene_style_p[2] = pc2;
+        a->scene_style_p[3] = pc3;
+        a->scene_style_col[0] = g.style_rgb[0];
+        a->scene_style_col[1] = g.style_rgb[1];
+        a->scene_style_col[2] = g.style_rgb[2];
     }
+    // Requested grade tail: split toning (strength 0..1, balance 0.05..0.95, tint colours 0..1
+    // with 0.5 neutral), sharpen / clarity 0..1.
+    g.grade2[0] = clampf(params->split_strength, 0.0f, 1.0f);
+    g.grade2[1] = clampf(params->split_balance, 0.05f, 0.95f);
+    g.grade2[2] = clampf(params->sharpen, 0.0f, 1.0f);
+    g.grade2[3] = clampf(params->clarity, 0.0f, 1.0f);
+    g.split_sh[0] = clampf(params->shadow_tint[0], 0.0f, 1.0f);
+    g.split_sh[1] = clampf(params->shadow_tint[1], 0.0f, 1.0f);
+    g.split_sh[2] = clampf(params->shadow_tint[2], 0.0f, 1.0f);
+    g.split_sh[3] = 0.0f;
+    g.split_hi[0] = clampf(params->highlight_tint[0], 0.0f, 1.0f);
+    g.split_hi[1] = clampf(params->highlight_tint[1], 0.0f, 1.0f);
+    g.split_hi[2] = clampf(params->highlight_tint[2], 0.0f, 1.0f);
+    g.split_hi[3] = 0.0f;
     if (pt_mode) {
         // Path-traced stills: the post chain runs on the resolved PT image; DOF/tilt-shift need
         // the raster depth buffer (unavailable) so they are disabled, and FXAA is skipped

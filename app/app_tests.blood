@@ -6874,3 +6874,432 @@ test "m22 Studio World tab: Open world button + recent rows + click routing" {
     // World info rows are still present on the World tab.
     assert studio_info_label(I_WORLD_TITLE) == "World"
 }
+
+// ---------------------------------------------------------------------------
+// M23: custom .vxshader HLSL cards, .cube LUT import, split toning, sharpen/clarity
+// ---------------------------------------------------------------------------
+
+priv fn test_hlsl_zero() -> HlslStyleArg {
+    HlslStyleArg {
+        name: "", amount: 0.8f32, has_amount: false,
+        params: [0.0f32, 0.0f32, 0.0f32, 0.0f32], has_param: [false, false, false, false],
+    }
+}
+
+priv fn test_custom_card(name: str, stem: str, compiled: bool, err: str, slot: u32) -> CustomCard {
+    let src: str = "// @name ${name}\n// @param intensity 0.0 1.0 0.6\n// @param hue -2.0 2.0 0.5\n"
+    let h = parse_vxshader_header(src)
+    let c = custom_card_new(h, "C:\\shaders\\${stem}.vxshader", stem, stem)
+    c.compiled = compiled
+    c.error = err.clone()
+    c.slot = slot
+    custom_card_finish_labels(mut c)
+    c
+}
+
+priv fn test_cube_rows(n: u64, line: str) -> str {
+    let s: str = ""
+    let i: u64 = 0u64
+    while i < n {
+        s.push(line)
+        i += 1u64
+    }
+    s
+}
+
+priv fn test_cube(header: str, n: u64, line: str) -> str {
+    let s: str = header.clone()
+    s.push(test_cube_rows(n, line))
+    s
+}
+
+priv fn cube_fails(txt: str) -> bool {
+    match parse_cube_lut(txt) {
+        .Ok(_) => false,
+        .Err(_) => true,
+    }
+}
+
+test "custom vxshader: header parser, prelude wrapper, dxc lookup logic" {
+    let src = "// Voxel sample\n// @name Neon Heat\n// @param intensity 0.0 1.0 0.6\n// @param hue 2 0 3\n// @param odd abc\n// @param glow 0.0 1.0 9.0\n// @param extra 0 1 0.5\n// @param fifth 0 1 0.5\nfloat4 main(float2 uv : TEXCOORD0) : SV_Target { return g_src.Sample(g_samp, uv); }\n"
+    let h = parse_vxshader_header(src)
+    assert h.name == "Neon Heat" && h.param_count == 4u64
+    assert h.params[0u64].id == "intensity" && near(h.params[0u64].min, 0.0f32) && near(h.params[0u64].max, 1.0f32) && near(h.params[0u64].default, 0.6f32)
+    // min/max swapped -> ordered (0..2); default 3 clamps to the max 2.
+    assert h.params[1u64].id == "hue" && near(h.params[1u64].min, 0.0f32) && near(h.params[1u64].max, 2.0f32) && near(h.params[1u64].default, 2.0f32)
+    // Malformed @param line skipped; glow default 9 clamps to 1.0; only 4 params kept.
+    assert h.params[2u64].id == "glow" && near(h.params[2u64].default, 1.0f32)
+    assert h.params[3u64].id == "extra" && h.param_count == 4u64
+    // Zero-width range widens to min..min+1.
+    let h2 = parse_vxshader_header("// @name Flat\n// @param k 0.5 0.5 0.5\nfloat4 main(float2 uv : TEXCOORD0) : SV_Target { return 0; }")
+    assert h2.name == "Flat" && near(h2.params[0u64].min, 0.5f32) && near(h2.params[0u64].max, 1.5f32) && near(h2.params[0u64].default, 0.5f32)
+    // Directives after the first non-comment body line are ignored; missing header -> defaults.
+    let h3 = parse_vxshader_header("float4 main(float2 uv : TEXCOORD0) : SV_Target {\n// @name Late\n// @param x 0 1 0.5\nreturn 0;\n}")
+    assert h3.name == "" && h3.param_count == 0u64
+    let h4 = parse_vxshader_header("")
+    assert h4.name == "" && h4.param_count == 0u64
+    // Prepended wrapper: fixed prelude first, body appended verbatim.
+    let body = "// @name Pass\nfloat4 main(float2 uv : TEXCOORD0) : SV_Target { return g_src.Sample(g_samp, uv); }"
+    let wrapped = wrap_vxshader_source(body)
+    assert std.text.contains(wrapped, "cbuffer CustomCard : register(b0)")
+    assert std.text.contains(wrapped, "float4 g_res;") && std.text.contains(wrapped, "float4 g_time_amt;")
+    assert std.text.contains(wrapped, "float4 g_p0;") && std.text.contains(wrapped, "float4 g_p1;") && std.text.contains(wrapped, "float4 g_col;")
+    assert std.text.contains(wrapped, "Texture2D<float4> g_src : register(t0);")
+    assert std.text.contains(wrapped, "SamplerState g_samp : register(s0);")
+    assert std.text.contains(wrapped, body)
+    assert vxshader_prelude().len() > 100u64
+    // File helpers.
+    assert vx_file_name("C:\\Users\\a\\neon_heat.vxshader") == "neon_heat.vxshader"
+    assert vx_file_stem("C:\\Users\\a\\neon_heat.vxshader") == "neon_heat"
+    assert vx_file_stem("plain") == "plain"
+    assert vx_has_ext("A.CUBE", ".cube") && !vx_has_ext("x.cube", ".vxshader")
+    assert vx_safe_tag("s0_neon heat!") == "s0_neon_heat_" && vx_safe_tag("") == "card"
+    assert vx_first_line("  first line \nsecond", 200u64) == "first line"
+    assert vx_split_ws(" a\tb  c ").len() == 3u64
+    assert vx_eq_ci("Neon", "nEON")
+    // Dxc lookup order logic: newest Windows Kits bin version wins by numeric comparison.
+    assert vx_version_cmp("10.0.26100.0", "10.0.22621.0") is .Greater
+    assert vx_version_cmp("10.0.9.0", "10.0.10.0") is .Less
+    assert vx_version_cmp("10.0.26100.0", "10.0.26100.0") is .Equal
+    assert pick_newest_dxc_version(["10.0.22621.0", "abc", "10.0.26100.0", "10.0.10240.0"]) == .Some("10.0.26100.0")
+    assert pick_newest_dxc_version(["abc", "def"]) == .None
+    assert pick_newest_dxc_version([]) == .None
+    // (Runtime dxc compile + error text is verified by scripted runs; lookup order logic above is pure.)
+}
+
+test "custom vxshader CLI args: --style hlsl:/custom: parsing, clamping, bad input" {
+    assert style_is_hlsl_spec("hlsl:neon_heat") && style_is_hlsl_spec("CUSTOM:Neon Heat")
+    assert style_is_hlsl_spec(" hlsl:x ") && !style_is_hlsl_spec("cel") && !style_is_hlsl_spec("")
+    let a = parse_style_arg_hlsl("hlsl:neon_heat") ?? test_hlsl_zero()
+    assert a.name == "neon_heat" && near(a.amount, 0.8f32) && !a.has_amount && !a.has_param[0u64]
+    let b = parse_style_arg_hlsl("hlsl:neon_heat,0.8,0.9,0.4") ?? test_hlsl_zero()
+    assert b.name == "neon_heat" && near(b.amount, 0.8f32) && b.has_amount
+    assert b.has_param[0u64] && near(b.params[0u64], 0.9f32) && b.has_param[1u64] && near(b.params[1u64], 0.4f32)
+    assert !b.has_param[2u64] && !b.has_param[3u64]
+    let c = parse_style_arg_hlsl("custom:Neon Heat, 2 , -1, 5, 0.25, 7") ?? test_hlsl_zero()
+    assert c.name == "Neon Heat" && near(c.amount, 1.0f32) && near(c.params[0u64], -1.0f32) && near(c.params[1u64], 5.0f32)
+    assert near(c.params[2u64], 0.25f32) && near(c.params[3u64], 7.0f32) && c.has_param[3u64]
+    let d = parse_style_arg_hlsl("hlsl:ghost,0.5,100") ?? test_hlsl_zero()
+    assert near(d.params[0u64], 64.0f32) && !d.has_param[1u64]
+    assert parse_style_arg_hlsl("hlsl:") == .None
+    assert parse_style_arg_hlsl("custom:  ") == .None
+    assert parse_style_arg_hlsl("hlsl:x,") == .None
+    assert parse_style_arg_hlsl("hlsl:x,abc") == .None
+    assert parse_style_arg_hlsl("hlsl:x,0.5,1,2,3,4,5") == .None
+    assert parse_style_arg_hlsl("cel") == .None
+    assert parse_style_arg_hlsl("hlsl:x,0.5,1,2,3,4.5.5") == .None
+}
+
+test "custom effect cards: selection cycle, rig stamping, Studio rows/sliders, info and summaries" {
+    let presets = scene.builtin_presets()
+    let q = QuickState.new()
+    let q0 = QuickState.new()
+    let c0 = test_custom_card("Neon Heat", "neon_heat", true, "", 0u32)
+    let c1 = test_custom_card("Dream Glow", "dream_glow", true, "", 1u32)
+    let c2 = test_custom_card("Broken One", "broken", false, "line 3: undeclared identifier", 2u32)
+    q.custom_cards.push(c0)
+    q.custom_cards.push(c1)
+    q.custom_cards.push(c2)
+    q.style_custom_refresh()
+    assert q.custom_info_txt == "Custom cards: 2 loaded (1 failed)"
+    assert std.text.contains(q.custom_error_txt, "broken") && std.text.contains(q.custom_error_txt, "undeclared")
+    assert q.custom_cards.view_of()[0u64].label == "Custom: Neon Heat" && q.custom_cards.view_of()[2u64].label == "Custom: Broken One (error)"
+    assert q.style_card_total() == 12u64 && q.style_card_pos() == 0u64
+    // Studio info rows reflect the cached custom info / error.
+    assert studio_info_label(I_CUSTOM_INFO) == "Custom cards" && studio_info_value(q, StudioInfo.new(), I_CUSTOM_INFO) == "Custom cards: 2 loaded (1 failed)"
+    assert studio_info_label(I_CUSTOM_ERROR) == "Shader error" && studio_info_value(q, StudioInfo.new(), I_CUSTOM_ERROR) == q.custom_error_txt
+    assert studio_info_value(q0, StudioInfo.new(), I_CUSTOM_ERROR) == "—"
+    assert studio_info_label(I_LUT_INFO) == "LUT files" && studio_info_value(q0, StudioInfo.new(), I_LUT_INFO) == "—"
+    // Cycle: built-ins 0..8 then custom 0..2, wrapping. Prev from None wraps to the last custom card;
+    // Next returns to None; Sketch (8) advances to custom card 0.
+    studio_control_click(mut q, CID_C_STYLE_CARD, 0u32, true, presets.view_of())
+    assert q.style_custom == 2i64 && q.style_kind == 0u64 && q.style_card_pos() == 11u64
+    assert studio_cycle_value(q, CID_C_STYLE_CARD) == "Custom: Broken One (error)"
+    studio_control_click(mut q, CID_C_STYLE_CARD, 0u32, false, presets.view_of())
+    assert q.style_custom == -1i64 && q.style_kind == 0u64 && q.style_card_pos() == 0u64
+    q.style_set_kind(8u64)
+    studio_control_click(mut q, CID_C_STYLE_CARD, 0u32, false, presets.view_of())
+    assert q.style_custom == 0i64 && q.style_kind == 0u64 && q.style_card_pos() == 9u64
+    assert studio_cycle_value(q, CID_C_STYLE_CARD) == "Custom: Neon Heat" && studio_cycle_active(q, CID_C_STYLE_CARD)
+    // Selecting a custom card loads its param defaults (0.6, 0.5) and lifts amount to 0.8.
+    assert near(q.style_param, 0.6f32) && near(q.style_param2, 0.5f32) && near(q.style_param3, 0.0f32) && near(q.style_param4, 0.0f32)
+    assert near(q.style_amount, 0.8f32)
+    // Custom param sliders: dynamic label / min / max / value / text / set / reset.
+    assert studio_slider_label_q(q, CID_T_STYLE_CUST0) == "intensity" && studio_slider_label_q(q, CID_T_STYLE_CUST1) == "hue"
+    assert studio_slider_label(CID_T_STYLE_CUST0) == "Value"
+    assert near(studio_slider_min_q(q, CID_T_STYLE_CUST0), 0.0f32) && near(studio_slider_max_q(q, CID_T_STYLE_CUST0), 1.0f32)
+    assert near(studio_slider_min_q(q, CID_T_STYLE_CUST1), -2.0f32) && near(studio_slider_max_q(q, CID_T_STYLE_CUST1), 2.0f32)
+    assert near(studio_slider_value(q, CID_T_STYLE_CUST0), 0.6f32) && near(studio_slider_t(q, CID_T_STYLE_CUST0), 0.6f32)
+    assert studio_slider_text(mut q, CID_T_STYLE_CUST0) == "0.60"
+    studio_slider_set(mut q, CID_T_STYLE_CUST1, 5.0f32)
+    assert near(q.style_param2, 2.0f32)
+    studio_slider_set(mut q, CID_T_STYLE_CUST1, -1.0f32)
+    assert near(q.style_param2, -1.0f32) && near(studio_slider_t(q, CID_T_STYLE_CUST1), 0.25f32)
+    studio_slider_set(mut q, CID_T_STYLE_CUST0, 3.0f32)
+    assert near(q.style_param, 1.0f32)
+    studio_slider_reset(mut q, CID_T_STYLE_CUST0)
+    studio_slider_reset(mut q, CID_T_STYLE_CUST1)
+    assert near(q.style_param, 0.6f32) && near(q.style_param2, 0.5f32)
+    // Rows: custom card shows Amount + one slider per declared param (no built-in Param / Outline),
+    // plus Reload button, custom info row and shader error row.
+    q.set_studio_tab(3u64)
+    let panel = Rect.new(48.0f32, 48.0f32, 320.0f32, 660.0f32)
+    let view = Rect.new(49.0f32, 88.0f32, 318.0f32, 600.0f32)
+    let rows = studio_build_rows(q, panel, view)
+    let has_c0: bool = false
+    let has_c1: bool = false
+    let has_c2: bool = false
+    let has_bparam: bool = false
+    let has_boutline: bool = false
+    let has_reload: bool = false
+    let has_info: bool = false
+    let has_err: bool = false
+    let ri: u64 = 0u64
+    while ri < rows.n {
+        let r = rows.items[ri]
+        if r.kind == RK_SLIDER && r.id == CID_T_STYLE_CUST0 { has_c0 = true }
+        if r.kind == RK_SLIDER && r.id == CID_T_STYLE_CUST1 { has_c1 = true }
+        if r.kind == RK_SLIDER && r.id == CID_T_STYLE_CUST2 { has_c2 = true }
+        if r.kind == RK_SLIDER && r.id == CID_T_STYLE_PARAM { has_bparam = true }
+        if r.kind == RK_CYCLE && r.id == CID_C_STYLE_OUTLINE { has_boutline = true }
+        if r.kind == RK_BUTTON && r.id == CID_B_STYLE_RELOAD { has_reload = true && studio_button_label(CID_B_STYLE_RELOAD, 0u32) == "Reload custom cards" }
+        if r.kind == RK_INFO && r.id == I_CUSTOM_INFO { has_info = true }
+        if r.kind == RK_INFO2 && r.id == I_CUSTOM_ERROR { has_err = true }
+        ri += 1u64
+    }
+    assert has_c0 && has_c1 && !has_c2 && !has_bparam && !has_boutline && has_reload && has_info && has_err
+    // Hint lists the declared param names + values; summary + rig info row show the card name.
+    let hint = studio_info_value(q, StudioInfo.new(), I_STYLE_HINT)
+    assert std.text.contains(hint, "intensity") && std.text.contains(hint, "hue") && std.text.contains(hint, "0.60")
+    assert studio_info_value(q, StudioInfo.new(), I_STYLE_SUMMARY) == "Neon Heat · 0.80"
+    assert studio_rig_text(mut q, R_STYLE, q.current_rig()) == "Neon Heat · 0.80"
+    // current_rig + rig_to_params stamp slot+1 and the ACTUAL param values (negative hue kept).
+    let rig = q.current_rig()
+    assert rig.style_custom == 0i32 && rig.style_kind == 0u32 && near(rig.style_param, 0.6f32) && near(rig.style_param2, 0.5f32)
+    let identity: [f32; 16] = [1.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32]
+    let sp = rig_to_params(rig, identity, [0.0f32, 0.0f32, 0.0f32], identity, 64.0f32, 1.0f32, 0.0f32, 40.0f32)
+    assert near(sp.style_custom_slot, 1.0f32) && near(sp.style_kind, 0.0f32) && near(sp.style_param, 0.6f32) && near(sp.style_param2, 0.5f32)
+    q.style_param2 = -1.5f32
+    let sp2 = rig_to_params(q.current_rig(), identity, [0.0f32, 0.0f32, 0.0f32], identity, 64.0f32, 1.0f32, 0.0f32, 40.0f32)
+    assert near(sp2.style_param2, -1.5f32)
+    // Cycle continues to the second custom card, the failed one (error label), then wraps to None.
+    studio_control_click(mut q, CID_C_STYLE_CARD, 0u32, false, presets.view_of())
+    assert q.style_custom == 1i64 && near(q.style_param, 0.6f32)
+    studio_control_click(mut q, CID_C_STYLE_CARD, 0u32, false, presets.view_of())
+    assert q.style_custom == 2i64 && studio_cycle_value(q, CID_C_STYLE_CARD) == "Custom: Broken One (error)"
+    assert studio_info_value(q, StudioInfo.new(), I_STYLE_SUMMARY) == "Broken One · 0.80 (error)"
+    studio_control_click(mut q, CID_C_STYLE_CARD, 0u32, false, presets.view_of())
+    assert q.style_custom == -1i64 && q.style_kind == 0u64
+    // Selecting a built-in card clears the custom selection; style_set_custom selects directly.
+    q.style_set_custom(1i64)
+    assert q.style_custom == 1i64 && q.style_kind == 0u64
+    q.style_set_kind(3u64)
+    assert q.style_custom == -1i64 && q.style_kind == 3u64
+    studio_control_click(mut q, CID_B_STYLE_RELOAD, 0u32, false, presets.view_of())
+    assert q.custom_reload_requested
+    q.style_set_custom(7i64)
+    assert q.style_custom == -1i64
+    // resolve_custom_card: exact name / stem / file name first, then substring; unknown -> None.
+    let cards = q.custom_cards.view_of()
+    assert resolve_custom_card(cards, "Neon Heat") == .Some(0u64)
+    assert resolve_custom_card(cards, "neon_heat") == .Some(0u64)
+    assert resolve_custom_card(cards, "NEON") == .Some(0u64)
+    assert resolve_custom_card(cards, "glow") == .Some(1u64)
+    assert resolve_custom_card(cards, "nope") == .None && resolve_custom_card(cards, "") == .None
+    assert custom_card_names_summary(cards) == "neon_heat (Neon Heat), dream_glow (Dream Glow), broken (Broken One)"
+    // Recipe resets the card (custom selection cleared too); custom cards are not persisted.
+    q.style_set_custom(0i64)
+    q.apply_recipe(0u64, presets.view_of())
+    assert q.style_custom == -1i64 && q.style_kind == 0u64
+    q.style_set_custom(0i64)
+    assert q.to_settings().style_kind == 0u32
+    // Fresh state with no custom cards: the cycle stays built-in.
+    studio_control_click(mut q0, CID_C_STYLE_CARD, 0u32, false, presets.view_of())
+    assert q0.style_kind == 1u64 && q0.style_custom == -1i64
+}
+
+test "cube LUT parser: valid 2^3, domains, comments, errors, RGBA8 strip conversion" {
+    let txt: str = "# comment\nTITLE \"Test\"\nLUT_3D_SIZE 2\nDOMAIN_MIN 0.0 0.0 0.0\nDOMAIN_MAX 1.0 1.0 1.0\n\n"
+    txt.push(test_cube_rows(8u64, "0.25 0.5 0.75\n"))
+    let lut: CubeLut = match parse_cube_lut(txt) {
+        .Ok(l) => l,
+        .Err(_) => CubeLut { size: 0u64, title: "", domain_min: [0.0f32, 0.0f32, 0.0f32], domain_max: [1.0f32, 1.0f32, 1.0f32], rgb: Vec.new<f32>() },
+    }
+    assert lut.size == 2u64 && lut.title == "Test" && lut.rgb.len() == 24u64
+    assert near(lut.domain_min[0u64], 0.0f32) && near(lut.domain_max[2u64], 1.0f32)
+    assert near(lut.rgb[0u64], 0.25f32) && near(lut.rgb[1u64], 0.5f32) && near(lut.rgb[2u64], 0.75f32)
+    let rgba = cube_lut_to_rgba8(lut)
+    assert rgba.len() == 32u64 && rgba[0u64] == 64u8 && rgba[1u64] == 128u8 && rgba[2u64] == 191u8 && rgba[3u64] == 255u8
+    // DOMAIN_MIN/MAX normalise stored values into 0..1.
+    let lut2: CubeLut = match parse_cube_lut(test_cube("lut_3d_size 2\ndomain_min -1 -1 -1\ndomain_max 1 1 1\n", 8u64, "0 0 0\n")) {
+        .Ok(l) => l,
+        .Err(_) => CubeLut { size: 0u64, title: "", domain_min: [0.0f32, 0.0f32, 0.0f32], domain_max: [1.0f32, 1.0f32, 1.0f32], rgb: Vec.new<f32>() },
+    }
+    assert lut2.size == 2u64 && near(lut2.domain_min[0u64], -1.0f32) && near(lut2.domain_max[0u64], 1.0f32)
+    let rgba2 = cube_lut_to_rgba8(lut2)
+    assert rgba2[0u64] == 128u8 && rgba2[1u64] == 128u8 && rgba2[2u64] == 128u8
+    // Extra metadata keyword lines are skipped; unquoted TITLE kept; trailing spaces tolerated.
+    let lut3: CubeLut = match parse_cube_lut(test_cube("TITLE Warm Film\nLUT_3D_INPUT_RANGE 0 1\nLUT_3D_SIZE 2\n", 8u64, " 1.0 0.0 0.5 \n")) {
+        .Ok(l) => l,
+        .Err(_) => CubeLut { size: 0u64, title: "", domain_min: [0.0f32, 0.0f32, 0.0f32], domain_max: [1.0f32, 1.0f32, 1.0f32], rgb: Vec.new<f32>() },
+    }
+    assert lut3.title == "Warm Film" && lut3.size == 2u64
+    let rgba3 = cube_lut_to_rgba8(lut3)
+    assert rgba3[0u64] == 255u8 && rgba3[1u64] == 0u8 && rgba3[2u64] == 128u8 && rgba3[3u64] == 255u8
+    // Errors: missing size, 1D LUT, bad sizes, count mismatch, bad domain, bad data line.
+    assert cube_fails("0 0 0\n")
+    assert cube_fails(test_cube("LUT_1D_SIZE 17\n", 17u64, "0 0 0\n"))
+    assert cube_fails(test_cube("LUT_3D_SIZE 1\n", 1u64, "0 0 0\n"))
+    assert cube_fails("LUT_3D_SIZE 65\n")
+    assert cube_fails(test_cube("LUT_3D_SIZE 2\n", 7u64, "0 0 0\n"))
+    assert cube_fails(test_cube("LUT_3D_SIZE 2\n", 9u64, "0 0 0\n"))
+    assert cube_fails(test_cube("LUT_3D_SIZE 2\nDOMAIN_MIN 1 0 0\nDOMAIN_MAX 0 1 1\n", 8u64, "0 0 0\n"))
+    assert cube_fails(test_cube("LUT_3D_SIZE 2\nDOMAIN_MIN 0 0\n", 8u64, "0 0 0\n"))
+    assert cube_fails(test_cube("LUT_3D_SIZE 2\n", 8u64, "1 2\n"))
+    assert cube_fails(test_cube("LUT_3D_SIZE 2\n", 8u64, "nan 0 0\n"))
+    assert cube_fails(test_cube("LUT_3D_SIZE 2.5\n", 8u64, "0 0 0\n"))
+    assert cube_fails(test_cube("LUT_3D_SIZE 2\nLUT_3D_SIZE 2\n", 8u64, "0 0 0\n"))
+    // (The 17^3 sample .cube files in app/luts are parsed/uploaded in scripted runs.)
+}
+
+test "LUT + split tone + sharpen/clarity: cycles, sliders, rig stamping, settings" {
+    let presets = scene.builtin_presets()
+    let q = QuickState.new()
+    assert near(q.lut_strength, 1.0f32) && q.lut_idx == 0u64 && q.lut_files.len() == 0u64
+    assert near(q.split_strength, split_strength_default()) && near(q.split_balance, 0.5f32)
+    assert q.shadow_tint == [0.5f32, 0.5f32, 0.5f32] && q.highlight_tint == [0.5f32, 0.5f32, 0.5f32]
+    assert near(q.sharpen, 0.0f32) && near(q.clarity, 0.0f32)
+    q.lut_files.push("C:\\luts\\teal_orange.cube")
+    q.lut_files.push("C:\\luts\\warm_film.cube")
+    q.lut_refresh()
+    assert q.lut_info_txt == "LUT: none (2 files)" && studio_cycle_value(q, CID_C_LUT) == "None" && !studio_cycle_active(q, CID_C_LUT)
+    q.set_studio_tab(3u64)
+    let panel = Rect.new(48.0f32, 48.0f32, 320.0f32, 660.0f32)
+    let view = Rect.new(49.0f32, 88.0f32, 318.0f32, 600.0f32)
+    let rows0 = studio_build_rows(q, panel, view)
+    let has_lut_cycle: bool = false
+    let has_lut_slider: bool = false
+    let has_lut_reload: bool = false
+    let has_split_sh: bool = false
+    let has_split_hi: bool = false
+    let has_bal: bool = false
+    let has_sstr: bool = false
+    let has_sharp: bool = false
+    let has_clar: bool = false
+    let r0: u64 = 0u64
+    while r0 < rows0.n {
+        let r = rows0.items[r0]
+        if r.kind == RK_CYCLE && r.id == CID_C_LUT { has_lut_cycle = true && studio_cycle_label(CID_C_LUT) == "LUT" }
+        if r.kind == RK_SLIDER && r.id == CID_T_LUT_STRENGTH { has_lut_slider = true }
+        if r.kind == RK_BUTTON && r.id == CID_B_LUT_RELOAD { has_lut_reload = true && studio_button_label(CID_B_LUT_RELOAD, 0u32) == "Reload LUTs" }
+        if r.kind == RK_CYCLE && r.id == CID_C_SPLIT_SHADOW { has_split_sh = true && studio_cycle_label(CID_C_SPLIT_SHADOW) == "Shadow tint" }
+        if r.kind == RK_CYCLE && r.id == CID_C_SPLIT_HIGHLIGHT { has_split_hi = true && studio_cycle_label(CID_C_SPLIT_HIGHLIGHT) == "Highlight tint" }
+        if r.kind == RK_SLIDER && r.id == CID_T_SPLIT_BALANCE { has_bal = true && studio_slider_label(CID_T_SPLIT_BALANCE) == "Split balance" }
+        if r.kind == RK_SLIDER && r.id == CID_T_SPLIT_STRENGTH { has_sstr = true && studio_slider_label(CID_T_SPLIT_STRENGTH) == "Split strength" }
+        if r.kind == RK_SLIDER && r.id == CID_T_SHARPEN { has_sharp = true && studio_slider_label(CID_T_SHARPEN) == "Sharpen" }
+        if r.kind == RK_SLIDER && r.id == CID_T_CLARITY { has_clar = true && studio_slider_label(CID_T_CLARITY) == "Clarity" }
+        r0 += 1u64
+    }
+    assert has_lut_cycle && has_lut_reload && !has_lut_slider
+    assert has_split_sh && has_split_hi && has_bal && has_sstr && has_sharp && has_clar
+    assert studio_section_label(SEC_FIN_LUT) == "LUT" && studio_section_label(SEC_FIN_GRADE) == "Split toning & detail"
+    // LUT cycle: None -> teal_orange -> warm_film -> None (prev steps back).
+    studio_control_click(mut q, CID_C_LUT, 0u32, false, presets.view_of())
+    assert q.lut_idx == 1u64 && studio_cycle_value(q, CID_C_LUT) == "teal_orange" && studio_cycle_active(q, CID_C_LUT)
+    assert q.lut_info_txt == "teal_orange.cube · 2 file(s)"
+    studio_control_click(mut q, CID_C_LUT, 0u32, false, presets.view_of())
+    assert q.lut_idx == 2u64 && studio_cycle_value(q, CID_C_LUT) == "warm_film"
+    studio_control_click(mut q, CID_C_LUT, 0u32, true, presets.view_of())
+    assert q.lut_idx == 1u64
+    // With a LUT selected the strength slider row appears and clamps / resets.
+    let rows1 = studio_build_rows(q, panel, view)
+    let has_lut_slider1: bool = false
+    let r1: u64 = 0u64
+    while r1 < rows1.n {
+        if rows1.items[r1].kind == RK_SLIDER && rows1.items[r1].id == CID_T_LUT_STRENGTH {
+            has_lut_slider1 = true && studio_slider_label(CID_T_LUT_STRENGTH) == "LUT strength"
+        }
+        r1 += 1u64
+    }
+    assert has_lut_slider1
+    studio_slider_set(mut q, CID_T_LUT_STRENGTH, 2.0f32)
+    assert near(q.lut_strength, 1.0f32) && near(studio_slider_t(q, CID_T_LUT_STRENGTH), 1.0f32)
+    studio_slider_set(mut q, CID_T_LUT_STRENGTH, 0.4f32)
+    assert near(q.lut_strength, 0.4f32) && studio_slider_text(mut q, CID_T_LUT_STRENGTH) == "0.40"
+    studio_slider_reset(mut q, CID_T_LUT_STRENGTH)
+    assert near(q.lut_strength, 1.0f32)
+    studio_control_click(mut q, CID_B_LUT_RELOAD, 0u32, false, presets.view_of())
+    assert q.lut_reload_requested
+    // Split tone cycles: shadow Off/Teal/Blue/Purple/Warm brown; highlight Off/Warm/Cream/Cool.
+    assert split_shadow_count() == 5u64 && split_highlight_count() == 4u64
+    assert split_shadow_title(0u64) == "Off" && split_shadow_title(1u64) == "Teal" && split_shadow_title(2u64) == "Blue"
+    assert split_shadow_title(3u64) == "Purple" && split_shadow_title(4u64) == "Warm brown"
+    assert split_highlight_title(0u64) == "Off" && split_highlight_title(1u64) == "Warm" && split_highlight_title(2u64) == "Cream" && split_highlight_title(3u64) == "Cool"
+    assert split_shadow_rgb(0u64) == [0.5f32, 0.5f32, 0.5f32] && split_highlight_rgb(0u64) == [0.5f32, 0.5f32, 0.5f32]
+    assert next_split_shadow(4u64) == 0u64 && prev_split_shadow(0u64) == 4u64
+    assert next_split_highlight(3u64) == 0u64 && prev_split_highlight(0u64) == 3u64
+    studio_control_click(mut q, CID_C_SPLIT_SHADOW, 0u32, false, presets.view_of())
+    assert q.split_shadow == 1u64 && q.shadow_tint == split_shadow_rgb(1u64) && studio_cycle_active(q, CID_C_SPLIT_SHADOW)
+    assert studio_cycle_value(q, CID_C_SPLIT_SHADOW) == "Teal"
+    studio_control_click(mut q, CID_C_SPLIT_HIGHLIGHT, 0u32, false, presets.view_of())
+    assert q.split_highlight == 1u64 && q.highlight_tint == split_highlight_rgb(1u64) && studio_cycle_value(q, CID_C_SPLIT_HIGHLIGHT) == "Warm"
+    studio_control_click(mut q, CID_C_SPLIT_SHADOW, 0u32, true, presets.view_of())
+    assert q.split_shadow == 0u64 && q.shadow_tint == [0.5f32, 0.5f32, 0.5f32]
+    // Sliders: split balance 0.2..0.8, strength/sharpen/clarity 0..1 with resets.
+    assert near(studio_slider_min(CID_T_SPLIT_BALANCE), 0.2f32) && near(studio_slider_max(CID_T_SPLIT_BALANCE), 0.8f32)
+    studio_slider_set(mut q, CID_T_SPLIT_BALANCE, 0.99f32)
+    assert near(q.split_balance, 0.8f32)
+    studio_slider_set(mut q, CID_T_SPLIT_BALANCE, 0.35f32)
+    assert near(studio_slider_value(q, CID_T_SPLIT_BALANCE), 0.35f32)
+    studio_slider_reset(mut q, CID_T_SPLIT_BALANCE)
+    assert near(q.split_balance, split_balance_default())
+    studio_slider_set(mut q, CID_T_SPLIT_STRENGTH, 0.9f32)
+    assert near(q.split_strength, 0.9f32)
+    studio_slider_set(mut q, CID_T_SHARPEN, 0.7f32)
+    studio_slider_set(mut q, CID_T_CLARITY, 0.4f32)
+    assert near(q.sharpen, 0.7f32) && near(q.clarity, 0.4f32)
+    assert studio_slider_text(mut q, CID_T_SHARPEN) == "0.70" && studio_slider_text(mut q, CID_T_CLARITY) == "0.40"
+    studio_slider_set(mut q, CID_T_CLARITY, 9.0f32)
+    assert near(q.clarity, 1.0f32)
+    // current_rig + rig_to_params carry the grade tail; filter passes it through unchanged.
+    let rig = q.current_rig()
+    assert near(rig.lut_strength, 1.0f32) && near(rig.split_strength, 0.9f32) && near(rig.split_balance, 0.5f32)
+    assert rig.shadow_tint == q.shadow_tint && rig.highlight_tint == q.highlight_tint
+    assert near(rig.sharpen, 0.7f32) && near(rig.clarity, 1.0f32)
+    let identity: [f32; 16] = [1.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32]
+    let sp = rig_to_params(apply_filter(rig, filter_at(4u64)), identity, [0.0f32, 0.0f32, 0.0f32], identity, 64.0f32, 1.0f32, 0.0f32, 40.0f32)
+    assert near(sp.lut_strength, 1.0f32) && near(sp.split_strength, 0.9f32) && near(sp.split_balance, 0.5f32)
+    assert sp.shadow_tint == q.shadow_tint && sp.highlight_tint == q.highlight_tint
+    assert near(sp.sharpen, 0.7f32) && near(sp.clarity, 1.0f32)
+    // CLI-style arg resolvers.
+    assert resolve_split_shadow_arg("teal") == .Some(1u64) && resolve_split_shadow_arg("WARM") == .Some(4u64)
+    assert resolve_split_shadow_arg("off") == .Some(0u64) && resolve_split_shadow_arg("pink") == .None
+    assert resolve_split_highlight_arg("cream") == .Some(2u64) && resolve_split_highlight_arg("cool") == .Some(3u64)
+    assert resolve_split_highlight_arg("none") == .Some(0u64) && resolve_split_highlight_arg("teal") == .None
+    // LUT resolve: exact file name / stem / name.cube then substring.
+    let files: [str; 3] = ["C:\\luts\\teal_orange.cube", "C:\\luts\\warm_film.cube", "C:\\luts\\bleach_cool.cube"]
+    assert resolve_lut_file(files, "teal_orange") == .Some("C:\\luts\\teal_orange.cube")
+    assert resolve_lut_file(files, "TEAL_ORANGE.CUBE") == .Some("C:\\luts\\teal_orange.cube")
+    assert resolve_lut_file(files, "warm") == .Some("C:\\luts\\warm_film.cube")
+    assert resolve_lut_file(files, "cool") == .Some("C:\\luts\\bleach_cool.cube")
+    assert resolve_lut_file(files, "nope") == .None && resolve_lut_file(files, "") == .None
+    assert lut_cycle_title(files, 0u64) == "None" && lut_cycle_title(files, 1u64) == "teal_orange" && lut_cycle_title(files, 9u64) == "None"
+    // Settings: grade tail round-trip + normalisation.
+    let snap = q.to_settings()
+    assert snap.lut_name == "teal_orange.cube" && near(snap.lut_strength, 1.0f32)
+    assert snap.split_shadow == 0u32 && snap.split_highlight == 1u32 && near(snap.split_strength, 0.9f32) && near(snap.split_balance, 0.5f32)
+    assert near(snap.sharpen, 0.7f32) && near(snap.clarity, 1.0f32)
+    let rt = decode_app_settings(encode_app_settings(snap))
+    assert rt == snap && rt.lut_name == "teal_orange.cube" && near(rt.sharpen, 0.7f32)
+    let old = decode_app_settings("{\"theme\":\"dark\"}")
+    assert old.lut_name == "" && near(old.lut_strength, 1.0f32) && old.split_shadow == 0u32 && old.split_highlight == 0u32
+    assert near(old.split_strength, 0.6f32) && near(old.split_balance, 0.5f32) && near(old.sharpen, 0.0f32) && near(old.clarity, 0.0f32)
+    let bad = decode_app_settings("{\"lut_name\":\"  warm_film.cube  \",\"lut_strength\":5.0,\"split_shadow\":9,\"split_highlight\":6,\"split_strength\":-2.0,\"split_balance\":0.99,\"sharpen\":3.0,\"clarity\":-1.0}")
+    assert bad.lut_name == "warm_film.cube" && near(bad.lut_strength, 1.0f32) && bad.split_shadow == 4u32 && bad.split_highlight == 2u32
+    assert near(bad.split_strength, 0.0f32) && near(bad.split_balance, 0.8f32) && near(bad.sharpen, 1.0f32) && near(bad.clarity, 0.0f32)
+    // reset-all settings clears the grade tail to defaults.
+    q.reset_all_settings(presets.view_of())
+    assert q.lut_idx == 0u64 && near(q.lut_strength, 1.0f32) && q.split_shadow == 0u64 && q.split_highlight == 0u64
+    assert near(q.split_strength, split_strength_default()) && near(q.split_balance, 0.5f32) && near(q.sharpen, 0.0f32) && near(q.clarity, 0.0f32)
+    assert q.shadow_tint == [0.5f32, 0.5f32, 0.5f32] && q.highlight_tint == [0.5f32, 0.5f32, 0.5f32]
+}

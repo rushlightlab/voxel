@@ -1,0 +1,38 @@
+// Voxel custom effect card sample: Dream Glow
+// Soft bloom-ish glow by sampling two rings of neighbours (8 near + 4 far taps), a warm/cool
+// tint lift and a gentle magenta-pink separation, plus a subtle S-curve.
+// Drop into %LOCALAPPDATA%\Voxel\shaders\ or use --shader-dir app\vxshader_samples.
+//   voxel --world <folder> --render out.png --style "hlsl:dream_glow,0.85,8,0.6,0.5"
+// @name Dream Glow
+// @param radius 1.0 16.0 6.0
+// @param softness 0.0 1.0 0.55
+// @param tint 0.0 1.0 0.35
+float4 main(float2 uv : TEXCOORD0) : SV_Target {
+    float4 src = g_src.Sample(g_samp, uv); // a = scene coverage (transparent backdrop matte)
+    float3 c = src.rgb;
+    float3 orig = c;
+    float2 px = g_res.zw;
+    float rad = clamp(g_p0.x, 1.0, 48.0);
+    float3 glow = float3(0.0, 0.0, 0.0);
+    [unroll] for (int k = 0; k < 8; k++) {
+        float a = (float)k * 0.7853981634;
+        float2 d = float2(cos(a), sin(a)) * rad * px;
+        glow += g_src.Sample(g_samp, uv + d).rgb;
+    }
+    [unroll] for (int k2 = 0; k2 < 4; k2++) {
+        float a2 = (float)k2 * 1.5707963268 + 0.3926990817;
+        float2 d2 = float2(cos(a2), sin(a2)) * (rad * 2.1) * px;
+        glow += g_src.Sample(g_samp, uv + d2).rgb * 0.7;
+    }
+    glow *= (1.0 / 10.8);
+    float l = dot(glow, float3(0.2126, 0.7152, 0.0722));
+    // tint 0 = rose/cool, 1 = golden warm.
+    float3 warm = lerp(float3(1.0, 0.86, 1.0), float3(1.0, 0.84, 0.62), saturate(g_p0.z));
+    float3 gcol = glow * warm * saturate(g_p0.y);
+    // Dreamy separation: lift away from mid grey a touch, then add glow weighted by its luma.
+    float3 sep = (c - float3(0.5, 0.5, 0.5)) * 0.10 + c;
+    float3 outc = saturate(sep + gcol * (0.55 + l * 0.85));
+    outc = saturate((outc - 0.5) * 1.03 + 0.5);
+    c = lerp(orig, outc, saturate(g_time_amt.y));
+    return float4(saturate(c), src.a);
+}

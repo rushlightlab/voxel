@@ -20,7 +20,7 @@ the render loop, and from M5 the **Quick mode** UI shell over the live world. `m
 | `theme.blood` | Design tokens from `docs/ui-drafts.md` ("Colors — dark and light themes"): `Theme.dark()` / `Theme.light()` / `theme_for(name)`, RGBA8 packing helpers (`rgba`, `rgb`, `with_alpha`), `clamp01`, `lerpf`. |
 | `ui.blood` | 2D primitives over `gpu.UiBatch` (rects, rounded rects via CPU triangle fans, circles, panels, outlines, text helpers) and the Voxel widgets: `chip`, `primary_button`, `plain_text_toggle`, `slider`, plus `Rect` + `hit(rect, x, y)`. |
 | `filters.blood` | Camera-filter table (10 film-style filters: `FilterSpec`, `filters()`, `filter_at`, static allocation-free `filter_label`/`filter_name`/`filter_id_at`, `next_filter`/`prev_filter`, `filter_index_of`, `resolve_filter_arg`) and the pure `apply_filter(rig, spec)` merge over a `LightRig` (multiplicative bloom/sat/contrast/exposure/tint/gamma, additive lift/vignette/warmth/halation/grain, mono max; FX fields pass through). |
-| `style.blood` | Stylised effect cards (M19, pure/tested): `style_kind_count` 9, `next_style_kind`/`prev_style_kind`, `style_kind_id`/`style_kind_title`/`style_kind_short` (None, Cel / Toon, Pixelate, Posterize, Halftone, Dither, CRT, RGB Split, Sketch), `resolve_style_kind` (ids + aliases), `style_default_amount` 0.8, `style_default_param` (pixelate 0.20, halftone 0.35, rgb_split 0.30, else 0.5), shader-mirroring param mapping helpers (`style_cel_bands`, `style_cel_edge_thr`, `style_pixelate_px`, `style_posterize_levels`, `style_halftone_cell`, `style_dither_levels`, `style_crt_curvature`, `style_rgb_split_px`, `style_sketch_cell`), `style_param_hint`/`style_param_detail` (Studio hint rows), outline colour cycle (`style_outline_count` 4, `style_outline_title`, `style_outline_rgb` display sRGB, `style_has_outline` only Cel/Sketch, `next`/`prev_style_outline`), `style_summary`, CLI `StyleArg` + `parse_style_arg` (`--style KIND[,AMOUNT[,PARAM]]`) and `parse_style_color_arg` (`--style-color R,G,B`, 0..1 floats or 0..255 bytes). |
+| `style.blood` | Stylised effect cards (M19, pure/tested): `style_kind_count` 9, `next_style_kind`/`prev_style_kind`, `style_kind_id`/`style_kind_title`/`style_kind_short` (None, Cel / Toon, Pixelate, Posterize, Halftone, Dither, CRT, RGB Split, Sketch), `resolve_style_kind` (ids + aliases), `style_default_amount` 0.8, `style_default_param` (pixelate 0.20, halftone 0.35, rgb_split 0.30, else 0.5), shader-mirroring param mapping helpers (`style_cel_bands`, `style_cel_edge_thr`, `style_pixelate_px`, `style_posterize_levels`, `style_halftone_cell`, `style_dither_levels`, `style_crt_curvature`, `style_rgb_split_px`, `style_sketch_cell`), `style_param_hint`/`style_param_detail` (Studio hint rows), outline colour cycle (`style_outline_count` 4, `style_outline_title`, `style_outline_rgb` display sRGB, `style_has_outline` only Cel/Sketch, `next`/`prev_style_outline`), `style_summary`, CLI `StyleArg` + `parse_style_arg` (`--style KIND[,AMOUNT[,PARAM]]`) and `parse_style_color_arg` (`--style-color R,G,B`, 0..1 floats or 0..255 bytes). M23 additions: custom `.vxshader` helpers (`ParamSpec`, `VxHeader`, `parse_vxshader_header`, `vxshader_prelude`/`wrap_vxshader_source`, `CustomCard`, `custom_card_new`, `custom_card_finish_labels`, `resolve_custom_card`, `custom_card_names_summary`, `scan_dir_ext`, `vx_version_cmp`/`pick_newest_dxc_version`, `find_dxc`, `vx_safe_tag`/`vx_first_line`/`vx_strip_temp_path`, `compile_vxshader`, `HlslStyleArg` + `style_is_hlsl_spec`/`parse_style_arg_hlsl`, `clamp_vx_param`), `.cube` LUT (`CubeLut`, `parse_cube_lut`, `cube_lut_to_rgba8`, `resolve_lut_file`, `lut_cycle_title`), split-tone preset tables (`split_shadow_*`, `split_highlight_*`, `resolve_split_shadow_arg`/`resolve_split_highlight_arg`, `split_balance_default`, `split_strength_default`). |
 | `quick_mode.blood` | Quick mode state, layout, interaction and drawing, plus the shared QuickState used by Studio: light rigs (`time_rig`, `look_rig` with 22 preset rigs: `LOOK_IDS`/`LOOK_TITLES`/`LOOK_COUNT` 22, `LOOK_FEATURED_COUNT` 12, `look_cycle`, static `look_id_at`, `look_title`, `look_index_of`, `look_category`, `look_default_filter`, `next_look_id`, `time_in_rig`, `rig_to_params` incl. `emissive_gain`, `leaf_translucency`, `godray_intensity`, `godray_decay`, `micro_pbr`, water mood fields, cloud slab `cloud_altitude`/`cloud_thickness`/`cloud_cover`/`cloud_speed`, particle `particle_kind`/`particle_amount`/`particle_size`/`particle_speed`/`particle_bokeh` and finishing FX `lens_flare`/`leak`/`leak_phase`/`star_filter` fields), world-mood suggestion (`MoodStats`, `suggest_look`, `mood_why`, `mood_suggest_line`, `SuggestionGate`, `QuickState.offer_suggestion`/`apply_suggested_look`, cached `suggestion_txt`, suggested canvas chip + click), preset/filter/FX cycles, `FrameAspect` (6 presets: `Wide16x9`, `Square1x1`, `Portrait4x5`, `Landscape3x2`, `Tall9x16`, `Cinema239`; `next`/`prev`/`toggled`/`label`/`ratio`, `resolve_aspect_arg`, `aspect_is_full`, `frame_rect` center crop/pad guide), recipes (`RECIPE_LABELS`, `RECIPE_IDS`, `RecipeSpec`, `recipe_spec`, `resolve_recipe_arg`, `recipe_active`, `QuickState.apply_recipe`/`next_recipe_apply`), Find-a-shot state (`QuickState.set_shots`/`apply_shot`/`next_shot`, cached `shot_chip_txt`, `refresh_shot_chip`, fixed 5-slot candidate arrays), FX-layer helpers (`fx_layer_count`, `fx_layer_label`, `next_fx_layer`, `fx_layer_has_flare`/`_leak`/`_star`, `resolve_fx_arg`, `apply_fx` with the chip floors flare ≥0.75 / leak ≥0.6 / star ≥0.7), orbit camera helpers (`orbit_eye`, `orbit_drag`, `zoom_distance`), `QuickState` (looks/time/filter/fx_layer/aspect, recipe_idx/recipe_applied, shot candidates, camera mode + pivot + fly pose + `iso_size`/`fly_speed`, held keys, Home targets, `ui_hidden`, `render_requested` + toast, `current_rig` = base rig + Light time + Studio `LookTweaks` + filter + FX layer; Studio tab/scroll/collapse/drag/press state, appearance, `tweaks`, `fov_deg`, still size/template/out_dir overrides, `last_saved_path`/`last_saved_name`, settings revision, reload request, 64-slot format cache), `QuickState.set_camera_mode`/`cycle_camera`/`cycle_fx`/`home_jump`/`step_time`/`set_studio`/`request_render`/`toggle_aspect`, `QuickLayout.compute` (also returns `studio`/`rail`/`panel`/`panel_view`; top bar unchanged; camera chip moves right of the panel in Studio), `QuickState.on_event` (mouse, Studio panel routing, wheel-over-panel scroll, Ctrl+1/Ctrl+2 Quick/Studio, Tab/C, Ctrl+Shift+F next shot, Home, `[`/`]`, H), `QuickState.tick`, `draw_frame_guide` (all non-16:9 aspects)/`draw_topbar`/`draw_canvas_chips`/`draw_statusbar` (shared with `draw_studio`), `draw_quick`. |
 | `shots.blood` | Find-a-shot auto scout: `block_path`, `block_is_interesting` / `shot_block_weight` (0 natural/uninteresting, 1 interesting build block, 2 glassy/emissive bonus; concrete/glass/quartz/bricks/wood building blocks/lanterns/copper/prismarine/wool/terracotta/purpur/… vs natural terrain), `pretty_block_name`, `ShotCandidate` (`center`, `count`, `dominant`, `label`, chunk), `ShotStat`, `shot_suppress_radius` (24-block base, `2*sqrt(count)` for hubs), `select_shot_indices` (score ranking + horizontal NMS), `shot_distance` (`24+sqrt(count)` clamped 26..55), `shot_eye`, `scan_shots_into` (per-chunk count/score/center/dominant top-list accumulation, top 16 ranked, candidates whose orbit eye cell or first 40 % of the sight line is blocked are skipped, up to 5 kept; reusable output buffer). |
 | `still.blood` | Still composition/export: `StillTemplate` (clean / gallery / cinema, `next_template`, `template_name`, `template_title`), `still_template_for` (1:1 → Gallery, 2.39:1 → Cinema, others → Clean), `default_still_size` / `still_target_size` for all six aspects (16:9 3840×2160, 1:1 2048×2048, 4:5 2160×2700, 3:2 3240×2160, 9:16 2160×3840, 2.39:1 3840×1608) + `--size` parsing, pure `still_layout` (full-frame gallery card border inset 3 % per axis at any aspect, credits/logo inside the border, cinema 2.39:1 bars — no bars when the output is already ~2.39:1, letterbox for narrower aspects, pillarbox for wider; clean full-bleed; text scale from the 760 px live reference), `still_view_proj` (vertical-FOV-preserving reprojection for any W/H aspect; Fly/Iso stills use `camera_still_view_proj` with the active camera mode), output naming (`StillName`, `still_file_name_fmt`, `still_output_path_fmt`, `unique_output_path_fmt`, `batch_file_name` / `batch_output_path`, `sanitize_slug`, `path_dir`), formats (`StillFormat` Png/Jpg/Webp, `next_format` / `prev_format`, `format_name` / `format_ext` / `format_title`, `resolve_format_arg`, `format_for_path`), still option parsing/clamping (`parse_samples_arg` / `clamp_samples` 1..32, `parse_quality_arg` / `clamp_quality` 1..100 default 92, `batch_preview_size`), accumulation (`halton`, `sample_jitter` Halton(2,3) in [-0.5, 0.5) px, `jitter_view_proj` clip-space row0/row1 jitter, exact sRGB helpers `srgb_u8_to_linear` / `linear_to_srgb_u8` / `srgb_linear_lut`, `accumulate_sample` / `resolve_accumulated` linear-light averaging with coverage alpha), `LogoImage` + `load_logo` (pkg/image decode + Lanczos cap), `build_still_overlay` (overlay-only UI batches: guide/border/credits/mark + logo image quads, multi-copy soft shadow so credits read on white backdrops), `render_still_encoded` (single-sample direct GPU RGBA8 path, or N jittered `App.still_render` calls accumulated in linear light → PNG / JPG / WebP encode; transparent matte sets `BACKDROP_TRANSPARENT` and keeps alpha, JPG flattens over white). |
@@ -38,6 +38,10 @@ voxel [--world <folder>] [--jar <path>] [--radius N] [--demo mesh|gradient]
       [--fly X Y Z] [--time H] [--lights on|off] [--fxaa on|off]
       [--particles on|off|snow|dust|embers] [--weather none|snow|dust|embers]
       [--fx off|flare|leak|star|all] [--style KIND[,AMOUNT[,PARAM]]] [--style-color R,G,B]
+      [--style hlsl:<name>[,AMOUNT[,P0[,P1[,P2[,P3]]]]]] [--shader-dir DIR]
+      [--lut PATH|off] [--lut-strength S] [--lut-dir DIR]
+      [--split-shadow off|teal|blue|purple|warm] [--split-highlight off|warm|cream|cool]
+      [--split-strength S] [--split-balance B] [--sharpen S] [--clarity S]
       [--suggest on|off] [--studio] [--home] [--no-settings]
       [--render <out.png>] [--size WxH] [--template clean|gallery|cinema]
       [--credits "TITLE | BY AUTHOR"] [--logo <path.png>] [--mark "text"] [--out <dir>]
@@ -2758,3 +2762,242 @@ byte-identical). See `gpu/README.md` "DXR 1.1 path-traced stills" for the native
   caustics, Beer-Lambert water absorption/refraction bending, underwater fog, lens-flare
   occlusion; guide + ping-pong buffers are RGBA32F (≈59 MB denoise transient at 720p, ≈237 MB at
   1080p, ≈1.3 GB at 4K with acc); live PT viewport not implemented (stills only).
+
+## Finishing depth: custom `.vxshader` HLSL cards, `.cube` LUT, split toning, sharpen/clarity (M23)
+
+Three finishing additions on top of the M19 effect cards, all driven by the same `LightRig` /
+`QuickState` chain so they work in the live viewport, raster stills, DXR path-traced stills,
+animation frames and batch renders.
+
+### Custom `.vxshader` HLSL effect cards
+
+**Drop-in folder.** `%LOCALAPPDATA%\Voxel\shaders\*.vxshader` by default; override with
+`--shader-dir DIR` or env `VOXEL_SHADERS` (precedence CLI > env > default). Startup scans the
+folder (sorted case-insensitively by file name, first 16 files = PSO slots 0..15), even with
+`--no-settings`. Sample cards live in **`app/vxshader_samples/`** (`neon_heat.vxshader`,
+`dream_glow.vxshader`, `lomo_frame.vxshader`) — each has a header comment documenting the
+format; pick them with `--shader-dir app\vxshader_samples`.
+
+**File format** (plain UTF-8 text). Directives are leading `//` comment lines before the first
+non-comment line; the rest is an HLSL pixel shader body:
+
+```hlsl
+// @name Neon Heat
+// @param intensity 0.0 1.0 0.6
+// @param hue 0.0 1.0 0.35
+float4 main(float2 uv : TEXCOORD0) : SV_Target {
+    float4 src = g_src.Sample(g_samp, uv);   // graded LDR colour, sRGB-encoded 0..1 (a = coverage)
+    float3 c = src.rgb;
+    ...
+    return float4(c, src.a);                 // write display-encoded colour straight through
+}
+```
+
+- `// @name <display name>` — optional; falls back to the file stem.
+- `// @param <id> <min> <max> <default>` — up to 4 params (id = short identifier, floats; min/max
+  ordered automatically, a zero-width range widens to `min..min+1`, default clamps into range;
+  malformed lines and params beyond 4 are ignored). Param values are **actual values** (not
+  normalised 0..1) and may be negative.
+- The app wraps the source with `vxshader_prelude()` + the body into a temp `.hlsl` and compiles
+  it at runtime. Prelude contract:
+  - `cbuffer CustomCard : register(b0)`: `g_res` (xy = viewport pixels, zw = 1/size),
+    `g_time_amt` (x = time seconds, y = amount 0..1), `g_p0` (xyzw = the 4 declared params),
+    `g_p1` (reserved 0), `g_col` (rgb = ink/outline colour sRGB, w = 1 custom flag), `g_extra`
+    (x = aspect ratio, yzw reserved).
+  - `Texture2D<float4> g_src : register(t0)` — graded LDR colour (sRGB-encoded 0..1; alpha =
+    scene coverage for the Transparent backdrop) and `SamplerState g_samp : register(s0)`
+    (linear, clamp).
+  - Output is written in the same display-encoded space (the custom PSO targets the styled LDR
+    target through a raw UNORM RTV view — zero colour-space math for authors; `fxaa_ps` then
+    runs from the styled LDR target to the swapchain/still target even when FXAA is off).
+  - Amount: the pass blends/does nothing at the app's level when amount ≤ 0.0005; authors blend
+    their result with the source by `g_time_amt.y` (all three samples do).
+  - Alpha: return `src.a` (or the sample's own alpha) to keep a transparent-backdrop matte;
+    returning 1.0 makes the frame opaque (the default single-line contract
+    `return float4(c, 1.0)` is fine for normal output).
+- **Runtime compile** (`app/style.blood` `compile_vxshader`): locates dxc via `find_dxc()` —
+  `VOXEL_DXC` env → `dxc` on PATH → newest `C:\Program Files (x86)\Windows Kits\10\bin\<ver>\x64\dxc.exe`
+  (numeric dotted version order, then `C:\Program Files\Windows Kits\...`). Runs
+  `dxc -T ps_6_0 -E main -O3 -Qstrip_debug -Qstrip_reflect -Fo <tmp>.dxil <tmp>.hlsl` through
+  `std.sys.Process` (argv, no shell, captured stdout/stderr), reads the DXIL bytes (validated
+  DXBC magic), removes both temp files (`%TEMP%\voxel_vxshader_<tag>.*`). On failure the first
+  line of dxc stderr/stdout is kept (temp path stripped, ~200 bytes, `" (dxc exit)"` suffix),
+  e.g. `17:19: error: use of undeclared identifier 'oops_this_does_not_exist' (dxc exit)`, or
+  `dxc not found (set VOXEL_DXC or install the Windows SDK)`.
+- **Registration / errors**: compiled DXIL → `App.register_custom_style(slot, dxil)` →
+  `vx_style_register_custom` (see `gpu/README.md`: own root signature + `custom_pso[slot]`,
+  `B8G8R8A8_UNORM` RTV, custom fullscreen VS). Failures never abort the app: failed cards stay
+  in the list with `compiled = false` and their error, are listed in the Studio Card cycle as
+  `Custom: <name> (error)` (selecting them runs no custom pass; the built-in card is off),
+  appear in a `Shader error` info row and are logged as `vxshader <file>: <error>` lines at
+  startup/reload. Startup prints `custom cards: N from <dir> (Custom cards: L loaded (M failed))`.
+- **State**: `QuickState.custom_cards: Vec<CustomCard>` (name, file, stem, params, default
+  values, compiled, error, slot, prebuilt `label` "Custom: <name>" and `short`), `style_custom`
+  (-1 none, else index into `custom_cards`), `style_param..style_param4` = params 0..3 actual
+  values, `custom_info_txt` / `custom_error_txt` cached strings. `current_rig()` stamps
+  `style_custom` (slot) and clears `style_kind` when a custom card is selected; a built-in card
+  selection clears `style_custom` and vice-versa. `rig_to_params` maps `style_custom` →
+  `SceneParams.style_custom_slot = slot + 1`. Recipes and `Reset all settings` reset the card to
+  None (custom selection cleared); look/filter/FX changes keep it. Custom card selection and
+  per-card values are **not persisted** in settings.json (gap).
+- **Studio → Finishing → Effect card** (M23): Card cycle now runs built-ins 0..8 then every
+  loaded custom card (`style_card_pos`/`style_card_total`/`style_cycle_card_custom`), prev from
+  None wraps to the last custom card. With a custom card active the section shows Strength, one
+  slider per declared param (`CID_T_STYLE_CUST0..3`, dynamic label = `@param` id, min/max from
+  the header, value = actual value, double-click resets to default), the Param-hint row listing
+  `id value · …`, the Active summary (`Name · 0.80`, plus ` (error)` if failed), a **Reload
+  custom cards** button (re-scans + recompiles + re-registers, keeps the selected card when its
+  stem still exists, logs the new summary/errors), `Custom cards` info row
+  (`Custom cards: 3 loaded (1 failed)`) and, when any failed, a `Shader error` row with the
+  first failure. Built-in cards keep their old rows (Strength, Param, hint, Outline for
+  Cel/Sketch).
+- **CLI**: `--style hlsl:<name>[,AMOUNT[,P0[,P1[,P2[,P3]]]]]` (alias `custom:<name>`) — `name`
+  matches `@name`, file stem or file name case-insensitively (exact first, then substring);
+  `AMOUNT` clamps 0..1; params are actual values clamped -64..64. Precedence `--style` > recipe >
+  settings > none. Unknown name prints the available card list and exits 2; a card that failed
+  to compile logs its error and still renders (no custom pass). `--shader-dir DIR` overrides
+  the folder.
+- **Samples** (`app/vxshader_samples/`): `neon_heat` (heat-hue ramp + 4-tap bright-ridge glow;
+  params `intensity` 0..1/0.6, `hue` 0..1/0.35, `glow` 0..1/0.5), `dream_glow` (8+4 ring taps
+  soft glow + tint + separation; `radius` 1..16/6, `softness` 0..1/0.55, `tint` 0..1/0.35),
+  `lomo_frame` (aspect-corrected vignette + S-curve contrast + warm/cool shift + faded blacks;
+  `vignette` 0..1/0.65, `contrast` 0..1/0.40, `warmth` 0..1/0.45, `fade` 0..1/0.12).
+
+### `.cube` 3D LUT import
+
+- **Parser** (`parse_cube_lut`, pure/tested): requires `LUT_3D_SIZE N` (2..64; rounded integer,
+  duplicate rejected), optional `TITLE "..."` (quotes stripped, unquoted kept), `DOMAIN_MIN` /
+  `DOMAIN_MAX r g b` (defaults 0..1, max must exceed min per channel), skips blank lines, `#`
+  comments and unknown keyword lines, then expects exactly N³ `r g b` float lines (red varies
+  fastest, then green, then blue) with clear line-numbered errors; `LUT_1D_SIZE` rejected
+  ("3D .cube only"), NaN/Inf values rejected, wrong counts rejected. `cube_lut_to_rgba8` maps
+  each triple through the domain into RGBA8 (clamped 0..1, `+0.5` rounding, alpha 255) in the
+  native strip order (row = `b*N + g`, column = `r`).
+- **Flags**: `--lut PATH|off` (an explicit existing path, or a file name/stem in the LUT folder;
+  unknown → error + exit 2), `--lut-strength S` 0..1 (default 1.0), `--lut-dir DIR` (default
+  `%LOCALAPPDATA%\Voxel\luts`). Samples: **`app/luts/teal_orange.cube`, `warm_film.cube`,
+  `bleach_cool.cube`** (17³, analytic display-referred transforms, ~106 KB each; use
+  `--lut-dir app\luts`).
+- **App flow**: startup scans the LUT folder (`*.cube`, sorted), resolves CLI > settings
+  `lut_name` > None, `sync_lut()` parses + uploads via `App.set_lut` when the selected path
+  differs from the uploaded one (logs `lut: loaded <file> (size N)` or `lut <file>: <error>`
+  and clears the bound LUT on failure, app stays alive). The main loop re-syncs when the cycle
+  index changes and handles the Studio **Reload LUTs** button (re-scan, keep the current file
+  when present). The LUT is app-global GPU state (SRV 77 / post `t5`), so it applies to live
+  frames, raster stills, PT stills, animation frames and batches.
+- **Shader**: composite applies the LUT after warmth/tint + underwater tint and before vignette
+  (display-referred: `enc = linear_to_srgb(c)` → manual trilinear from two slice samples of the
+  `N x N*N` strip → `lerp(enc, lut, lut_strength)` → `srgb_to_linear`); skipped when
+  `lut_strength <= 0.0005` (byte-identical baseline).
+- **Studio → Finishing → LUT** section: LUT cycle (`None` + `.cube` files), LUT strength slider
+  (shown when a LUT is selected; double-click resets to 1.0), Reload LUTs button, LUT files info
+  row (`<file>.cube · N file(s)` or `LUT: none (N files)`). Active-effects/rig flow unchanged
+  (LUT is independent of look/filter/FX).
+- **Settings**: `lut_name` (file name; trimmed), `lut_strength` (0..1). `--lut` overrides
+  `lut_name`; `--lut-strength` overrides `lut_strength`.
+
+### Split toning + sharpen / clarity
+
+- **Split toning** (composite, after saturation/mono, before warmth/tint):
+  `l = luma(c)`, `sb = clamp(split_balance, 0.05, 0.95)`, shadow weight
+  `w_sh = 1 - smoothstep(0, sb, l)`, highlight weight `w_hi = smoothstep(sb, 1, l)`,
+  `c *= lerp(1, shadow_tint * 2, w_sh * split_strength) * lerp(1, highlight_tint * 2, w_hi * split_strength)`
+  (tint 0.5 = neutral; skipped when strength ≤ 0.0005). Presets (`app/style.blood`):
+  shadow Off/Teal/Blue/Purple/Warm brown (`split_shadow_rgb`: (0.5,0.5,0.5), (0.10,0.55,0.62),
+  (0.18,0.36,0.72), (0.42,0.28,0.68), (0.62,0.42,0.30)); highlight Off/Warm/Cream/Cool
+  ((0.5,0.5,0.5), (0.70,0.52,0.32), (0.72,0.65,0.50), (0.40,0.55,0.72)).
+- **Sharpen / clarity** (composite on the linear HDR scene after DOF/tilt-shift, before
+  particles/tonemap; skipped when both ≤ 0.0005): sharpen = 9-tap unsharp mask
+  (`hdr += (hdr - 3×3avg) * sharpen * 0.55`), clarity = 8-tap ring local contrast at radius
+  10 px × height/720 (`hdr += (hdr - ring) * clarity * 0.30`). Kept deliberate/subtle at 1.0.
+- **Studio → Finishing → Split toning & detail** section: Shadow tint cycle, Highlight tint cycle,
+  Split balance slider (0.2..0.8, default 0.5), Split strength slider (0..1, default 0.6),
+  Sharpen slider (0..1, default 0), Clarity slider (0..1, default 0). Switching a tint on lifts a
+  zero strength to 0.6. Double-click resets each slider to its default.
+- **CLI**: `--split-shadow off|teal|blue|purple|warm`, `--split-highlight off|warm|cream|cool`,
+  `--split-strength S` (0..1), `--split-balance B` (clamped 0.2..0.8), `--sharpen S`,
+  `--clarity S`; bad values exit 2. CLI wins over settings; recipes don't touch them.
+- **Settings**: `split_shadow` / `split_highlight` (preset indices, wrapped), `split_strength`
+  (0..1), `split_balance` (0.2..0.8), `sharpen` (0..1), `clarity` (0..1). `Reset all settings`
+  resets the whole grade tail (`grade_reset`).
+- **ABI**: `SceneParams` tail (656 B total): `style_param3` @576, `style_param4` @580,
+  `style_custom_slot` @584, `lut_strength` @588, `split_strength` @592, `split_balance` @596,
+  `shadow_tint[3]` @600, `highlight_tint[3]` @612, `sharpen` @624, `clarity` @628.
+
+### Verification (CardyCraft "Christmas Island", radius 5 unless noted, RTX 3060 Laptop)
+
+- `blood check gpu app` ok; `blood lint gpu app` 0 findings; **221 workspace tests** (+5 M23
+  tests: vxshader header/wrapper/dxc lookup, `--style hlsl:` args, custom card selection/cycle/
+  rig stamping/Studio rows+sliders/summaries/resolve, `.cube` parser/domain/error/RGBA8 strip,
+  LUT + split tone + sharpen/clarity cycles/sliders/rig/settings); `blood build app.main -o
+  target\voxel.exe` ok.
+- Runtime dxc compile: 3 sample cards -> `custom cards: 3 ... (3 loaded (0 failed))`; bad card
+  `oops.vxshader` -> `vxshader oops.vxshader: 17:19: error: use of undeclared identifier
+  'oops_this_does_not_exist' (dxc exit)` with the other cards still loading and the still saved
+  (exit 0); `--style hlsl:broken` keeps the app alive and renders without the custom pass;
+  `--style hlsl:nope` prints the available list and exits 2. Custom PSO creation required a
+  dedicated custom VS (`custom_vs` in `post.hlsl`: uv @0, SV_Position @1) so the minimal
+  `float2 uv : TEXCOORD0` user PS input signature matches (stage-linkage error with `post_vs`).
+- Still/live: `--frames 60` with `neon_heat` + `teal_orange.cube` exit 0 (156 fps at 960×540
+  smoke, 0.38 s for 60 frames); `VX_D3D12_DEBUG=1 VX_LOG=1` still + 30-frame live with custom
+  card + LUT + split + sharpen + clarity: **0 errors**, only the pre-existing
+  `ClearRenderTargetView` "no clear value" warnings (same warnings as the no-card baseline, 1
+  per frame). No-feature baseline is byte-identical: `--style off --lut off` MD5 equals the
+  plain still (`--clock 2.0`); LUT and custom card stills differ as expected.
+- PT + JPG + transparent: DXR 16 spp + denoise still with `neon_heat` + `warm_film.cube` saved
+  in 531 ms; JPG (quality 90) with `lomo_frame` + `bleach_cool.cube`; transparent PNG with
+  `neon_heat` + `teal_orange.cube` (samples return `src.a`, sky alpha 0 / world alpha 255
+  preserved through the custom pass + FXAA).
+- Memory flat 20 s idle (`target\m23-mem-test.ps1`): world mode with custom card + LUT + split
+  tone + sharpen + clarity active 419.0 → 418.9 MB (spread 0.1 MB), Studio Finishing 406.5 →
+  406.4 MB (spread 0.1 MB), both WM_CLOSE exit 0, no leftover voxel/dxc processes.
+- Scripted Studio test `target\m23-ui-test.ps1` (temp shader dir with 3 samples + 1 broken card,
+  Studio dark 1280×960, `--style hlsl:neon_heat,0.8,0.9,0.4 --lut teal_orange`): Finishing tab
+  capture shows Custom: Neon Heat, Strength 0.80, dynamic param sliders intensity 0.90 / hue
+  0.40 / glow 0.50, Param hint, Active `Neon Heat · 0.80`, Reload custom cards, `Custom cards:
+  3 loaded (1 failed)`, Shader error row, LUT `teal_orange` + LUT strength 1.00, Reload LUTs,
+  LUT files, Split toning & detail rows; fixing `oops.vxshader` and clicking **Reload custom
+  cards** logs `custom cards: 4 ... (4 loaded (0 failed))` live (runner recompiled + registered
+  without restart) and the error row disappears; prev-arrow on the Card cycle selects
+  `Custom: Lomo Frame` (4 param sliders, live view styled + LUT); F9 saves a 1280×720 still;
+  WM_CLOSE exit 0; no leftover processes.
+
+### Captures (`captures\`)
+
+- `m23-lut-before.png` vs `m23-lut-teal-orange.png` — A/B of `teal_orange.cube` (teal shadows,
+  warm highlights) vs the untouched Golden Hour baseline.
+- `m23-custom-neon.png` — `--style "hlsl:neon_heat,0.8,0.9,0.4"` (heat-hue shift + glow).
+- `m23-custom-glow.png` — `--style "hlsl:dream_glow,0.72,6,0.5,0.3"` (soft ring-tap glow).
+- `m23-pt-custom.png` — DXR 16 spp + denoise still with `neon_heat` + `warm_film.cube`.
+- `m23-split-tone.png` — `--split-shadow teal --split-highlight warm --split-strength 0.8`.
+- `m23-sharpen.png` — `--sharpen 0.8 --clarity 0.7`.
+- `m23-ui-finishing.png` — live Studio Finishing tab (custom card + param sliders + info/error
+  rows + Reload button + LUT rows + split/detail rows) over the styled view.
+- `m23-ui-finishing-reloaded.png` (error cleared after Reload), `m23-ui-finishing-cycle.png`
+  (Card cycle prev → Custom: Lomo Frame), `m23-ui-still.png` (F9 still from the scripted run).
+
+### Known gaps / notes (M23)
+
+- No per-card param persistence or custom-card selection persistence in settings.json (a custom
+  card must be re-picked after restart or via `--style hlsl:`); custom cards are session state.
+- Up to 16 custom cards (PSO slots 0..15, first 16 files alphabetically); no hot-reload watcher
+  (use the Reload button), no per-card error line beyond the first failure in Studio (all lines
+  are printed to stdout), no include/import or extra textures for author shaders (only `g_src`,
+  `g_samp` and the CustomCard cbuffer), single pass only, no shader reflection-driven UI (params
+  come from the `@param` header only), no sandboxing of HLSL (dxc compiles arbitrary code).
+- Runtime dxc must exist (Windows SDK / PATH / `VOXEL_DXC`); without it cards fail with
+  "dxc not found" while built-ins and LUTs still work. Compile cost ~50–150 ms per card at
+  startup/reload (3 samples ~0.2 s).
+- Custom cards always go through `ldr_styled` → `fxaa_ps` (even with FXAA off); the author must
+  return `g_src`'s alpha to preserve a Transparent matte; `g_col` ink + amount are passed but
+  the card decides how to use them (`g_p1` is reserved).
+- LUT: single LUT at a time, 3D `.cube` only (2..64; no 1D shaper LUTs, no `.3dl`/`.png` LUTs,
+  no per-channel curves/HSL editor), no auto-select of 1D+3D combos, `.cube` DOMAIN is mapped
+  linearly into 0..1 RGBA8 (no out-of-domain extrapolation), LUT lookup is manual trilinear in
+  sRGB-encoded space (display-referred; not applied to alpha), LUT files are not copied into the
+  app data folder automatically (put them in `%LOCALAPPDATA%\Voxel\luts` or pass a path), and the
+  Studio LUT cycle rebuilds labels from the folder scan only on Reload.
+- Split toning uses two tint colours + luma balance only (no per-range colour wheels, hue
+  rotation, or separate midtone control); sharpen/clarity are single-strength unsharp masks
+  (no radius/exposure/threshold controls, no lens blur/dirt/overlay images); no before/after
+  `V` toggle yet.

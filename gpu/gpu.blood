@@ -448,6 +448,28 @@ pub struct SceneParams {
     /// Path-traced still denoiser: 1 = à-trous edge-avoiding wavelet denoise on (default),
     /// 0 = raw accumulation. Used only by DXR path-traced stills (`pt_samples >= 1`).
     pub pt_denoise: f32,
+    /// Custom `.vxshader` effect card parameter 2 (actual value, clamped -64..64 when active).
+    pub style_param3: f32,
+    /// Custom `.vxshader` effect card parameter 3.
+    pub style_param4: f32,
+    /// Custom `.vxshader` card slot + 1 (0 = none, 1..16 = PSO slot 0..15); takes precedence
+    /// over `style_kind`. When > 0, `style_param`/`style_param2`/`style_param3`/`style_param4`
+    /// are the card's four parameter values (actual values, not normalised).
+    pub style_custom_slot: f32,
+    /// 3D LUT blend 0..1 (0 = off; the LUT strip is uploaded separately with `App.set_lut`).
+    pub lut_strength: f32,
+    /// Split toning strength 0..1 (0 = off).
+    pub split_strength: f32,
+    /// Split toning balance luma 0.05..0.95 (default 0.5): shadows below, highlights above.
+    pub split_balance: f32,
+    /// Shadow tint colour (`SPLIT_NEUTRAL` 0.5 = neutral; composited as multiplicative gain 2*c).
+    pub shadow_tint: [f32; 3],
+    /// Highlight tint colour (0.5 = neutral; composited as multiplicative gain 2*c).
+    pub highlight_tint: [f32; 3],
+    /// Unsharp-mask sharpening strength 0..1 (0 = off).
+    pub sharpen: f32,
+    /// Wide-radius local-contrast clarity strength 0..1 (0 = off).
+    pub clarity: f32,
 }
 
 /// `SceneParams.particle_kind` values.
@@ -482,6 +504,16 @@ pub const STYLE_DITHER: f32 = 5.0f32
 pub const STYLE_CRT: f32 = 6.0f32
 pub const STYLE_RGB_SPLIT: f32 = 7.0f32
 pub const STYLE_SKETCH: f32 = 8.0f32
+
+/// Neutral split-tone tint channel value (0.5 -> gain 1.0, no colour shift).
+pub const SPLIT_NEUTRAL: f32 = 0.5f32
+
+/// Custom `.vxshader` effect-card limits: PSO slots 0..15 (SceneParams.style_custom_slot = slot + 1).
+pub const CUSTOM_STYLE_MAX_SLOTS: u32 = 16u32
+
+/// 3D LUT limits: cube size N in 2..64 (uploaded as an N x N*N RGB8 strip).
+pub const LUT_MIN_SIZE: u32 = 2u32
+pub const LUT_MAX_SIZE: u32 = 64u32
 
 /// Unit sun direction for the Golden Hour preset: elevation ~28 deg, azimuth front-right
 /// (+X, -Z). Lit faces are the sun-facing side; shadows fall toward -X / +Z.
@@ -575,6 +607,16 @@ pub fn SceneParams.golden_hour(
         style_param2: 0.5f32,
         style_rgb: [0.0f32, 0.0f32, 0.0f32],
         pt_denoise: PT_DENOISE_DEFAULT,
+        style_param3: 0.5f32,
+        style_param4: 0.5f32,
+        style_custom_slot: 0.0f32,
+        lut_strength: 0.0f32,
+        split_strength: 0.0f32,
+        split_balance: 0.5f32,
+        shadow_tint: [SPLIT_NEUTRAL, SPLIT_NEUTRAL, SPLIT_NEUTRAL],
+        highlight_tint: [SPLIT_NEUTRAL, SPLIT_NEUTRAL, SPLIT_NEUTRAL],
+        sharpen: 0.0f32,
+        clarity: 0.0f32,
     }
 }
 
@@ -658,6 +700,16 @@ pub fn SceneParams.noon(
         style_param2: 0.5f32,
         style_rgb: [0.0f32, 0.0f32, 0.0f32],
         pt_denoise: PT_DENOISE_DEFAULT,
+        style_param3: 0.5f32,
+        style_param4: 0.5f32,
+        style_custom_slot: 0.0f32,
+        lut_strength: 0.0f32,
+        split_strength: 0.0f32,
+        split_balance: 0.5f32,
+        shadow_tint: [SPLIT_NEUTRAL, SPLIT_NEUTRAL, SPLIT_NEUTRAL],
+        highlight_tint: [SPLIT_NEUTRAL, SPLIT_NEUTRAL, SPLIT_NEUTRAL],
+        sharpen: 0.0f32,
+        clarity: 0.0f32,
     }
 }
 
@@ -742,6 +794,16 @@ pub fn SceneParams.overcast(
         style_param2: 0.5f32,
         style_rgb: [0.0f32, 0.0f32, 0.0f32],
         pt_denoise: PT_DENOISE_DEFAULT,
+        style_param3: 0.5f32,
+        style_param4: 0.5f32,
+        style_custom_slot: 0.0f32,
+        lut_strength: 0.0f32,
+        split_strength: 0.0f32,
+        split_balance: 0.5f32,
+        shadow_tint: [SPLIT_NEUTRAL, SPLIT_NEUTRAL, SPLIT_NEUTRAL],
+        highlight_tint: [SPLIT_NEUTRAL, SPLIT_NEUTRAL, SPLIT_NEUTRAL],
+        sharpen: 0.0f32,
+        clarity: 0.0f32,
     }
 }
 
@@ -825,6 +887,16 @@ pub fn scene_params_variant(p: view SceneParams, vp: [f32; 16], backdrop: u32) -
         style_param2: p.style_param2,
         style_rgb: p.style_rgb,
         pt_denoise: p.pt_denoise,
+        style_param3: p.style_param3,
+        style_param4: p.style_param4,
+        style_custom_slot: p.style_custom_slot,
+        lut_strength: p.lut_strength,
+        split_strength: p.split_strength,
+        split_balance: p.split_balance,
+        shadow_tint: p.shadow_tint,
+        highlight_tint: p.highlight_tint,
+        sharpen: p.sharpen,
+        clarity: p.clarity,
     }
 }
 
@@ -912,6 +984,18 @@ priv fn scene_params_raw(p: SceneParams) -> SceneParamsRaw {
         pad5: [0.0f32, 0.0f32, 0.0f32],
         pt_denoise: p.pt_denoise,
         pad6: [0.0f32, 0.0f32, 0.0f32],
+        style_param3: p.style_param3,
+        style_param4: p.style_param4,
+        style_custom_slot: p.style_custom_slot,
+        lut_strength: p.lut_strength,
+        split_strength: p.split_strength,
+        split_balance: p.split_balance,
+        shadow_tint: p.shadow_tint,
+        highlight_tint: p.highlight_tint,
+        sharpen: p.sharpen,
+        clarity: p.clarity,
+        pad7: [0.0f32, 0.0f32],
+        pad8: [0.0f32, 0.0f32, 0.0f32, 0.0f32],
     }
 }
 
@@ -926,6 +1010,8 @@ pub enum GpuError {
     StillFailed(str),
     /// `App.set_lights` was rejected (invalid handle or more than `MAX_LIGHTS` lights).
     LightFailed(str),
+    /// A custom `.vxshader` card registration or LUT upload was rejected (bad slot/size/DXIL).
+    StyleFailed(str),
 }
 
 /// One mesh draw in an offscreen still: an uploaded mesh id plus its column-major 4x4 model
@@ -1215,6 +1301,45 @@ pub fn App.shadow_end(a: App) -> bool needs { Vx } {
 /// `frame_end`, after the shadow pass when one is used.
 pub fn App.begin_scene(a: App, tex: TexArrayId, params: SceneParams) -> bool needs { Vx } {
     Vx.scene_begin(a.handle, tex.raw, scene_params_raw(params))
+}
+
+/// Registers a custom `.vxshader` effect card in PSO `slot` (0..15) from runtime-compiled
+/// ps_6_0 DXIL bytes (entry `main`, DXBC container; see `app/style.blood`). Replaces any PSO
+/// previously registered in that slot (waits for GPU idle first). Must be called between frames.
+pub fn App.register_custom_style(a: App, slot: u32, dxil: Vec<u8>) -> Result<(), GpuError> needs { Vx } {
+    if slot >= CUSTOM_STYLE_MAX_SLOTS {
+        return .Err(GpuError.StyleFailed("custom style slot out of range (0..15)"))
+    }
+    if !Vx.style_register_custom(a.handle, slot, dxil.view_of()) {
+        return .Err(GpuError.StyleFailed(last_error_msg()))
+    }
+    .Ok(())
+}
+
+/// Releases every registered custom effect-card PSO and the custom root signature.
+pub fn App.clear_custom_styles(a: App) -> bool needs { Vx } {
+    Vx.style_clear_custom(a.handle)
+}
+
+/// Uploads a 3D LUT cube as an N x N*N RGBA8 strip (`rgba.len() == N*N*N*4`, `.cube` order: red
+/// varies fastest, then green, then blue; RGB = display-referred 0..255 output). `size` = N,
+/// 2..64. Rebinds SRV heap slot 77 (post composite t5). Call between frames; blocks on a fence.
+pub fn App.set_lut(a: App, rgba: Vec<u8>, size: u32) -> Result<(), GpuError> needs { Vx } {
+    if size < LUT_MIN_SIZE || size > LUT_MAX_SIZE {
+        return .Err(GpuError.StyleFailed("LUT size must be 2..64"))
+    }
+    if rgba.len() != size.to_u64() * size.to_u64() * size.to_u64() * 4u64 {
+        return .Err(GpuError.StyleFailed("LUT buffer must be size^3 x 4 bytes"))
+    }
+    if !Vx.set_lut(a.handle, rgba.view_of(), size) {
+        return .Err(GpuError.StyleFailed(last_error_msg()))
+    }
+    .Ok(())
+}
+
+/// Restores the 1x1 dummy LUT at SRV slot 77 (LUT lookups become a no-op).
+pub fn App.clear_lut(a: App) -> bool needs { Vx } {
+    Vx.clear_lut(a.handle)
 }
 
 /// Draws a mesh with the world PSO using `model` (column-major 4x4; rigid or uniform scale).

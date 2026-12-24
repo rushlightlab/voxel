@@ -157,6 +157,21 @@ pub struct SceneParamsRaw {
     // Denoiser tail (576 B total): pt_denoise 1 = a-trous denoiser on (default), 0 = off.
     pt_denoise: f32
     pad6: [f32; 3]
+    // Requested effect-card / grade tail (656 B total): custom .vxshader card params 2/3 + slot+1
+    // (0 = none), 3D LUT strength, split toning (strength/balance/shadow+highlight tint colours,
+    // 0.5 = neutral), sharpen and clarity.
+    style_param3: f32
+    style_param4: f32
+    style_custom_slot: f32
+    lut_strength: f32
+    split_strength: f32
+    split_balance: f32
+    shadow_tint: [f32; 3]
+    highlight_tint: [f32; 3]
+    sharpen: f32
+    clarity: f32
+    pad7: [f32; 2]
+    pad8: [f32; 4]
 }
 
 /// `VxLight`: 32 bytes, align 4 — one world-space coloured point light for `vx_set_lights`.
@@ -232,6 +247,12 @@ pub extern service Vx {
     fn mouse_delta(handle: u64, @ptr mut out: [f32]) -> bool = "vx_mouse_delta"
     // Offscreen still renderer: one complete offscreen frame + overlay + logo image -> RGBA8.
     fn still_render(handle: u64, tex_id: u64, width: u32, height: u32, params: SceneParamsRaw, opaque: [StillDrawRaw], translucent: [StillDrawRaw], overlay: [UiVertexRaw], image_quads: [UiVertexRaw], image_w: u32, image_h: u32, image_rgba: [u8], @ptr mut out_rgba: [u8], out_capacity: u64) -> u64 = "vx_still_render"
+    // Custom .vxshader effect cards (runtime-compiled ps_6_0 DXIL, one PSO per slot 0..15) and
+    // 3D LUT upload (N x N*N R8G8B8A8_UNORM strip, SRV slot 77, sampled by composite_ps t5).
+    fn style_register_custom(handle: u64, slot: u32, dxil: [u8]) -> bool = "vx_style_register_custom"
+    fn style_clear_custom(handle: u64) -> bool = "vx_style_clear_custom"
+    fn set_lut(handle: u64, rgba: [u8], size: u32) -> bool = "vx_set_lut"
+    fn clear_lut(handle: u64) -> bool = "vx_clear_lut"
     // Shell helpers: open a folder in Explorer; copy PNG file bytes to the clipboard ("PNG" format).
     fn open_folder(path: std.ffi.CStr) -> bool = "vx_open_folder"
     fn clipboard_copy_png(bytes: [u8]) -> bool = "vx_clipboard_copy_png"

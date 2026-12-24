@@ -315,7 +315,20 @@ typedef struct VxSceneParams {
     float pad5[3];           // 548..559 pad to 560 bytes (16-byte multiple)
     float pt_denoise;        // 560 path-trace denoiser: 1 = on (default), 0 = off
     float pad6[3];           // 564..575 pad to 576 bytes (16-byte multiple)
-} VxSceneParams;             // 576 bytes total
+    // Requested effect-card / grade tail (appended after the 576-byte record -> 656 bytes):
+    float style_param3;      // 576 custom card param 2 (params 0/1 ride in style_param/style_param2)
+    float style_param4;      // 580 custom card param 3
+    float style_custom_slot; // 584 custom .vxshader card slot + 1 (0 = none; clamped 0..16)
+    float lut_strength;      // 588 3D LUT blend 0..1 (0 = off; LUT uploaded with vx_set_lut)
+    float split_strength;    // 592 split toning strength 0..1 (0 = off)
+    float split_balance;     // 596 split toning balance luma 0.05..0.95 (default 0.5)
+    float shadow_tint[3];    // 600..611 shadow tint colour (0.5 = neutral; teal = 0.10,0.55,0.62)
+    float highlight_tint[3]; // 612..623 highlight tint colour (0.5 = neutral)
+    float sharpen;           // 624 unsharp mask strength 0..1 (0 = off)
+    float clarity;           // 628 local-contrast (ring) strength 0..1 (0 = off)
+    float pad7[2];           // 632..639 pad
+    float pad8[4];           // 640..655 pad to 656 bytes (16-byte multiple)
+} VxSceneParams;             // 656 bytes total
 
 // World-space coloured local light for vx_set_lights (32 bytes, align 4). `pos` is the world
 // position (block centers), `radius` the influence radius in blocks, `color` linear RGB and
@@ -584,6 +597,33 @@ bool vx_take_dropped_path(uint64_t handle, char *out_utf8, size_t out_cap);
 /// image by browsers, Word, Slack, Discord, etc.). `bytes`/`len` must be a complete PNG file.
 /// Returns false on invalid input or when the clipboard cannot be opened/allocated.
 bool vx_clipboard_copy_png(const uint8_t *bytes, size_t len);
+
+/// Registers a runtime-compiled custom effect card (`.vxshader`, ps_6_0 DXIL with entry `main`,
+/// compiled by dxc at app level) into PSO slot `slot` (0..VX_MAX_CUSTOM_STYLES-1 = 15). Creates
+/// the shared custom root signature lazily (root constants b0 = 24 dwords: g_res, g_time_amt,
+/// g_p0 (params 0..3), g_p1 (reserved), g_col (ink rgb + custom flag), g_extra; t0 SRV table =
+/// the graded LDR intermediate; static linear clamp sampler s0) and a PSO with RTV format
+/// B8G8R8A8_UNORM writing the styled LDR target's UNORM view (RTV heap slot 12). Re-registering
+/// a slot replaces its PSO (old PSO released). Returns false and sets vx_last_error() on an
+/// invalid handle/slot, empty/non-DXBC bytecode, or PSO creation failure (the slot is cleared).
+bool vx_style_register_custom(uint64_t handle, uint32_t slot, const uint8_t *dxil, size_t dxil_len);
+
+/// Releases every registered custom effect-card PSO (and the custom root signature). The live
+/// post chain then treats any active custom slot as inactive (falls back to no style pass).
+bool vx_style_clear_custom(uint64_t handle);
+
+/// Uploads a 3D colour LUT as an N x N*N R8G8B8A8_UNORM strip (`rgba` = N*N*N*4 bytes in .cube
+/// order: index = r + g*N + b*N*N with r varying fastest, i.e. row = b*N + g, column = r; each
+/// texel is the display-referred RGB 0..255 output value). `size` = N, 2..64. Replaces the
+/// previous LUT and rebinds SRV heap slot 77 (post root signature t5). Must be called between
+/// frames (blocks on a fence). The LUT stays bound until replaced or vx_clear_lut; the
+/// composite samples it only when SceneParams.lut_strength > 0.0005. Returns false and sets
+/// vx_last_error() on bad input/allocation failure (the previous LUT stays bound on failure).
+bool vx_set_lut(uint64_t handle, const uint8_t *rgba, size_t rgba_len, uint32_t size);
+
+/// Restores the 1x1 dummy LUT at SRV slot 77 (a 1x1 identity/white texel; the composite ignores
+/// LUTs smaller than 2 texels, so lut_strength becomes a no-op).
+bool vx_clear_lut(uint64_t handle);
 
 /// Copies the current statistics into `out`. Returns false for an invalid handle or NULL out.
 bool vx_stats(uint64_t handle, VxStats *out);

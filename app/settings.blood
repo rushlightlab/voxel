@@ -34,6 +34,11 @@ namespace app
 ///   style_amount  effect card strength 0..1 (default 0.8)
 ///   style_param   effect card param 0..1 (default 0.5)
 ///   style_outline Cel/Sketch outline colour 0 Black / 1 Ink navy / 2 Neon amber / 3 White
+///   lut_name      selected .cube file name in the LUT folder ("" = None)
+///   lut_strength  LUT blend 0..1 (default 1.0)
+///   split_shadow / split_highlight  split-tone tint preset indices (0 = Off)
+///   split_strength / split_balance  split toning strength 0..1 (default 0.6) / balance 0.2..0.8
+///   sharpen / clarity  detail strengths 0..1 (default 0)
 ///   last_world    world root path of the most recent successful load ("" = none; reopened on
 ///                 start unless --home / --world / --demo is given)
 ///   recent_worlds recent world root paths, most recent first (deduped case-insensitively, max 8)
@@ -68,6 +73,14 @@ pub struct AppSettings {
     pub style_amount: f32 = 0.8f32,
     pub style_param: f32 = 0.5f32,
     pub style_outline: u32 = 0u32,
+    pub lut_name: str = "",
+    pub lut_strength: f32 = 1.0f32,
+    pub split_shadow: u32 = 0u32,
+    pub split_highlight: u32 = 0u32,
+    pub split_strength: f32 = 0.6f32,
+    pub split_balance: f32 = 0.5f32,
+    pub sharpen: f32 = 0.0f32,
+    pub clarity: f32 = 0.0f32,
     pub last_world: str = "",
     pub recent_worlds: Vec<str> = [],
 }
@@ -245,6 +258,14 @@ pub fn normalize_settings(s: AppSettings) -> AppSettings {
         style_amount: s.style_amount,
         style_param: s.style_param,
         style_outline: s.style_outline,
+        lut_name: s.lut_name.clone(),
+        lut_strength: s.lut_strength,
+        split_shadow: s.split_shadow,
+        split_highlight: s.split_highlight,
+        split_strength: s.split_strength,
+        split_balance: s.split_balance,
+        sharpen: s.sharpen,
+        clarity: s.clarity,
         last_world: s.last_world.clone(),
         recent_worlds: s.recent_worlds.clone(),
     }
@@ -321,6 +342,15 @@ pub fn normalize_settings(s: AppSettings) -> AppSettings {
     out.style_amount = style_clamp01(s.style_amount)
     out.style_param = style_clamp01(s.style_param)
     out.style_outline = s.style_outline % style_outline_count().to_u32()
+    // LUT / split toning / sharpen + clarity: clamp ranges, wrap tint presets, trim LUT name.
+    out.lut_name = std.text.trim(s.lut_name).clone()
+    out.lut_strength = style_clamp01(s.lut_strength)
+    out.split_shadow = s.split_shadow % split_shadow_count().to_u32()
+    out.split_highlight = s.split_highlight % split_highlight_count().to_u32()
+    out.split_strength = style_clamp01(s.split_strength)
+    out.split_balance = if s.split_balance < 0.2f32 { 0.2f32 } else if s.split_balance > 0.8f32 { 0.8f32 } else { s.split_balance }
+    out.sharpen = style_clamp01(s.sharpen)
+    out.clarity = style_clamp01(s.clarity)
     out
 }
 

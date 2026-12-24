@@ -17,7 +17,11 @@ rays + exposure, ACES, contrast/saturation/warmth/vignette, FXAA 3.11-lite to th
 sRGB RTV), a
 stylised effect-card pass (`style_ps`: cel/toon + ink outline, pixelate, posterize, halftone,
 ordered dither, CRT, RGB split, sketch/crosshatch in display sRGB space between the composite
-LDR intermediate and FXAA / the swapchain sRGB RTV; skipped entirely when the card is None), a
+LDR intermediate and FXAA / the swapchain sRGB RTV; skipped entirely when the card is None),
+user-authored custom `.vxshader` HLSL effect cards (runtime dxc -> ps_6_0 DXIL PSO per slot,
+own root signature, writing the styled LDR target via a raw UNORM view; M23), a 3D `.cube` LUT
+strip (SRV 77, composite `t5`, display-referred trilinear in the composite), split toning and
+sharpen/clarity in the composite (M23), a
 per-back-buffer 2048 B local
 light buffer for up to 64 world-space coloured point lights (root CBV `b3` in the world and
 water PSOs), and the 2D UI batch PSO (pixel-space quads + atlas, premultiplied alpha, depth
@@ -54,7 +58,7 @@ window). No runtime shader compilation and no `d3dcompiler` DLL.
 | `gpu/native/shadow_dxil.inc` | Checked-in DXIL byte array (`vx_dxil_shadow_vs`; no pixel shader). |
 | `gpu/native/ui2d_dxil.inc` | Checked-in DXIL byte arrays (`vx_dxil_ui2d_vs`, `vx_dxil_ui2d_ps`) for the 2D UI batch PSO. |
 | `gpu/native/water_dxil.inc` | Checked-in DXIL byte arrays (`vx_dxil_water_vs`, `vx_dxil_water_ps`) for the water/glass translucent PSO. |
-| `gpu/native/post_dxil.inc` | Checked-in DXIL byte arrays (`vx_dxil_post_vs`, `vx_dxil_bright_ps`, `vx_dxil_down_ps`, `vx_dxil_blur_ps`, `vx_dxil_godray_ps`, `vx_dxil_composite_ps`, `vx_dxil_fxaa_ps`, `vx_dxil_style_ps`) for the HDR post chain + stylised effect-card pass. |
+| `gpu/native/post_dxil.inc` | Checked-in DXIL byte arrays (`vx_dxil_post_vs`, `vx_dxil_custom_vs`, `vx_dxil_bright_ps`, `vx_dxil_down_ps`, `vx_dxil_blur_ps`, `vx_dxil_godray_ps`, `vx_dxil_composite_ps`, `vx_dxil_fxaa_ps`, `vx_dxil_style_ps`) for the HDR post chain, stylised effect-card pass and custom-card fullscreen VS. |
 | `gpu/native/pathtrace_dxil.inc` | Checked-in DXIL library byte array (`vx_dxil_pathtrace_lib`, `dxc -T lib_6_3`) for the DXR path tracer: exports RayGen/Miss/ClosestHit/AnyHit. |
 | `gpu/native/pathtrace_resolve_dxil.inc` | Checked-in DXIL byte arrays (`vx_dxil_resolve_vs`, `vx_dxil_resolve_ps`) for the accumulation/denoise resolve pass. |
 | `gpu/native/pt_denoise_dxil.inc` | Checked-in DXIL byte array (`vx_dxil_pt_denoise_cs`, `dxc -T cs_6_0`) for the 5-pass à-trous edge-avoiding path-trace denoiser. |
@@ -70,8 +74,8 @@ window). No runtime shader compilation and no `d3dcompiler` DLL.
 | `gpu/shaders/pathtrace_resolve.hlsl` | Resolve pass: fullscreen VS/PS reading either the summed accumulation buffer / sample count or the denoised buffer (`r0.w` flag, `t1` root SRV) into the still RGBA16F target (post chain then grades it). |
 | `gpu/shaders/build.ps1` | Recompiles all HLSL files with `dxc` and regenerates `first_light_dxil.inc`, `world_dxil.inc`, `sky_dxil.inc`, `shadow_dxil.inc`, `ui2d_dxil.inc`, `water_dxil.inc`, `post_dxil.inc`, `pathtrace_resolve_dxil.inc`, `pt_denoise_dxil.inc`, `pathtrace_dxil.inc`. |
 | `gpu/package.blood` | FFI manifest: `symbols: ["vx_*"]`, Windows C sources/flags/libs (incl. `dwrite`), dependency on official `abi`. |
-| `gpu/abi.blood` | `@repr(C)` raw records (`AdapterRaw`, `EventRaw`, `StatsRaw` 164 B, `WorldVertex`, `SceneParamsRaw` 576 B, `UiVertexRaw`, `LightRaw` 32 B) and `pub extern service Vx`. |
-| `gpu/gpu.blood` | Safe Blood API: adapters, `App.create` / `create_with_flags`, events, frame loop, gradient draw, mesh/texture upload, shadow + scene draws, `App.open_folder_dialog` / `App.take_dropped_path` / `system_light_theme`, `SceneParams` (incl. HDR post/cloud slab altitude/thickness/cover/speed, particle kind/amount/size/speed/bokeh, finishing FX `lens_flare`/`leak`/`leak_phase`/`star_filter`, moon/star, backdrop/mist, camera-filter, DOF/tilt-shift and stylised effect-card fields `style_kind`/`style_amount`/`style_param`/`style_param2`/`style_rgb`) + presets (`golden_hour`, `noon`, `overcast`), `BACKDROP_*` / `PARTICLE_*` / `STYLE_*` / `STUDIO_WHITE_RGB` / `LEAK_PHASE_DEFAULT` constants, 2D UI batch (`UiVertex`, `UiBatch`, `App.ui_draw`, `App.text_size`, `App.batch_text`), relative mouse capture, stats, destroy. |
+| `gpu/abi.blood` | `@repr(C)` raw records (`AdapterRaw`, `EventRaw`, `StatsRaw` 164 B, `WorldVertex`, `SceneParamsRaw` 656 B, `UiVertexRaw`, `LightRaw` 32 B) and `pub extern service Vx` (incl. `style_register_custom`, `style_clear_custom`, `set_lut`, `clear_lut`). |
+| `gpu/gpu.blood` | Safe Blood API: adapters, `App.create` / `create_with_flags`, events, frame loop, gradient draw, mesh/texture upload, shadow + scene draws, `App.open_folder_dialog` / `App.take_dropped_path` / `system_light_theme`, `App.register_custom_style` / `clear_custom_styles` / `set_lut` / `clear_lut`, `SceneParams` (incl. HDR post/cloud slab altitude/thickness/cover/speed, particle kind/amount/size/speed/bokeh, finishing FX `lens_flare`/`leak`/`leak_phase`/`star_filter`, moon/star, backdrop/mist, camera-filter, DOF/tilt-shift, stylised effect-card fields `style_kind`/`style_amount`/`style_param`/`style_param2`/`style_rgb`, custom-card `style_param3`/`style_param4`/`style_custom_slot`, LUT `lut_strength` and grade tail `split_strength`/`split_balance`/`shadow_tint`/`highlight_tint`/`sharpen`/`clarity`) + presets (`golden_hour`, `noon`, `overcast`), `BACKDROP_*` / `PARTICLE_*` / `STYLE_*` / `SPLIT_NEUTRAL` / `CUSTOM_STYLE_MAX_SLOTS` / `LUT_MIN_SIZE` / `LUT_MAX_SIZE` / `STUDIO_WHITE_RGB` / `LEAK_PHASE_DEFAULT` constants, 2D UI batch (`UiVertex`, `UiBatch`, `App.ui_draw`, `App.text_size`, `App.batch_text`), relative mouse capture, stats, destroy. |
 
 `gpu/package.blood` compiles `native/vx_win32.c` + `native/vx_gpu.c` + `native/vx_text.c` with
 Clang (`-std=c23`) and links `d3d12 dxgi dxguid dwmapi user32 gdi32 dwrite shell32 ole32 oleaut32 advapi32 uuid`
@@ -177,7 +181,7 @@ translucent quads). Indices are `uint32` (`DXGI_FORMAT_R32_UINT`, triangle list)
   the DEFAULT-heap texture, then transitioned `COPY_DEST → PIXEL_SHADER_RESOURCE`.
 - **SRV:** one `Texture2DArray` SRV (sRGB, `MostDetailedMip = 0`, `MipLevels = mip_count`,
   `FirstArraySlice = 0`, `ArraySize = layers`) in the app's shader-visible CBV/SRV/UAV heap.
-  The heap has **77 slots** (`VX_SRV_HEAP_CAP`): slot 0 is the fixed shadow-map SRV
+  The heap has **78 slots** (`VX_SRV_HEAP_CAP`): slot 0 is the fixed shadow-map SRV
   (`VX_SRV_SHADOW_SLOT`), texture-array table slot `i` (0..63) uses SRV slot `1 + i`
   (`VX_SRV_TEXARRAY_BASE`), slot 65 is the UI atlas, slots 66..72 are the fixed HDR/post SRVs
   (`66` scene copy, `67` scene depth, `68` hdr_scene, `69/70` bloom half A/B, `71/72` bloom
@@ -185,18 +189,23 @@ translucent quads). Indices are `uint32` (`DXGI_FORMAT_R32_UINT`, triangle list)
   slot 74 (`VX_SRV_GODRAY_SLOT`) is the quarter-res god-ray target, slot 75
   (`VX_SRV_LDR_COLOR_SLOT`) is the graded LDR intermediate (UNORM view, raw sRGB bytes) and
   slot 76 (`VX_SRV_LDR_STYLED_SLOT`) is the post-style LDR target (UNORM view, read by FXAA
-  when a style card is active). The RTV heap has **12 slots**: `0..2` swapchain back buffers,
-  `3` HDR scene, `4..7` bloom ping-pong, `8` the temporary still output target
+  when a built-in or custom style card is active), and slot 77 (`VX_SRV_LUT_SLOT`, M23) is
+  the 3D LUT strip (post composite `t5`; a 1x1 white dummy texel until `vx_set_lut`, created
+  at init and restored by `vx_clear_lut`). The RTV heap has **13 slots**: `0..2` swapchain back
+  buffers, `3` HDR scene, `4..7` bloom ping-pong, `8` the temporary still output target
   (`VX_RTV_STILL_SLOT`), `9` the god-ray target (`VX_RTV_GODRAY_SLOT`), `10` the LDR
   intermediate (`VX_RTV_LDR_SLOT`, `B8G8R8A8_UNORM_SRGB` view of the `B8G8R8A8_UNORM`
-  resource) and `11` the styled LDR target (`VX_RTV_LDR_STYLED_SLOT`, same format).
+  resource), `11` the styled LDR target (`VX_RTV_LDR_STYLED_SLOT`, same format; built-in
+  `style_ps` writes it) and `12` a second, **plain UNORM** RTV view of the same styled LDR
+  resource (`VX_RTV_LDR_STYLED_UNORM_SLOT`; custom `.vxshader` cards write sRGB-encoded bytes
+  through it with no hardware encode/decode).
 - **Sampler:** static sampler `s0` in the world root signature — `MIN_MAG_MIP_LINEAR`
   (trilinear), `AddressU/V = WRAP`, `AddressW = CLAMP`, `ComparisonFunc = NEVER`, `MinLOD = 0`,
   `MaxLOD = FLT_MAX`, pixel visibility.
 
 ## Scene constants (`VxSceneGpu` / `SceneParams`)
 
-Per-frame look parameters travel in one **624-byte** `VxSceneGpu` struct written to a mapped
+Per-frame look parameters travel in one **688-byte** `VxSceneGpu` struct written to a mapped
 UPLOAD-heap constant buffer (3 slots of **768 B**, 256-byte aligned, one per back buffer; the
 struct is zero-padded into the slot; `vx_frame_begin` already waited on that slot's fence, so
 overwriting it is safe). It is bound as a **root CBV**: `b2` in the world and water root
@@ -237,8 +246,12 @@ Layout (float4-aligned, matches the HLSL cbuffers byte-for-byte):
 | 544 | `lens_sun[4]` | `float4` | x = sun_uv.x, y = sun_uv.y, z = sun_visible (sun above horizon, in front of camera, uv in [-0.8, 1.8]), w = screen_aspect (lens flare gate/position) |
 | 560 | `fx[4]` | `float4` | x = lens_flare (0..1.5), y = leak (0..1.5), z = leak_phase (0..1), w = star_filter (0..1.5) |
 | 576 | `pt[4]` | `float4` | x = pt_samples (0..512), y = pt_bounces (1..4), z = path_traced flag (1 = DXR path-traced still), w = pt_denoise flag (1 = à-trous denoise on; `post.hlsl` declares `g_pt` as a layout spacer without reading it) |
-| 592 | `style[4]` | `float4` | x = style_kind (rounded + clamped 0..8: 0 none, 1 cel/toon, 2 pixelate, 3 posterize, 4 halftone, 5 dither, 6 CRT, 7 RGB split, 8 sketch), y = style_amount (0..1), z = style_param (0..1), w = style_param2 (0..1, custom-shader reserve) |
-| 608 | `style_rgb[4]` | `float4` | rgb = outline/tint ink colour (display sRGB 0..1, default black), w = custom-shader flag (0; reserved) — struct 624 B, fits the 768 B slot |
+| 592 | `style[4]` | `float4` | x = style_kind (rounded + clamped 0..8: 0 none, 1 cel/toon, 2 pixelate, 3 posterize, 4 halftone, 5 dither, 6 CRT, 7 RGB split, 8 sketch), y = style_amount (0..1), z = style_param (built-in 0..1; custom card param 0, clamped -64..64), w = style_param2 (built-in 0..1; custom card param 1, clamped -64..64) |
+| 608 | `style_rgb[4]` | `float4` | rgb = outline/tint ink colour (display sRGB 0..1, default black), w = custom-card flag (1 when `style2.z > 0`, else 0) |
+| 624 | `style2[4]` | `float4` | x = style_param3 (custom card param 2, -64..64), y = style_param4 (custom card param 3, -64..64), z = custom style slot + 1 (rounded + clamped 0..16; 0 = none; takes precedence over `style_kind`), w = lut_strength (0..1, 0 = LUT off) |
+| 640 | `grade2[4]` | `float4` | x = split_strength (0..1), y = split_balance (0.05..0.95, default 0.5), z = sharpen (0..1), w = clarity (0..1) |
+| 656 | `split_sh[4]` | `float4` | rgb = shadow tint colour (0..1, 0.5 = neutral; multiplicative gain 2*c), w reserved |
+| 672 | `split_hi[4]` | `float4` | rgb = highlight tint colour (0..1, 0.5 = neutral), w reserved — struct 688 B, fits the 768 B slot |
 
 Local lights travel in a separate **2048-byte** per-back-buffer buffer (`VX_LIGHT_CB_BYTES` =
 64 × `VxLight` 32 B, 3 mapped UPLOAD slots, root CBV `b3` in world + water PSOs). `vx_set_lights`
@@ -248,7 +261,7 @@ fence), zero-pads the rest and sets `light_info.x` to the active count (`params.
 when > 0, caps it). Each light is two `float4`s: `(pos.xyz, radius)` then `(color.rgb,
 intensity)`; world.hlsl reads them as `float4 g_lights[128]`.
 
-The ABI record `VxSceneParams` (**576 B**) is the caller-facing input. The original 232 B:
+The ABI record `VxSceneParams` (**656 B**) is the caller-facing input. The original 232 B:
 `view_proj[16]`, `camera_pos[3]`, `sun_dir[3]`, `sun_color[3]`, `sky_zenith[3]`,
 `sky_horizon[3]`, `ground_color[3]`, `fog_color[3]`, `fog_start`, `fog_end`, `exposure`,
 `ambient_strength`, `shadow_strength`, `light_view_proj[16]`; followed by the realism-pass
@@ -275,13 +288,18 @@ default 0.37), `star_filter` @508 (0..1.5); then the DXR path-traced still tail:
 (1..4, default 2; clamped); then the stylised effect-card tail: `style_kind` @520 (0 none,
 1 cel, 2 pixelate, 3 posterize, 4 halftone, 5 dither, 6 CRT, 7 RGB split, 8 sketch; rounded +
 clamped 0..8), `style_amount` @524 (0..1; 0 disables the style pass), `style_param` @528
-(0..1), `style_param2` @532 (0..1, reserved for custom shaders), `style_rgb[3]` @536..547
+(0..1), `style_param2` @532 (0..1; custom cards reuse it as param 1), `style_rgb[3]` @536..547
 (outline/tint ink colour, display sRGB 0..1, default black), `pad5[3]` @548..559; then the
 denoiser tail: `pt_denoise` @560 (1 = à-trous edge-avoiding denoiser on, default; 0 = raw
 accumulation; stored as 1/0 in `VxSceneGpu.pt.w` and `VxPtGpu.clouds.w`), `pad6[3]` @564..575
-(576 B total).
+(576 B total); then the M23 effect-card / grade tail (656 B total): `style_param3` @576 (custom
+card param 2), `style_param4` @580 (custom card param 3), `style_custom_slot` @584 (custom
+`.vxshader` slot + 1, 0 = none; rounded + clamped 0..16), `lut_strength` @588 (0..1, 0 = off),
+`split_strength` @592 (0..1), `split_balance` @596 (0.05..0.95), `shadow_tint[3]` @600..611
+(0.5 = neutral), `highlight_tint[3]` @612..623 (0.5 = neutral), `sharpen` @624 (0..1),
+`clarity` @628 (0..1), `pad7[2]` @632..639, `pad8[4]` @640..655.
 `vx_scene_begin` ignores `pt_samples`/`pt_denoise` (live viewport always raster); `vx_still_render`
-uses them for the PT path. The style tail applies to both live frames and stills (raster + DXR PT).
+uses them for the PT path. The style + grade tails apply to both live frames and stills (raster + DXR PT).
 `vx_scene_begin` copies it into the 768 B CB slot (struct zero-padded), fixes up
 `inv_view_proj`, `shadow_strength` (0 when no shadow pass ran this frame), screen size
 (`sky_extra.zw`), and clamps the post/sky/backdrop/mist/filter/DOF ranges (vignette ≤ 0.9,
@@ -293,9 +311,16 @@ treated as neutral (1,1,1), dof_aperture 0..4, dof_max_blur 0..64, tilt_shift 0.
 emissive_gain 0..8, leaf_translucency 0..2, godray_intensity 0..1, godray_decay 0.5..0.995,
 micro_pbr 0..1.5, water_wave 0..3, water_reflection 0..3, caustics 0..1.5, foam 0..1,
 lens_flare 0..1.5, leak 0..1.5, leak_phase 0..1, star_filter 0..1.5, style_kind rounded and
-clamped 0..8, style_amount/param/param2 0..1, style_rgb 0..1, pt_denoise > 0.5 → 1 else 0,
-non-negative bloom/moon/stars, etc.). `scene_style` (true when kind ≥ 1 and amount > 0.0005) gates the
-extra style draw in `run_post`; kind 0 or amount 0 leaves the post chain byte-identical.
+clamped 0..8, style_amount 0..1, built-in style_param/param2 0..1 (custom cards: all four
+style_param..style_param4 clamped -64..64 actual values), style_custom_slot rounded 0..16,
+style_rgb 0..1, lut_strength/split_strength/sharpen/clarity 0..1, split_balance 0.05..0.95,
+shadow_tint/highlight_tint 0..1, pt_denoise > 0.5 → 1 else 0, non-negative bloom/moon/stars,
+etc.). `scene_style` (kind ≥ 1, amount > 0.0005, **no active custom slot**) gates the built-in
+`style_ps` draw in `run_post`; `scene_custom_slot` (0-based PSO slot, -1 = none) is active when
+`style_custom_slot` names a slot with a registered PSO (`custom_pso[slot]`) and amount > 0.0005 —
+it takes precedence over `style_kind` and gates the custom card pass. With no card/LUT/split/
+sharpen/clarity active the post chain is byte-identical to pre-M23 (all new composite branches
+are skipped when their strength is ≤ 0.0005).
 It also projects a far point along `sun_dir` through `view_proj` into `g.lens_sun` (`sun_uv
 x/y`, `sun_visible`, aspect) for the lens flare, and copies it into `scene_godray` for the
 god-ray pass (`p2`): `sun_visible` is 0 when `sun_dir.y <= 0.005` (sun below horizon), the sun
@@ -496,23 +521,28 @@ sun).
 - Root signature: `b0` root constants 12 dwords (`p0 = threshold, intensity, saturation,
   contrast`; `p1 = warmth, vignette, aspect, exposure`; `p2 = blur dir x/y, source texel x/y`
   for bloom, or `(sun_uv.x, sun_uv.y, sun_visible, screen_aspect)` for `godray_ps`),
-  `b1` root CBV = the 624 B scene constants (composite reads `inv_view_proj`, `camera_pos`,
+  `b1` root CBV = the 688 B scene constants (composite reads `inv_view_proj`, `camera_pos`,
   `filters`, `grade_tint`, `dof`, `tilt`, `extra`, `sky_extra.zw` = screen size, `g_clouds`/
   `g_particles` = particle kind/amount/size/speed/bokeh, `g_lens_sun` = sun_uv/visible/aspect,
-  `g_fx` = lens_flare/leak/leak_phase/star_filter; `style_ps` reads `g_style` =
-  kind/amount/param/param2, `g_style_rgb` = ink colour and `g_sky_extra.zw` = screen size, with
-  `g_pt` declared as a layout spacer), five 1-SRV
-  tables `t0` (source), `t1` (half bloom), `t2` (quarter bloom), `t3` (scene depth, SRV heap
-  slot 67), `t4` (god-ray target, SRV heap slot 74), static sampler `s0` linear clamp. No input
-  layout; fullscreen `SV_VertexID` triangle. Cost 12 + 5 + 2 = 19 DWORDs.
+  `g_fx` = lens_flare/leak/leak_phase/star_filter, `g_style2` = style_param3/4 + custom slot+1 +
+  lut_strength, `g_grade2` = split strength/balance + sharpen + clarity, `g_split_sh`/`g_split_hi`
+  = tint colours; `style_ps` reads `g_style` = kind/amount/param/param2, `g_style_rgb` = ink
+  colour and `g_sky_extra.zw` = screen size, with `g_pt` declared as a layout spacer), six
+  1-SRV tables `t0` (source), `t1` (half bloom), `t2` (quarter bloom), `t3` (scene depth, SRV
+  heap slot 67), `t4` (god-ray target, SRV heap slot 74), `t5` (LUT strip, SRV heap slot 77;
+  always bound — dummy 1x1 texel for non-composite passes), static sampler `s0` linear clamp.
+  No input layout; fullscreen `SV_VertexID` triangle. Root params: 1 constants + 6 tables + 1
+  CBV = 8.
 - PSOs: `post_bright_pso`, `post_down_pso`, `post_blur_pso`, `post_godray_pso` (RTV
   `R16G16B16A16_FLOAT`), `post_composite_pso` (RTV `B8G8R8A8_UNORM_SRGB`), `post_fxaa_pso`
   (RTV `B8G8R8A8_UNORM_SRGB`), `post_style_pso` (`vx_dxil_style_ps`, RTV
   `B8G8R8A8_UNORM_SRGB`, reuses the same root signature — so the style pass is just one more
-  `post_draw_fullscreen` draw), all blend off / depth off.
+  `post_draw_fullscreen` draw), all blend off / depth off. Custom `.vxshader` cards use their
+  own root signature + one PSO per slot (see "Custom `.vxshader` effect cards" below).
 - Passes per scene (`run_post`: 8 fullscreen draws with FXAA off and no style card, 9 with
-  FXAA or a style card alone, 10 with both FXAA and a style card; the bright/blur/down god-ray
-  passes are unchanged):
+  FXAA or a built-in style card alone, 10 with both FXAA and a style card; with a custom card
+  active: composite -> custom pass -> `fxaa_ps` = 10 draws, the FXAA draw always runs even when
+  the FXAA setting is off; the bright/blur/down god-ray passes are unchanged):
   1. `bright_ps`: `hdr_scene` → half-res bloom A: 4-tap downsample, firefly clamp 16, soft-knee
      threshold (`threshold`, knee = 50 %).
   2. `blur_ps` horizontal + vertical: half A → half B → half A (5-tap linear-sampled gaussian,
@@ -537,6 +567,11 @@ sun).
        If the max CoC > 0.35 px, the HDR scene colour is replaced by a 12-tap golden-angle
        scatter disc (`radius = min(coc, 64)` px, clamped UVs, equal weights). Fast path skips
        the taps when both DOF and tilt-shift are off.
+     - **Sharpen + clarity** (linear HDR, after DOF/tilt-shift and before particles; skipped when
+       both are ≤ 0.0005): **sharpen** = 9-tap unsharp mask — 8 neighbour taps of `hdr_scene` at
+       ±1 px plus the centre, `avg = sum/9`, `hdr = max(hdr + (hdr - avg) * (sharpen * 0.55), 0)`;
+       **clarity** = 8-tap ring local contrast at radius `10 px * screen_h/720`
+       (`ring = mean of 8 taps at radius`), `hdr = max(hdr + (hdr - ring) * (clarity * 0.30), 0)`.
      - **Atmosphere particles** (`particles_at`, linear HDR, after DOF and before bloom/exposure;
        skipped iff `g_clouds.z <= 0.5 || g_clouds.w <= 0.001`): 5–6 screen-space hashed layers
        driven by `particle_kind` / `amount` / `size` / `speed` / `bokeh`. Each layer maps the
@@ -605,7 +640,24 @@ sun).
        gamma 0.25..4).
      - **Saturation + mono**: saturation around luma (`0.2126/0.7152/0.0722`), then
        `lerp(c, luma, mono)`.
+     - **Split toning** (after mono, before warmth; skipped when `split_strength <= 0.0005`):
+       `l = saturate(luma(c))`, `sb = clamp(split_balance, 0.05, 0.95)`, shadow weight
+       `w_sh = 1 - smoothstep(0, sb, l)`, highlight weight `w_hi = smoothstep(sb, 1, l)`; gains
+       `sh_gain = lerp(1, shadow_tint.rgb * 2, w_sh * split_strength)`,
+       `hi_gain = lerp(1, highlight_tint.rgb * 2, w_hi * split_strength)`;
+       `c = max(c * sh_gain * hi_gain, 0)`. A tint of 0.5 per channel is neutral; e.g. teal
+       shadows (0.10, 0.55, 0.62) give a (0.2, 1.1, 1.24) gain in the darkest tones.
      - **Warmth + tint**: `r *= 1 + warmth`, `b *= 1 - warmth`, then `c *= tint_rgb`.
+     - **3D LUT** (after underwater tint, before vignette; skipped when `lut_strength <= 0.0005`):
+       display-referred lookup in sRGB-encoded space. `enc = linear_to_srgb(c)`, `n = t_lut` width
+       (texels), `f = enc * (n - 1)`, slice `b0 = floor(f.z)`, `b1 = min(b0 + 1, n - 1)`,
+       `fb = f.z - b0`; two linear samples of the strip at `uv = ((f.x + 0.5) / n,
+       (b * n + f.y + 0.5) / (n * n))` (texel centres = exact bilinear inside the slice),
+       `lut_c = lerp(l0, l1, fb)`, `graded = lerp(enc, lut_c, lut_strength)`,
+       `c = srgb_to_linear(saturate(graded))` (decoded so the sRGB RTV encodes once). The strip
+       layout is width N, height N*N, row = `b*N + g`, column = `r` (`.cube` order: red varies
+       fastest), RGB8 UNORM uploaded by `vx_set_lut`; a 1x1 dummy texel disables the branch
+       (`n < 2`).
      - **Vignette**: `1 - vignette * smoothstep(0.22, 1, length((uv - 0.5) * float2(aspect, 1)))`.
      - **Light leaks** (`light_leak_at`, display space after grade + vignette, skipped when
        `g_fx.y <= 0.0005`): 3 overlapping edge-anchored blobs whose anchors slide periodically
@@ -646,7 +698,17 @@ sun).
      the centre pixel's alpha (or blend the block-centre alpha for pixelate); CRT blends to 0
      outside the curved tube. All values are clamped to 0..1 before decode so there are no
      negative/overbright outputs.
-  8. `fxaa_ps` (when `fxaa > 0.5`, live and still): reads the LDR intermediate (slot 75) or the
+  7b. **Custom `.vxshader` card pass** (only when `scene_custom_slot >= 0`; takes precedence over
+     the built-in `style_ps`): `post_draw_custom` switches to the custom root signature and the
+     slot's PSO, binds root constants `b0` = 24 DWORDs (`g_res` = width, height, 1/w, 1/h;
+     `g_time_amt` = time_seconds, style_amount, 0, 0; `g_p0` = style_param..style_param4 actual
+     values; `g_p1` = 0; `g_col` = style_rgb, 1.0 custom flag; `g_extra` = aspect, 0, 0, 0),
+     table `t0` = SRV 75 (graded LDR intermediate, raw sRGB bytes) and the static linear clamp
+     sampler `s0`, and draws the fullscreen triangle into the styled LDR target through its
+     **UNORM RTV view** (slot 12). The shader returns display-encoded colour (and the coverage
+     alpha it chooses), so there is no encode/decode; `fxaa_ps` always runs afterwards from
+     SRV 76 (styled LDR) to the swapchain/still sRGB RTV, even when the FXAA setting is off.
+  8. `fxaa_ps` (when `fxaa > 0.5`, live and still; also always after a custom card): reads the LDR intermediate (slot 75) or the
      styled LDR target (slot 76, when a style card ran; raw sRGB bytes via the UNORM SRV) and
      runs FXAA 3.11-lite (~9 taps: 2×2 luma range check, edge direction, directional blend in
      encoded space), decodes to linear and writes the swapchain / still sRGB RTV. Alpha rides
@@ -676,12 +738,52 @@ any output size. `param` maps per card (all clamped 0..1):
 The ink colour applies to Cel's outlines, Halftone's dots and Sketch's strokes. All neighbour
 taps use `Texture2D.Load(int3(pixel, 0))` (exact pixel, no filtering) except CRT/RGB-split
 resampling; the card never changes geometry/UVs outside CRT's intentional barrel warp.
-**Custom `.vxshader` HLSL cards are not implemented** (documented gap, P3): no runtime dxc
-compilation, no drop-in shader folder, no custom-PSO loader. The contract reserved for that
-follow-up is `style_param2` (SceneParams @532 → `g_style.w`), `g_style_rgb.w` custom flag and
-the styled LDR target (RTV 11 / SRV 76); the built-in pass uses the post root signature and
-`post_style_pso`, so a custom card would need its own PSO (same root signature, user PS
-compiled to `ps_6_0`).
+### Custom `.vxshader` effect cards (M23)
+
+User-authored single-pass HLSL pixel shaders, compiled at runtime by the app with `dxc.exe`
+(`-T ps_6_0 -E main -O3 -Qstrip_debug -Qstrip_reflect`, entry `main`, DXBC/DXIL container) and
+registered with `vx_style_register_custom(handle, slot, dxil, len)`:
+
+- **Root signature** (`custom_root_sig`, created lazily on the first register):
+  `b0` root constants 24 DWORDs (`g_res`, `g_time_amt`, `g_p0`, `g_p1`, `g_col`, `g_extra`),
+  one 1-SRV descriptor table `t0` (pixel visibility; the graded LDR intermediate, SRV heap slot
+  75), one static sampler `s0` (linear, clamp, pixel visibility). No CBV, no input layout.
+- **PSOs**: `custom_pso[slot]` for slots 0..15 (`VX_MAX_CUSTOM_STYLES`), VS = `vx_dxil_custom_vs`
+  (from `post.hlsl` / `post_dxil.inc`; declares `uv : TEXCOORD0` **before** `SV_Position` so its
+  output registers are TEXCOORD0 @0, SV_Position @1 — matching the input signature of the
+  author's minimal `float4 main(float2 uv : TEXCOORD0) : SV_Target`, whose single input the
+  compiler assigns to register 0; `post_vs` puts SV_Position @0 / TEXCOORD0 @1 and would fail
+  stage linkage), PS = the caller's DXIL, RTV format `B8G8R8A8_UNORM` (RTV heap slot 12, the
+  UNORM view of `ldr_styled`), blend off / depth off, fullscreen triangle topology.
+  Re-registering a slot waits for GPU idle, releases the old PSO and creates the new one (on
+  failure the slot is left empty and `vx_last_error()` is set). `vx_style_clear_custom` releases
+  every PSO + the root signature.
+- **`.vxshader` contract** (wrapped by the app with a fixed prelude; see `app/README.md`): the
+  author writes a leading `//` header (`@name`, up to 4 × `@param id min max default`) and
+  `float4 main(float2 uv : TEXCOORD0) : SV_Target`; globals: `cbuffer CustomCard : register(b0)`
+  `g_res`, `g_time_amt`, `g_p0` (four param values), `g_p1` (reserved), `g_col` (ink rgb +
+  custom flag), `g_extra` (aspect); `Texture2D<float4> g_src : register(t0)` = graded LDR colour
+  in sRGB-encoded 0..1 with alpha = scene coverage (transparent backdrop matte);
+  `SamplerState g_samp : register(s0)` linear clamp. Return display-encoded colour in the same
+  space (zero colour-space math; pass `g_src.a` through to keep a transparent matte). Amount
+  (`g_time_amt.y`) is 0..1 and the pass is skipped when amount ≤ 0.0005.
+- **Selection**: `SceneParams.style_custom_slot` (slot + 1, 0 = none) → `VxSceneGpu.style2.z`;
+  `scene_custom_slot` is resolved in `pack_scene_state` (slot valid + PSO present + amount >
+  0.0005) and takes precedence over the built-in `style_kind`. Custom params 0..3 ride in
+  `style_param`, `style_param2`, `style_param3`, `style_param4` as ACTUAL values (clamped
+  -64..64, not normalised to 0..1); `style_rgb` is still the ink colour.
+- **3D LUT upload / SRV slot 77**: `vx_set_lut(handle, rgba, rgba_len, size)` (size N = 2..64,
+  `rgba_len == N^3*4`, `.cube` order) uploads an `N x N*N` `R8G8B8A8_UNORM` DEFAULT-heap texture
+  through a staging buffer on the upload command list (fence-synced, between frames), rebinds SRV
+  slot 77 (`VX_SRV_LUT_SLOT`, post `t5`) and releases the previous LUT. `vx_clear_lut` restores
+  the 1x1 white dummy texel created at app init. The composite samples `t5` only when
+  `lut_strength > 0.0005` (see the composite LUT bullet above).
+- **Native entry points** (`gpu/native/vx_gpu.h` / `abi.blood` / `gpu.blood`):
+  `vx_style_register_custom`, `vx_style_clear_custom`, `vx_set_lut`, `vx_clear_lut`;
+  Blood wrappers `App.register_custom_style(slot, dxil) -> Result<(), GpuError>` (new
+  `GpuError.StyleFailed(str)`), `App.clear_custom_styles()`, `App.set_lut(rgba, size)`,
+  `App.clear_lut()`; constants `CUSTOM_STYLE_MAX_SLOTS = 16`, `LUT_MIN_SIZE = 2`,
+  `LUT_MAX_SIZE = 64`, `SPLIT_NEUTRAL = 0.5`.
 
 - `Stats.post` / `Stats.bloom` (flags `VX_STATS_FLAG_POST = 0x40`,
   `VX_STATS_FLAG_BLOOM = 0x80`) report the HDR pipeline.
@@ -1123,10 +1225,14 @@ Blood `extern service` pass `(ptr, size_t count)`; fixed-size pointer params use
 | `bool vx_shadow_begin(u64 h, const f32 *light_view_proj16)` | Starts the depth-only shadow pass: must run after `frame_begin` and before the main pass; transitions the 2048² shadow map to `DEPTH_WRITE`, clears to 1.0, binds shadow PSO/root sig + light view-proj root constants, sets 2048² viewport/scissor. |
 | `bool vx_shadow_draw_mesh(u64 h, u64 mesh_id, const f32 *model16)` | Inside the shadow pass: sets the model root constants and draws the mesh's indices with the position-only shadow VS. |
 | `bool vx_shadow_end(u64 h)` | Ends the shadow pass: transitions the shadow map to `PIXEL_SHADER_RESOURCE`, marks this frame's shadow map valid for `vx_scene_begin`. |
-| `bool vx_scene_begin(u64 h, u64 tex_id, const VxSceneParams *params)` | Starts the HDR scene pass (linear clear + depth clear, HDR RTV + writable DSV), fills the per-frame 768-byte scene CB slot (624-byte struct zero-padded; incl. `inv_view_proj`, shadow fixup, screen size, clamped post/sky/cloud/particle/FX + style-card extras, `lens_sun` sun projection), draws the sky fullscreen triangle (depth off, `Stats.sky`), then binds the world PSO/root state. Returns false on invalid/stale `tex_id`, null params, missing world PSO, or HDR/post targets unavailable. |
+| `bool vx_scene_begin(u64 h, u64 tex_id, const VxSceneParams *params)` | Starts the HDR scene pass (linear clear + depth clear, HDR RTV + writable DSV), fills the per-frame 768-byte scene CB slot (688-byte struct zero-padded; incl. `inv_view_proj`, shadow fixup, screen size, clamped post/sky/cloud/particle/FX + style-card/LUT/split/sharpen extras, `lens_sun` sun projection), draws the sky fullscreen triangle (depth off, `Stats.sky`), then binds the world PSO/root state. Returns false on invalid/stale `tex_id`, null params, missing world PSO, or HDR/post targets unavailable. |
 | `bool vx_draw_mesh(u64 h, u64 mesh_id, const f32 *model16)` | Inside a scene: binds the opaque/cutout world PSO + root state, model root constants (model matrix + white tint), mesh VB/IB, issues `DrawIndexedInstanced`. |
 | `bool vx_draw_mesh_blend(u64 h, u64 mesh_id, const f32 *model16)` | Inside a scene: on the first call copies `hdr_scene → scene_copy` and flips the depth to read-only PSR state; binds the water/glass PSO (t2 scene_copy, t3 scene depth) + root state, alpha blend, depth write off. Falls back to the translucent world blend PSO (or opaque PSO) if the water pipeline is unavailable. Call after opaque draws, sorted back-to-front. |
 | `bool vx_scene_end(u64 h)` | Ends the active scene: restores the depth state, runs the bloom + god-ray + composite post chain onto the swapchain (starting the overlay pass), leaves the back buffer ready for `vx_ui_draw`. False if none was active. |
+| `bool vx_style_register_custom(u64 h, u32 slot, const u8 *dxil, size_t dxil_len)` | Registers a runtime-compiled `.vxshader` pixel shader (ps_6_0 DXIL, entry `main`, DXBC container, ≥ 28 bytes) into custom PSO slot 0..15 (`VX_MAX_CUSTOM_STYLES`): lazily creates the custom root signature (b0 root constants 24 DWORDs, t0 SRV table, static linear clamp s0), waits GPU idle when replacing an existing slot, creates the PSO (VS `vx_dxil_custom_vs`, RTV `B8G8R8A8_UNORM`). On failure the slot is cleared and `vx_last_error()` is set. Between frames. Wrapped by `App.register_custom_style(slot, dxil)`. |
+| `bool vx_style_clear_custom(u64 h)` | Waits GPU idle if any custom PSO exists, releases all 16 custom PSOs + the custom root signature. Wrapped by `App.clear_custom_styles()`. |
+| `bool vx_set_lut(u64 h, const u8 *rgba, size_t rgba_len, u32 size)` | Uploads a 3D LUT strip: `size` N in 2..64, `rgba_len == N^3*4` RGBA8 in `.cube` order (r fastest; row = b*N + g, column = r), display-referred output values 0..255. Creates an `N x N*N` `R8G8B8A8_UNORM` texture, copies via the upload command list (fence wait), rebinds SRV slot 77 (post `t5`) and releases the old LUT. On failure the previous LUT stays bound. Between frames. Wrapped by `App.set_lut(rgba, size)`. |
+| `bool vx_clear_lut(u64 h)` | Restores the 1x1 white dummy LUT at SRV 77 (the composite LUT branch then no-ops). Wrapped by `App.clear_lut()`. |
 | `bool vx_set_lights(u64 h, const VxLight *lights, u32 count)` | Replaces the world-space coloured local light list (0..`VX_MAX_LIGHTS` = 64, each 32 B: `pos[3]`, `radius`, `color[3]`, `intensity`). Stored on the app; persists across frames and `vx_still_render`; copied into the per-back-buffer 2048 B light slot at `vx_scene_begin` (`params.light_count > 0` caps the active count). False for invalid handle, count > 64, or NULL with count > 0. |
 | `u64 vx_mesh_upload(u64 h, const VxWorldVertex *verts, size_t vertex_count, const u32 *indices, size_t index_count)` | Copies into DEFAULT-heap VB/IB via UPLOAD-heap staging + fence wait (VB left in `VERTEX_AND_CONSTANT_BUFFER`, IB in `INDEX_BUFFER`). `vertex_count > 0`, `index_count > 0` and a multiple of 3, every index `< vertex_count`. Must be called between frames. Returns a non-zero id (slot in low 16 bits, 16-bit generation above) or 0 (error set). Table capacity: `VX_MAX_MESHES = 4096`. |
 | `bool vx_mesh_destroy(u64 h, u64 mesh_id)` | Waits GPU idle, releases VB/IB, invalidates the id (generation bump on next reuse). Between frames only. |
@@ -1157,7 +1263,7 @@ Blood `extern service` pass `(ptr, size_t count)`; fixed-size pointer params use
 | `VxUiVertex` (20 B, align 4) | `x, y: f32` @0, `u, v: f32` @8, `rgba: u32` @16 (R low byte, A high byte; RGB sRGB-encoded, A linear). See the UI section above. |
 | `VxStillDraw` (72 B, align 8) | `mesh_id: u64` @0, `model: f32[16]` @8 (column-major 4×4 model matrix, same as `vx_draw_mesh`). One mesh draw in a still's opaque / translucent list. |
 | `VxWorldVertex` (32 B, align 4) | `pos: f32[3]` @0, `normal: i8[3]` @12, `flags: u8` @15, `uv: f32[2]` @16, `layer: u32` @24, `tint: u32` @28. See the vertex format table above. |
-| `VxSceneParams` (576 B, align 4) | `view_proj[16]` @0, `camera_pos[3]` @64, `sun_dir[3]` @76, `sun_color[3]` @88, `sky_zenith[3]` @100, `sky_horizon[3]` @112, `ground_color[3]` @124, `fog_color[3]` @136, `fog_start` @148, `fog_end` @152, `exposure` @156, `ambient_strength` @160, `shadow_strength` @164, `light_view_proj[16]` @168, `time_seconds` @232, `bloom_threshold` @236, `bloom_intensity` @240, `saturation` @244, `contrast` @248, `warmth` @252, `vignette` @256, `cloud_cover` @260, `cloud_speed` @264, `moon_dir[3]` @268, `moon_intensity` @280, `stars` @284, `backdrop_kind` @288, `backdrop_a[3]` @292, `backdrop_b[3]` @304, `mist_color[3]` @316, `mist_density` @328, `mist_base_y` @332, `mist_falloff` @336, `mono` @340, `lift` @344, `gamma` @348, `tint_rgb[3]` @352, `halation` @364, `grain` @368, `dof_enabled` @372, `dof_focus` @376, `dof_aperture` @380, `dof_max_blur` @384, `tilt_shift` @388, `pad[2]` @392, `light_count` @400, `emissive_gain` @404, `leaf_translucency` @408, `godray_intensity` @412, `godray_decay` @416, `pad2[3]` @420, `micro_pbr` @432, `water_wave` @436, `water_reflection` @440, `caustics` @444, `foam` @448, `water_level` @452, `fxaa` @456, `pad3` @460, `cloud_altitude` @464, `cloud_thickness` @468, `particle_kind` @472, `particle_amount` @476, `particle_size` @480, `particle_speed` @484, `particle_bokeh` @488, `pad4` @492, `lens_flare` @496, `leak` @500, `leak_phase` @504, `star_filter` @508, `pt_samples` @512 (0 = raster, 1..512 = DXR path traced), `pt_bounces` @516 (1..4), `style_kind` @520 (0 none, 1 cel .. 8 sketch), `style_amount` @524, `style_param` @528, `style_param2` @532, `style_rgb[3]` @536 (ink colour, display sRGB 0..1), `pad5[3]` @548, `pt_denoise` @560 (1 = à-trous denoise on, 0 off), `pad6[3]` @564. Linear HDR RGB colors (except `style_rgb`); column-major matrices. |
+| `VxSceneParams` (656 B, align 4) | `view_proj[16]` @0, `camera_pos[3]` @64, `sun_dir[3]` @76, `sun_color[3]` @88, `sky_zenith[3]` @100, `sky_horizon[3]` @112, `ground_color[3]` @124, `fog_color[3]` @136, `fog_start` @148, `fog_end` @152, `exposure` @156, `ambient_strength` @160, `shadow_strength` @164, `light_view_proj[16]` @168, `time_seconds` @232, `bloom_threshold` @236, `bloom_intensity` @240, `saturation` @244, `contrast` @248, `warmth` @252, `vignette` @256, `cloud_cover` @260, `cloud_speed` @264, `moon_dir[3]` @268, `moon_intensity` @280, `stars` @284, `backdrop_kind` @288, `backdrop_a[3]` @292, `backdrop_b[3]` @304, `mist_color[3]` @316, `mist_density` @328, `mist_base_y` @332, `mist_falloff` @336, `mono` @340, `lift` @344, `gamma` @348, `tint_rgb[3]` @352, `halation` @364, `grain` @368, `dof_enabled` @372, `dof_focus` @376, `dof_aperture` @380, `dof_max_blur` @384, `tilt_shift` @388, `pad[2]` @392, `light_count` @400, `emissive_gain` @404, `leaf_translucency` @408, `godray_intensity` @412, `godray_decay` @416, `pad2[3]` @420, `micro_pbr` @432, `water_wave` @436, `water_reflection` @440, `caustics` @444, `foam` @448, `water_level` @452, `fxaa` @456, `pad3` @460, `cloud_altitude` @464, `cloud_thickness` @468, `particle_kind` @472, `particle_amount` @476, `particle_size` @480, `particle_speed` @484, `particle_bokeh` @488, `pad4` @492, `lens_flare` @496, `leak` @500, `leak_phase` @504, `star_filter` @508, `pt_samples` @512 (0 = raster, 1..512 = DXR path traced), `pt_bounces` @516 (1..4), `style_kind` @520 (0 none, 1 cel .. 8 sketch), `style_amount` @524, `style_param` @528, `style_param2` @532, `style_rgb[3]` @536 (ink colour, display sRGB 0..1), `pad5[3]` @548, `pt_denoise` @560 (1 = à-trous denoise on, 0 off), `pad6[3]` @564, `style_param3` @576, `style_param4` @580, `style_custom_slot` @584 (custom `.vxshader` slot + 1, 0 = none), `lut_strength` @588, `split_strength` @592, `split_balance` @596, `shadow_tint[3]` @600, `highlight_tint[3]` @612, `sharpen` @624, `clarity` @628, `pad7[2]` @632, `pad8[4]` @640. Linear HDR RGB colors (except `style_rgb`, `shadow_tint`, `highlight_tint`); column-major matrices. |
 | `VxLight` (32 B, align 4) | `pos[3]` @0, `radius` @12, `color[3]` @16, `intensity` @28. World-space point light for `vx_set_lights` (block center, influence radius in blocks, linear RGB, HDR diffuse multiplier). |
 
 ### Native behavior
@@ -1184,7 +1290,10 @@ Blood `extern service` pass `(ptr, size_t count)`; fixed-size pointer params use
   ids are rejected after destroy.
 - **Pipelines:** gradient, world (opaque + blend fallback), water/glass, sky, shadow, post
   (bright/down/blur/godray/composite/fxaa/style), and 2D UI PSOs are created at startup (plus the shadow map,
-  scene depth + DSVs/SRV, HDR scene/copy/bloom + ldr_color/ldr_styled targets, mapped 3×768 B scene constant buffer (624 B struct),
+  scene depth + DSVs/SRV, HDR scene/copy/bloom + ldr_color/ldr_styled targets, the 1x1 dummy LUT at
+  SRV 77, mapped 3×768 B scene constant buffer (688 B struct);
+  custom `.vxshader` PSOs (`custom_pso[0..15]` + `custom_root_sig`) and the real LUT are created
+  lazily by `vx_style_register_custom` / `vx_set_lut` between frames,
   and the UI atlas + mapped vertex ring + shared quad index buffer + DirectWrite text engine).
   If the gradient pipeline fails the app keeps a clear-only fallback (`Stats.gradient = false`);
   if the world or HDR post pipeline/targets fail the app still runs (`Stats.world/post = false`,
@@ -1302,8 +1411,19 @@ pub struct SceneParams {
     // stylised effect-card tail (560 B ABI): style_kind (0 none, 1..8), style_amount,
     // style_param, style_param2, style_rgb[3] (ink colour, display sRGB 0..1)
     // denoiser tail (576 B ABI): pt_denoise (1 = a-trous denoise on default, 0 = off)
+    // M23 effect-card / grade tail (656 B ABI): style_param3, style_param4 (custom card params 2/3),
+    // style_custom_slot (slot + 1, 0 = none), lut_strength, split_strength, split_balance,
+    // shadow_tint[3], highlight_tint[3] (0.5 = neutral), sharpen, clarity
 }
 pub const STYLE_NONE/STYLE_CEL/STYLE_PIXELATE/STYLE_POSTERIZE/STYLE_HALFTONE/STYLE_DITHER/STYLE_CRT/STYLE_RGB_SPLIT/STYLE_SKETCH: f32
+pub const SPLIT_NEUTRAL: f32 = 0.5
+pub const CUSTOM_STYLE_MAX_SLOTS: u32 = 16
+pub const LUT_MIN_SIZE: u32 = 2
+pub const LUT_MAX_SIZE: u32 = 64
+pub fn App.register_custom_style(a: App, slot: u32, dxil: Vec<u8>) -> Result<(), GpuError> needs { Vx }
+pub fn App.clear_custom_styles(a: App) -> bool needs { Vx }
+pub fn App.set_lut(a: App, rgba: Vec<u8>, size: u32) -> Result<(), GpuError> needs { Vx }
+pub fn App.clear_lut(a: App) -> bool needs { Vx }
 pub fn SceneParams.golden_hour(view_proj, camera_pos, light_view_proj, scene_radius: f32) -> SceneParams
 pub fn SceneParams.noon(view_proj, camera_pos, light_view_proj, scene_radius: f32) -> SceneParams
 pub fn SceneParams.overcast(view_proj, camera_pos, light_view_proj, scene_radius: f32) -> SceneParams
@@ -1459,12 +1579,12 @@ blend PSO fallback; sky → clear color behind the world; shadow → sun unshado
   trilinear sampler with WRAP UV / CLAMP W. CPU mips are filtered in sRGB-encoded space.
 - **No per-frame CBV ring / descriptor churn:** camera and model data go through root constants
   (40 of the 64 allowed root-constant dwords across both parameters), scene data through one
-  per-back-buffer 768-byte mapped constant buffer (624-byte struct; root CBV), so per-draw size stays capped at
-  model (64 B) + tint (16 B) plus the fixed SRV tables. The SRV heap is fixed at 77 slots
+  per-back-buffer 768-byte mapped constant buffer (688-byte struct; root CBV), so per-draw size stays capped at
+  model (64 B) + tint (16 B) plus the fixed SRV tables. The SRV heap is fixed at 78 slots
   (0 shadow map, 1..64 texture arrays, 65 UI atlas, 66 scene copy, 67 scene depth, 68 HDR
   scene, 69..72 bloom ping-pong, 73 still logo image, 74 god rays, 75 LDR intermediate,
-  76 styled LDR target), the RTV heap at 12 slots (3 swapchain + HDR + 4 bloom + still +
-  god rays + LDR + styled LDR), the
+  76 styled LDR target, 77 3D LUT strip), the RTV heap at 13 slots (3 swapchain + HDR + 4 bloom + still +
+  god rays + LDR + styled LDR sRGB + styled LDR UNORM), the
   DSV heap at 3 slots (writable + read-only scene depth, shadow map). `vx_scene_begin` waits
   for nothing itself; the per-frame CB slot is safe only because `vx_frame_begin` waits on the
   fence for that back buffer.
