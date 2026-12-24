@@ -1,13 +1,14 @@
 # Voxel — Progress Tracker
 
 Working checklist against [PLAN.md](PLAN.md). Updated as each slice lands; the git log is the source of truth
-for exact code. Latest verified state: **M14 output remainder complete** (accumulation `--samples` 1..32,
-PNG/JPG/WebP + quality, transparent-background alpha matte, 7-recipe batch render CLI + in-app queue, headless
-`--headless`, clipboard copy + open output folder), 158 workspace tests green, `gpu`/`app` lint 0, CardyCraft
-radius-4 run exit 0 (607,395 opaque + 4,777 translucent quads, 81 chunks, 118 layers, 64 local lights, 818 metal
-blocks / 5 states, water level Y 68), debug layer clean, RTX 3060 Laptop via own D3D12 device. Full detail in
-[app/README.md](../app/README.md) "M14: Output remainder"; previous verified state: realism pass 5 complete,
-117 tests.
+for exact code. Latest verified state: **M15 material overrides + legacy decoders complete** — Material overrides
+(selector + World/Single/Box/Connected scopes -> class/texture/tint/light overrides, Studio Materials tab, `--mat`
+CLI, `materials.json`) and legacy world decoders (1.13–1.17 paletted + 1.8–1.12.2 Blocks/Data/Add + flattening
+table in `anvil/flatten.blood`). **187 workspace tests green**, check ok, lint 0 on `mesh`/`gpu`/`app`/`anvil`/
+`tools/scan`, CardyCraft radius-5 run exit 0 (889,845 opaque + 6,920 translucent quads, 121 chunks, 118 layers,
+64 lights, 1,213 metal blocks, water level Y 68; glass-dome rule test: 647 blocks -> water), debug layer clean,
+memory flat (394 MB), RTX 3060 Laptop via own D3D12 device. Legacy worlds still lack `mcdata` legacy asset layout
+(1.8–1.12 jars have no blockstate JSON) — follow-up. Next flagship: DXR path-traced stills.
 
 ## Fixed 2026-12-23: interactive memory leak / crash on Render 4K
 
@@ -222,8 +223,11 @@ is left uncommitted:
 - [ ] Custom `.vxshader` HLSL post-effect cards.
 - [ ] Camera paths/timeline + image sequence / MP4 export.
 - [ ] EXR/HDR 16-bit output; layered exports.
-- [ ] Legacy version decoders: 1.13–1.17 (`Palette`/`BlockStates`), then 1.8–1.12.2 (ID+meta + flattening table
-      + legacy asset layout).
+- [x] Legacy version decoders (2026-12-23): 1.13–1.17 `Palette`/`BlockStates` (spanning <1.16, non-spanning
+      1.16+, legacy biomes) and 1.8–1.12.2 `Blocks`/`Data`/`Add` + flattening table (`anvil/flatten.blood`, all
+      real ids 0–252 + 255; unknown → `minecraft:legacy_<id>`); scan stats `legacy_chunks`/`legacy_unflattened`;
+      9 new anvil tests. Remaining: `mcdata` legacy asset-pack layout (1.8–1.12 `textures/blocks/*.png` without
+      blockstate JSON), legacy block-entity details, full biome id table.
 - [ ] Asset bake cache; block-entity detail (signs, skulls, banners); entity rendering (stretch).
 
 ---
