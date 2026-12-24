@@ -31,10 +31,10 @@ pub const STUDIO_SCROLL_STEP: f32 = 42.0f32;
 pub const STUDIO_TRACK_X: f32 = 108.0f32;
 pub const STUDIO_TRACK_R: f32 = 50.0f32;
 /// Panel tab count (World..Settings) and their labels / rail marker letters.
-pub const STUDIO_TAB_COUNT: u64 = 7u64;
-pub const STUDIO_TAB_LABELS: [str; 7] = ["World", "Look", "Camera", "Finishing", "Overlay", "Render", "Settings"];
-pub const STUDIO_TAB_MARKS: [str; 7] = ["W", "L", "C", "F", "O", "R", "S"];
-pub const STUDIO_TAB_TITLES: [str; 7] = ["World", "Look", "Camera", "Finishing", "Overlay", "Render", "Settings"];
+pub const STUDIO_TAB_COUNT: u64 = 8u64;
+pub const STUDIO_TAB_LABELS: [str; 8] = ["World", "Look", "Camera", "Finishing", "Overlay", "Render", "Settings", "Materials"];
+pub const STUDIO_TAB_MARKS: [str; 8] = ["W", "L", "C", "F", "O", "R", "S", "M"];
+pub const STUDIO_TAB_TITLES: [str; 8] = ["World", "Look", "Camera", "Finishing", "Overlay", "Render", "Settings", "Materials"];
 
 // Row kinds.
 pub const RK_SECTION: u32 = 1u32;
@@ -46,6 +46,10 @@ pub const RK_CYCLE: u32 = 6u32;
 pub const RK_BUTTON: u32 = 7u32;
 pub const RK_PRIMARY: u32 = 8u32;
 pub const RK_RIGINFO: u32 = 9u32;
+/// Materials tab: clickable inventory state row (arg = state index); rule row (arg = rule index)
+/// with enabled + delete hit zones.
+pub const RK_MATSTATE: u32 = 12u32;
+pub const RK_MATRULE: u32 = 13u32;
 
 // Section ids (bit positions in `QuickState.studio_collapsed`).
 pub const SEC_LOOK_PRESET: u32 = 1u32;
@@ -68,6 +72,11 @@ pub const SEC_REN_SAVE: u32 = 52u32;
 pub const SEC_SET_APPEARANCE: u32 = 60u32;
 pub const SEC_SET_APP: u32 = 61u32;
 pub const SEC_SET_DATA: u32 = 62u32;
+// Materials sections (ids are bit positions in the u64 collapsed mask, so keep them < 64).
+pub const SEC_MAT_STATES: u32 = 23u32;
+pub const SEC_MAT_EDIT: u32 = 24u32;
+pub const SEC_MAT_SCOPE: u32 = 25u32;
+pub const SEC_MAT_RULES: u32 = 26u32;
 /// Sections collapsed by default: Look → Advanced.
 pub const STUDIO_DEFAULT_COLLAPSED: u64 = 1u64 << 3u64;
 
@@ -107,6 +116,13 @@ pub const CID_T_ISO_SIZE: u32 = 33u32;
 pub const CID_T_FLY_SPEED: u32 = 34u32;
 pub const CID_T_FLY_YAW: u32 = 35u32;
 pub const CID_T_FLY_PITCH: u32 = 36u32;
+// Materials tab sliders: tint R/G/B (0.2..2.0 multiplier, 1.0 = neutral), light intensity
+// (0.25..8), light radius (0..32 blocks, 0 = table default).
+pub const CID_T_MAT_TINT_R: u32 = 37u32;
+pub const CID_T_MAT_TINT_G: u32 = 38u32;
+pub const CID_T_MAT_TINT_B: u32 = 39u32;
+pub const CID_T_MAT_LIGHT: u32 = 40u32;
+pub const CID_T_MAT_RADIUS: u32 = 41u32;
 // Cycles.
 pub const CID_C_FILTER: u32 = 41u32;
 pub const CID_C_PARTICLES: u32 = 42u32;
@@ -115,9 +131,14 @@ pub const CID_C_ASPECT: u32 = 44u32;
 pub const CID_C_TEMPLATE: u32 = 45u32;
 pub const CID_C_FORMAT: u32 = 46u32;
 pub const CID_C_SAMPLES: u32 = 47u32;
+// Materials tab cycles: material class, texture layer, light colour preset.
+pub const CID_C_MAT_CLASS: u32 = 48u32;
+pub const CID_C_MAT_TEX: u32 = 49u32;
+pub const CID_C_MAT_COLOR: u32 = 53u32;
 // Toggles.
 pub const CID_G_DOF: u32 = 50u32;
 pub const CID_G_TRANSPARENT: u32 = 51u32;
+pub const CID_G_MAT_EMISSIVE: u32 = 52u32;
 // Buttons. Preset / FX / size buttons encode the index in both id + arg.
 pub const CID_B_PRESET0: u32 = 60u32; // +0..7
 pub const CID_B_RESET_TWEAKS: u32 = 68u32;
@@ -143,6 +164,13 @@ pub const CID_B_OPEN_FOLDER: u32 = 114u32;
 pub const CID_B_RECIPE0: u32 = 120u32; // +0..6 (recipe index)
 pub const CID_B_SHOT0: u32 = 130u32; // +0..4 (shot candidate index)
 pub const CID_B_SHOT_NEXT: u32 = 135u32;
+// Materials tab buttons: state pager, pick block, scope buttons (0 World, 1 Single, 2 Connected,
+// 3 Box), clear all rules.
+pub const CID_B_MAT_PREV: u32 = 140u32;
+pub const CID_B_MAT_NEXT: u32 = 141u32;
+pub const CID_B_MAT_PICK_BLOCK: u32 = 142u32;
+pub const CID_B_MAT_CLEAR: u32 = 143u32;
+pub const CID_B_MAT_SCOPE0: u32 = 144u32;
 
 // Info row ids (RK_INFO / RK_INFO2).
 pub const I_WORLD_TITLE: u32 = 1u32;
@@ -170,6 +198,12 @@ pub const I_ACCENT: u32 = 22u32;
 pub const I_DATA_DIR: u32 = 23u32;
 pub const I_SETTINGS_FILE: u32 = 24u32;
 pub const I_SHOTS: u32 = 25u32;
+// Materials tab info rows.
+pub const I_MAT_STATE: u32 = 30u32;
+pub const I_MAT_PAGE: u32 = 31u32;
+pub const I_MAT_SCOPE: u32 = 32u32;
+pub const I_MAT_PICK: u32 = 33u32;
+pub const I_MAT_RULES: u32 = 34u32;
 // Rig-info row ids (Finishing → Active effects; RK_RIGINFO).
 pub const R_FILTER: u32 = 1u32;
 pub const R_FX: u32 = 2u32;
@@ -404,7 +438,7 @@ pub fn toggle_section(mut q: QuickState, sec: u32) {
     q.studio_collapsed = q.studio_collapsed ^ (1u64 << sec.to_u64())
 }
 
-/// Selects a Studio tab (0..6) and resets the panel scroll to the top.
+/// Selects a Studio tab (0..7) and resets the panel scroll to the top.
 pub fn QuickState.set_studio_tab(mut q: QuickState, tab: u64) {
     let t: u64 = tab % STUDIO_TAB_COUNT
     if q.studio_tab != t {
@@ -606,6 +640,11 @@ pub fn studio_slider_label(id: u32) -> str {
     if id == CID_T_FLY_SPEED { return "Fly speed" }
     if id == CID_T_FLY_YAW { return "Fly yaw" }
     if id == CID_T_FLY_PITCH { return "Fly pitch" }
+    if id == CID_T_MAT_TINT_R { return "Tint R" }
+    if id == CID_T_MAT_TINT_G { return "Tint G" }
+    if id == CID_T_MAT_TINT_B { return "Tint B" }
+    if id == CID_T_MAT_LIGHT { return "Light intensity" }
+    if id == CID_T_MAT_RADIUS { return "Light radius" }
     "Value"
 }
 
@@ -645,6 +684,9 @@ pub fn studio_slider_min(id: u32) -> f32 {
     if id == CID_T_FLY_SPEED { return FLY_SPEED_MIN }
     if id == CID_T_FLY_YAW { return -180.0f32 }
     if id == CID_T_FLY_PITCH { return -FLY_PITCH_MAX_DEG }
+    if id == CID_T_MAT_TINT_R || id == CID_T_MAT_TINT_G || id == CID_T_MAT_TINT_B { return 0.2f32 }
+    if id == CID_T_MAT_LIGHT { return 0.25f32 }
+    if id == CID_T_MAT_RADIUS { return 0.0f32 }
     0.0f32
 }
 
@@ -684,6 +726,9 @@ pub fn studio_slider_max(id: u32) -> f32 {
     if id == CID_T_FLY_SPEED { return FLY_SPEED_MAX }
     if id == CID_T_FLY_YAW { return 180.0f32 }
     if id == CID_T_FLY_PITCH { return FLY_PITCH_MAX_DEG }
+    if id == CID_T_MAT_TINT_R || id == CID_T_MAT_TINT_G || id == CID_T_MAT_TINT_B { return 2.0f32 }
+    if id == CID_T_MAT_LIGHT { return 8.0f32 }
+    if id == CID_T_MAT_RADIUS { return 32.0f32 }
     1.0f32
 }
 
@@ -707,6 +752,10 @@ pub fn studio_slider_suffix(id: u32) -> str {
         return " b"
     }
     if id == CID_T_DOF_MAX_BLUR { return " px" }
+    if id == CID_T_MAT_TINT_R || id == CID_T_MAT_TINT_G || id == CID_T_MAT_TINT_B || id == CID_T_MAT_LIGHT {
+        return "×"
+    }
+    if id == CID_T_MAT_RADIUS { return " b" }
     ""
 }
 
@@ -721,6 +770,10 @@ pub fn studio_slider_value(q: QuickState, id: u32) -> f32 {
     if id == CID_T_FLY_SPEED { return q.fly_speed }
     if id == CID_T_FLY_YAW { return wrap_deg_180(q.fly_yaw * (180.0f32 / std.f32.PI)) }
     if id == CID_T_FLY_PITCH { return clamp_f(q.fly_pitch * (180.0f32 / std.f32.PI), -FLY_PITCH_MAX_DEG, FLY_PITCH_MAX_DEG) }
+    if id == CID_T_MAT_TINT_R || id == CID_T_MAT_TINT_G || id == CID_T_MAT_TINT_B || id == CID_T_MAT_LIGHT
+        || id == CID_T_MAT_RADIUS {
+        return mat_slider_value(q, id)
+    }
     if id == CID_T_DOF_FOCUS {
         if q.tweaks.has_dof_focus { return clamp_f(q.tweaks.dof_focus, studio_slider_min(id), studio_slider_max(id)) }
         return clamp_f(camera_focus_dist(q.camera_mode, q.distance), studio_slider_min(id), studio_slider_max(id))
@@ -788,6 +841,11 @@ pub fn studio_slider_set(mut q: QuickState, id: u32, v: f32) {
     if id == CID_T_FLY_SPEED { q.fly_speed = val; return }
     if id == CID_T_FLY_YAW { q.fly_yaw = val * (std.f32.PI / 180.0f32); return }
     if id == CID_T_FLY_PITCH { q.fly_pitch = val * (std.f32.PI / 180.0f32); return }
+    if id == CID_T_MAT_TINT_R || id == CID_T_MAT_TINT_G || id == CID_T_MAT_TINT_B || id == CID_T_MAT_LIGHT
+        || id == CID_T_MAT_RADIUS {
+        mat_slider_set(mut q, id, val)
+        return
+    }
     let t = q.tweaks.clone()
     if id == CID_T_EXPOSURE { t.has_exposure = true; t.exposure_mul = val }
     else if id == CID_T_BLOOM { t.has_bloom = true; t.bloom = val }
@@ -836,6 +894,11 @@ pub fn studio_slider_reset(mut q: QuickState, id: u32) {
         let (yaw, pitch) = fly_look_at(q.fly_pos, q.pivot)
         q.fly_yaw = yaw
         q.fly_pitch = pitch
+        return
+    }
+    if id == CID_T_MAT_TINT_R || id == CID_T_MAT_TINT_G || id == CID_T_MAT_TINT_B || id == CID_T_MAT_LIGHT
+        || id == CID_T_MAT_RADIUS {
+        mat_slider_reset(mut q, id)
         return
     }
     let t = q.tweaks.clone()
@@ -942,6 +1005,9 @@ pub fn studio_cycle_label(id: u32) -> str {
     if id == CID_C_TEMPLATE { return "Template" }
     if id == CID_C_FORMAT { return "Format" }
     if id == CID_C_SAMPLES { return "Samples" }
+    if id == CID_C_MAT_CLASS { return "Class" }
+    if id == CID_C_MAT_TEX { return "Texture" }
+    if id == CID_C_MAT_COLOR { return "Light colour" }
     "Cycle"
 }
 
@@ -953,6 +1019,25 @@ pub fn studio_cycle_value(q: QuickState, id: u32) -> str {
     if id == CID_C_TEMPLATE { return template_title(q.effective_template()) }
     if id == CID_C_FORMAT { return format_title(q.still_format) }
     if id == CID_C_SAMPLES { return sample_count_title(q.samples) }
+    if id == CID_C_MAT_CLASS {
+        match mat_active_rule(q) {
+            .Some(r) => { return mat_class_title(r.class) },
+            .None => { return "Auto" },
+        }
+    }
+    if id == CID_C_MAT_TEX {
+        let idx: i64 = q.mat_tex_idx
+        if idx >= 0i64 && idx.to_u64() < q.mat_tex_short.len() {
+            return q.mat_tex_short.view_of()[idx.to_u64()].clone()
+        }
+        return "Auto"
+    }
+    if id == CID_C_MAT_COLOR {
+        match mat_active_rule(q) {
+            .Some(r) => { return mat_color_title(mat_color_index(r)) },
+            .None => { return "Auto" },
+        }
+    }
     ""
 }
 
@@ -967,6 +1052,24 @@ pub fn studio_cycle_active(q: QuickState, id: u32) -> bool {
         return true
     }
     if id == CID_C_SAMPLES { return q.samples > 1u32 }
+    if id == CID_C_MAT_CLASS {
+        match mat_active_rule(q) {
+            .Some(r) => { return !(r.class is .Auto) },
+            .None => { return false },
+        }
+    }
+    if id == CID_C_MAT_TEX {
+        match mat_active_rule(q) {
+            .Some(r) => { return r.texture.len() > 0u64 },
+            .None => { return false },
+        }
+    }
+    if id == CID_C_MAT_COLOR {
+        match mat_active_rule(q) {
+            .Some(r) => { return mat_color_index(r) != 0u64 },
+            .None => { return false },
+        }
+    }
     false
 }
 
@@ -1000,6 +1103,12 @@ pub fn studio_cycle_step(mut q: QuickState, id: u32, prev: bool) {
     } else if id == CID_C_SAMPLES {
         q.samples = sample_cycle_step(q.samples, prev)
         q.settings_rev += 1u64
+    } else if id == CID_C_MAT_CLASS {
+        mat_cycle_class(mut q, prev)
+    } else if id == CID_C_MAT_TEX {
+        mat_cycle_texture(mut q, prev)
+    } else if id == CID_C_MAT_COLOR {
+        mat_cycle_color(mut q, prev)
     }
 }
 
@@ -1028,6 +1137,14 @@ pub fn studio_button_label(id: u32, arg: u32) -> str {
     if id == CID_B_BATCH { return "Render batch" }
     if id == CID_B_COPY_STILL { return "Copy last still" }
     if id == CID_B_OPEN_FOLDER { return "Open folder" }
+    if id == CID_B_MAT_PREV { return "‹ Prev" }
+    if id == CID_B_MAT_NEXT { return "Next ›" }
+    if id == CID_B_MAT_PICK_BLOCK { return "Pick block" }
+    if id == CID_B_MAT_CLEAR { return "Clear all rules" }
+    if id == CID_B_MAT_SCOPE0 { return "World" }
+    if id == CID_B_MAT_SCOPE0 + 1u32 { return "Single" }
+    if id == CID_B_MAT_SCOPE0 + 2u32 { return "Connected" }
+    if id == CID_B_MAT_SCOPE0 + 3u32 { return "Box" }
     "Button"
 }
 
@@ -1046,6 +1163,9 @@ pub fn studio_button_active(q: QuickState, id: u32, arg: u32) -> bool {
     if id == CID_B_RESET_TWEAKS { return tweaks_any(q.tweaks) }
     if id == CID_B_BATCH { return q.batch_active }
     if id == CID_B_COPY_STILL { return q.can_copy_png }
+    if id >= CID_B_MAT_SCOPE0 && id < CID_B_MAT_SCOPE0 + 4u32 {
+        return mat_scope_button_active(q, id - CID_B_MAT_SCOPE0)
+    }
     false
 }
 
@@ -1110,8 +1230,33 @@ pub fn studio_control_click(
         q.tweaks = t
         return
     }
+    if id == CID_G_MAT_EMISSIVE {
+        mat_toggle_emissive(mut q)
+        return
+    }
+    if id == CID_B_MAT_PREV || id == CID_B_MAT_NEXT {
+        let n: u64 = q.mat_states.len()
+        let pages: u64 = if n == 0u64 { 1u64 } else { (n + MAT_STATES_PER_PAGE - 1u64) / MAT_STATES_PER_PAGE }
+        if pages > 1u64 {
+            let p: u64 = q.mat_page % pages
+            q.mat_page = if id == CID_B_MAT_PREV { (p + pages - 1u64) % pages } else { (p + 1u64) % pages }
+        }
+        refresh_material_view(mut q)
+        return
+    }
+    if id == CID_B_MAT_PICK_BLOCK { mat_arm_pick(mut q, MAT_PICK_BLOCK); return }
+    if id == CID_B_MAT_CLEAR { mat_clear_rules(mut q); return }
+    if id >= CID_B_MAT_SCOPE0 && id < CID_B_MAT_SCOPE0 + 4u32 {
+        let k: u32 = id - CID_B_MAT_SCOPE0
+        if k == 0u32 { mat_choose_scope_world(mut q) }
+        else if k == 1u32 { mat_arm_pick(mut q, MAT_PICK_SINGLE) }
+        else if k == 2u32 { mat_arm_pick(mut q, MAT_PICK_CONNECTED) }
+        else { mat_arm_pick(mut q, MAT_PICK_BOX_A) }
+        return
+    }
     if id == CID_C_FILTER || id == CID_C_PARTICLES || id == CID_C_FX || id == CID_C_ASPECT || id == CID_C_TEMPLATE
-        || id == CID_C_FORMAT || id == CID_C_SAMPLES {
+        || id == CID_C_FORMAT || id == CID_C_SAMPLES || id == CID_C_MAT_CLASS || id == CID_C_MAT_TEX
+        || id == CID_C_MAT_COLOR {
         studio_cycle_step(mut q, id, prev)
     }
 }
@@ -1310,6 +1455,11 @@ pub fn studio_info_label(id: u32) -> str {
     if id == I_DATA_DIR { return "Data folder" }
     if id == I_SETTINGS_FILE { return "Settings file" }
     if id == I_SHOTS { return "Shot candidates" }
+    if id == I_MAT_STATE { return "Editing" }
+    if id == I_MAT_PAGE { return "States" }
+    if id == I_MAT_SCOPE { return "Scope" }
+    if id == I_MAT_PICK { return "Pick" }
+    if id == I_MAT_RULES { return "Rules" }
     "Info"
 }
 
@@ -1340,6 +1490,11 @@ pub fn studio_info_value(q: QuickState, info: StudioInfo, id: u32) -> str {
     if id == I_DATA_DIR { return non_empty(info.data_dir) }
     if id == I_SETTINGS_FILE { return non_empty(info.settings_file) }
     if id == I_SHOTS { return if q.shot_n == 0u64 { "none" } else { q.shot_labels[0u64].clone() } }
+    if id == I_MAT_STATE { return non_empty(q.mat_state_label) }
+    if id == I_MAT_PAGE { return non_empty(q.mat_page_label) }
+    if id == I_MAT_SCOPE { return non_empty(q.mat_scope_summary) }
+    if id == I_MAT_PICK { return mat_pick_hint(q.mat_pick_mode) }
+    if id == I_MAT_RULES { return non_empty(q.mat_rules_label) }
     "—"
 }
 
@@ -1456,12 +1611,17 @@ pub fn studio_section_label(sec: u32) -> str {
     if sec == SEC_SET_APPEARANCE { return "Appearance" }
     if sec == SEC_SET_APP { return "Application" }
     if sec == SEC_SET_DATA { return "Data" }
+    if sec == SEC_MAT_STATES { return "Block states" }
+    if sec == SEC_MAT_EDIT { return "Override" }
+    if sec == SEC_MAT_SCOPE { return "Scope" }
+    if sec == SEC_MAT_RULES { return "Rules" }
     "Section"
 }
 
 pub fn studio_toggle_label(id: u32) -> str {
     if id == CID_G_DOF { return "Depth of field" }
     if id == CID_G_TRANSPARENT { return "Transparent bg" }
+    if id == CID_G_MAT_EMISSIVE { return "Makes emissive" }
     "Toggle"
 }
 
@@ -1708,7 +1868,7 @@ pub fn studio_build_rows(q: QuickState, panel: Rect, view: Rect) -> StudioRows {
             rb_row(mut rb, RK_INFO2, I_LAST_SAVED, 0u32, STUDIO_INFO2_H)
             rb.y += 6.0f32
         }
-    } else {
+    } else if tab == 6u64 {
         // ---- Settings ----------------------------------------------------
         rb_section(mut rb, SEC_SET_APPEARANCE)
         if section_open(q, SEC_SET_APPEARANCE) {
@@ -1732,6 +1892,72 @@ pub fn studio_build_rows(q: QuickState, panel: Rect, view: Rect) -> StudioRows {
         }
         rb_row(mut rb, RK_BUTTON, CID_B_RESET_SETTINGS, 0u32, STUDIO_BTN_H + 2.0f32)
         rb.y += 6.0f32
+    } else {
+        // ---- Materials ---------------------------------------------------
+        rb_section(mut rb, SEC_MAT_STATES)
+        if section_open(q, SEC_MAT_STATES) {
+            let n: u64 = q.mat_states.len()
+            if n == 0u64 {
+                rb_row(mut rb, RK_INFO, I_MAT_PAGE, 0u32, STUDIO_INFO_H)
+            } else {
+                let pages: u64 = (n + MAT_STATES_PER_PAGE - 1u64) / MAT_STATES_PER_PAGE
+                let page: u64 = (q.mat_page % pages) * MAT_STATES_PER_PAGE
+                let k: u64 = 0u64
+                while k < MAT_STATES_PER_PAGE && page + k < n {
+                    rb_row(mut rb, RK_MATSTATE, (page + k).to_u32(), (page + k).to_u32(), 26.0f32)
+                    k += 1u64
+                }
+            }
+            rb.y += 4.0f32
+            if n > MAT_STATES_PER_PAGE {
+                rb_grid(mut rb, RK_BUTTON, CID_B_MAT_PREV, 0u32, 2u64, 2u64, 26.0f32, 6.0f32)
+                rb.y += 6.0f32
+            }
+            rb_row(mut rb, RK_INFO, I_MAT_PAGE, 0u32, STUDIO_INFO_H)
+            rb_row(mut rb, RK_BUTTON, CID_B_MAT_PICK_BLOCK, 0u32, STUDIO_BTN_H + 2.0f32)
+            rb.y += 8.0f32
+        }
+        rb_section(mut rb, SEC_MAT_EDIT)
+        if section_open(q, SEC_MAT_EDIT) {
+            rb_row(mut rb, RK_INFO, I_MAT_STATE, 0u32, STUDIO_INFO_H)
+            rb_row(mut rb, RK_CYCLE, CID_C_MAT_CLASS, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_CYCLE, CID_C_MAT_TEX, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_SLIDER, CID_T_MAT_TINT_R, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_SLIDER, CID_T_MAT_TINT_G, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_SLIDER, CID_T_MAT_TINT_B, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_TOGGLE, CID_G_MAT_EMISSIVE, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_SLIDER, CID_T_MAT_LIGHT, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_SLIDER, CID_T_MAT_RADIUS, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_CYCLE, CID_C_MAT_COLOR, 0u32, STUDIO_ROW_H)
+            rb.y += 6.0f32
+        }
+        rb_section(mut rb, SEC_MAT_SCOPE)
+        if section_open(q, SEC_MAT_SCOPE) {
+            // 2x2 scope buttons: World | Single / Connected | Box.
+            rb_grid(mut rb, RK_BUTTON, CID_B_MAT_SCOPE0, 0u32, 4u64, 2u64, 26.0f32, 6.0f32)
+            rb.y += 8.0f32
+            rb_row(mut rb, RK_INFO2, I_MAT_SCOPE, 0u32, STUDIO_INFO2_H)
+            rb_row(mut rb, RK_INFO2, I_MAT_PICK, 0u32, STUDIO_INFO2_H)
+            rb.y += 6.0f32
+        }
+        rb_section(mut rb, SEC_MAT_RULES)
+        if section_open(q, SEC_MAT_RULES) {
+            let rn: u64 = q.mat_rules.len()
+            if rn == 0u64 {
+                rb_row(mut rb, RK_INFO, I_MAT_RULES, 0u32, STUDIO_INFO_H)
+            } else {
+                let lim: u64 = if rn > 10u64 { 10u64 } else { rn }
+                let ri: u64 = 0u64
+                while ri < lim {
+                    rb_row(mut rb, RK_MATRULE, ri.to_u32(), ri.to_u32(), STUDIO_ROW_H)
+                    ri += 1u64
+                }
+                rb_row(mut rb, RK_INFO, I_MAT_RULES, 0u32, STUDIO_INFO_H)
+            }
+            rb.y += 6.0f32
+            rb_row(mut rb, RK_BUTTON, CID_B_MAT_CLEAR, 0u32, STUDIO_BTN_H + 2.0f32)
+            rb.y += 6.0f32
+        }
     }
     let content_h: f32 = rb.y + 12.0f32
     let max_scroll: f32 = if content_h > view.h { content_h - view.h } else { 0.0f32 }
@@ -1937,7 +2163,10 @@ priv fn draw_studio_row(
         let dragging: bool = q.studio_drag_id == id
         panel_slider(app, th, mut b, r.rect, studio_slider_label(id), txt, t, hov || dragging, dragging)
     } else if r.kind == RK_TOGGLE {
-        let on: bool = if r.id == CID_G_DOF { q.dof_on() } else if r.id == CID_G_TRANSPARENT { q.transparent } else { false }
+        let on: bool = if r.id == CID_G_DOF { q.dof_on() }
+            else if r.id == CID_G_TRANSPARENT { q.transparent }
+            else if r.id == CID_G_MAT_EMISSIVE { mat_emissive_on(q) }
+            else { false }
         panel_toggle(app, th, mut b, r.rect, studio_toggle_label(r.id), on, hov)
     } else if r.kind == RK_CYCLE {
         panel_cycle(
@@ -1961,6 +2190,42 @@ priv fn draw_studio_row(
     } else if r.kind == RK_RIGINFO {
         let rig = q.current_rig()
         info_row(app, th, mut b, r.rect, studio_riginfo_label(r.id), studio_rig_text(mut q, r.id, rig))
+    } else if r.kind == RK_MATSTATE {
+        // Inventory state row: highlighted while selected; label is preformatted ("<state> · N").
+        let idx: u64 = r.arg.to_u64()
+        if idx < q.mat_states.len() {
+            let sel: bool = q.mat_state_idx == idx
+            let fill: u32 = if sel { th.selected } else if hov { th.hover } else { th.surface2 }
+            ui_rect(mut b, r.rect.x, r.rect.y + 1.0f32, r.rect.w, r.rect.h - 2.0f32, fill)
+            let border: u32 = if sel { if th.light { th.accent_ink } else { th.accent } } else { th.hairline }
+            ui_outline_rect(mut b, r.rect.x, r.rect.y + 1.0f32, r.rect.w, r.rect.h - 2.0f32, border)
+            let lbl = q.mat_states.view_of()[idx].label.clone()
+            let fg: u32 = if sel || hov { th.text1 } else { th.text2 }
+            let wt: u32 = if sel { gpu.TEXT_MEDIUM } else { gpu.TEXT_REGULAR }
+            ui_text_left_mid(app, mut b, r.rect.x + 8.0f32, r.rect.y + r.rect.h * 0.5f32, lbl, 11.5f32, wt, fg)
+        }
+    } else if r.kind == RK_MATRULE {
+        // Rule row: summary left, enabled zone ("On"/"Off") and delete zone ("×") on the right.
+        let idx: u64 = r.arg.to_u64()
+        if idx < q.mat_rules.len() {
+            let rul = q.mat_rules.view_of()[idx]
+            let sel: bool = q.mat_rule_idx == idx.to_i64()
+            if sel || hov {
+                let fill: u32 = if sel { th.selected } else { th.hover }
+                ui_rect(mut b, r.rect.x, r.rect.y + 2.0f32, r.rect.w, r.rect.h - 4.0f32, fill)
+            }
+            if sel {
+                ui_rect(mut b, r.rect.x, r.rect.y + 5.0f32, 2.0f32, r.rect.h - 10.0f32, th.accent)
+            }
+            let cy: f32 = r.rect.y + r.rect.h * 0.5f32
+            let sum: str = if idx < q.mat_rule_summaries.len() { q.mat_rule_summaries.view_of()[idx].clone() } else { "" }
+            let fg: u32 = if sel || hov { th.text1 } else { th.text2 }
+            ui_text_left_mid(app, mut b, r.rect.x + 6.0f32, cy, sum, 11.0f32, gpu.TEXT_REGULAR, fg)
+            let on_txt: str = if rul.enabled { "On" } else { "Off" }
+            let on_fg: u32 = if rul.enabled { th.text2 } else { th.text3 }
+            ui_text_centered(app, mut b, r.rect.right() - 56.0f32, r.rect.y, 32.0f32, r.rect.h, on_txt, 10.5f32, gpu.TEXT_MEDIUM, on_fg)
+            ui_text_centered(app, mut b, r.rect.right() - 24.0f32, r.rect.y, 24.0f32, r.rect.h, "×", 13.0f32, gpu.TEXT_MEDIUM, th.text3)
+        }
     }
 }
 
@@ -2079,6 +2344,23 @@ pub fn studio_on_mouse_down(
             q.press_id = r.id
             q.press_flash = 0.18f32
             studio_control_click(mut q, r.id, r.arg, false, presets)
+        } else if r.kind == RK_MATSTATE {
+            q.press_id = r.id
+            q.press_flash = 0.12f32
+            mat_select_state(mut q, r.arg.to_u64())
+        } else if r.kind == RK_MATRULE {
+            let idx: i64 = r.arg.to_i64()
+            if mx >= r.rect.right() - 24.0f32 {
+                q.press_id = r.id
+                q.press_flash = 0.18f32
+                mat_delete_rule(mut q, idx)
+            } else if mx >= r.rect.right() - 56.0f32 {
+                q.press_id = r.id
+                q.press_flash = 0.16f32
+                mat_toggle_rule(mut q, idx)
+            } else {
+                mat_select_rule(mut q, idx)
+            }
         }
         return
     }

@@ -170,6 +170,17 @@ is left uncommitted:
       every mode; synchronous region re-center reload (`region:` line, reuse + old GPU mesh destroy, memory
       flat over 11 reloads; 0.52–0.75 s hitch at radius 5). Still open from this item: `F11` fullscreen,
       `P` time-lapse, `V` compare, `F` focus; no async streaming/prefetch ring, no Walk mode, no click-pick focus.
+- [x] **Per-block / per-zone material overrides (Materials)** (2026-12-23, M15): `app/materials.blood`
+      rule model (selector globs, scopes World/Single/Box/Connected with captured sorted positions,
+      class Water/Glass/Ice/Emissive/Metal/Foliage/Snow/Stone, texture layer, tint multiplier, light
+      colour/power/intensity/radius; `materials.json` persistence; `--mat` CLI), `mesh/overrides.blood`
+      + `mesh_chunk_at_ov` (per-state bound `MatOverrides`, effective neighbor-info grid and
+      cross-chunk culling/AO, texture/tint overrides), light/water/metal scans + state inventory
+      (remesh re-bakes/re-meshes without chunk re-decode, 584–742 ms radius 5, `materials:` log line),
+      Studio 8th `Materials` tab (inventory pager, live editor, scope + viewport pick via
+      `camera_pick_ray`/`raycast_blocks` DDA, rules list, clear all); 110 mesh/gpu/app tests (+19),
+      lint 0, captures `m15-*`. Still open: per-block emissive surface gain (needs vertex data), brush
+      painting, per-world/scene rules, undo, rules list > 10 rows shown.
 - [ ] **Diorama clip region** (box/cylinder cut) + clip-region frame helper (needed for studio diorama cards).
 - [ ] **Dimensions switcher**, mini-map, bookmarks.
 

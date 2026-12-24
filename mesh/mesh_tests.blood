@@ -1019,3 +1019,394 @@ test "metal flag: gold_block 128, stone neither, water translucent never metal" 
     }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Material overrides (mesh/overrides.blood)
+// ---------------------------------------------------------------------------
+
+priv fn mk_ov_rule(sel: str, class_id: u8, scope_kind: u8, sx: i32, sy: i32, sz: i32) -> MatOverrideRule {
+    MatOverrideRule {
+        selector: sel.clone(),
+        class_id: class_id,
+        has_texture: false,
+        texture_layer: 0u32,
+        has_tint: false,
+        tint: [1.0f32, 1.0f32, 1.0f32],
+        scope_kind: scope_kind,
+        sx: sx, sy: sy, sz: sz,
+        ex: sx, ey: sy, ez: sz,
+        positions: Vec.new<MatPos3>(),
+    }
+}
+
+test "material selector patterns: exact, prefix, suffix, contains, case, namespace, state suffix" {
+    assert mat_path("minecraft:Blue_Stained_Glass") == "blue_stained_glass"
+    assert mat_path("  *Stained_Glass* ") == "*stained_glass*"
+    assert mat_path("modid:foo/bar|liquid=1") == "foo/bar"
+    // Exact.
+    assert mat_name_matches("minecraft:lantern", "minecraft:lantern")
+    assert mat_name_matches("lantern", "minecraft:lantern")
+    assert mat_name_matches("LANTERN", "minecraft:lantern")
+    assert mat_name_matches("minecraft:lantern", "minecraft:lantern[hanging=true]")
+    assert !mat_name_matches("minecraft:lantern", "minecraft:soul_lantern")
+    // Prefix / suffix / contains.
+    assert mat_name_matches("blue_*", "minecraft:blue_stained_glass")
+    assert !mat_name_matches("blue_*", "minecraft:red_stained_glass")
+    assert mat_name_matches("*_glass", "minecraft:blue_stained_glass")
+    assert mat_name_matches("*glass*", "minecraft:glass_pane")
+    assert mat_name_matches("*stained_glass*", "minecraft:light_blue_stained_glass")
+    assert mat_name_matches("*stained_glass*", "minecraft:blue_stained_glass")
+    assert !mat_name_matches("*stained_glass*", "minecraft:glass")
+    assert mat_name_matches("*", "minecraft:stone")
+    assert mat_name_matches("blue*glass", "minecraft:blue_stained_glass")
+    assert !mat_name_matches("blue*glass", "minecraft:blue_stained_glass_pane")
+    // Empty selector never matches; exact-selector check.
+    assert !mat_name_matches("", "minecraft:stone")
+    assert mat_selector_is_exact("minecraft:lantern")
+    assert !mat_selector_is_exact("*stained_glass*")
+    // Glob edge cases.
+    assert mat_glob("*a*b*", "xaybzc")
+    assert !mat_glob("*a*b*", "xayzc")
+    assert mat_glob("a**b", "ab")
+    assert mat_glob("", "")
+}
+
+test "material scope containment: world, single, box, sorted position list" {
+    let world = mk_ov_rule("stone", MCLASS_AUTO, MSCOPE_WORLD, 0i32, 0i32, 0i32)
+    assert mat_scope_contains(world, 100i32, -20i32, 7i32)
+    let single = mk_ov_rule("stone", MCLASS_AUTO, MSCOPE_SINGLE, 5i32, 6i32, 7i32)
+    assert mat_scope_contains(single, 5i32, 6i32, 7i32)
+    assert !mat_scope_contains(single, 5i32, 6i32, 8i32)
+    let bx = mk_ov_rule("stone", MCLASS_AUTO, MSCOPE_BOX, -2i32, 0i32, 10i32)
+    bx.ex = 3i32
+    bx.ey = 4i32
+    bx.ez = 12i32
+    assert mat_scope_contains(bx, -2i32, 0i32, 10i32)
+    assert mat_scope_contains(bx, 3i32, 4i32, 12i32)
+    assert mat_scope_contains(bx, 0i32, 0i32, 11i32)
+    assert !mat_scope_contains(bx, 4i32, 4i32, 12i32)
+    assert !mat_scope_contains(bx, 0i32, -1i32, 11i32)
+    assert !mat_scope_contains(bx, 0i32, 4i32, 13i32)
+    // List scope: sorted positions, binary-search containment.
+    let list = mk_ov_rule("stone", MCLASS_AUTO, MSCOPE_LIST, 0i32, 0i32, 0i32)
+    list.positions.push(MatPos3 { x: -3i32, y: 1i32, z: 2i32 })
+    list.positions.push(MatPos3 { x: 0i32, y: 0i32, z: 0i32 })
+    list.positions.push(MatPos3 { x: 0i32, y: 0i32, z: 1i32 })
+    list.positions.push(MatPos3 { x: 0i32, y: 2i32, z: 0i32 })
+    list.positions.push(MatPos3 { x: 4i32, y: -1i32, z: -1i32 })
+    assert mat_scope_contains(list, -3i32, 1i32, 2i32)
+    assert mat_scope_contains(list, 0i32, 0i32, 0i32)
+    assert mat_scope_contains(list, 0i32, 0i32, 1i32)
+    assert mat_scope_contains(list, 0i32, 2i32, 0i32)
+    assert mat_scope_contains(list, 4i32, -1i32, -1i32)
+    assert !mat_scope_contains(list, 0i32, 1i32, 0i32)
+    assert !mat_scope_contains(list, 1i32, 0i32, 0i32)
+    assert !mat_scope_contains(list, -2i32, 0i32, 0i32)
+}
+
+test "tint multiplier packs into the vertex tint and clamps" {
+    let w = gpu.tint_rgba(255u8, 255u8, 255u8, 255u8)
+    let t = mat_tint_mul_packed(w, [0.5f32, 0.25f32, 2.0f32])
+    assert (t & 0xFFu32) == 128u32
+    assert ((t >> 8u32) & 0xFFu32) == 64u32
+    assert ((t >> 16u32) & 0xFFu32) == 255u32
+    assert ((t >> 24u32) & 0xFFu32) == 255u32
+    let base = gpu.tint_rgba(100u8, 150u8, 200u8, 255u8)
+    let t2 = mat_tint_mul_packed(base, [0.0f32, 3.0f32, 0.5f32])
+    assert (t2 & 0xFFu32) == 0u32
+    assert ((t2 >> 8u32) & 0xFFu32) == 255u32
+    assert ((t2 >> 16u32) & 0xFFu32) == 100u32
+}
+
+test "override: glass in a one-block zone becomes water (flags, texture layer, tint); same block outside stays glass" {
+    provide { std.sys.SystemFs } {
+    let pack = tint_pack()
+    let registry = mcdata.BlockStateRegistry.new()
+    let air_id = registry.intern("minecraft:air", Vec.new<mcdata.Property>())
+    let glass_id = registry.intern("minecraft:glass", Vec.new<mcdata.Property>())
+    let table = bake_registry(pack, registry)
+    let glass_layer = table.textures.layer_of("block/glass")
+    let water_layer = table.textures.layer_of("block/water")
+    assert glass_layer != water_layer
+
+    // Two glass blocks side by side at chunk-local (0,0,0) and (1,0,0).
+    let sec = make_section(0i32, air_id, [(0u64, glass_id), (1u64, glass_id)])
+    let set = ChunkSet.new()
+    set.insert(ChunkData { cx: 0i32, cz: 0i32, sections: [sec] })
+
+    // Base glass-glass: the shared face is culled (same translucent group) -> 10 quads.
+    let base_m = mesh_chunk_at(set, 0i32, 0i32, table, TintLookup.none())
+    assert base_m.quads == 0u64
+    assert base_m.translucent_quads == 10u64
+
+    // Rule: glass -> Water at single block (0,0,0), texture block/water, tint (0.5, 0.75, 1.0).
+    let ov = MatOverrides.empty()
+    let r = mk_ov_rule("minecraft:glass", MCLASS_WATER, MSCOPE_SINGLE, 0i32, 0i32, 0i32)
+    r.has_texture = true
+    r.texture_layer = water_layer
+    r.has_tint = true
+    r.tint = [0.5f32, 0.75f32, 1.0f32]
+    ov.rules.push(r)
+    ov.bind(table)
+    assert mat_state_has_rules(ov, glass_id.to_u64())
+    assert !mat_state_has_rules(ov, 0u64)
+
+    let m = mesh_chunk_at_ov(set, 0i32, 0i32, table, TintLookup.none(), ov)
+    assert m.quads == 0u64
+    // Both blocks emit all 6 faces: the overridden water uses a synthetic cull group that does
+    // not merge with the native glass group, so the shared face is drawn on both sides.
+    assert m.translucent_quads == 12u64
+    assert m.translucent_vertices.len() == 48u64
+    // First 24 vertices = block (0,0,0) (overridden water).
+    let i: u64 = 0u64
+    while i < 24u64 {
+        let v: view gpu.WorldVertex = m.translucent_vertices.view_of()[i]
+        assert (v.flags & gpu.VERTEX_TRANSLUCENT) != 0u8
+        assert (v.flags & gpu.VERTEX_WATER) != 0u8
+        assert (v.flags & gpu.VERTEX_AO_MASK) == gpu.VERTEX_AO_MAX
+        assert v.layer == water_layer
+        assert (v.tint & 0xFFu32) == 128u32
+        assert ((v.tint >> 8u32) & 0xFFu32) == 191u32
+        assert ((v.tint >> 16u32) & 0xFFu32) == 255u32
+        // All four vertices of every quad lie inside the single block 0..1.
+        assert v.pos[0u64] >= 0.0f32 && v.pos[0u64] <= 1.0f32
+        i += 1u64
+    }
+    // Remaining 24 vertices = block (1,0,0): plain glass, original texture, white tint.
+    while i < 48u64 {
+        let v: view gpu.WorldVertex = m.translucent_vertices.view_of()[i]
+        assert (v.flags & gpu.VERTEX_TRANSLUCENT) != 0u8
+        assert (v.flags & gpu.VERTEX_WATER) == 0u8
+        assert v.layer == glass_layer
+        assert v.tint == gpu.TINT_WHITE
+        assert v.pos[0u64] >= 1.0f32 && v.pos[0u64] <= 2.0f32
+        i += 1u64
+    }
+    }
+}
+
+test "override: water class gives untinted glass quads the water tint key (tintindex 0 path)" {
+    provide { std.sys.SystemFs } {
+    let pack = tint_pack()
+    let registry = mcdata.BlockStateRegistry.new()
+    let air_id = registry.intern("minecraft:air", Vec.new<mcdata.Property>())
+    let glass_id = registry.intern("minecraft:glass", Vec.new<mcdata.Property>())
+    let table = bake_registry(pack, registry)
+    let lookup = TintLookup.from_tints(custom_tints())
+    let sec = make_section(0i32, air_id, [(0u64, glass_id)])
+    let sec_b = make_section(0i32, air_id, [(0u64, glass_id)])
+    sec_b.biome_palette.push("minecraft:plains")
+    sec_b.biome_uniform = true
+    let set_plain = ChunkSet.new()
+    set_plain.insert(ChunkData { cx: 0i32, cz: 0i32, sections: [sec] })
+    let set_biome = ChunkSet.new()
+    set_biome.insert(ChunkData { cx: 0i32, cz: 0i32, sections: [sec_b] })
+    let ov = MatOverrides.empty()
+    ov.rules.push(mk_ov_rule("*glass*", MCLASS_WATER, MSCOPE_WORLD, 0i32, 0i32, 0i32))
+    ov.bind(table)
+    // Without biome data: default water colormap tint (0x778899? no: Tints default fallback).
+    let m0 = mesh_chunk_at_ov(set_plain, 0i32, 0i32, table, lookup, ov)
+    assert m0.translucent_quads == 6u64
+    let v0: view gpu.WorldVertex = m0.translucent_vertices.view_of()[0u64]
+    let parts0 = mcdata.rgba_parts(lookup.default_water)
+    assert (v0.tint & 0xFFu32) == parts0[0u64].to_u32()
+    assert ((v0.tint >> 8u32) & 0xFFu32) == parts0[1u64].to_u32()
+    assert ((v0.tint >> 16u32) & 0xFFu32) == parts0[2u64].to_u32()
+    // With the plains biome: water colormap 0x778899 (custom_tints).
+    let m1 = mesh_chunk_at_ov(set_biome, 0i32, 0i32, table, lookup, ov)
+    let v1: view gpu.WorldVertex = m1.translucent_vertices.view_of()[0u64]
+    assert (v1.tint & 0xFFu32) == 0x77u32
+    assert ((v1.tint >> 8u32) & 0xFFu32) == 0x88u32
+    assert ((v1.tint >> 16u32) & 0xFFu32) == 0x99u32
+    // Same biome, no override: glass keeps its white tint.
+    let m2 = mesh_chunk_at(set_biome, 0i32, 0i32, table, lookup)
+    let v2: view gpu.WorldVertex = m2.translucent_vertices.view_of()[0u64]
+    assert v2.tint == gpu.TINT_WHITE
+    }
+}
+
+test "override: opaque stone turned to water inside a zone stops culling its opaque neighbour" {
+    provide { std.sys.SystemFs } {
+    let pack = tint_pack()
+    let registry = mcdata.BlockStateRegistry.new()
+    let air_id = registry.intern("minecraft:air", Vec.new<mcdata.Property>())
+    let stone_id = registry.intern("minecraft:stone", Vec.new<mcdata.Property>())
+    let table = bake_registry(pack, registry)
+    let sec = make_section(0i32, air_id, [(0u64, stone_id), (1u64, stone_id)])
+    let set = ChunkSet.new()
+    set.insert(ChunkData { cx: 0i32, cz: 0i32, sections: [sec] })
+    // Base: both opaque -> shared faces culled, 10 opaque quads.
+    let base_m = mesh_chunk_at(set, 0i32, 0i32, table, TintLookup.none())
+    assert base_m.quads == 10u64
+    assert base_m.translucent_quads == 0u64
+    // Stone at (0,0,0) -> Water: stone (1,0,0) keeps all 6 faces (its neighbour is translucent),
+    // the water block keeps 5 (its face toward opaque stone is culled): 6 opaque + 5 translucent.
+    let ov = MatOverrides.empty()
+    ov.rules.push(mk_ov_rule("stone", MCLASS_WATER, MSCOPE_SINGLE, 0i32, 0i32, 0i32))
+    ov.bind(table)
+    let m = mesh_chunk_at_ov(set, 0i32, 0i32, table, TintLookup.none(), ov)
+    assert m.quads == 6u64
+    assert m.translucent_quads == 5u64
+    let oi: u64 = 0u64
+    while oi < m.vertices.len() {
+        let v: view gpu.WorldVertex = m.vertices.view_of()[oi]
+        // Only the non-overridden stone at x in 1..2 is emitted in the opaque buffer.
+        assert v.pos[0u64] >= 1.0f32 && v.pos[0u64] <= 2.0f32
+        oi += 1u64
+    }
+    let ti: u64 = 0u64
+    while ti < m.translucent_vertices.len() {
+        let v: view gpu.WorldVertex = m.translucent_vertices.view_of()[ti]
+        assert (v.flags & gpu.VERTEX_WATER) != 0u8
+        assert v.pos[0u64] >= 0.0f32 && v.pos[0u64] <= 1.0f32
+        ti += 1u64
+    }
+    }
+}
+
+test "override: cross-chunk neighbour culling uses effective classification" {
+    provide { std.sys.SystemFs } {
+    let pack = tint_pack()
+    let registry = mcdata.BlockStateRegistry.new()
+    let air_id = registry.intern("minecraft:air", Vec.new<mcdata.Property>())
+    let stone_id = registry.intern("minecraft:stone", Vec.new<mcdata.Property>())
+    let table = bake_registry(pack, registry)
+    // Chunk 0 has stone at local (15,0,0) = world (15,0,0); chunk 1 has stone at local (0,0,0)
+    // = world (16,0,0). Rule: world (15,0,0) -> Water. Chunk 1's stone must keep its west face.
+    let s0 = make_section(0i32, air_id, [(15u64, stone_id)])
+    let s1 = make_section(0i32, air_id, [(0u64, stone_id)])
+    let set = ChunkSet.new()
+    set.insert(ChunkData { cx: 0i32, cz: 0i32, sections: [s0] })
+    set.insert(ChunkData { cx: 1i32, cz: 0i32, sections: [s1] })
+    let ov = MatOverrides.empty()
+    ov.rules.push(mk_ov_rule("minecraft:stone", MCLASS_WATER, MSCOPE_SINGLE, 15i32, 0i32, 0i32))
+    ov.bind(table)
+    let m1 = mesh_chunk_at_ov(set, 1i32, 0i32, table, TintLookup.none(), ov)
+    assert m1.quads == 6u64
+    assert m1.translucent_quads == 0u64
+    let m0 = mesh_chunk_at_ov(set, 0i32, 0i32, table, TintLookup.none(), ov)
+    assert m0.quads == 0u64
+    assert m0.translucent_quads == 5u64
+    // Without the override chunk 1's stone loses its west face to the opaque neighbour.
+    let base1 = mesh_chunk_at(set, 1i32, 0i32, table, TintLookup.none())
+    assert base1.quads == 5u64
+    }
+}
+
+test "override: class Emissive/Metal/Foliage flags and forced-solid Stone on glass" {
+    provide { std.sys.SystemFs } {
+    let pack = tint_pack()
+    let registry = mcdata.BlockStateRegistry.new()
+    let air_id = registry.intern("minecraft:air", Vec.new<mcdata.Property>())
+    let stone_id = registry.intern("minecraft:stone", Vec.new<mcdata.Property>())
+    let glass_id = registry.intern("minecraft:glass", Vec.new<mcdata.Property>())
+    let table = bake_registry(pack, registry)
+    // Box-scoped Emissive on stone for x in 0..1 (includes both stone cells) vs single.
+    let sec = make_section(0i32, air_id, [(0u64, stone_id), (1u64, stone_id)])
+    let set = ChunkSet.new()
+    set.insert(ChunkData { cx: 0i32, cz: 0i32, sections: [sec] })
+    let ov = MatOverrides.empty()
+    let er = mk_ov_rule("stone", MCLASS_EMISSIVE, MSCOPE_SINGLE, 0i32, 0i32, 0i32)
+    ov.rules.push(er)
+    let mr = mk_ov_rule("gold_block", MCLASS_METAL, MSCOPE_WORLD, 0i32, 0i32, 0i32)
+    ov.rules.push(mr)
+    ov.bind(table)
+    let m = mesh_chunk_at_ov(set, 0i32, 0i32, table, TintLookup.none(), ov)
+    assert m.quads == 10u64
+    // Cell order: block (0,0,0) emits its 5 quads (20 vertices) first, then block (1,0,0).
+    let em: u32 = 0u32
+    let plain: u32 = 0u32
+    let i: u64 = 0u64
+    while i < m.vertices.len() {
+        let v: view gpu.WorldVertex = m.vertices.view_of()[i]
+        if v.pos[0u64] <= 1.0f32 && i < 20u64 {
+            if (v.flags & gpu.VERTEX_EMISSIVE) != 0u8 { em += 1u32 }
+        } else if (v.flags & gpu.VERTEX_EMISSIVE) == 0u8 {
+            plain += 1u32
+        }
+        i += 1u64
+    }
+    assert em == 20u32
+    assert plain == 20u32
+
+    // gold_block needs a bakeable model in this fixture: class Metal on stone instead.
+    let ov2 = MatOverrides.empty()
+    ov2.rules.push(mk_ov_rule("stone", MCLASS_METAL, MSCOPE_WORLD, 0i32, 0i32, 0i32))
+    ov2.rules.push(mk_ov_rule("stone", MCLASS_FOLIAGE, MSCOPE_SINGLE, 1i32, 0i32, 0i32))
+    ov2.bind(table)
+    let m2 = mesh_chunk_at_ov(set, 0i32, 0i32, table, TintLookup.none(), ov2)
+    let metal_n: u32 = 0u32
+    let leaf_n: u32 = 0u32
+    let j: u64 = 0u64
+    while j < m2.vertices.len() {
+        let v: view gpu.WorldVertex = m2.vertices.view_of()[j]
+        if j < 20u64 {
+            if (v.flags & gpu.VERTEX_METAL) != 0u8 && (v.flags & gpu.VERTEX_LEAF) == 0u8 { metal_n += 1u32 }
+        } else if (v.flags & gpu.VERTEX_LEAF) != 0u8 && (v.flags & gpu.VERTEX_METAL) == 0u8 {
+            leaf_n += 1u32
+        }
+        j += 1u64
+    }
+    assert metal_n == 20u32
+    assert leaf_n == 20u32
+
+    // Forced-solid class Stone on two adjacent glass blocks: opaque buffer, shared face culled,
+    // no translucent flag and no water flag.
+    let gsec = make_section(0i32, air_id, [(0u64, glass_id), (1u64, glass_id)])
+    let gset = ChunkSet.new()
+    gset.insert(ChunkData { cx: 0i32, cz: 0i32, sections: [gsec] })
+    let ov3 = MatOverrides.empty()
+    ov3.rules.push(mk_ov_rule("glass", MCLASS_STONE, MSCOPE_WORLD, 0i32, 0i32, 0i32))
+    ov3.bind(table)
+    let mg = mesh_chunk_at_ov(gset, 0i32, 0i32, table, TintLookup.none(), ov3)
+    assert mg.quads == 10u64
+    assert mg.translucent_quads == 0u64
+    let k: u64 = 0u64
+    while k < mg.vertices.len() {
+        let v: view gpu.WorldVertex = mg.vertices.view_of()[k]
+        assert (v.flags & gpu.VERTEX_TRANSLUCENT) == 0u8
+        assert (v.flags & gpu.VERTEX_WATER) == 0u8
+        k += 1u64
+    }
+    }
+}
+
+test "override: rule order — later matching rule wins for the same aspect, unset aspects kept" {
+    provide { std.sys.SystemFs } {
+    let pack = tint_pack()
+    let registry = mcdata.BlockStateRegistry.new()
+    let air_id = registry.intern("minecraft:air", Vec.new<mcdata.Property>())
+    let glass_id = registry.intern("minecraft:glass", Vec.new<mcdata.Property>())
+    let table = bake_registry(pack, registry)
+    let sec = make_section(0i32, air_id, [(0u64, glass_id)])
+    let set = ChunkSet.new()
+    set.insert(ChunkData { cx: 0i32, cz: 0i32, sections: [sec] })
+    // World: glass -> Water. Single at (0,0,0): glass -> Glass (overrides the class) with a tint
+    // but no texture; the earlier rule's texture is kept (aspect not set by the later rule).
+    let ov = MatOverrides.empty()
+    let r1 = mk_ov_rule("*glass*", MCLASS_WATER, MSCOPE_WORLD, 0i32, 0i32, 0i32)
+    r1.has_texture = true
+    r1.texture_layer = table.textures.layer_of("block/water")
+    ov.rules.push(r1)
+    let r2 = mk_ov_rule("minecraft:glass", MCLASS_GLASS, MSCOPE_SINGLE, 0i32, 0i32, 0i32)
+    r2.has_tint = true
+    r2.tint = [0.5f32, 0.5f32, 0.5f32]
+    ov.rules.push(r2)
+    ov.bind(table)
+    let m = mesh_chunk_at_ov(set, 0i32, 0i32, table, TintLookup.none(), ov)
+    assert m.translucent_quads == 6u64
+    let v: view gpu.WorldVertex = m.translucent_vertices.view_of()[0u64]
+    assert (v.flags & gpu.VERTEX_TRANSLUCENT) != 0u8
+    assert (v.flags & gpu.VERTEX_WATER) == 0u8
+    assert v.layer == table.textures.layer_of("block/water")
+    assert (v.tint & 0xFFu32) == 128u32
+    // Out-of-scope block (world at x=2): only r1 applies -> Water with water texture, no tint.
+    let sec2 = make_section(0i32, air_id, [(2u64, glass_id)])
+    let set2 = ChunkSet.new()
+    set2.insert(ChunkData { cx: 0i32, cz: 0i32, sections: [sec2] })
+    let m2 = mesh_chunk_at_ov(set2, 0i32, 0i32, table, TintLookup.none(), ov)
+    let v2: view gpu.WorldVertex = m2.translucent_vertices.view_of()[0u64]
+    assert (v2.flags & gpu.VERTEX_WATER) != 0u8
+    assert v2.layer == table.textures.layer_of("block/water")
+    }
+}

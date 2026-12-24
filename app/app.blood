@@ -283,13 +283,24 @@ priv fn usage() -> str {
     s.push("  --weather M   alias of --particles (none/clear, snow, dust, embers)\n")
     s.push("  --fx MODE     finishing FX layer override after preset/filter: off (default), flare, leak,\n")
     s.push("                star or all (same strength floors as the Quick '+ Effect' chip)\n")
+    s.push("  --mat RULE    per-block/per-zone material override (repeatable, world mode); syntax:\n")
+    s.push("                SELECTOR:key=value,... e.g. \"blue_stained_glass:class=water,scope=connected,at=500,70,900\"\n")
+    s.push("                or \"lantern:intensity=4,radius=24,scope=single,at=10,64,20\"\n")
+    s.push("                keys: class=auto|water|glass|ice|emissive|metal|foliage|snow|stone,\n")
+    s.push("                scope=world|single|connected|box (default world), at=x,y,z (single/connected),\n")
+    s.push("                box=x0,y0,z0,x1,y1,z1 (or x0=..,z1=), texture=NAME (e.g. minecraft:water_still),\n")
+    s.push("                tint=r,g,b (multiplier), color=r,g,b (light), power=P, intensity=I, radius=R,\n")
+    s.push("                off. Rules are evaluated in order (later rules win); connected scopes flood-fill\n")
+    s.push("                the seed's block state at load; bad syntax exits 2. Saved rules live in\n")
+    s.push("                %LOCALAPPDATA%\\Voxel\\materials.json (skipped with --no-settings).\n")
     s.push("  --studio      start in Studio mode (48 px rail + 320 px panel over the world)\n")
-    s.push("  --no-settings skip loading/saving %LOCALAPPDATA%\\Voxel\\settings.json (deterministic runs)\n")
+    s.push("  --no-settings skip loading/saving %LOCALAPPDATA%\\Voxel\\settings.json and materials.json\n")
     s.push("  controls: Ctrl+1/Ctrl+2 Quick/Studio, Tab/C camera mode, RMB orbit/look,\n")
     s.push("            Shift+RMB/MMB pan, wheel zoom, Fly WASD + Q/E (+Shift x4, Ctrl x0.25),\n")
     s.push("            Home spawn/player focus, [ / ] time -/+ 1 h, H hide UI, F9 render still,\n")
     s.push("            Ctrl+Shift+F cycle Find-a-shot candidates, Find a shot chip click = next shot,\n")
-    s.push("            Esc release mouse; Studio: wheel over the panel scrolls, double-click a slider resets\n")
+    s.push("            Esc release mouse / cancel a Materials pick; Studio: wheel over the panel scrolls,\n")
+    s.push("            double-click a slider resets; Studio -> Materials (M) edits material rules live\n")
     s.push("  world streaming: the region (radius chunks) reloads around the camera focus when it\n")
     s.push("            moves past (radius*16 - 24) blocks from the region center chunk\n")
     return s
@@ -506,14 +517,15 @@ priv fn push_candidate_capped(mut cands: Vec<EmissiveCandidate>, cand: EmissiveC
     }
 }
 
-/// Scans every loaded section for block states that are emissive per `mcdata.emissive_for`,
-/// building world-space light candidates at block centers (+0.5) into `cands` (cleared and
-/// refilled: reusable across region reloads) and per-type counts. Returns `(total emissive
-/// blocks found, type names, type counts)`. Cheap because the per-state emissive flag/spec is
-/// resolved once per registry id.
+/// Scans every loaded section for blocks that emit light — emissive per `mcdata.emissive_for`
+/// OR made emissive / retuned by a material rule — building world-space light candidates at
+/// block centers (+0.5) into `cands` (cleared and refilled: reusable across region reloads) and
+/// per-type counts. Returns `(total emissive blocks found, type names, type counts)`. Cheap:
+/// the per-state emissive flag/spec and the rule scan flags are resolved once per registry id;
+/// only states touched by a rule (or made emissive by one) evaluate rules per block.
 priv fn collect_emissive_into(
     set: mesh.ChunkSet, coords: Vec<(i32, i32)>, registry: mcdata.BlockStateRegistry, pivot: [f32; 3],
-    mut cands: Vec<EmissiveCandidate>,
+    mut cands: Vec<EmissiveCandidate>, rules: [MaterialRule],
 ) -> (u64, Vec<str>, Vec<u64>) {
     let state_len: u64 = mcdata.BlockStateRegistry.len(registry)
     let flags: Vec<u8> = Vec.filled(state_len, 0u8)
@@ -521,26 +533,43 @@ priv fn collect_emissive_into(
         r: 0.0f32, g: 0.0f32, b: 0.0f32, power: 0.0f32, radius: 0.0f32,
     })
     let counts: Vec<u64> = Vec.filled(state_len, 0u64)
+    let possible: Vec<bool> = Vec.filled(state_len, false)
+    let touched: Vec<bool> = Vec.filled(state_len, false)
+    let names: Vec<str> = Vec.with_capacity<str>(state_len)
     let fv = flags.slice_mut(0u64, state_len)
     let sv = specs.slice_mut(0u64, state_len)
+    let pv = possible.slice_mut(0u64, state_len)
+    let tv = touched.slice_mut(0u64, state_len)
     let sid: u64 = 0u64
     while sid < state_len {
+        let base_em: bool = false
         match registry.get_view(sid.to_u32()) {
             .Some(st) => {
+                names.push(st.name.clone())
                 match mcdata.emissive_for(st.name) {
                     .Some(sp) => {
                         fv[sid] = 1u8
                         sv[sid] = sp
+                        base_em = true
                     },
                     .None => {}
                 }
+                if rules.len() > 0u64 {
+                    let fl = rule_light_scan_flags(rules, st.name, base_em)
+                    tv[sid] = fl.0
+                    pv[sid] = fl.1
+                } else {
+                    pv[sid] = base_em
+                }
             },
-            .None => {}
+            .None => { names.push("") },
         }
         sid += 1u64
     }
     let fview = flags.view_of()
     let sview = specs.view_of()
+    let pview = possible.view_of()
+    let tview = touched.view_of()
     cands.clear()
     let total: u64 = 0u64
     let ci: u64 = 0u64
@@ -554,40 +583,82 @@ priv fn collect_emissive_into(
                     let wy0: i32 = sec.y * 16i32
                     if sec.uniform {
                         let uid = sec.uniform_state.to_u64()
-                        if uid < state_len && fview[uid] != 0u8 {
-                            let sp = sview[uid]
-                            let ly: i32 = 0i32
-                            while ly < 16i32 {
-                                let lz: i32 = 0i32
-                                while lz < 16i32 {
-                                    let lx: i32 = 0i32
-                                    while lx < 16i32 {
-                                        let cand = make_emissive_candidate(wx0 + lx, wy0 + ly, wz0 + lz, sp)
-                                        push_candidate_capped(mut cands, cand, pivot)
-                                        total += 1u64
-                                        lx += 1i32
+                        if uid < state_len && pview[uid] {
+                            if tview[uid] {
+                                // Rule-touched state: evaluate per block (scoped light overrides).
+                                let base_sp: Option<mcdata.EmissiveSpec> = if fview[uid] != 0u8 { Option.Some(sview[uid]) } else { Option.None }
+                                let nm = names.view_of()[uid].clone()
+                                let ly: i32 = 0i32
+                                while ly < 16i32 {
+                                    let lz: i32 = 0i32
+                                    while lz < 16i32 {
+                                        let lx: i32 = 0i32
+                                        while lx < 16i32 {
+                                            match material_light_for(rules, nm, wx0 + lx, wy0 + ly, wz0 + lz, base_sp) {
+                                                .Some(sp) => {
+                                                    let cand = make_emissive_candidate(wx0 + lx, wy0 + ly, wz0 + lz, sp)
+                                                    push_candidate_capped(mut cands, cand, pivot)
+                                                    total += 1u64
+                                                    let cv = counts.slice_mut(0u64, state_len)
+                                                    cv[uid] = cv[uid] + 1u64
+                                                },
+                                                .None => {}
+                                            }
+                                            lx += 1i32
+                                        }
+                                        lz += 1i32
                                     }
-                                    lz += 1i32
+                                    ly += 1i32
                                 }
-                                ly += 1i32
+                            } else {
+                                let sp = sview[uid]
+                                let ly: i32 = 0i32
+                                while ly < 16i32 {
+                                    let lz: i32 = 0i32
+                                    while lz < 16i32 {
+                                        let lx: i32 = 0i32
+                                        while lx < 16i32 {
+                                            let cand = make_emissive_candidate(wx0 + lx, wy0 + ly, wz0 + lz, sp)
+                                            push_candidate_capped(mut cands, cand, pivot)
+                                            total += 1u64
+                                            lx += 1i32
+                                        }
+                                        lz += 1i32
+                                    }
+                                    ly += 1i32
+                                }
+                                let cv = counts.slice_mut(0u64, state_len)
+                                cv[uid] = cv[uid] + 4096u64
                             }
-                            let cv = counts.slice_mut(0u64, state_len)
-                            cv[uid] = cv[uid] + 4096u64
                         }
                     } else {
                         let cells = sec.cells.view_of()
                         let k: u64 = 0u64
                         while k < cells.len() {
                             let s = cells[k].to_u64()
-                            if s < state_len && fview[s] != 0u8 {
+                            if s < state_len && pview[s] {
                                 let lx = (k & 15u64).to_i32()
                                 let lz = ((k >> 4u64) & 15u64).to_i32()
                                 let ly = ((k >> 8u64) & 15u64).to_i32()
-                                let cand = make_emissive_candidate(wx0 + lx, wy0 + ly, wz0 + lz, sview[s])
-                                push_candidate_capped(mut cands, cand, pivot)
-                                total += 1u64
-                                let cv = counts.slice_mut(0u64, state_len)
-                                cv[s] = cv[s] + 1u64
+                                if tview[s] {
+                                    let base_sp: Option<mcdata.EmissiveSpec> = if fview[s] != 0u8 { Option.Some(sview[s]) } else { Option.None }
+                                    match material_light_for(rules, names.view_of()[s], wx0 + lx, wy0 + ly, wz0 + lz, base_sp) {
+                                        .Some(sp) => {
+                                            let cand = make_emissive_candidate(wx0 + lx, wy0 + ly, wz0 + lz, sp)
+                                            push_candidate_capped(mut cands, cand, pivot)
+                                            total += 1u64
+                                            let cv = counts.slice_mut(0u64, state_len)
+                                            cv[s] = cv[s] + 1u64
+                                        },
+                                        .None => {}
+                                    }
+                                } else {
+                                    let cand = make_emissive_candidate(wx0 + lx, wy0 + ly, wz0 + lz, sview[s])
+                                    push_candidate_capped(mut cands, cand, pivot)
+                                    total += 1u64
+                                    let cv = counts.slice_mut(0u64, state_len)
+                                    cv[s] = cv[s] + 1u64
+                                }
                             }
                             k += 1u64
                         }
@@ -604,7 +675,7 @@ priv fn collect_emissive_into(
     let cview = counts.view_of()
     let si: u64 = 0u64
     while si < state_len {
-        if fview[si] != 0u8 && cview[si] > 0u64 {
+        if cview[si] > 0u64 {
             let cnt = cview[si]
             match registry.get_view(si.to_u32()) {
                 .Some(st) => {
@@ -639,8 +710,18 @@ priv fn collect_emissive_into(
 priv fn collect_emissive_candidates(
     set: mesh.ChunkSet, coords: Vec<(i32, i32)>, registry: mcdata.BlockStateRegistry, pivot: [f32; 3],
 ) -> (Vec<EmissiveCandidate>, u64, Vec<str>, Vec<u64>) {
+    let none: [MaterialRule] = []
+    collect_emissive_candidates_rules(set, coords, registry, pivot, none)
+}
+
+/// Rule-aware allocating wrapper (tests): same as `collect_emissive_candidates` but applies
+/// material-rule light overrides (light intensity/radius/colour, class Emissive).
+priv fn collect_emissive_candidates_rules(
+    set: mesh.ChunkSet, coords: Vec<(i32, i32)>, registry: mcdata.BlockStateRegistry, pivot: [f32; 3],
+    rules: [MaterialRule],
+) -> (Vec<EmissiveCandidate>, u64, Vec<str>, Vec<u64>) {
     let cands: Vec<EmissiveCandidate> = Vec.with_capacity<EmissiveCandidate>(LIGHT_CANDIDATE_CAP)
-    let r = collect_emissive_into(set, coords, registry, pivot, mut cands)
+    let r = collect_emissive_into(set, coords, registry, pivot, mut cands, rules)
     (cands, r.0, r.1, r.2)
 }
 
@@ -660,30 +741,49 @@ priv struct WorldScan {
 }
 
 /// Scans every loaded section once: per-state flags from `mesh.name_is_water` /
-/// `mesh.name_is_metal`, then world Y of each water cell and counts. The water level is a
-/// global approximation (highest water block top in the whole loaded region, not per-column);
-/// caustics therefore apply to any geometry below it and the underwater tint to an eye below it.
+/// `mesh.name_is_metal`, then world Y of each water cell and counts. Material rules take part:
+/// a Water class override counts as water (so a glass-as-water pond raises the water level),
+/// Metal as metal, and Glass/Ice/Snow/Stone/Emissive/Foliage switch the classification off.
+/// The water level is a global approximation (highest water block top in the whole loaded
+/// region, not per-column); caustics therefore apply to any geometry below it and the
+/// underwater tint to an eye below it.
 priv fn scan_water_metal(
     set: mesh.ChunkSet, coords: Vec<(i32, i32)>, registry: mcdata.BlockStateRegistry,
 ) -> WorldScan {
+    let none: [MaterialRule] = []
+    scan_water_metal_rules(set, coords, registry, none)
+}
+
+priv fn scan_water_metal_rules(
+    set: mesh.ChunkSet, coords: Vec<(i32, i32)>, registry: mcdata.BlockStateRegistry,
+    rules: [MaterialRule],
+) -> WorldScan {
     let state_len: u64 = mcdata.BlockStateRegistry.len(registry)
     let kinds: Vec<u8> = Vec.filled(state_len, 0u8)
+    let touched: Vec<bool> = Vec.filled(state_len, false)
+    let names: Vec<str> = Vec.with_capacity<str>(state_len)
     let kv = kinds.slice_mut(0u64, state_len)
+    let tv = touched.slice_mut(0u64, state_len)
     let sid: u64 = 0u64
     while sid < state_len {
         match registry.get_view(sid.to_u32()) {
             .Some(st) => {
+                names.push(st.name.clone())
                 if mesh.name_is_water(st.name) {
                     kv[sid] = 1u8
                 } else if mesh.name_is_metal(st.name) {
                     kv[sid] = 2u8
                 }
+                if rules.len() > 0u64 && rule_kind_touched(rules, st.name) {
+                    tv[sid] = true
+                }
             },
-            .None => {}
+            .None => { names.push("") },
         }
         sid += 1u64
     }
     let kview = kinds.view_of()
+    let tview = touched.view_of()
     let has_water: bool = false
     let water_level: f32 = -1000.0f32
     let water_blocks: u64 = 0u64
@@ -693,19 +793,46 @@ priv fn scan_water_metal(
         let (cx, cz) = coords.view_of()[ci]
         match set.chunk_view(cx, cz) {
             .Some(chunk) => {
+                let wx0: i32 = cx * 16i32
+                let wz0: i32 = cz * 16i32
                 for sec in chunk.sections {
                     let wy0: i32 = sec.y * 16i32
                     if sec.uniform {
                         let uid = sec.uniform_state.to_u64()
                         if uid < state_len {
-                            let kd = kview[uid]
-                            if kd == 1u8 {
-                                has_water = true
-                                let top: f32 = (wy0 + 16i32).to_f32()
-                                if top > water_level { water_level = top }
-                                water_blocks += 4096u64
-                            } else if kd == 2u8 {
-                                metal_blocks += 4096u64
+                            if tview[uid] {
+                                let nm = names.view_of()[uid].clone()
+                                let ly: i32 = 0i32
+                                while ly < 16i32 {
+                                    let lz: i32 = 0i32
+                                    while lz < 16i32 {
+                                        let lx: i32 = 0i32
+                                        while lx < 16i32 {
+                                            let kd = material_kind_for(rules, nm, wx0 + lx, wy0 + ly, wz0 + lz, kview[uid])
+                                            if kd == 1u8 {
+                                                let top: f32 = (wy0 + ly + 1i32).to_f32()
+                                                if top > water_level { water_level = top }
+                                                has_water = true
+                                                water_blocks += 1u64
+                                            } else if kd == 2u8 {
+                                                metal_blocks += 1u64
+                                            }
+                                            lx += 1i32
+                                        }
+                                        lz += 1i32
+                                    }
+                                    ly += 1i32
+                                }
+                            } else {
+                                let kd = kview[uid]
+                                if kd == 1u8 {
+                                    has_water = true
+                                    let top: f32 = (wy0 + 16i32).to_f32()
+                                    if top > water_level { water_level = top }
+                                    water_blocks += 4096u64
+                                } else if kd == 2u8 {
+                                    metal_blocks += 4096u64
+                                }
                             }
                         }
                     } else {
@@ -714,9 +841,15 @@ priv fn scan_water_metal(
                         while k < cells.len() {
                             let s = cells[k].to_u64()
                             if s < state_len {
-                                let kd = kview[s]
+                                let ly = ((k >> 8u64) & 15u64).to_i32()
+                                let kd: u8 = if tview[s] {
+                                    let lx = (k & 15u64).to_i32()
+                                    let lz = ((k >> 4u64) & 15u64).to_i32()
+                                    material_kind_for(rules, names.view_of()[s], wx0 + lx, wy0 + ly, wz0 + lz, kview[s])
+                                } else {
+                                    kview[s]
+                                }
                                 if kd == 1u8 {
-                                    let ly = ((k >> 8u64) & 15u64).to_i32()
                                     let top: f32 = (wy0 + ly + 1i32).to_f32()
                                     if top > water_level { water_level = top }
                                     has_water = true
@@ -1318,6 +1451,14 @@ priv struct RegionState {
     metal_blocks: u64,
     /// Find-a-shot candidates from the latest region scan (top 5, reused across reloads).
     shot_cands: Vec<ShotCandidate>,
+    /// Applied material rules for the loaded region (normalized; connected positions resolved).
+    rules: Vec<MaterialRule>,
+    /// Material rules compiled + bound to `table` and handed to the mesher.
+    mat_ov: mesh.MatOverrides,
+    /// Block-state inventory of the loaded region sorted by count desc (Materials tab).
+    state_counts: Vec<MatStateCount>,
+    /// Valid texture-bank layer names ordered by layer index (Materials texture cycle).
+    tex_names: Vec<str>,
 }
 
 /// Empty region state (bakes the empty registry once; the first `load_region` fills it).
@@ -1366,6 +1507,10 @@ priv fn RegionState.new(pack: mcdata.Pack) -> RegionState needs { std.sys.Fs } {
         water_blocks: 0u64,
         metal_blocks: 0u64,
         shot_cands: Vec.with_capacity<ShotCandidate>(5u64),
+        rules: Vec.new<MaterialRule>(),
+        mat_ov: mesh.MatOverrides.empty(),
+        state_counts: Vec.new<MatStateCount>(),
+        tex_names: Vec.new<str>(),
     }
 }
 
@@ -1378,47 +1523,16 @@ priv fn RegionState.new(pack: mcdata.Pack) -> RegionState needs { std.sys.Fs } {
 priv fn load_region(
     mut rs: RegionState, app: gpu.App, region_dir: str, pack: mcdata.Pack, tint_lookup: mesh.TintLookup,
     regions: Vec<anvil.RegionFile>, center_cx: i32, center_cz: i32, rad: i32, pivot: [f32; 3],
+    rules_in: [MaterialRule],
 ) -> Result<(), str> needs { std.sys.Fs, std.sys.Clock, std.mem.Arena, std.tasks.Tasks, gpu.Vx } {
-    // Destroy the previous region's GPU resources, then clear + refill the reusable buffers.
-    cleanup_meshes(app, rs.mesh_ids, rs.trans_mesh_ids, rs.tex_id)
-    rs.mesh_ids.clear()
-    rs.mesh_origins.clear()
-    rs.trans_mesh_ids.clear()
-    rs.trans_origins.clear()
-    rs.tex_id = gpu.TexArrayId { raw: 0u64 }
+    // Destroy the previous region's GPU resources and clear the reusable runtime buffers.
+    reset_region_runtime(mut rs, app)
     rs.chunk_coords.clear()
-    rs.light_cands.clear()
-    rs.chunks_loaded = 0u64
-    rs.chunks_meshed = 0u64
-    rs.sections = 0u64
-    rs.nonempty = 0u64
-    rs.quads = 0u64
-    rs.verts = 0u64
-    rs.indices = 0u64
-    rs.trans_quads = 0u64
-    rs.trans_verts = 0u64
-    rs.layers = 0u32
-    rs.missing_textures = 0u64
-    rs.missing_models = 0u64
-    rs.state_total = 0u64
-    rs.state_opaque = 0u64
-    rs.state_cutout = 0u64
-    rs.state_trans = 0u64
-    rs.state_water = 0u64
-    rs.state_metal = 0u64
-    rs.trans_kinds = ""
-    rs.decode_ms = 0u64
-    rs.bake_ms = 0u64
-    rs.mesh_ms = 0u64
-    rs.upload_ms = 0u64
-    rs.lights_total = 0u64
-    rs.lights_uploaded = 0u64
-    rs.light_types = ""
-    rs.has_water = false
-    rs.water_level_y = -1000.0f32
-    rs.water_blocks = 0u64
-    rs.metal_blocks = 0u64
     rs.shot_cands.clear()
+    rs.state_counts.clear()
+    rs.tex_names.clear()
+    rs.chunks_loaded = 0u64
+    rs.sections = 0u64
 
     let t_dec = std.sys.Clock.now()
     rs.registry = mcdata.BlockStateRegistry.new()
@@ -1467,11 +1581,79 @@ priv fn load_region(
         }
     }
     rs.decode_ms = (std.sys.Clock.now() - t_dec) / 1_000_000u64
+    // Resolve material rules against the decoded chunks (connected rules with no captured
+    // positions flood-fill from their seed), then build all region resources.
+    rs.rules = resolve_material_rules(rules_in, rs.set, rs.registry)
+    build_region_resources(mut rs, app, pack, tint_lookup, pivot, true)
+}
 
+/// Destroys the region's GPU meshes/texture array and resets the per-build runtime stats and
+/// reusable buffers (keeps the decoded chunks, registry and rules). Used before every load and
+/// before every rules-driven remesh so repeated rebuilds never accumulate resources.
+priv fn reset_region_runtime(mut rs: RegionState, app: gpu.App) needs { gpu.Vx } {
+    cleanup_meshes(app, rs.mesh_ids, rs.trans_mesh_ids, rs.tex_id)
+    rs.mesh_ids.clear()
+    rs.mesh_origins.clear()
+    rs.trans_mesh_ids.clear()
+    rs.trans_origins.clear()
+    rs.tex_id = gpu.TexArrayId { raw: 0u64 }
+    rs.light_cands.clear()
+    rs.chunks_meshed = 0u64
+    rs.nonempty = 0u64
+    rs.quads = 0u64
+    rs.verts = 0u64
+    rs.indices = 0u64
+    rs.trans_quads = 0u64
+    rs.trans_verts = 0u64
+    rs.layers = 0u32
+    rs.missing_textures = 0u64
+    rs.missing_models = 0u64
+    rs.state_total = 0u64
+    rs.state_opaque = 0u64
+    rs.state_cutout = 0u64
+    rs.state_trans = 0u64
+    rs.state_water = 0u64
+    rs.state_metal = 0u64
+    rs.trans_kinds = ""
+    rs.decode_ms = 0u64
+    rs.bake_ms = 0u64
+    rs.mesh_ms = 0u64
+    rs.upload_ms = 0u64
+    rs.lights_total = 0u64
+    rs.lights_uploaded = 0u64
+    rs.light_types = ""
+    rs.has_water = false
+    rs.water_level_y = -1000.0f32
+    rs.water_blocks = 0u64
+    rs.metal_blocks = 0u64
+}
+
+/// Re-bakes the mesh table + compiled material overrides for the already-decoded region in `rs`
+/// with `rules` (no chunk re-decode): rescans lights/water/metal, re-bakes (including the
+/// rules' override textures), re-meshes every chunk with `mesh_chunk_at_ov` and re-uploads.
+/// `rs.rules` is replaced with the normalized rules; old GPU resources are destroyed first.
+priv fn remesh_region(
+    mut rs: RegionState, app: gpu.App, pack: mcdata.Pack, tint_lookup: mesh.TintLookup, pivot: [f32; 3],
+    rules: [MaterialRule],
+) -> Result<(), str> needs { std.sys.Fs, std.sys.Clock, std.mem.Arena, std.tasks.Tasks, gpu.Vx } {
+    reset_region_runtime(mut rs, app)
+    rs.rules = normalize_material_rules(rules)
+    build_region_resources(mut rs, app, pack, tint_lookup, pivot, false)
+}
+
+/// Builds everything that depends on the decoded `rs.set` + `rs.registry` + `rs.rules`: the
+/// emissive-light scan (with material light overrides), the water/metal scan (with class
+/// overrides), the Find-a-shot + state-inventory scans (`full`, initial load only), the model
+/// + texture bake with the rules' extra textures, the compiled `MatOverrides`, the texture
+/// array upload, parallel chunk meshing with overrides and GPU upload.
+priv fn build_region_resources(
+    mut rs: RegionState, app: gpu.App, pack: mcdata.Pack, tint_lookup: mesh.TintLookup, pivot: [f32; 3],
+    full: bool,
+) -> Result<(), str> needs { std.sys.Fs, std.sys.Clock, std.mem.Arena, std.tasks.Tasks, gpu.Vx } {
     // Emissive block scan: candidates into the reusable buffer, capped at the 512 nearest the
     // camera focus pivot; the render loop uploads the nearest 64 to the camera every frame.
     let collected = collect_emissive_into(
-        rs.set, rs.chunk_coords, rs.registry, pivot, mut rs.light_cands,
+        rs.set, rs.chunk_coords, rs.registry, pivot, mut rs.light_cands, rs.rules.view_of(),
     )
     rs.lights_total = collected.0
     rs.light_types = light_types_text(collected.1, collected.2)
@@ -1482,24 +1664,59 @@ priv fn load_region(
     }
 
     // Water / metal scan: highest water surface Y for caustics + the underwater tint, plus
-    // water and metal-family placed-block counts for the report.
-    let water_scan = scan_water_metal(rs.set, rs.chunk_coords, rs.registry)
+    // water and metal-family placed-block counts for the report (rules take part).
+    let water_scan = scan_water_metal_rules(rs.set, rs.chunk_coords, rs.registry, rs.rules.view_of())
     rs.has_water = water_scan.has_water
     rs.water_level_y = water_scan.water_level
     rs.water_blocks = water_scan.water_blocks
     rs.metal_blocks = water_scan.metal_blocks
 
-    // Find-a-shot scan: interesting build-block clusters per chunk, ranked with NMS top 5.
-    scan_shots_into(rs.set, rs.chunk_coords, rs.registry, mut rs.shot_cands)
+    if full {
+        // Find-a-shot scan: interesting build-block clusters per chunk, ranked with NMS top 5.
+        scan_shots_into(rs.set, rs.chunk_coords, rs.registry, mut rs.shot_cands)
+        // Materials tab inventory: placed blocks per state name, sorted by count desc.
+        rs.state_counts = scan_state_counts(rs.set, rs.chunk_coords, rs.registry)
+    }
 
     let t_bake = std.sys.Clock.now()
-    rs.table = mesh.bake_registry(pack, rs.registry)
+    let extra = extra_material_textures(rs.rules.view_of())
+    rs.table = mesh.bake_registry_with_textures(pack, rs.registry, extra.view_of())
     rs.bake_ms = (std.sys.Clock.now() - t_bake) / 1_000_000u64
     rs.layers = rs.table.textures.layer_count()
     rs.missing_textures = rs.table.textures.missing.len()
     rs.missing_models = rs.table.missing_models
     rs.nonempty = mesh.count_nonempty_sections(rs.set, rs.table)
     rs.state_total = mesh.MeshTable.state_count(rs.table)
+    // Materials texture-cycle list: valid bank layers ordered by layer index (layer 0 = checker).
+    if full {
+        rs.tex_names.clear()
+        let lc = rs.table.textures.layer_count()
+        if lc > 1u32 {
+            let slots: Vec<str> = []
+            let si0: u32 = 1u32
+            while si0 < lc {
+                slots.push("")
+                si0 += 1u32
+            }
+            let nslots = slots.len()
+            let sv = slots.slice_mut(0u64, nslots)
+            for key in rs.table.textures.layers.keys_view() {
+                let layer = rs.table.textures.layer_of(key.clone())
+                if layer > 0u32 && layer < lc {
+                    let idx = (layer - 1u32).to_u64()
+                    if idx < nslots { sv[idx] = key.clone() }
+                }
+            }
+            let si1: u64 = 0u64
+            while si1 < nslots {
+                if slots.view_of()[si1].len() > 0u64 { rs.tex_names.push(slots.view_of()[si1].clone()) }
+                si1 += 1u64
+            }
+        }
+    }
+    // Compile the material rules into the mesher's override set bound to the new table.
+    let table_ov: view mesh.MeshTable = rs.table
+    rs.mat_ov = compile_material_overrides(rs.rules.view_of(), table_ov)
     let entries = rs.table.entries.view_of()
     let ei: u64 = 0u64
     while ei < entries.len() {
@@ -1533,11 +1750,12 @@ priv fn load_region(
     let set_view: view mesh.ChunkSet = rs.set
     let table_view: view mesh.MeshTable = rs.table
     let tint_view: view mesh.TintLookup = tint_lookup
+    let ov_view: view mesh.MatOverrides = rs.mat_ov
     let chunk_meshes = std.tasks.par_map(
         rs.chunk_coords.view_of(),
         |pair: (i32, i32)| -> mesh.MeshBuffers {
             let (cx, cz) = pair
-            mesh.mesh_chunk_at(set_view, cx, cz, table_view, tint_view)
+            mesh.mesh_chunk_at_ov(set_view, cx, cz, table_view, tint_view, ov_view)
         },
     )
     rs.mesh_ms = (std.sys.Clock.now() - t_mesh) / 1_000_000u64
@@ -1793,6 +2011,8 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     let particle_mode: i32 = 4i32
     let fx_layer_arg: u64 = 0u64
     let has_fx_arg: bool = false
+    let cli_mat_rules: Vec<MaterialRule> = Vec.new<MaterialRule>()
+    let has_mat_arg: bool = false
     let ai: u64 = 0u64
     while ai < args.len() {
         let a: str = args[ai]
@@ -2184,6 +2404,18 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 }
             }
             ai += 1u64
+        } else if a == "--mat" && ai + 1u64 < args.len() {
+            match parse_material_rule_arg(args[ai + 1u64]) {
+                .Ok(r) => {
+                    cli_mat_rules.push(r)
+                    has_mat_arg = true
+                },
+                .Err(m) => {
+                    let _ = err_line(m)
+                    return 2u8
+                },
+            }
+            ai += 1u64
         } else if a == "--studio" {
             studio_flag = true
         } else if a == "--no-settings" {
@@ -2206,6 +2438,10 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     }
     if has_shot_arg && !world_mode {
         let _ = write_out("error: --shot requires --world <folder>\n")
+        return 2u8
+    }
+    if has_mat_arg && !world_mode {
+        let _ = write_out("error: --mat requires --world <folder>\n")
         return 2u8
     }
     if has_batch_arg && !world_mode {
@@ -2443,6 +2679,34 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     } else {
         "LOCALAPPDATA not set"
     }
+    // Material override rules: persisted %LOCALAPPDATA%\Voxel\materials.json first (skipped
+    // with --no-settings), then --mat rules appended so explicit CLI rules win aspect by aspect.
+    let materials_path: str = if no_settings { "" } else { material_file_path() }
+    if !no_settings {
+        let loaded_rules = load_material_rules(materials_path)
+        let li2: u64 = 0u64
+        while li2 < loaded_rules.len() {
+            q.mat_rules.push(loaded_rules.view_of()[li2].clone())
+            li2 += 1u64
+        }
+    }
+    let persisted_rule_count: u64 = q.mat_rules.len()
+    let max_rule_id: u64 = 0u64
+    let ri0: u64 = 0u64
+    while ri0 < q.mat_rules.len() {
+        let idv = q.mat_rules.view_of()[ri0].id
+        if idv > max_rule_id { max_rule_id = idv }
+        ri0 += 1u64
+    }
+    q.mat_next_id = max_rule_id + 1u64
+    let ri1: u64 = 0u64
+    while ri1 < cli_mat_rules.len() {
+        let r = cli_mat_rules.view_of()[ri1].clone()
+        r.id = q.mat_next_id
+        q.mat_next_id += 1u64
+        q.mat_rules.push(r)
+        ri1 += 1u64
+    }
 
     let cur_w: u32 = st0.width
     let cur_h: u32 = st0.height
@@ -2580,6 +2844,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         let t_load = std.sys.Clock.now()
         match load_region(
             mut rs, app, region_dir, pack, tint_lookup, regions, region_cx, region_cz, rad, light_pivot,
+            q.mat_rules.view_of(),
         ) {
             .Ok(_) => {},
             .Err(m) => {
@@ -2642,7 +2907,35 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         }
         load_msg.push("load: decode ${rs.decode_ms} ms, bake ${rs.bake_ms} ms, mesh ${rs.mesh_ms} ms, upload ${rs.upload_ms} ms\n")
         load_msg.push(region_line(rs, region_cx, region_cz, load_total_ms))
+        if rs.rules.len() > 0u64 {
+            let en_n: u64 = 0u64
+            let ei2: u64 = 0u64
+            while ei2 < rs.rules.len() {
+                if rs.rules.view_of()[ei2].enabled { en_n += 1u64 }
+                ei2 += 1u64
+            }
+            load_msg.push("materials: ${rs.rules.len()} rules loaded (${en_n} enabled, ${rs.mat_ov.rules.len()} mesh overrides)\n")
+        }
         let _ = write_out(load_msg)
+
+        // CLI --mat rules: a connected capture with an empty position list means the seed matched
+        // no block of the loaded region -> report and exit 2.
+        let ck: u64 = persisted_rule_count
+        while ck < rs.rules.len() {
+            let rr = rs.rules.view_of()[ck].clone()
+            if rr.scope_kind is .Connected && rr.positions.len() == 0u64 {
+                let _ = err_line("--mat: connected rule for '${rr.selector}' found no block at seed (${rr.seed_x}, ${rr.seed_y}, ${rr.seed_z})")
+                cleanup_meshes(app, rs.mesh_ids, rs.trans_mesh_ids, rs.tex_id)
+                app.destroy()
+                return 2u8
+            }
+            ck += 1u64
+        }
+        // Adopt the resolved rules (connected CLI rules now carry their captured positions) and
+        // install the region inventory + texture list into the Materials tab state.
+        q.mat_rules = rs.rules.clone()
+        q.set_material_context(rs.state_counts.view_of(), rs.tex_names.view_of())
+        refresh_material_view(mut q)
 
         // Initial camera mode from --camera / --fly (after q.pivot / world_pivot are known).
         if camera_arg_set {
@@ -2826,10 +3119,42 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         last_frame_ns = now_ns
         if world_mode {
             q.tick(app, dt_s)
+            let focus = camera_focus(q.camera_mode, q.pivot, q.fly_pos)
+            // Materials pick: a pending viewport left click (armed in the Materials tab) casts
+            // the camera ray through the loaded voxels and selects/captures the block.
+            if q.mat_pick_pending {
+                q.mat_pick_pending = false
+                let _ = apply_material_pick(mut q, rs.set, rs.registry, cur_w.to_f32(), cur_h.to_f32())
+            }
+            // Materials rules changed (Studio edit, toggle, delete, pick capture): re-bake the
+            // table + overrides, re-scan lights/water, re-mesh and re-upload (no chunk decode),
+            // then persist materials.json. Camera/look/time state is untouched.
+            if q.mat_dirty {
+                q.mat_dirty = false
+                let t_m0 = std.sys.Clock.now()
+                let rm = remesh_region(mut rs, app, pack, tint_lookup, focus, q.mat_rules.view_of())
+                let m_ms: u64 = (std.sys.Clock.now() - t_m0) / 1_000_000u64
+                match rm {
+                    .Ok(_) => {
+                        let line: str = "materials: applied ${rs.rules.len()} rules, remeshed in ${m_ms} ms (${rs.quads} quads, ${rs.trans_quads} trans quads, ${rs.lights_total} emissive, water Y ${rs.water_level_y})\n"
+                        let _ = write_out(line)
+                        studio_info_dirty = true
+                        if !no_settings {
+                            let _ = save_material_rules(materials_path, q.mat_rules.view_of())
+                        }
+                    },
+                    .Err(m) => {
+                        let _ = err_line("materials remesh: ${m}")
+                        fail_msg = "material remesh failed"
+                        exit_code = 3u8
+                        running = false
+                    },
+                }
+            }
+            if !running { break }
             // Region streaming (D4 first stage): when the camera focus (Fly position, else the
             // Orbit/Iso pivot) leaves the loaded area, synchronously reload the region around
             // its chunk. The camera is not moved; old GPU meshes are destroyed before re-upload.
-            let focus = camera_focus(q.camera_mode, q.pivot, q.fly_pos)
             // Studio → World "Reload region" forces a reload around the current focus chunk even
             // when the distance threshold is not exceeded; otherwise the streaming rule decides.
             let force_reload: bool = q.reload_requested
@@ -2847,7 +3172,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                     let t_rl = std.sys.Clock.now()
                     let lr = load_region(
                         mut rs, app, region_dir, pack, tint_lookup, regions, nc.0, nc.1,
-                        radius.to_i32(), focus,
+                        radius.to_i32(), focus, q.mat_rules.view_of(),
                     )
                     let rl_ms: u64 = (std.sys.Clock.now() - t_rl) / 1_000_000u64
                     match lr {
@@ -3427,10 +3752,12 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         }
     }
 
-    // Save settings on exit too (no-op with --no-settings or when LOCALAPPDATA is unset).
+    // Save settings + material rules on exit too (no-op with --no-settings or when
+    // LOCALAPPDATA is unset).
     if !no_settings {
         let snap: AppSettings = q.to_settings()
         let _ = save_app_settings(settings_path, snap)
+        let _ = save_material_rules(materials_path, q.mat_rules.view_of())
     }
 
     // 5. Summary (release uploaded resources before destroying the app).

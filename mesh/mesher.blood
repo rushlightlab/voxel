@@ -61,6 +61,15 @@ pub struct StateMesh {
     pub cutout: bool,
     /// Tint colormap kind: 0 = grass, 1 = foliage (leaves/vine), 2 = water.
     pub tint_kind: u8,
+    /// True when the baked model is exactly the six full-size 0..1 cube faces (material class
+    /// overrides to Snow/Stone treat a full cube as opaque; non-cube models keep their shape).
+    pub full_cube: bool,
+    /// Per-state name heuristics precomputed once at bake time (hot mesher loop reads these
+    /// instead of re-scanning strings for every block): water / emissive / foliage / metal.
+    pub water: bool,
+    pub emissive: bool,
+    pub leaf: bool,
+    pub metal: bool,
     pub quads: Vec<mcdata.BakedQuad>,
     pub layers: Vec<u32>,
 }
@@ -668,6 +677,17 @@ priv fn bake_state_compat(pack: mcdata.Pack, state: mcdata.BlockState) -> Option
 /// Bakes every state in `registry`, falls back to a magenta-checker cube for missing models,
 /// collects unique texture names (skipping unresolved `#vars`) and builds the texture bank.
 pub fn bake_registry(pack: mcdata.Pack, registry: mcdata.BlockStateRegistry) -> MeshTable needs { std.sys.Fs } {
+    let none: [str] = []
+    bake_registry_with_textures(pack, registry, none)
+}
+
+/// Like `bake_registry`, but also packs `extra_names` (e.g. material-rule texture overrides such
+/// as `block/water_still`) into the texture bank so overridden quads can reference their layer.
+/// Extra names are appended after all model textures (existing layer indices stay unchanged) and
+/// duplicates are ignored.
+pub fn bake_registry_with_textures(
+    pack: mcdata.Pack, registry: mcdata.BlockStateRegistry, extra_names: [str],
+) -> MeshTable needs { std.sys.Fs } {
     let n = registry.len()
     let baked: Vec<Vec<mcdata.BakedQuad>> = Vec.with_capacity<Vec<mcdata.BakedQuad>>(n)
     let names: Vec<str> = []
@@ -720,6 +740,16 @@ pub fn bake_registry(pack: mcdata.Pack, registry: mcdata.BlockStateRegistry) -> 
         id += 1u64
     }
 
+    let xi: u64 = 0u64
+    while xi < extra_names.len() {
+        let tex: str = extra_names[xi]
+        if tex.len() > 0u64 && !tex.starts_with("#") && !seen.contains(tex) {
+            seen.insert(tex.clone(), true)
+            names.push(tex.clone())
+        }
+        xi += 1u64
+    }
+
     let bank = TextureBank.from_names(pack, names.view_of())
     let entries: Vec<StateMesh> = Vec.with_capacity<StateMesh>(n)
     let state_info: Vec<u32> = Vec.with_capacity<u32>(n + 1u64)
@@ -754,8 +784,8 @@ pub fn bake_registry(pack: mcdata.Pack, registry: mcdata.BlockStateRegistry) -> 
         }
         // Opaque culling is derived from the baked model: a full 0..1 cube (6 cullface faces)
         // whose block name is not in the transparent keyword list.
-        let opaque: bool = !is_air && !translucent && name_is_opaque(name)
-            && quads_form_full_cube(quads.view_of())
+        let full_cube: bool = quads_form_full_cube(quads.view_of())
+        let opaque: bool = !is_air && !translucent && name_is_opaque(name) && full_cube
         let tint_kind: u8 = if name_is_water(name) {
             2u8
         } else if std.text.contains(name, "leaves") || std.text.contains(name, "vine") {
@@ -784,7 +814,10 @@ pub fn bake_registry(pack: mcdata.Pack, registry: mcdata.BlockStateRegistry) -> 
         state_info.push(info)
         entries.push(StateMesh {
             name: name, is_air: is_air, opaque: opaque, translucent: translucent,
-            cutout: has_cutout, tint_kind: tint_kind, quads: quads, layers: layers,
+            cutout: has_cutout, tint_kind: tint_kind, full_cube: full_cube,
+            water: name_is_water(name), emissive: name_is_emissive(name),
+            leaf: name_is_foliage(name), metal: name_is_metal(name),
+            quads: quads, layers: layers,
         })
         id2 += 1u64
     }
@@ -927,21 +960,34 @@ priv fn neighbor_info(
     sec: view SectionData, chunk: view ChunkData, world: ChunkSet,
     grid: [u32], uniform_info: u32, info_table: [u32],
     lx: i32, ly: i32, lz: i32,
+    ov: view MatOverrides, ov_on: bool, table: view MeshTable,
+    chunk_wx0: i32, sec_wy0: i32, chunk_wz0: i32,
 ) -> u32 {
     if lx >= 0i32 && lx < 16i32 && ly >= 0i32 && ly < 16i32 && lz >= 0i32 && lz < 16i32 {
+        // A 4096-entry grid holds effective (override-aware) info for every cell; uniform
+        // sections only build one when an override touches their state, otherwise they read
+        // the constant `uniform_info`.
+        if grid.len() == 4096u64 {
+            let idx = ly.to_u64() * 256u64 + lz.to_u64() * 16u64 + lx.to_u64()
+            return grid[idx]
+        }
         if sec.uniform {
             return uniform_info
         }
-        let idx = ly.to_u64() * 256u64 + lz.to_u64() * 16u64 + lx.to_u64()
-        if idx >= grid.len() {
-            return 0u32
-        }
-        return grid[idx]
+        return 0u32
     }
-    match neighbor_state(
-        chunk, world, chunk.cx * 16i32 + lx, sec.y * 16i32 + ly, chunk.cz * 16i32 + lz,
-    ) {
-        .Some(nid) => info_table[nid.to_u64()],
+    let wx = chunk_wx0 + lx
+    let wy = sec_wy0 + ly
+    let wz = chunk_wz0 + lz
+    match neighbor_state(chunk, world, wx, wy, wz) {
+        .Some(nid) => {
+            let bid: u32 = info_table[nid.to_u64()]
+            if ov_on {
+                mat_effective_info(ov, table, nid, bid, wx, wy, wz)
+            } else {
+                bid
+            }
+        },
         .None => 0u32,
     }
 }
@@ -952,9 +998,12 @@ priv fn sec_opaque_at(
     sec: view SectionData, chunk: view ChunkData, world: ChunkSet,
     grid: [u32], uniform_info: u32, info_table: [u32],
     lx: i32, ly: i32, lz: i32,
+    ov: view MatOverrides, ov_on: bool, table: view MeshTable,
+    chunk_wx0: i32, sec_wy0: i32, chunk_wz0: i32,
 ) -> bool {
     let ni = neighbor_info(
         sec, chunk, world, grid, uniform_info, info_table, lx, ly, lz,
+        ov, ov_on, table, chunk_wx0, sec_wy0, chunk_wz0,
     )
     (ni & 1u32) != 0u32
 }
@@ -982,6 +1031,8 @@ priv fn ao_level(
     sec: view SectionData, chunk: view ChunkData, world: ChunkSet,
     grid: [u32], uniform_info: u32, info_table: [u32],
     lx: i32, ly: i32, lz: i32, dir: (i32, i32, i32), px: f32, py: f32, pz: f32,
+    ov: view MatOverrides, ov_on: bool, table: view MeshTable,
+    chunk_wx0: i32, sec_wy0: i32, chunk_wz0: i32,
 ) -> u8 {
     let (dx, dy, dz) = dir
     let bx = lx + dx
@@ -993,26 +1044,29 @@ priv fn ao_level(
     if dx != 0i32 {
         let sy: i32 = if py > 0.5f32 { 1i32 } else { -1i32 }
         let sz: i32 = if pz > 0.5f32 { 1i32 } else { -1i32 }
-        s1 = sec_opaque_at(sec, chunk, world, grid, uniform_info, info_table, bx, by + sy, bz)
-        s2 = sec_opaque_at(sec, chunk, world, grid, uniform_info, info_table, bx, by, bz + sz)
+        s1 = sec_opaque_at(sec, chunk, world, grid, uniform_info, info_table, bx, by + sy, bz, ov, ov_on, table, chunk_wx0, sec_wy0, chunk_wz0)
+        s2 = sec_opaque_at(sec, chunk, world, grid, uniform_info, info_table, bx, by, bz + sz, ov, ov_on, table, chunk_wx0, sec_wy0, chunk_wz0)
         co = sec_opaque_at(
             sec, chunk, world, grid, uniform_info, info_table, bx, by + sy, bz + sz,
+            ov, ov_on, table, chunk_wx0, sec_wy0, chunk_wz0,
         )
     } else if dy != 0i32 {
         let sx: i32 = if px > 0.5f32 { 1i32 } else { -1i32 }
         let sz: i32 = if pz > 0.5f32 { 1i32 } else { -1i32 }
-        s1 = sec_opaque_at(sec, chunk, world, grid, uniform_info, info_table, bx + sx, by, bz)
-        s2 = sec_opaque_at(sec, chunk, world, grid, uniform_info, info_table, bx, by, bz + sz)
+        s1 = sec_opaque_at(sec, chunk, world, grid, uniform_info, info_table, bx + sx, by, bz, ov, ov_on, table, chunk_wx0, sec_wy0, chunk_wz0)
+        s2 = sec_opaque_at(sec, chunk, world, grid, uniform_info, info_table, bx, by, bz + sz, ov, ov_on, table, chunk_wx0, sec_wy0, chunk_wz0)
         co = sec_opaque_at(
             sec, chunk, world, grid, uniform_info, info_table, bx + sx, by, bz + sz,
+            ov, ov_on, table, chunk_wx0, sec_wy0, chunk_wz0,
         )
     } else {
         let sx: i32 = if px > 0.5f32 { 1i32 } else { -1i32 }
         let sy: i32 = if py > 0.5f32 { 1i32 } else { -1i32 }
-        s1 = sec_opaque_at(sec, chunk, world, grid, uniform_info, info_table, bx + sx, by, bz)
-        s2 = sec_opaque_at(sec, chunk, world, grid, uniform_info, info_table, bx, by + sy, bz)
+        s1 = sec_opaque_at(sec, chunk, world, grid, uniform_info, info_table, bx + sx, by, bz, ov, ov_on, table, chunk_wx0, sec_wy0, chunk_wz0)
+        s2 = sec_opaque_at(sec, chunk, world, grid, uniform_info, info_table, bx, by + sy, bz, ov, ov_on, table, chunk_wx0, sec_wy0, chunk_wz0)
         co = sec_opaque_at(
             sec, chunk, world, grid, uniform_info, info_table, bx + sx, by + sy, bz,
+            ov, ov_on, table, chunk_wx0, sec_wy0, chunk_wz0,
         )
     }
     if s1 && s2 {
@@ -1032,6 +1086,25 @@ priv fn ao_level(
 pub fn mesh_chunk(
     chunk: view ChunkData, world: ChunkSet, table: MeshTable, tint: TintLookup,
 ) -> MeshBuffers {
+    let empty = MatOverrides.empty()
+    let ev: view MatOverrides = empty
+    mesh_chunk_impl(chunk, world, table, tint, ev)
+}
+
+/// Low-level chunk mesher with material overrides: blocks matched by a rule are classified
+/// after the override (forced water/glass/ice translucency, texture layer replacement, tint
+/// multiplier, emissive/metal/foliage flags, forced-solid Snow/Stone) while neighbours cull
+/// against the effective classification. Pass a bound `MatOverrides` (`MatOverrides.bind`).
+pub fn mesh_chunk_ov(
+    chunk: view ChunkData, world: ChunkSet, table: MeshTable, tint: TintLookup, ov: view MatOverrides,
+) -> MeshBuffers {
+    mesh_chunk_impl(chunk, world, table, tint, ov)
+}
+
+priv fn mesh_chunk_impl(
+    chunk: view ChunkData, world: ChunkSet, table: MeshTable, tint: TintLookup,
+    ov: view MatOverrides,
+) -> MeshBuffers {
     let vertices: Vec<gpu.WorldVertex> = Vec.with_capacity<gpu.WorldVertex>(65536u64)
     let indices: Vec<u32> = Vec.with_capacity<u32>(98304u64)
     let quad_count: u64 = 0u64
@@ -1043,6 +1116,11 @@ pub fn mesh_chunk(
     let info_table = table.state_info.view_of()
     let cutout_layers = table.textures.cutout.view_of()
     let cutout_layer_count = cutout_layers.len()
+    let ov_start: [u32] = ov.state_start.view_of()
+    let ov_rules: [MatOverrideRule] = ov.rules.view_of()
+    let ov_on: bool = ov_rules.len() > 0u64 && ov.state_start.len() == entry_count + 1u64
+    let chunk_wx0: i32 = chunk.cx * 16i32
+    let chunk_wz0: i32 = chunk.cz * 16i32
     // Reused per-section scratch buffers (cleared per section) so the parallel mesher does not
     // hammer the allocator with per-section allocations.
     let grid: Vec<u32> = Vec.with_capacity<u32>(4096u64)
@@ -1068,27 +1146,39 @@ pub fn mesh_chunk(
             }
         }
         // Per-section neighbor info grid (opaque bit + translucent group + cutout) for fast AO
-        // and culling inside the section; uniform sections use one constant info value.
+        // and culling inside the section; uniform sections use one constant info value unless a
+        // material override touches their state (then every cell is resolved individually).
         let uniform_info: u32 = if sec.uniform && uid < entry_count {
             info_table[uid]
         } else {
             0u32
         }
+        let uniform_has_ov: bool = ov_on && sec.uniform && uid < entry_count
+            && ov_start[uid] != ov_start[uid + 1u64]
         grid.clear()
-        let all_opaque: bool = if sec.uniform {
+        let all_opaque: bool = if sec.uniform && !uniform_has_ov {
             (uniform_info & 1u32) != 0u32
         } else {
-            let cells = sec.cells.view_of()
-            let cn = cells.len()
+            let cn: u64 = if sec.uniform { 4096u64 } else { sec.cells.len() }
             let ci: u64 = 0u64
             let every_op: bool = cn == 4096u64
             while ci < cn {
-                let sid = cells[ci].to_u64()
-                let info: u32 = if sid < entry_count { info_table[sid] } else { 0u32 }
-                if (info & 1u32) == 0u32 {
+                let sid: u32 = if sec.uniform { sec.uniform_state } else { sec.cells.view_of()[ci] }
+                let su = sid.to_u64()
+                let info: u32 = if su < entry_count { info_table[su] } else { 0u32 }
+                let cinfo: u32 = if ov_on && su < entry_count && ov_start[su] != ov_start[su + 1u64] {
+                    let cwx = chunk_wx0 + (ci & 15u64).to_i32()
+                    let cwy = world_y0 + ((ci >> 8u64) & 15u64).to_i32()
+                    let cwz = chunk_wz0 + ((ci >> 4u64) & 15u64).to_i32()
+                    let cev = mat_eval_block(ov, table, sid, info, cwx, cwy, cwz)
+                    mat_info_from_eval(cev, info)
+                } else {
+                    info
+                }
+                if (cinfo & 1u32) == 0u32 {
                     every_op = false
                 }
-                grid.push(info)
+                grid.push(cinfo)
                 ci += 1u64
             }
             every_op
@@ -1102,17 +1192,17 @@ pub fn mesh_chunk(
             while a < 16i32 && enclosed {
                 let b2: i32 = 0i32
                 while b2 < 16i32 && enclosed {
-                    if (neighbor_info(sec, chunk, world, grid_slice, uniform_info, info_table, a, 16i32, b2) & 1u32) == 0u32 {
+                    if (neighbor_info(sec, chunk, world, grid_slice, uniform_info, info_table, a, 16i32, b2, ov, ov_on, table, chunk_wx0, world_y0, chunk_wz0) & 1u32) == 0u32 {
                         enclosed = false
-                    } else if (neighbor_info(sec, chunk, world, grid_slice, uniform_info, info_table, a, -1i32, b2) & 1u32) == 0u32 {
+                    } else if (neighbor_info(sec, chunk, world, grid_slice, uniform_info, info_table, a, -1i32, b2, ov, ov_on, table, chunk_wx0, world_y0, chunk_wz0) & 1u32) == 0u32 {
                         enclosed = false
-                    } else if (neighbor_info(sec, chunk, world, grid_slice, uniform_info, info_table, -1i32, a, b2) & 1u32) == 0u32 {
+                    } else if (neighbor_info(sec, chunk, world, grid_slice, uniform_info, info_table, -1i32, a, b2, ov, ov_on, table, chunk_wx0, world_y0, chunk_wz0) & 1u32) == 0u32 {
                         enclosed = false
-                    } else if (neighbor_info(sec, chunk, world, grid_slice, uniform_info, info_table, 16i32, a, b2) & 1u32) == 0u32 {
+                    } else if (neighbor_info(sec, chunk, world, grid_slice, uniform_info, info_table, 16i32, a, b2, ov, ov_on, table, chunk_wx0, world_y0, chunk_wz0) & 1u32) == 0u32 {
                         enclosed = false
-                    } else if (neighbor_info(sec, chunk, world, grid_slice, uniform_info, info_table, a, b2, -1i32) & 1u32) == 0u32 {
+                    } else if (neighbor_info(sec, chunk, world, grid_slice, uniform_info, info_table, a, b2, -1i32, ov, ov_on, table, chunk_wx0, world_y0, chunk_wz0) & 1u32) == 0u32 {
                         enclosed = false
-                    } else if (neighbor_info(sec, chunk, world, grid_slice, uniform_info, info_table, a, b2, 16i32) & 1u32) == 0u32 {
+                    } else if (neighbor_info(sec, chunk, world, grid_slice, uniform_info, info_table, a, b2, 16i32, ov, ov_on, table, chunk_wx0, world_y0, chunk_wz0) & 1u32) == 0u32 {
                         enclosed = false
                     }
                     b2 += 1i32
@@ -1160,32 +1250,57 @@ pub fn mesh_chunk(
             let lz = ((k >> 4u64) & 15u64).to_i32()
             let ly = ((k >> 8u64) & 15u64).to_i32()
             let sinfo: u32 = info_table[su]
+            // Base classification of the state; material overrides re-evaluate it per block for
+            // states with at least one selector-matching rule (MatEval starts from these base
+            // values, so states whose rules all miss the scope keep the base classification).
+            let is_trans: bool = entry.translucent
+            let is_water: bool = is_trans && entry.water
+            let opaque_now: bool = entry.opaque
+            let flag_bits: u8 = 0u8
+            if !is_trans {
+                if entry.emissive { flag_bits = flag_bits | gpu.VERTEX_EMISSIVE }
+                if entry.leaf { flag_bits = flag_bits | gpu.VERTEX_LEAF }
+                if entry.metal { flag_bits = flag_bits | gpu.VERTEX_METAL }
+            }
+            let clear_cutout: bool = false
+            let water_class: bool = false
+            let group: u32 = if is_trans { sinfo >> 8u32 } else { 0u32 }
+            let layer_override: u32 = MAT_LAYER_NONE
+            let has_tint_mul: bool = false
+            let tint_mul: [f32; 3] = [1.0f32, 1.0f32, 1.0f32]
+            if ov_on && ov_start[su] != ov_start[su + 1u64] {
+                let ev = mat_eval_block(ov, table, sid, sinfo, chunk_wx0 + lx, world_y0 + ly, chunk_wz0 + lz)
+                is_trans = ev.is_trans
+                is_water = ev.is_water
+                opaque_now = ev.opaque_like
+                flag_bits = 0u8
+                if !is_trans {
+                    if ev.flag_emissive { flag_bits = flag_bits | gpu.VERTEX_EMISSIVE }
+                    if ev.flag_leaf { flag_bits = flag_bits | gpu.VERTEX_LEAF }
+                    if ev.flag_metal { flag_bits = flag_bits | gpu.VERTEX_METAL }
+                }
+                clear_cutout = ev.clear_cutout
+                water_class = ev.water_class
+                group = ev.group
+                layer_override = ev.texture_layer
+                has_tint_mul = ev.has_tint
+                tint_mul = ev.tint
+            }
             // Fully enclosed opaque cube (all 6 neighbors opaque): all 6 faces culled at once.
-            if entry.opaque {
+            if opaque_now {
                 let enclosed: bool =
-                    (neighbor_info(sec, chunk, world, grid_slice, uniform_info, info_table, lx, ly + 1i32, lz) & 1u32) != 0u32
-                    && (neighbor_info(sec, chunk, world, grid_slice, uniform_info, info_table, lx, ly - 1i32, lz) & 1u32) != 0u32
-                    && (neighbor_info(sec, chunk, world, grid_slice, uniform_info, info_table, lx - 1i32, ly, lz) & 1u32) != 0u32
-                    && (neighbor_info(sec, chunk, world, grid_slice, uniform_info, info_table, lx + 1i32, ly, lz) & 1u32) != 0u32
-                    && (neighbor_info(sec, chunk, world, grid_slice, uniform_info, info_table, lx, ly, lz - 1i32) & 1u32) != 0u32
-                    && (neighbor_info(sec, chunk, world, grid_slice, uniform_info, info_table, lx, ly, lz + 1i32) & 1u32) != 0u32
+                    (neighbor_info(sec, chunk, world, grid_slice, uniform_info, info_table, lx, ly + 1i32, lz, ov, ov_on, table, chunk_wx0, world_y0, chunk_wz0) & 1u32) != 0u32
+                    && (neighbor_info(sec, chunk, world, grid_slice, uniform_info, info_table, lx, ly - 1i32, lz, ov, ov_on, table, chunk_wx0, world_y0, chunk_wz0) & 1u32) != 0u32
+                    && (neighbor_info(sec, chunk, world, grid_slice, uniform_info, info_table, lx - 1i32, ly, lz, ov, ov_on, table, chunk_wx0, world_y0, chunk_wz0) & 1u32) != 0u32
+                    && (neighbor_info(sec, chunk, world, grid_slice, uniform_info, info_table, lx + 1i32, ly, lz, ov, ov_on, table, chunk_wx0, world_y0, chunk_wz0) & 1u32) != 0u32
+                    && (neighbor_info(sec, chunk, world, grid_slice, uniform_info, info_table, lx, ly, lz - 1i32, ov, ov_on, table, chunk_wx0, world_y0, chunk_wz0) & 1u32) != 0u32
+                    && (neighbor_info(sec, chunk, world, grid_slice, uniform_info, info_table, lx, ly, lz + 1i32, ov, ov_on, table, chunk_wx0, world_y0, chunk_wz0) & 1u32) != 0u32
                 if enclosed {
                     k += 1u64
                     continue
                 }
             }
-            let is_trans: bool = entry.translucent
-            let is_water: bool = is_trans && name_is_water(entry.name)
-            // Emissive (torches/lanterns/glowstone/...) and foliage flags are per block state;
-            // translucent water/glass quads never get them.
-            let flag_emissive: u8 = if !is_trans && name_is_emissive(entry.name) { gpu.VERTEX_EMISSIVE } else { 0u8 }
-            let flag_leaf: u8 = if !is_trans && name_is_foliage(entry.name) { gpu.VERTEX_LEAF } else { 0u8 }
-            // Metal family (bit 7): storage blocks / copper / quartz / prismarine get the metal
-            // micro-PBR branch (albedo-tinted F0, env/sun sheen, reduced diffuse). Translucent
-            // water/glass/ice quads never get it.
-            let flag_metal: u8 = if !is_trans && name_is_metal(entry.name) { gpu.VERTEX_METAL } else { 0u8 }
             let tint_kind: u8 = entry.tint_kind
-            let group: u32 = sinfo >> 8u32
             let ox: f32 = lx.to_f32()
             let oy: f32 = (world_y0 + ly).to_f32()
             let oz: f32 = lz.to_f32()
@@ -1194,13 +1309,14 @@ pub fn mesh_chunk(
             let layers: [u32] = entry.layers.view_of()
             while qi < entry.quads.len() {
                 let q: view mcdata.BakedQuad = quads[qi]
-                let layer = layers[qi]
+                let layer: u32 = if layer_override != MAT_LAYER_NONE { layer_override } else { layers[qi] }
                 let emit = true
                 if q.cullface is .Some(face) {
                     let (dx, dy, dz) = face_offset(face)
                     let ninfo = neighbor_info(
                         sec, chunk, world, grid_slice, uniform_info, info_table,
                         lx + dx, ly + dy, lz + dz,
+                        ov, ov_on, table, chunk_wx0, world_y0, chunk_wz0,
                     )
                     if (ninfo & 1u32) != 0u32 {
                         emit = false
@@ -1217,21 +1333,31 @@ pub fn mesh_chunk(
                     let n = q.normal
                     let ni: [i8; 3] = [snorm8(n[0u64]), snorm8(n[1u64]), snorm8(n[2u64])]
                     let uv = q.uv
+                    // Tint colormap: quads with a tintindex use the state's biome colormap; a
+                    // Water class override forces the water colormap on every quad (so a glass
+                    // block turned into water gets the biome water tint even without a tintindex).
                     let tint_val: u32 = gpu.TINT_WHITE
-                    if q.tintindex >= 0i32 && tint.has_tints {
+                    let tk: u8 = if water_class {
+                        2u8
+                    } else if q.tintindex >= 0i32 {
+                        tint_kind
+                    } else {
+                        255u8
+                    }
+                    if tk != 255u8 && tint.has_tints {
                         let col: u32 = if has_bpal {
                             let bi = sec.biome_index(lx / 4i32, ly / 4i32, lz / 4i32)
                             let bii = if bi < bpal_len { bi } else { 0u64 }
-                            if tint_kind == 2u8 {
+                            if tk == 2u8 {
                                 tint_w.view_of()[bii]
-                            } else if tint_kind == 1u8 {
+                            } else if tk == 1u8 {
                                 tint_f.view_of()[bii]
                             } else {
                                 tint_g.view_of()[bii]
                             }
-                        } else if tint_kind == 2u8 {
+                        } else if tk == 2u8 {
                             tint.default_water
-                        } else if tint_kind == 1u8 {
+                        } else if tk == 1u8 {
                             tint.default_foliage
                         } else {
                             tint.default_grass
@@ -1239,9 +1365,12 @@ pub fn mesh_chunk(
                         let parts = mcdata.rgba_parts(col)
                         tint_val = gpu.tint_rgba(parts[0u64], parts[1u64], parts[2u64], 255u8)
                     }
+                    if has_tint_mul {
+                        tint_val = mat_tint_mul_packed(tint_val, tint_mul)
+                    }
                     let lu = layer.to_u64()
                     let layer_cut: bool = lu < cutout_layer_count && cutout_layers[lu]
-                    let cutout: bool = !is_trans && (sinfo & 4u32) != 0u32 && layer_cut
+                    let cutout: bool = !is_trans && !clear_cutout && (sinfo & 4u32) != 0u32 && layer_cut
                     let base_flags: u8 = if is_trans {
                         if is_water {
                             gpu.VERTEX_TRANSLUCENT | gpu.VERTEX_WATER
@@ -1249,9 +1378,9 @@ pub fn mesh_chunk(
                             gpu.VERTEX_TRANSLUCENT
                         }
                     } else if cutout {
-                        gpu.VERTEX_CUTOUT | flag_emissive | flag_leaf | flag_metal
+                        gpu.VERTEX_CUTOUT | flag_bits
                     } else {
-                        flag_emissive | flag_leaf | flag_metal
+                        flag_bits
                     }
                     let dir = normal_dir(ni)
                     if is_trans {
@@ -1287,6 +1416,7 @@ pub fn mesh_chunk(
                                 .Some(d) => ao_level(
                                     sec, chunk, world, grid_slice, uniform_info, info_table,
                                     lx, ly, lz, d, lpx, lpy, lpz,
+                                    ov, ov_on, table, chunk_wx0, world_y0, chunk_wz0,
                                 ),
                                 .None => gpu.VERTEX_AO_MAX,
                             }
@@ -1324,6 +1454,21 @@ pub fn mesh_chunk(
 pub fn mesh_chunk_at(
     world: ChunkSet, cx: i32, cz: i32, table: MeshTable, tint: TintLookup,
 ) -> MeshBuffers {
+    mesh_chunk_at_impl(world, cx, cz, table, tint, Option.None)
+}
+
+/// Meshes the chunk at `(cx, cz)` with material overrides bound to `table` (same contract as
+/// `mesh_chunk_ov`); returns empty buffers when the chunk is absent.
+pub fn mesh_chunk_at_ov(
+    world: ChunkSet, cx: i32, cz: i32, table: MeshTable, tint: TintLookup, ov: view MatOverrides,
+) -> MeshBuffers {
+    mesh_chunk_at_impl(world, cx, cz, table, tint, Option.Some(ov))
+}
+
+priv fn mesh_chunk_at_impl(
+    world: ChunkSet, cx: i32, cz: i32, table: MeshTable, tint: TintLookup,
+    ov_opt: Option<view MatOverrides>,
+) -> MeshBuffers {
     let .Some(chunk) = world.chunks.get_view(ChunkKey { cx: cx, cz: cz }) else {
         return MeshBuffers {
             vertices: Vec.new<gpu.WorldVertex>(), indices: Vec.new<u32>(), quads: 0u64,
@@ -1331,5 +1476,12 @@ pub fn mesh_chunk_at(
             translucent_indices: Vec.new<u32>(), translucent_quads: 0u64,
         }
     }
-    mesh_chunk(chunk, world, table, tint)
+    match ov_opt {
+        .Some(ov) => mesh_chunk_ov(chunk, world, table, tint, ov),
+        .None => {
+            let empty = MatOverrides.empty()
+            let ev: view MatOverrides = empty
+            mesh_chunk_impl(chunk, world, table, tint, ev)
+        },
+    }
 }

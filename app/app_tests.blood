@@ -2402,11 +2402,14 @@ test "studio tabs, sections, row layout and scroll clamp" {
     assert q.studio_tab == 1u64 && !q.studio
     q.set_studio(true)
     assert q.studio
-    // Tab index wraps around 0..6 (World..Settings).
+    // Tab index wraps around 0..7 (World..Settings, Materials).
     q.set_studio_tab(2u64)
     assert q.studio_tab == 2u64
-    q.set_studio_tab(8u64)
+    q.set_studio_tab(9u64)
     assert q.studio_tab == 1u64
+    q.set_studio_tab(7u64)
+    assert q.studio_tab == 7u64
+    q.set_studio_tab(1u64)
     q.set_studio_tab(6u64)
     assert q.studio_tab == 6u64
     q.set_studio_tab(1u64)
@@ -3726,4 +3729,1002 @@ test "studio render tab: format/samples/transparent/batch/copy/open controls" {
     assert bad.samples == 32u32 && bad.format == "png" && bad.quality == 92u32 && bad.transparent
     let zero = decode_app_settings("{\"samples\":0}")
     assert zero.samples == 1u32
+}
+
+// ---------------------------------------------------------------------------
+// Material overrides (app/materials.blood)
+// ---------------------------------------------------------------------------
+
+priv fn mat_parse_ok(s: str) -> MaterialRule {
+    match parse_material_rule_arg(s) {
+        .Ok(v) => v,
+        .Err(_) => {
+            assert false
+            MaterialRule {}
+        },
+    }
+}
+
+priv fn mat_synthetic_set(mut registry: mcdata.BlockStateRegistry, placements: [(u64, u32)]) -> mesh.ChunkSet {
+    // One chunk (0,0), section y=0, cells indexed y*256 + z*16 + x.
+    let air_id = registry.intern("minecraft:air", Vec.new<mcdata.Property>())
+    let cells: Vec<u32> = Vec.filled(4096u64, air_id)
+    let cv = cells.slice_mut(0u64, 4096u64)
+    for p in placements {
+        cv[p.0] = p.1
+    }
+    let sec = mesh.SectionData {
+        y: 0i32, uniform: false, uniform_state: air_id, cells: cells,
+        biome_palette: Vec.new<str>(), biome_uniform: true, biome_cells: Vec.new<u16>(),
+    }
+    let set = mesh.ChunkSet.new()
+    set.insert(mesh.ChunkData { cx: 0i32, cz: 0i32, sections: [sec] })
+    set
+}
+
+test "material rules: class mapping, presets, normalization and tint helpers" {
+    assert mat_class_id(.Auto) == mesh.MCLASS_AUTO
+    assert mat_class_id(.Water) == mesh.MCLASS_WATER
+    assert mat_class_id(.Glass) == mesh.MCLASS_GLASS
+    assert mat_class_id(.Ice) == mesh.MCLASS_ICE
+    assert mat_class_id(.Emissive) == mesh.MCLASS_EMISSIVE
+    assert mat_class_id(.Metal) == mesh.MCLASS_METAL
+    assert mat_class_id(.Foliage) == mesh.MCLASS_FOLIAGE
+    assert mat_class_id(.Snow) == mesh.MCLASS_SNOW
+    assert mat_class_id(.Stone) == mesh.MCLASS_STONE
+    assert mat_class_title(.Water) == "Water" && mat_class_title(.Auto) == "Auto"
+    assert mat_class_from_name("WATER") is .Some(.Water)
+    assert mat_class_from_name("emissive") is .Some(.Emissive)
+    assert mat_class_from_name("leaf") is .Some(.Foliage)
+    assert mat_class_from_name("nope") is .None
+    // Class cycle walks Auto -> Water -> Glass -> ... -> Stone -> Auto and reverses.
+    assert mat_class_step(.Auto, false) is .Water
+    assert mat_class_step(.Water, false) is .Glass
+    assert mat_class_step(.Stone, false) is .Auto
+    assert mat_class_step(.Auto, true) is .Stone
+    // Scope parser.
+    assert mat_scope_arg("world") is .Some(.World)
+    assert mat_scope_arg("Connected") is .Some(.Connected)
+    assert mat_scope_arg("box") is .Some(.Box)
+    assert mat_scope_arg("x") is .None
+    // Colour presets: index 0 = Auto (0,0,0); presets round-trip through mat_color_index.
+    assert mat_color_rgb(0u64)[0u64] == 0.0f32 && mat_color_title(0u64) == "Auto"
+    let pc = MaterialRule {}
+    let k: u64 = 1u64
+    while k < MAT_COLOR_COUNT {
+        let rgb = mat_color_rgb(k)
+        pc.em_color_r = rgb[0u64]
+        pc.em_color_g = rgb[1u64]
+        pc.em_color_b = rgb[2u64]
+        assert mat_color_index(pc) == k
+        k += 1u64
+    }
+    // Texture names normalize to the bank form.
+    assert normalize_texture_name("minecraft:water_still") == "block/water_still"
+    assert normalize_texture_name("  water_still ") == "block/water_still"
+    assert normalize_texture_name("block/water_still") == "block/water_still"
+    assert normalize_texture_name("mymod:block/foo") == "mymod:block/foo"
+    assert normalize_texture_name("") == ""
+    assert mat_short_texture("block/water_still") == "water_still"
+
+    // Normalization: tint all-zero stays off; partial tint counts missing as 1.0 and clamps;
+    // box corners reorder; connected positions sort + dedupe; selector trimmed.
+    let r = MaterialRule {}
+    r.selector = "  blue_stained_glass "
+    r.texture = "minecraft:water_still"
+    r.tint_r = 0.5f32
+    r.tint_g = 0.0f32
+    r.tint_b = 9.0f32
+    r.em_radius = 99.0f32
+    r.em_intensity = 99.0f32
+    r.em_power = 0.001f32
+    r.x0 = 10i32
+    r.x1 = 2i32
+    r.y0 = 5i32
+    r.y1 = 1i32
+    r.z0 = -1i32
+    r.z1 = -1i32
+    r.scope_kind = ScopeKind.Box
+    r.positions.push(MatPos { x: 1i32, y: 2i32, z: 3i32 })
+    let n = normalize_material_rule(r)
+    assert n.selector == "blue_stained_glass"
+    assert n.texture == "block/water_still"
+    assert near(n.tint_r, 0.5f32) && near(n.tint_g, 1.0f32) && near(n.tint_b, 4.0f32)
+    assert rule_has_tint(n)
+    let tm = rule_tint_mult(n)
+    assert near(tm[0u64], 0.5f32) && near(tm[1u64], 1.0f32) && near(tm[2u64], 4.0f32)
+    assert near(n.em_radius, 64.0f32)
+    assert near(n.em_intensity, 8.0f32)
+    assert near(n.em_power, 0.05f32)
+    assert n.x0 == 2i32 && n.x1 == 10i32 && n.y0 == 1i32 && n.y1 == 5i32 && n.z0 == -1i32 && n.z1 == -1i32
+    assert n.positions.len() == 0u64 // non-connected scopes drop positions
+    let rc = MaterialRule {}
+    rc.selector = "glass"
+    rc.scope_kind = ScopeKind.Connected
+    rc.positions.push(MatPos { x: 2i32, y: 0i32, z: 0i32 })
+    rc.positions.push(MatPos { x: 0i32, y: 1i32, z: 0i32 })
+    rc.positions.push(MatPos { x: 2i32, y: 0i32, z: 0i32 })
+    rc.positions.push(MatPos { x: 0i32, y: 0i32, z: 5i32 })
+    let nc = normalize_material_rule(rc)
+    assert nc.positions.len() == 3u64
+    let p0 = nc.positions.view_of()[0u64]
+    let p1 = nc.positions.view_of()[1u64]
+    let p2 = nc.positions.view_of()[2u64]
+    assert p0.x == 0i32 && p0.y == 0i32 && p0.z == 5i32
+    assert p1.x == 0i32 && p1.y == 1i32 && p1.z == 0i32
+    assert p2.x == 2i32 && p2.y == 0i32 && p2.z == 0i32
+    // Tint all-zero = no override [1,1,1].
+    let r0 = MaterialRule {}
+    r0.selector = "stone"
+    assert !rule_has_tint(r0)
+    let t0 = rule_tint_mult(r0)
+    assert t0[0u64] == 1.0f32 && t0[1u64] == 1.0f32 && t0[2u64] == 1.0f32
+}
+
+test "material rules: name match, scope containment, ordering and block match" {
+    let r = MaterialRule {}
+    r.selector = "*stained_glass*"
+    r.scope_kind = ScopeKind.Single
+    r.sx = 5i32
+    r.sy = 6i32
+    r.sz = 7i32
+    assert rule_matches_name(r, "minecraft:blue_stained_glass")
+    assert !rule_matches_name(r, "minecraft:glass")
+    assert rule_scope_contains(r, 5i32, 6i32, 7i32)
+    assert !rule_scope_contains(r, 5i32, 6i32, 8i32)
+    assert rule_matches_block(r, "minecraft:blue_stained_glass", 5i32, 6i32, 7i32)
+    assert !rule_matches_block(r, "minecraft:blue_stained_glass", 0i32, 0i32, 0i32)
+    r.enabled = false
+    assert !rule_matches_block(r, "minecraft:blue_stained_glass", 5i32, 6i32, 7i32)
+    r.enabled = true
+    // Box scope.
+    let b = MaterialRule {}
+    b.selector = "stone"
+    b.scope_kind = ScopeKind.Box
+    b.x0 = 1i32
+    b.y0 = 2i32
+    b.z0 = 3i32
+    b.x1 = 3i32
+    b.y1 = 4i32
+    b.z1 = 5i32
+    assert rule_matches_block(b, "stone", 1i32, 2i32, 3i32)
+    assert rule_matches_block(b, "stone", 3i32, 4i32, 5i32)
+    assert !rule_matches_block(b, "stone", 0i32, 2i32, 3i32)
+    assert !rule_matches_block(b, "stone", 2i32, 5i32, 4i32)
+    // Connected scope: binary search over the sorted position list.
+    let c = MaterialRule {}
+    c.selector = "glass"
+    c.scope_kind = ScopeKind.Connected
+    c.positions.push(MatPos { x: -1i32, y: 0i32, z: 0i32 })
+    c.positions.push(MatPos { x: 0i32, y: 0i32, z: 0i32 })
+    c.positions.push(MatPos { x: 0i32, y: 1i32, z: 0i32 })
+    assert rule_matches_block(c, "glass", 0i32, 0i32, 0i32)
+    assert rule_matches_block(c, "glass", -1i32, 0i32, 0i32)
+    assert !rule_matches_block(c, "glass", 0i32, 0i32, 1i32)
+    // Rule ordering: later matching rules override earlier ones aspect by aspect (pure eval).
+    let rules: Vec<MaterialRule> = []
+    let r1 = MaterialRule {}
+    r1.selector = "*glass*"
+    r1.class = .Water
+    r1.texture = "block/water_still"
+    let r2 = MaterialRule {}
+    r2.selector = "blue_stained_glass"
+    r2.scope_kind = ScopeKind.Box
+    r2.x0 = 10i32
+    r2.x1 = 12i32
+    r2.class = .Glass
+    rules.push(r1)
+    rules.push(r2)
+    // Inside the box the later rule wins class Glass, keeps texture from r1, and the water
+    // rule's emissive effect... (class Glass switches emissive off for a non-emissive block).
+    let base: Option<mcdata.EmissiveSpec> = Option.None
+    assert material_light_for(rules.view_of(), "minecraft:blue_stained_glass", 11i32, 0i32, 0i32, base).is_none()
+    assert material_kind_for(rules.view_of(), "minecraft:blue_stained_glass", 11i32, 0i32, 0i32, 0u8) == 0u8
+    assert material_kind_for(rules.view_of(), "minecraft:blue_stained_glass", 0i32, 0i32, 0i32, 0u8) == 1u8
+    assert material_kind_for(rules.view_of(), "minecraft:glass", 0i32, 0i32, 0i32, 2u8) == 1u8
+}
+
+test "material JSON: round-trip, corrupt/partial input and id repair" {
+    let a = MaterialRule {}
+    a.id = 3u64
+    a.selector = "blue_stained_glass"
+    a.scope_kind = ScopeKind.Connected
+    a.seed_x = 1i32
+    a.seed_y = 2i32
+    a.seed_z = 3i32
+    a.connected_name = "minecraft:blue_stained_glass"
+    a.positions.push(MatPos { x: 2i32, y: 2i32, z: 2i32 })
+    a.positions.push(MatPos { x: 1i32, y: 2i32, z: 3i32 })
+    a.class = .Water
+    a.texture = "minecraft:water_still"
+    a.tint_r = 0.6f32
+    a.tint_g = 0.8f32
+    a.tint_b = 1.4f32
+    let b = MaterialRule {}
+    b.id = 4u64
+    b.selector = "lantern"
+    b.class = .Emissive
+    b.em_intensity = 4.0f32
+    b.em_radius = 24.0f32
+    b.em_color_r = 1.0f32
+    b.em_color_g = 0.62f32
+    b.em_color_b = 0.28f32
+    b.em_power = 2.5f32
+    let rules: Vec<MaterialRule> = []
+    rules.push(a)
+    rules.push(b)
+    let text = encode_material_rules(rules.view_of())
+    let back = decode_material_rules(text)
+    assert back.len() == 2u64
+    let ra = back.view_of()[0u64]
+    let rb = back.view_of()[1u64]
+    assert ra.id == 3u64 && ra.selector == "blue_stained_glass"
+    assert ra.scope_kind is .Connected && ra.class is .Water
+    assert ra.texture == "block/water_still"
+    assert near(ra.tint_r, 0.6f32) && near(ra.tint_g, 0.8f32) && near(ra.tint_b, 1.4f32)
+    assert ra.seed_x == 1i32 && ra.seed_y == 2i32 && ra.seed_z == 3i32
+    assert ra.connected_name == "minecraft:blue_stained_glass"
+    assert ra.positions.len() == 2u64
+    let q0 = ra.positions.view_of()[0u64]
+    assert q0.x == 1i32 && q0.y == 2i32 && q0.z == 3i32 // sorted
+    assert rb.id == 4u64 && rb.class is .Emissive && near(rb.em_intensity, 4.0f32)
+    assert near(rb.em_radius, 24.0f32) && near(rb.em_power, 2.5f32)
+    assert near(rb.em_color_r, 1.0f32) && near(rb.em_color_g, 0.62f32) && near(rb.em_color_b, 0.28f32)
+    assert rule_matches_block(rb, "minecraft:lantern", 0i32, 0i32, 0i32)
+    // Corrupt / empty / wrong-typed documents give an empty rule list.
+    assert decode_material_rules("not json at all").len() == 0u64
+    assert decode_material_rules("").len() == 0u64
+    assert decode_material_rules("{}").len() == 0u64
+    assert decode_material_rules("{\"rules\":42}").len() == 0u64
+    assert decode_material_rules("{\"rules\":[{\"class\":\"plasma\"}]}").len() == 0u64
+    // Missing keys take defaults; empty selectors are dropped; zero/duplicate ids are repaired.
+    let partial = decode_material_rules("{\"rules\":[{\"selector\":\"stone\",\"class\":\"water\"},{\"selector\":\"  \"},{\"id\":7,\"selector\":\"glass\"},{\"id\":7,\"selector\":\"ice\"}]}")
+    assert partial.len() == 3u64
+    assert partial.view_of()[0u64].class is .Water
+    assert partial.view_of()[0u64].enabled
+    assert partial.view_of()[0u64].scope_kind is .World
+    let i0 = partial.view_of()[0u64].id
+    let i1 = partial.view_of()[1u64].id
+    let i2 = partial.view_of()[2u64].id
+    assert i0 != 0u64 && i0 != i1 && i0 != i2 && i1 != i2
+    assert partial.view_of()[1u64].id == 7u64
+}
+
+test "--mat parser: scopes, all keys, defaults and error cases" {
+    // Simple world-scope class override with texture and tint.
+    let r1 = mat_parse_ok("blue_stained_glass:class=water,texture=minecraft:water_still,tint=0.6,0.8,1.4")
+    assert r1.selector == "blue_stained_glass"
+    assert r1.class is .Water
+    assert r1.scope_kind is .World
+    assert r1.texture == "block/water_still"
+    assert near(r1.tint_r, 0.6f32) && near(r1.tint_g, 0.8f32) && near(r1.tint_b, 1.4f32)
+    assert r1.enabled
+    // Connected scope with seed (namespaced selector keeps its colon).
+    let r2 = mat_parse_ok("minecraft:blue_stained_glass:class=water,scope=connected,at=500,70,900")
+    assert r2.selector == "minecraft:blue_stained_glass"
+    assert r2.scope_kind is .Connected
+    assert r2.seed_x == 500i32 && r2.seed_y == 70i32 && r2.seed_z == 900i32
+    assert r2.positions.len() == 0u64
+    // Single-scope lantern boost with light keys.
+    let r3 = mat_parse_ok("lantern:intensity=4,radius=24,scope=single,at=10,-64,20,power=2.5,color=1,0.6,0.3")
+    assert r3.scope_kind is .Single
+    assert r3.sx == 10i32 && r3.sy == -64i32 && r3.sz == 20i32
+    assert near(r3.em_intensity, 4.0f32) && near(r3.em_radius, 24.0f32) && near(r3.em_power, 2.5f32)
+    assert near(r3.em_color_r, 1.0f32) && near(r3.em_color_g, 0.6f32) && near(r3.em_color_b, 0.3f32)
+    // Box scope via box=... and via x0..z1 keys.
+    let r4 = mat_parse_ok("*glass*:class=water,scope=box,box=10,60,20,4,70,2")
+    assert r4.class is .Water
+    assert r4.scope_kind is .Box
+    assert r4.x0 == 4i32 && r4.y0 == 60i32 && r4.z0 == 2i32
+    assert r4.x1 == 10i32 && r4.y1 == 70i32 && r4.z1 == 20i32
+    let r5 = mat_parse_ok("stone:class=emissive,scope=box,x0=-2,y0=0,z0=0,x1=2,y1=4,z1=4,off")
+    assert !r5.enabled
+    assert r5.scope_kind is .Box && r5.x0 == -2i32 && r5.x1 == 2i32 && r5.y1 == 4i32
+    assert r5.class is .Emissive
+    // Errors.
+    assert parse_material_rule_arg("lantern").is_err()
+    assert parse_material_rule_arg(":class=water").is_err()
+    assert parse_material_rule_arg("lantern:class=plasma").is_err()
+    assert parse_material_rule_arg("lantern:scope=moon").is_err()
+    assert parse_material_rule_arg("lantern:scope=single").is_err()
+    assert parse_material_rule_arg("lantern:scope=connected,at=1,2").is_err()
+    assert parse_material_rule_arg("lantern:scope=box,x0=1,y0=2,z0=3").is_err()
+    assert parse_material_rule_arg("lantern:intensity=abc").is_err()
+    assert parse_material_rule_arg("lantern:tint=1,2").is_err()
+    assert parse_material_rule_arg("lantern:wobble=3").is_err()
+    assert parse_material_rule_arg("lantern:=").is_err()
+}
+
+test "flood_connected: 6-neighbour fill over same state name, isolated clusters, cap" {
+    let registry = mcdata.BlockStateRegistry.new()
+    let glass_id = registry.intern("minecraft:blue_stained_glass", Vec.new<mcdata.Property>())
+    let lblue_id = registry.intern("minecraft:light_blue_stained_glass", Vec.new<mcdata.Property>())
+    // Cluster A: (0,0,0) - (1,0,0) - (1,1,0) L-shape. Touch a different state at (2,0,0).
+    // Cluster B: isolated block at (5,0,0).
+    let set = mat_synthetic_set(mut registry, [
+        (0u64, glass_id),
+        (1u64, glass_id),
+        (1u64 * 1u64 + 256u64, glass_id),      // (1, 1, 0)
+        (2u64, lblue_id),
+        (5u64, glass_id),
+    ])
+    let fi = flood_connected_info(set, registry, 0i32, 0i32, 0i32, 100u64)
+    let pos = fi.0
+    assert fi.1 == "minecraft:blue_stained_glass"
+    assert pos.len() == 3u64
+    assert pos.view_of()[0u64] == (0i32, 0i32, 0i32)
+    assert pos.view_of()[1u64] == (1i32, 0i32, 0i32)
+    assert pos.view_of()[2u64] == (1i32, 1i32, 0i32)
+    // Different state stops the fill (light_blue at (2,0,0) not included).
+    let has2: bool = false
+    let pi: u64 = 0u64
+    while pi < pos.len() {
+        if pos.view_of()[pi] == (2i32, 0i32, 0i32) { has2 = true }
+        pi += 1u64
+    }
+    assert !has2
+    let pos_b = flood_connected(set, registry, 5i32, 0i32, 0i32, 100u64)
+    assert pos_b.len() == 1u64 && pos_b.view_of()[0u64] == (5i32, 0i32, 0i32)
+    // Cap keeps the fill bounded.
+    let capped = flood_connected(set, registry, 0i32, 0i32, 0i32, 2u64)
+    assert capped.len() == 2u64
+    // Air / missing seed -> empty.
+    assert flood_connected(set, registry, 9i32, 0i32, 0i32, 100u64).len() == 0u64
+    assert flood_connected(set, registry, 99i32, 0i32, 0i32, 100u64).len() == 0u64
+    // Seed inside a different state matches only that state's cluster.
+    let pos_l = flood_connected(set, registry, 2i32, 0i32, 0i32, 100u64)
+    assert pos_l.len() == 1u64 && pos_l.view_of()[0u64] == (2i32, 0i32, 0i32)
+    // resolve_connected_rule captures the flood positions into the rule and sorts them.
+    let rule = MaterialRule {}
+    rule.selector = "blue_stained_glass"
+    rule.scope_kind = ScopeKind.Connected
+    rule.seed_x = 0i32
+    rule.seed_y = 0i32
+    rule.seed_z = 0i32
+    rule.class = .Water
+    let resolved = resolve_connected_rule(rule, set, registry)
+    assert resolved.positions.len() == 3u64
+    assert resolved.connected_name == "minecraft:blue_stained_glass"
+    assert rule_matches_block(resolved, "minecraft:blue_stained_glass", 1i32, 1i32, 0i32)
+    assert !rule_matches_block(resolved, "minecraft:blue_stained_glass", 5i32, 0i32, 0i32)
+    // A resolved rule keeps its captured positions (no re-flood) when resolved again.
+    let again = resolve_connected_rule(resolved, mesh.ChunkSet.new(), registry)
+    assert again.positions.len() == 3u64
+}
+
+priv fn mat_light_req(o: Option<mcdata.EmissiveSpec>) -> mcdata.EmissiveSpec {
+    match o {
+        .Some(v) => v,
+        .None => {
+            assert false
+            mcdata.EmissiveSpec { r: 0.0f32, g: 0.0f32, b: 0.0f32, power: 0.0f32, radius: 0.0f32 }
+        },
+    }
+}
+
+test "material_light_for + collect_emissive_candidates_rules: lantern boost, emissive override, colour" {
+    // Lantern spec from mcdata: (1.0, 0.62, 0.28), power 3.2, radius 12.
+    let base_sp = mcdata.emissive_for("minecraft:lantern")
+    let sp = mat_light_req(base_sp)
+    assert near(sp.power, 3.2f32) && near(sp.radius, 12.0f32)
+    // Single-position override at (0,0,0): intensity x6, radius 28, colour warm.
+    let r = MaterialRule {}
+    r.selector = "lantern"
+    r.scope_kind = ScopeKind.Single
+    r.sx = 0i32
+    r.sy = 0i32
+    r.sz = 0i32
+    r.em_intensity = 6.0f32
+    r.em_radius = 28.0f32
+    r.em_color_r = 1.0f32
+    r.em_color_g = 0.5f32
+    r.em_color_b = 0.25f32
+    let rules: Vec<MaterialRule> = []
+    rules.push(r)
+    let inside = material_light_for(rules.view_of(), "minecraft:lantern", 0i32, 0i32, 0i32, base_sp)
+    let a = mat_light_req(inside)
+    assert near(a.power, 3.2f32 * 6.0f32)
+    assert near(a.radius, 28.0f32)
+    assert near(a.r, 1.0f32) && near(a.g, 0.5f32) && near(a.b, 0.25f32)
+    // Neighbour block outside the scope keeps the table spec.
+    let outside = material_light_for(rules.view_of(), "minecraft:lantern", 1i32, 0i32, 0i32, base_sp)
+    let b = mat_light_req(outside)
+    assert near(b.power, 3.2f32) && near(b.radius, 12.0f32) && near(b.g, 0.62f32)
+
+    // Per-state (world) boost: all lanterns get x4 / radius 24.
+    let rw = MaterialRule {}
+    rw.selector = "*lantern*"
+    rw.em_intensity = 4.0f32
+    rw.em_radius = 24.0f32
+    let wrules: Vec<MaterialRule> = []
+    wrules.push(rw)
+    let all = material_light_for(wrules.view_of(), "minecraft:lantern", 7i32, 8i32, 9i32, base_sp)
+    let c = mat_light_req(all)
+    assert near(c.power, 3.2f32 * 4.0f32) && near(c.radius, 24.0f32)
+
+    // Non-emissive block made emissive by class Emissive: default base power 1.0 * intensity.
+    let re = MaterialRule {}
+    re.selector = "gold_block"
+    re.class = .Emissive
+    re.em_intensity = 3.0f32
+    re.em_radius = 14.0f32
+    let erules: Vec<MaterialRule> = []
+    erules.push(re)
+    let made = material_light_for(erules.view_of(), "minecraft:gold_block", 0i32, 0i32, 0i32, Option.None)
+    let d = mat_light_req(made)
+    assert near(d.power, 3.0f32) && near(d.radius, 14.0f32)
+    assert near(d.r, MAT_EM_DEFAULT_R) && near(d.g, MAT_EM_DEFAULT_G) && near(d.b, MAT_EM_DEFAULT_B)
+    // Without class Emissive light keys alone do not make a block emit.
+    let rn = MaterialRule {}
+    rn.selector = "gold_block"
+    rn.em_intensity = 5.0f32
+    let nrules: Vec<MaterialRule> = []
+    nrules.push(rn)
+    assert material_light_for(nrules.view_of(), "minecraft:gold_block", 0i32, 0i32, 0i32, Option.None).is_none()
+    // power multiplier: 2.5 x on base power.
+    let rp = MaterialRule {}
+    rp.selector = "lantern"
+    rp.em_power = 2.5f32
+    let prules: Vec<MaterialRule> = []
+    prules.push(rp)
+    let pe = material_light_for(prules.view_of(), "minecraft:lantern", 0i32, 0i32, 0i32, base_sp)
+    let e = mat_light_req(pe)
+    assert near(e.power, 3.2f32 * 2.5f32)
+    // Later rule overrides earlier: world x4 then single x1.5 on the same block -> x1.5.
+    let r1 = MaterialRule {}
+    r1.selector = "lantern"
+    r1.em_intensity = 4.0f32
+    let r2 = MaterialRule {}
+    r2.selector = "lantern"
+    r2.scope_kind = ScopeKind.Single
+    r2.sx = 0i32
+    r2.em_intensity = 1.5f32
+    let lrules: Vec<MaterialRule> = []
+    lrules.push(r1)
+    lrules.push(r2)
+    let lw = material_light_for(lrules.view_of(), "minecraft:lantern", 0i32, 0i32, 0i32, base_sp)
+    let f = mat_light_req(lw)
+    assert near(f.power, 3.2f32 * 1.5f32)
+    let lo = material_light_for(lrules.view_of(), "minecraft:lantern", 3i32, 0i32, 0i32, base_sp)
+    let g = mat_light_req(lo)
+    assert near(g.power, 3.2f32 * 4.0f32)
+    // Class Water switches an emissive block off.
+    let rkill = MaterialRule {}
+    rkill.selector = "lantern"
+    rkill.class = .Water
+    let krules: Vec<MaterialRule> = []
+    krules.push(rkill)
+    assert material_light_for(krules.view_of(), "minecraft:lantern", 0i32, 0i32, 0i32, base_sp).is_none()
+
+    // Scan integration: two lanterns at (0,0,0) and (2,1,0) (lantern at cell index 2 + 256 = 258);
+    // single-position boost on the first one; plus a gold_block made emissive at (5,0,0).
+    let registry = mcdata.BlockStateRegistry.new()
+    let lantern_id = registry.intern("minecraft:lantern", Vec.new<mcdata.Property>())
+    let gold_id = registry.intern("minecraft:gold_block", Vec.new<mcdata.Property>())
+    let set = mat_synthetic_set(mut registry, [
+        (0u64, lantern_id),
+        (258u64, lantern_id),
+        (5u64, gold_id),
+    ])
+    let coords: Vec<(i32, i32)> = []
+    coords.push((0i32, 0i32))
+    let pivot: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
+    let base_res = collect_emissive_candidates_rules(set, coords, registry, pivot, krules.view_of())
+    // Base scan (class Water on lantern removes both lanterns; gold_block not emissive): 0.
+    assert base_res.1 == 0u64
+    let boost = MaterialRule {}
+    boost.selector = "lantern"
+    boost.scope_kind = ScopeKind.Single
+    boost.sx = 0i32
+    boost.sy = 0i32
+    boost.sz = 0i32
+    boost.em_intensity = 6.0f32
+    boost.em_radius = 28.0f32
+    let gold = MaterialRule {}
+    gold.selector = "gold_block"
+    gold.class = .Emissive
+    gold.em_intensity = 2.0f32
+    gold.em_radius = 14.0f32
+    let scan_rules: Vec<MaterialRule> = []
+    scan_rules.push(boost)
+    scan_rules.push(gold)
+    let res = collect_emissive_candidates_rules(set, coords, registry, pivot, scan_rules.view_of())
+    assert res.1 == 3u64
+    assert res.0.len() == 3u64
+    let cands = res.0
+    let ci: u64 = 0u64
+    let boosted: u64 = 0u64
+    let normal: u64 = 0u64
+    let made_n: u64 = 0u64
+    while ci < cands.len() {
+        let c = cands.view_of()[ci]
+        if c.pos[0u64] == 0.5f32 && c.pos[1u64] == 0.5f32 {
+            boosted += 1u64
+            assert near(c.intensity, 3.2f32 * 6.0f32 * 0.50f32)
+            assert near(c.radius, 28.0f32)
+            assert near(c.color[1u64], 0.62f32)
+        } else if c.pos[0u64] == 2.5f32 && c.pos[1u64] == 1.5f32 {
+            normal += 1u64
+            assert near(c.intensity, 3.2f32 * 0.50f32)
+            assert near(c.radius, 12.0f32)
+        } else if c.pos[0u64] == 5.5f32 {
+            made_n += 1u64
+            assert near(c.intensity, 1.0f32 * 2.0f32 * 0.50f32)
+            assert near(c.radius, 14.0f32)
+            assert near(c.color[0u64], MAT_EM_DEFAULT_R)
+        }
+        ci += 1u64
+    }
+    assert boosted == 1u64 && normal == 1u64 && made_n == 1u64
+}
+
+test "scan_water_metal_rules: Water class counts as water, later class removes base water" {
+    let registry = mcdata.BlockStateRegistry.new()
+    let glass_id = registry.intern("minecraft:blue_stained_glass", Vec.new<mcdata.Property>())
+    let water_id = registry.intern("minecraft:water", Vec.new<mcdata.Property>())
+    // Glass at local (0, 0, 0) (top y=1); water at (1, 0, 0).
+    let set = mat_synthetic_set(mut registry, [(0u64, glass_id), (1u64, water_id)])
+    let coords: Vec<(i32, i32)> = []
+    coords.push((0i32, 0i32))
+    let none: [MaterialRule] = []
+    let base = scan_water_metal_rules(set, coords, registry, none)
+    assert base.has_water && near(base.water_level, 1.0f32)
+    assert base.water_blocks == 1u64 && base.metal_blocks == 0u64
+    // Glass -> Water: two water blocks, level still 1.
+    let r = MaterialRule {}
+    r.selector = "blue_stained_glass"
+    r.class = .Water
+    let rules: Vec<MaterialRule> = []
+    rules.push(r.clone())
+    let s1 = scan_water_metal_rules(set, coords, registry, rules.view_of())
+    assert s1.has_water && near(s1.water_level, 1.0f32)
+    assert s1.water_blocks == 2u64
+    // Water -> Glass (single at (1,0,0)): only the glass->water block remains; water block 0.
+    let rg = MaterialRule {}
+    rg.selector = "water"
+    rg.class = .Glass
+    rg.scope_kind = ScopeKind.Single
+    rg.sx = 1i32
+    let rules2: Vec<MaterialRule> = []
+    rules2.push(r.clone())
+    rules2.push(rg)
+    let s2 = scan_water_metal_rules(set, coords, registry, rules2.view_of())
+    assert s2.water_blocks == 1u64
+    // Pure kind helper: Auto keeps base, Metal/Emissive/etc. classify.
+    let rm = MaterialRule {}
+    rm.selector = "gold_block"
+    rm.class = .Metal
+    let metal_rules: Vec<MaterialRule> = []
+    metal_rules.push(rm)
+    assert material_kind_for(metal_rules.view_of(), "minecraft:gold_block", 0i32, 0i32, 0i32, 1u8) == 2u8
+    let re = MaterialRule {}
+    re.selector = "gold_block"
+    re.class = .Emissive
+    let em_rules: Vec<MaterialRule> = []
+    em_rules.push(re)
+    assert material_kind_for(em_rules.view_of(), "minecraft:gold_block", 0i32, 0i32, 0i32, 2u8) == 0u8
+    assert material_kind_for(metal_rules.view_of(), "minecraft:gold_block", 0i32, 0i32, 0i32, 0u8) == 2u8
+    assert rule_kind_touched(metal_rules.view_of(), "minecraft:gold_block")
+    assert !rule_kind_touched(metal_rules.view_of(), "minecraft:stone")
+}
+
+test "scan_state_counts: placed blocks per state sorted by count with preformatted labels" {
+    let registry = mcdata.BlockStateRegistry.new()
+    let stone_id = registry.intern("minecraft:stone", Vec.new<mcdata.Property>())
+    let glass_id = registry.intern("minecraft:blue_stained_glass", Vec.new<mcdata.Property>())
+    let set = mat_synthetic_set(mut registry, [(0u64, stone_id), (1u64, stone_id), (2u64, stone_id), (3u64, glass_id)])
+    let coords: Vec<(i32, i32)> = []
+    coords.push((0i32, 0i32))
+    let sc = scan_state_counts(set, coords, registry)
+    assert sc.len() == 2u64
+    assert sc.view_of()[0u64].name == "minecraft:stone"
+    assert sc.view_of()[0u64].short == "stone"
+    assert sc.view_of()[0u64].count == 3u64
+    assert sc.view_of()[0u64].label == "stone · 3"
+    assert sc.view_of()[1u64].name == "minecraft:blue_stained_glass"
+    assert sc.view_of()[1u64].count == 3u64 - 2u64
+    assert sc.view_of()[1u64].label == "blue_stained_glass · 1"
+    // Empty region -> no entries.
+    let empty = scan_state_counts(mesh.ChunkSet.new(), coords, registry)
+    assert empty.len() == 0u64
+    // Uniform section: 4096 blocks of the state.
+    let secu = mesh.SectionData {
+        y: 0i32, uniform: true, uniform_state: glass_id, cells: Vec.new<u32>(),
+        biome_palette: Vec.new<str>(), biome_uniform: true, biome_cells: Vec.new<u16>(),
+    }
+    let setu = mesh.ChunkSet.new()
+    setu.insert(mesh.ChunkData { cx: 0i32, cz: 0i32, sections: [secu] })
+    let scu = scan_state_counts(setu, coords, registry)
+    assert scu.len() == 1u64 && scu.view_of()[0u64].count == 4096u64
+    // Two property states of the same block name aggregate into one inventory row.
+    let reg2 = mcdata.BlockStateRegistry.new()
+    let p1: Vec<mcdata.Property> = []
+    p1.push(mcdata.Property { key: "layers", value: "1" })
+    let p2: Vec<mcdata.Property> = []
+    p2.push(mcdata.Property { key: "layers", value: "2" })
+    let snow1 = reg2.intern("minecraft:snow", p1)
+    let snow2 = reg2.intern("minecraft:snow", p2)
+    assert snow1 != snow2
+    let set2 = mat_synthetic_set(mut reg2, [(0u64, snow1), (1u64, snow2), (2u64, snow2)])
+    let sc2 = scan_state_counts(set2, coords, reg2)
+    assert sc2.len() == 1u64
+    assert sc2.view_of()[0u64].name == "minecraft:snow"
+    assert sc2.view_of()[0u64].count == 3u64
+    assert sc2.view_of()[0u64].label == "snow · 3"
+}
+
+test "camera_pick_ray and raycast_blocks: DDA hits the first solid block along the ray" {
+    let registry = mcdata.BlockStateRegistry.new()
+    let stone_id = registry.intern("minecraft:stone", Vec.new<mcdata.Property>())
+    // Single chunk (0,0), section y=0: stone at (2,1,0); (1,1,0) is air.
+    let set = mat_synthetic_set(mut registry, [(2u64 + 256u64, stone_id)])
+    // +X ray from (0.5,1.5,0.5) skips air at x=1 and hits stone at (2,1,0).
+    match raycast_blocks(set, registry, [0.5f32, 1.5f32, 0.5f32], [1.0f32, 0.0f32, 0.0f32], 32.0f32) {
+        .Some(h) => { assert h.x == 2i32 && h.y == 1i32 && h.z == 0i32; assert h.state_id == stone_id },
+        .None => assert false,
+    }
+    // Non-unit direction is normalized.
+    match raycast_blocks(set, registry, [0.5f32, 1.5f32, 0.5f32], [5.0f32, 0.0f32, 0.0f32], 32.0f32) {
+        .Some(h) => assert h.x == 2i32 && h.y == 1i32,
+        .None => assert false,
+    }
+    // -X ray from the far side hits the same block.
+    match raycast_blocks(set, registry, [4.5f32, 1.5f32, 0.5f32], [-1.0f32, 0.0f32, 0.0f32], 32.0f32) {
+        .Some(h) => assert h.x == 2i32 && h.y == 1i32 && h.z == 0i32,
+        .None => assert false,
+    }
+    // Max distance too short, wrong row, diagonal miss, zero direction -> None.
+    assert raycast_blocks(set, registry, [0.5f32, 1.5f32, 0.5f32], [1.0f32, 0.0f32, 0.0f32], 1.4f32).is_none()
+    assert raycast_blocks(set, registry, [0.5f32, 2.5f32, 0.5f32], [1.0f32, 0.0f32, 0.0f32], 32.0f32).is_none()
+    assert raycast_blocks(set, registry, [0.5f32, 1.5f32, 0.5f32], [0.0f32, 1.0f32, 0.0f32], 32.0f32).is_none()
+    assert raycast_blocks(set, registry, [0.5f32, 1.5f32, 0.5f32], [0.0f32, 0.0f32, 0.0f32], 32.0f32).is_none()
+    // Negative-coordinate block (-1, 1, -1): section y=0 chunk (-1,-1) local (15,1,15).
+    let air_id = registry.intern("minecraft:air", Vec.new<mcdata.Property>())
+    let secm = mesh.SectionData {
+        y: 0i32, uniform: false, uniform_state: air_id, cells: {
+            let c: Vec<u32> = Vec.filled(4096u64, air_id)
+            let cv = c.slice_mut(0u64, 4096u64)
+            cv[1u64 * 256u64 + 15u64 * 16u64 + 15u64] = stone_id
+            c
+        },
+        biome_palette: Vec.new<str>(), biome_uniform: true, biome_cells: Vec.new<u16>(),
+    }
+    let setm = mesh.ChunkSet.new()
+    setm.insert(mesh.ChunkData { cx: -1i32, cz: -1i32, sections: [secm] })
+    match raycast_blocks(setm, registry, [-0.5f32, 1.5f32, -0.5f32], [-1.0f32, 0.0f32, 0.0f32], 8.0f32) {
+        .Some(h) => assert h.x == -1i32 && h.y == 1i32 && h.z == -1i32,
+        .None => assert false,
+    }
+
+    // Camera pick ray (Orbit): the centre pixel ray starts at the orbit eye and points at the
+    // pivot; off-centre pixels tilt right/up in the camera basis.
+    let pivot: [f32; 3] = [0.5f32, 63.5f32, 0.5f32]
+    let eye = orbit_eye(pivot, 0.72f32, 38.0f32, 40.0f32)
+    let r = camera_pick_ray(CameraMode.Orbit, pivot, 0.72f32, 38.0f32, 40.0f32, [0.0f32, 0.0f32, 0.0f32], 0.0f32, 0.0f32, 60.0f32, 45.0f32, 1280.0f32, 720.0f32, 640.0f32, 360.0f32)
+    let o = r.0
+    let d = r.1
+    assert near_tol(o[0u64], eye[0u64], 0.001f32) && near_tol(o[1u64], eye[1u64], 0.001f32) && near_tol(o[2u64], eye[2u64], 0.001f32)
+    let want: [f32; 3] = [pivot[0u64] - eye[0u64], pivot[1u64] - eye[1u64], pivot[2u64] - eye[2u64]]
+    let wl: f32 = std.f32.sqrt(want[0u64] * want[0u64] + want[1u64] * want[1u64] + want[2u64] * want[2u64])
+    assert near_tol(d[0u64], want[0u64] / wl, 0.001f32)
+    assert near_tol(d[1u64], want[1u64] / wl, 0.001f32)
+    assert near_tol(d[2u64], want[2u64] / wl, 0.001f32)
+    // Screen right pixel (x=1200) looks further to the camera's right than the centre ray.
+    let rr = camera_pick_ray(CameraMode.Orbit, pivot, 0.72f32, 38.0f32, 40.0f32, [0.0f32, 0.0f32, 0.0f32], 0.0f32, 0.0f32, 60.0f32, 45.0f32, 1280.0f32, 720.0f32, 1200.0f32, 360.0f32)
+    let fwd = vec3_norm(want)
+    let side = vec3_norm(vec3_cross(fwd, [0.0f32, 1.0f32, 0.0f32]))
+    let dr = dot3(rr.1, side)
+    assert dr > 0.05f32
+    // Fly mode: centre ray = fly_forward(yaw, pitch) from fly_pos.
+    let fr = camera_pick_ray(CameraMode.Fly, pivot, 0.72f32, 38.0f32, 40.0f32, [3.0f32, 70.0f32, -2.0f32], 0.3f32, -0.2f32, 60.0f32, 45.0f32, 1280.0f32, 720.0f32, 640.0f32, 360.0f32)
+    let ff = fly_forward(0.3f32, -0.2f32)
+    assert near_tol(fr.0[0u64], 3.0f32, 0.001f32) && near_tol(fr.0[1u64], 70.0f32, 0.001f32)
+    assert near_tol(fr.1[0u64], ff[0u64], 0.001f32) && near_tol(fr.1[1u64], ff[1u64], 0.001f32) && near_tol(fr.1[2u64], ff[2u64], 0.001f32)
+    // Iso: parallel ray along the orbit view direction from a shifted ortho origin.
+    let ir = camera_pick_ray(CameraMode.Iso, pivot, 0.72f32, 38.0f32, 40.0f32, [0.0f32, 0.0f32, 0.0f32], 0.0f32, 0.0f32, 60.0f32, 45.0f32, 1280.0f32, 720.0f32, 640.0f32, 360.0f32)
+    let ieye = orbit_eye(pivot, 0.72f32, 38.0f32, ISO_EYE_DIST)
+    let ifwd = vec3_norm(vec3_sub(pivot, ieye))
+    assert near_tol(ir.0[0u64], ieye[0u64], 0.01f32) && near_tol(ir.0[1u64], ieye[1u64], 0.01f32) && near_tol(ir.0[2u64], ieye[2u64], 0.01f32)
+    assert near_tol(ir.1[0u64], ifwd[0u64], 0.001f32) && near_tol(ir.1[1u64], ifwd[1u64], 0.001f32) && near_tol(ir.1[2u64], ifwd[2u64], 0.001f32)
+    // End-to-end: orbit camera pivoted on a stone block; the centre pixel pick hits it.
+    let reg2 = mcdata.BlockStateRegistry.new()
+    let air2 = reg2.intern("minecraft:air", Vec.new<mcdata.Property>())
+    let stone2 = reg2.intern("minecraft:stone", Vec.new<mcdata.Property>())
+    let cells: Vec<u32> = Vec.filled(4096u64, air2)
+    let cv = cells.slice_mut(0u64, 4096u64)
+    cv[15u64 * 256u64] = stone2 // (0, 15, 0) = world (0, 63, 0)
+    let sec = mesh.SectionData {
+        y: 3i32, uniform: false, uniform_state: air2, cells: cells,
+        biome_palette: Vec.new<str>(), biome_uniform: true, biome_cells: Vec.new<u16>(),
+    }
+    let set2 = mesh.ChunkSet.new()
+    set2.insert(mesh.ChunkData { cx: 0i32, cz: 0i32, sections: [sec] })
+    let pr = camera_pick_ray(CameraMode.Orbit, pivot, 0.72f32, 38.0f32, 40.0f32, [0.0f32, 0.0f32, 0.0f32], 0.0f32, 0.0f32, 60.0f32, 45.0f32, 1280.0f32, 720.0f32, 640.0f32, 360.0f32)
+    match raycast_blocks(set2, reg2, pr.0, pr.1, 512.0f32) {
+        .Some(h) => { assert h.x == 0i32 && h.y == 63i32 && h.z == 0i32 },
+        .None => assert false,
+    }
+}
+
+priv fn dot3(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0u64] * b[0u64] + a[1u64] * b[1u64] + a[2u64] * b[2u64]
+}
+
+test "studio Materials editor: state selection, live rule edits, scopes, delete/toggle/clear, rows" {
+    let q = QuickState.new()
+    let states: Vec<MatStateCount> = []
+    let s0 = MatStateCount { name: "minecraft:blue_stained_glass", short: "blue_stained_glass", count: 37u64, label: "blue_stained_glass · 37" }
+    let s1 = MatStateCount { name: "minecraft:lantern", short: "lantern", count: 12u64, label: "lantern · 12" }
+    let s2 = MatStateCount { name: "minecraft:stone", short: "stone", count: 900u64, label: "stone · 900" }
+    states.push(s0)
+    states.push(s1)
+    states.push(s2)
+    let tex: Vec<str> = []
+    tex.push("block/stone")
+    tex.push("block/water_still")
+    q.set_material_context(states.view_of(), tex.view_of())
+    assert q.mat_states.len() == 3u64
+    assert q.mat_tex_names.len() == 2u64
+    assert q.mat_tex_short.view_of()[1u64] == "water_still"
+    assert q.mat_state_idx == 0u64 && q.mat_rule_idx == -1i64
+    assert q.mat_state_label == "blue_stained_glass"
+    assert q.mat_page_label == "1/1 · 3 states"
+    assert q.mat_rules_label == "No material rules"
+    assert !q.mat_dirty
+
+    // No rule yet: cycle controls show defaults; the first change creates one (world scope).
+    assert !mat_emissive_on(q)
+    assert mat_slider_value(q, CID_T_MAT_LIGHT) == 1.0f32
+    assert mat_slider_value(q, CID_T_MAT_RADIUS) == 0.0f32
+    assert near(mat_slider_value(q, CID_T_MAT_TINT_R), 1.0f32)
+    mat_cycle_class(mut q, false) // Auto -> Water
+    assert q.mat_rules.len() == 1u64 && q.mat_dirty
+    let r0 = q.mat_rules.view_of()[0u64].clone()
+    assert r0.selector == "minecraft:blue_stained_glass"
+    assert r0.class is .Water
+    assert r0.scope_kind is .World
+    assert q.mat_rule_idx == 0i64
+    assert r0.id == 1u64
+    assert q.mat_rule_summaries.len() == 1u64
+    assert std.text.contains(q.mat_rule_summaries.view_of()[0u64], "blue_stained_glass")
+    assert std.text.contains(q.mat_rule_summaries.view_of()[0u64], "Water")
+    assert std.text.contains(q.mat_rule_summaries.view_of()[0u64], "World")
+    assert q.mat_rules_label == "1/1 rules enabled"
+    // Class cycle updates the same rule, not a new one; texture cycle adds an override.
+    mat_cycle_class(mut q, false) // Water -> Glass
+    assert q.mat_rules.len() == 1u64 && q.mat_rules.view_of()[0u64].class is .Glass
+    assert q.mat_tex_idx == -1i64
+    mat_cycle_texture(mut q, false) // Auto -> block/stone
+    assert q.mat_rules.view_of()[0u64].texture == "block/stone"
+    assert q.mat_tex_idx == 0i64
+    mat_cycle_texture(mut q, false) // -> block/water_still
+    assert q.mat_rules.view_of()[0u64].texture == "block/water_still"
+    assert q.mat_tex_idx == 1i64
+    mat_cycle_texture(mut q, false) // -> Auto
+    assert q.mat_rules.view_of()[0u64].texture == ""
+    assert q.mat_tex_idx == -1i64
+    // Tint sliders: first change creates the 1,1,1 override and varies one channel; setting all
+    // back to 1.0 clears the override.
+    mat_slider_set(mut q, CID_T_MAT_TINT_R, 0.5f32)
+    let tr0 = q.mat_rules.view_of()[0u64]
+    assert near(tr0.tint_r, 0.5f32) && near(tr0.tint_g, 1.0f32) && near(tr0.tint_b, 1.0f32)
+    mat_slider_set(mut q, CID_T_MAT_TINT_B, 1.4f32)
+    assert near(q.mat_rules.view_of()[0u64].tint_b, 1.4f32)
+    mat_slider_reset(mut q, CID_T_MAT_TINT_R)
+    mat_slider_reset(mut q, CID_T_MAT_TINT_B)
+    assert !rule_has_tint(q.mat_rules.view_of()[0u64].clone())
+    // Light sliders: intensity/radius override; 1.0/0 clear.
+    mat_slider_set(mut q, CID_T_MAT_LIGHT, 6.0f32)
+    mat_slider_set(mut q, CID_T_MAT_RADIUS, 24.0f32)
+    assert near(q.mat_rules.view_of()[0u64].em_intensity, 6.0f32)
+    assert near(q.mat_rules.view_of()[0u64].em_radius, 24.0f32)
+    assert near(mat_slider_value(q, CID_T_MAT_LIGHT), 6.0f32)
+    mat_slider_reset(mut q, CID_T_MAT_RADIUS)
+    assert q.mat_rules.view_of()[0u64].em_radius == 0.0f32
+    mat_slider_reset(mut q, CID_T_MAT_LIGHT)
+    assert q.mat_rules.view_of()[0u64].em_intensity == 0.0f32
+    // Emissive toggle flips class Emissive <-> Auto; colour cycle sets presets.
+    mat_toggle_emissive(mut q)
+    assert q.mat_rules.view_of()[0u64].class is .Emissive && mat_emissive_on(q)
+    mat_toggle_emissive(mut q)
+    assert q.mat_rules.view_of()[0u64].class is .Auto && !mat_emissive_on(q)
+    mat_cycle_color(mut q, false) // Auto -> Warm
+    assert near(q.mat_rules.view_of()[0u64].em_color_r, 1.0f32)
+    assert mat_color_index(q.mat_rules.view_of()[0u64].clone()) == 1u64
+    mat_cycle_color(mut q, true) // back to Auto
+    assert mat_color_index(q.mat_rules.view_of()[0u64].clone()) == 0u64
+
+    // World scope button is active by default; arming Single cancels World highlight.
+    assert mat_scope_button_active(q, 0u32)
+    assert !mat_scope_button_active(q, 1u32)
+    mat_arm_pick(mut q, MAT_PICK_SINGLE)
+    assert q.mat_pick_mode == MAT_PICK_SINGLE
+    assert !mat_scope_button_active(q, 0u32) && mat_scope_button_active(q, 1u32)
+    assert std.text.contains(mat_pick_hint(MAT_PICK_SINGLE), "Single")
+    mat_choose_scope_world(mut q) // cancels the armed pick, rule stays World
+    assert q.mat_pick_mode == MAT_PICK_NONE && q.mat_scope is .World
+    assert mat_scope_button_active(q, 0u32)
+
+    // Second state has no rule yet; selecting it shows defaults. Editing creates a second rule.
+    mat_select_state(mut q, 1u64)
+    assert q.mat_state_idx == 1u64 && q.mat_rule_idx == -1i64
+    assert q.mat_state_label == "lantern"
+    mat_slider_set(mut q, CID_T_MAT_LIGHT, 4.0f32)
+    assert q.mat_rules.len() == 2u64
+    assert q.mat_rules.view_of()[1u64].selector == "minecraft:lantern"
+    assert near(q.mat_rules.view_of()[1u64].em_intensity, 4.0f32)
+    assert q.mat_rule_idx == 1i64
+    // Selecting state 0 finds its exact rule again (rule 0).
+    mat_select_state(mut q, 0u64)
+    assert q.mat_rule_idx == 0i64
+    // Selecting a rule directly selects its state.
+    mat_select_rule(mut q, 1i64)
+    assert q.mat_state_idx == 1u64 && q.mat_rule_idx == 1i64
+    // Toggle enabled + delete + clear.
+    mat_toggle_rule(mut q, 0i64)
+    assert !q.mat_rules.view_of()[0u64].enabled
+    assert q.mat_rules_label == "1/2 rules enabled"
+    mat_delete_rule(mut q, 0i64)
+    assert q.mat_rules.len() == 1u64
+    assert q.mat_rules.view_of()[0u64].selector == "minecraft:lantern"
+    assert q.mat_rule_idx == 0i64 // shifted down with the remaining rule
+    mat_clear_rules(mut q)
+    assert q.mat_rules.len() == 0u64 && q.mat_rule_idx == -1i64
+    assert q.mat_rules_label == "No material rules"
+
+    // Scope buttons through studio_control_click (pure state, no GPU).
+    let presets = scene.builtin_presets()
+    studio_control_click(mut q, CID_C_MAT_CLASS, 0u32, false, presets.view_of())
+    assert q.mat_rules.len() == 1u64 && q.mat_rules.view_of()[0u64].class is .Water
+    studio_control_click(mut q, CID_B_MAT_SCOPE0 + 2u32, 0u32, false, presets.view_of()) // Connected
+    assert q.mat_pick_mode == MAT_PICK_CONNECTED
+    studio_control_click(mut q, CID_G_MAT_EMISSIVE, 0u32, false, presets.view_of())
+    assert q.mat_rules.view_of()[0u64].class is .Emissive
+    studio_control_click(mut q, CID_B_MAT_CLEAR, 0u32, false, presets.view_of())
+    assert q.mat_rules.len() == 0u64 && q.mat_pick_mode == MAT_PICK_NONE
+
+    // Row layout of the Materials tab: 8 rows of inventory first (paged), editor + scope + rules.
+    let q2 = QuickState.new()
+    q2.set_material_context(states.view_of(), tex.view_of())
+    q2.studio_tab = 7u64
+    let panel = Rect.new(48.0f32, 48.0f32, 320.0f32, 644.0f32)
+    let view = Rect.new(48.0f32, 88.0f32, 320.0f32, 600.0f32)
+    let rows = studio_build_rows(q2, panel, view)
+    assert rows.n <= STUDIO_MAX_ROWS
+    let has_state: bool = false
+    let has_class: bool = false
+    let has_scope: bool = false
+    let i: u64 = 0u64
+    while i < rows.n {
+        let row = rows.items[i]
+        if row.kind == RK_MATSTATE && row.arg == 0u32 { has_state = true }
+        if row.kind == RK_CYCLE && row.id == CID_C_MAT_CLASS { has_class = true }
+        if row.kind == RK_BUTTON && row.id == CID_B_MAT_SCOPE0 + 2u32 { has_scope = true }
+        i += 1u64
+    }
+    assert has_state && has_class && has_scope
+    // Pager: 10 states -> 2 pages, Next click moves to page 2 (rows show state 8..9).
+    let many: Vec<MatStateCount> = []
+    let k: u64 = 0u64
+    while k < 10u64 {
+        many.push(MatStateCount { name: "minecraft:s${k}", short: "s${k}", count: 100u64 - k, label: "s${k} · ${100u64 - k}" })
+        k += 1u64
+    }
+    q2.set_material_context(many.view_of(), tex.view_of())
+    studio_control_click(mut q2, CID_B_MAT_NEXT, 0u32, false, presets.view_of())
+    assert q2.mat_page == 1u64
+    let rows_p2 = studio_build_rows(q2, panel, view)
+    let first_state_arg: i64 = -1i64
+    let j: u64 = 0u64
+    while j < rows_p2.n {
+        let row = rows_p2.items[j]
+        if row.kind == RK_MATSTATE && first_state_arg < 0i64 { first_state_arg = row.arg.to_i64() }
+        j += 1u64
+    }
+    assert first_state_arg == 8i64
+}
+
+test "apply_material_pick: single, connected and box captures through the pick ray" {
+    let q = QuickState.new()
+    let registry = mcdata.BlockStateRegistry.new()
+    let glass_id = registry.intern("minecraft:blue_stained_glass", Vec.new<mcdata.Property>())
+    let stone_id = registry.intern("minecraft:stone", Vec.new<mcdata.Property>())
+    // Stones in section y=3 (world y 48..63): glass at local (0,15,0) = world (0,63,0) and
+    // (0,15,1) = world (0,63,1) (a 2-block connected cluster); stone at local (5,15,0).
+    let air_id = registry.intern("minecraft:air", Vec.new<mcdata.Property>())
+    let cells: Vec<u32> = Vec.filled(4096u64, air_id)
+    let cv = cells.slice_mut(0u64, 4096u64)
+    cv[15u64 * 256u64] = glass_id
+    cv[15u64 * 256u64 + 16u64] = glass_id
+    cv[15u64 * 256u64 + 5u64] = stone_id
+    let sec = mesh.SectionData {
+        y: 3i32, uniform: false, uniform_state: air_id, cells: cells,
+        biome_palette: Vec.new<str>(), biome_uniform: true, biome_cells: Vec.new<u16>(),
+    }
+    let set = mesh.ChunkSet.new()
+    set.insert(mesh.ChunkData { cx: 0i32, cz: 0i32, sections: [sec] })
+    let coords: Vec<(i32, i32)> = []
+    coords.push((0i32, 0i32))
+    let states = scan_state_counts(set, coords, registry)
+    let tex: Vec<str> = []
+    q.set_material_context(states.view_of(), tex.view_of())
+    // Camera: orbit centred on the glass block (0.5, 63.5, 0.5); click the screen centre.
+    q.camera_mode = CameraMode.Orbit
+    q.pivot = [0.5f32, 63.5f32, 0.5f32]
+    q.azimuth = 0.72f32
+    q.elevation_deg = 38.0f32
+    q.distance = 40.0f32
+    q.fov_deg = 45.0f32
+    let w: f32 = 1280.0f32
+    let h: f32 = 720.0f32
+    // Expected first hit from the camera parameters (same helper as the pick path).
+    let ray = camera_pick_ray(q.camera_mode, q.pivot, q.azimuth, q.elevation_deg, q.distance, q.fly_pos, q.fly_yaw, q.fly_pitch, q.iso_size, q.fov_deg, w, h, 640.0f32, 360.0f32)
+    let hit = raycast_blocks(set, registry, ray.0, ray.1, 512.0f32)
+    let hx: i32 = 0i32
+    let hy: i32 = 0i32
+    let hz: i32 = 0i32
+    match hit {
+        .Some(hh) => {
+            hx = hh.x
+            hy = hh.y
+            hz = hh.z
+            assert hh.state_id == glass_id
+        },
+        .None => assert false,
+    }
+    assert hy == 63i32 && hx == 0i32
+    // Single pick on the centre pixel: selects the glass state and creates a Single rule there.
+    q.mat_pick_mode = MAT_PICK_SINGLE
+    q.mat_pick_mx = 640.0f32
+    q.mat_pick_my = 360.0f32
+    let changed = apply_material_pick(mut q, set, registry, w, h)
+    assert changed && q.mat_dirty
+    assert q.mat_pick_mode == MAT_PICK_NONE
+    assert q.mat_rule_idx == 0i64
+    let r0 = q.mat_rules.view_of()[0u64].clone()
+    assert r0.selector == "minecraft:blue_stained_glass"
+    assert r0.scope_kind is .Single && r0.sx == hx && r0.sy == hy && r0.sz == hz
+    assert q.mat_scope is .Single
+    assert std.text.contains(q.mat_scope_summary, "Single")
+    assert q.mat_state_label == "blue_stained_glass"
+    // Armed pick on an empty region (ray misses): stays armed, no rule change, returns false.
+    mat_arm_pick(mut q, MAT_PICK_CONNECTED)
+    let skip = apply_material_pick(mut q, mesh.ChunkSet.new(), registry, w, h)
+    assert !skip && q.mat_pick_mode == MAT_PICK_CONNECTED
+    // Connected pick: flood-fills the 2-block glass cluster into the edited rule.
+    q.mat_pick_mx = 640.0f32
+    q.mat_pick_my = 360.0f32
+    let ch2 = apply_material_pick(mut q, set, registry, w, h)
+    assert ch2 && q.mat_pick_mode == MAT_PICK_NONE
+    assert q.mat_rules.len() == 1u64
+    let r1 = q.mat_rules.view_of()[0u64].clone()
+    assert r1.scope_kind is .Connected
+    assert r1.positions.len() == 2u64
+    assert r1.seed_x == hx && r1.seed_y == hy && r1.seed_z == hz
+    assert rule_matches_block(r1, "minecraft:blue_stained_glass", 0i32, 63i32, 1i32)
+    assert !rule_matches_block(r1, "minecraft:blue_stained_glass", 5i32, 63i32, 0i32)
+    assert q.mat_scope is .Connected
+    assert std.text.contains(q.mat_scope_summary, "Connected · 2 blocks")
+    assert std.text.contains(q.mat_rule_summaries.view_of()[0u64], "Connected(2)")
+    // Box: corner A then corner B at the same pixel -> a one-block box.
+    mat_arm_pick(mut q, MAT_PICK_BOX_A)
+    q.mat_pick_mx = 640.0f32
+    q.mat_pick_my = 360.0f32
+    let ca = apply_material_pick(mut q, set, registry, w, h)
+    assert !ca && q.mat_pick_mode == MAT_PICK_BOX_B
+    assert q.mat_box_a[0u64] == hx && q.mat_box_a[1u64] == hy && q.mat_box_a[2u64] == hz
+    let cb = apply_material_pick(mut q, set, registry, w, h)
+    assert cb && q.mat_pick_mode == MAT_PICK_NONE
+    let r2 = q.mat_rules.view_of()[0u64].clone()
+    assert r2.scope_kind is .Box
+    assert r2.x0 == hx && r2.x1 == hx && r2.y0 == hy && r2.y1 == hy && r2.z0 == hz && r2.z1 == hz
+    assert q.mat_scope is .Box
+    assert std.text.contains(q.mat_scope_summary, "Box")
+    // Pick block mode selects the state under the cursor without changing rules.
+    mat_arm_pick(mut q, MAT_PICK_BLOCK)
+    q.mat_pick_mx = 640.0f32
+    q.mat_pick_my = 360.0f32
+    let pb = apply_material_pick(mut q, set, registry, w, h)
+    assert !pb && q.mat_pick_mode == MAT_PICK_NONE
+    assert q.mat_state_label == "blue_stained_glass"
 }

@@ -14,6 +14,7 @@ the render loop, and from M5 the **Quick mode** UI shell over the live world. `m
 | `camera.blood` | Pure camera model shared by the live loop and stills: `CameraMode` (Orbit / Fly / Iso, `next`, `label`, `hint`, `resolve_camera_arg`, `camera_chip_label`), Orbit/Iso pan + clamping (`orbit_pan`, `iso_pan`, `orbit_blocks_per_px`, `iso_blocks_per_px`, `clamp_pivot_y`), Fly look/move (`fly_forward`, `fly_right`, `fly_look`, `fly_look_at`, `fly_move_vector`, speed step, `fly_from_orbit`, `orbit_from_fly`), iso zoom, view-projections with explicit vertical FOV (`orbit_view_proj_fov`, `fly_view_proj_fov`, `iso_view_proj` ortho D3D 0..1 + aspect, `camera_view_proj_fov`, `camera_still_view_proj_fov`, `fov_rad_from_deg`; `FOV_MIN_DEG` 25 / `FOV_MAX_DEG` 80), `camera_shade_eye` / `camera_focus` / `camera_focus_dist`, Home focus cycle (`home_step`), time step (`time_step_hours`), region re-center (`recenter_threshold`, `recenter_chunk`), 256-bit held-key helpers (`key_set`, `key_is`, `keys_clear`) and the virtual-key constants (incl. `KEY_1`/`KEY_2` for Ctrl+1/Ctrl+2). |
 | `studio.blood` | Studio workspace shell + live overrides + panel widgets: `LookTweaks` (per-field `has_*` flags + absolute values, Exposure as a multiplier; `apply_tweaks`, `tweak_count`, `tweaks_any`), tab/section/control-id constants, `SIZE_PRESETS` (8: 1080p → 8K incl. 1024/2048/4096 squares + 2160×3840 vertical), `studio_build_rows` (fixed-size stack array of `StudioRow`s with screen rects + `vis` clip flag from the shared scroll offset — same list drives hit-testing and drawing; Look → Recipes grid `CID_B_RECIPE0..6`, World → Find a shot list `CID_B_SHOT0..4` + `CID_B_SHOT_NEXT`), `QuickState` Studio helpers (`set_studio`, `set_studio_tab`, `toggle_section`, `reset_tweaks`, `dof_on`, `focus_dist`, `effective_template`, `cycle_template`, `set_size_preset`, `size_preset_active`, `target_label`, `home_goto`, `reset_camera`, `reset_all_settings`, `to_settings`), slider specs/value mapping/clamping/reset (`studio_slider_*`, `slider_track_rect`), cycle/toggle/button logic (`studio_control_click` incl. recipes + shots, `studio_cycle_step` incl. prev/next aspect, `particle_kind_title`), slot-cached number formatting (`fmt_cached`, `studio_slider_text`, `studio_rig_text` — no per-frame string building), `StudioInfo`/`StudioStrings` read-only info strings, path/format helpers (`path_basename`, `brief_text`, `format_block_pos`, `round_dec`, `wrap_deg_180`), widgets (`panel_slider`, `panel_toggle`, `panel_cycle`, `panel_button`, `section_header`, `info_row`, `info_wide`, `studio_dot`), `draw_studio` + rail/row drawing, and interaction (`studio_on_mouse_down`, `studio_on_mouse_drag`, `studio_on_wheel`, `studio_scroll_clamped`, `studio_wheel_scroll`). |
 | `settings.blood` | App-level `settings.json` (`%LOCALAPPDATA%\Voxel\settings.json`): `AppSettings` (`@derive(std.Json)`: `theme` system/dark/light, `studio_on`, `look`, `filter`, `fx_layer`, `aspect`, `template` ("" = follow aspect), `still_w`/`still_h` (0 = default), `out_dir` override, `samples` 1..32, `format` png/jpg/webp, `quality` 1..100, `transparent`), `normalize_settings`, `normalize_appearance`, `resolve_theme_name` (System → dark today; no OS registry API in std), `appearance_summary`, `encode_app_settings`, `decode_app_settings` (corrupt / wrong-typed JSON → defaults), `app_data_dir`, `settings_file_path`, `load_app_settings`, `save_app_settings`. |
+| `materials.blood` | Material overrides (M15): `MaterialRule` (selector, `ScopeKind` World/Single/Box/Connected + positions, `MaterialClass` Auto/Water/Glass/Ice/Emissive/Metal/Foliage/Snow/Stone, texture layer, tint multiplier, emissive light colour/power/intensity/radius), `normalize_material_rule` / `normalize_material_rules`, `materials.json` codec (`encode_material_rules`, `decode_material_rules`, `material_file_path`, `load_material_rules`, `save_material_rules` — corrupt/missing → `[]`), `rule_matches_name` / `rule_scope_contains` / `rule_matches_block` (ordered rules, later wins per aspect), `extra_material_textures`, `compile_material_overrides` (`mesh.MatOverrides` bound to the table), `flood_connected` / `flood_connected_info` / `resolve_connected_rule` / `resolve_material_rules` (6-neighbour same-state fill, cap 100k, sorted positions), `material_light_for` / `rule_light_scan_flags` (light intensity/radius/colour, class Emissive on non-emissive blocks, Water/Glass/Ice/Snow/Stone switch emitters off), `rule_kind_touched` / `material_kind_for` (water/metal scan class overrides), `scan_state_counts` (block-name inventory sorted by count, preformatted labels), `raycast_blocks` (voxel DDA) + `apply_material_pick`, `parse_material_rule_arg` (`--mat` syntax), Studio editor state helpers on `QuickState` (`set_material_context`, `mat_select_state`, `mat_select_rule`, `mat_ensure_rule`, `mat_cycle_class`/`_texture`/`_color`, `mat_toggle_emissive`, `mat_choose_scope_world`, `mat_arm_pick`, `mat_slider_value`/`_set`/`_reset`, `mat_toggle_rule`, `mat_delete_rule`, `mat_clear_rules`, `refresh_material_view`, `mat_rule_summary`, `mat_pick_hint`). See "Material overrides (M15)". |
 | `theme.blood` | Design tokens from `docs/ui-drafts.md` ("Colors — dark and light themes"): `Theme.dark()` / `Theme.light()` / `theme_for(name)`, RGBA8 packing helpers (`rgba`, `rgb`, `with_alpha`), `clamp01`, `lerpf`. |
 | `ui.blood` | 2D primitives over `gpu.UiBatch` (rects, rounded rects via CPU triangle fans, circles, panels, outlines, text helpers) and the Voxel widgets: `chip`, `primary_button`, `plain_text_toggle`, `slider`, plus `Rect` + `hit(rect, x, y)`. |
 | `filters.blood` | Camera-filter table (10 film-style filters: `FilterSpec`, `filters()`, `filter_at`, static allocation-free `filter_label`/`filter_name`/`filter_id_at`, `next_filter`/`prev_filter`, `filter_index_of`, `resolve_filter_arg`) and the pure `apply_filter(rig, spec)` merge over a `LightRig` (multiplicative bloom/sat/contrast/exposure/tint/gamma, additive lift/vignette/warmth/halation/grain, mono max; FX fields pass through). |
@@ -37,14 +38,30 @@ voxel [--world <folder>] [--jar <path>] [--radius N] [--demo mesh|gradient]
       [--credits "TITLE | BY AUTHOR"] [--logo <path.png>] [--mark "text"] [--out <dir>]
       [--samples N] [--format png|jpg|webp] [--quality Q] [--transparent]
       [--batch <outdir>] [--batch-recipes a,b,c] [--batch-size WxH] [--headless] [--clock S]
+      [--mat RULE ...]
 ```
 
 - `--world DIR` — render a Minecraft Java world around the player/spawn (the only mode with the
   Quick/Studio UI shell). `--jar`, `--radius` (0..8, default 4) as before.
 - `--studio` — start in Studio mode (48 px rail + 320 px panel over the world) instead of Quick.
-- `--no-settings` — skip loading and saving `%LOCALAPPDATA%\Voxel\settings.json` (deterministic
-  captures/smoke runs). Without it the app loads `settings.json` on startup and writes it when a
-  persisted setting changes and on exit; CLI flags override loaded settings.
+- `--no-settings` — skip loading and saving `%LOCALAPPDATA%\Voxel\settings.json` and
+  `%LOCALAPPDATA%\Voxel\materials.json` (deterministic captures/smoke runs). Without it the app
+  loads `settings.json` + material rules on startup and writes them when a persisted setting /
+  rule changes and on exit; CLI flags override loaded settings.
+- `--mat RULE` — per-block / per-zone material override rule (repeatable, world mode; see
+  "Material overrides (M15)"): `SELECTOR:key=value,...`, e.g.
+  `--mat "blue_stained_glass:class=water,scope=connected,at=500,70,900"` (flood-fills the seed's
+  block state at load) or `--mat "lantern:intensity=4,radius=24,scope=single,at=10,64,20"`.
+  Selector = block name or `*` pattern (`*stained_glass*`, `*_glass`, `blue_*`, `*`), optional
+  `minecraft:` namespace. Keys: `class=auto|water|glass|ice|emissive|metal|foliage|snow|stone`,
+  `scope=world|single|connected|box` (default `world`), `at=x,y,z` (required for single /
+  connected seed), `box=x0,y0,z0,x1,y1,z1` or `x0=..,y0=..,z0=..,x1=..,y1=..,z1=..` (box),
+  `texture=NAME` (`minecraft:water_still` or `block/water_still`), `tint=r,g,b` (vertex-tint
+  multiplier 0.05..4 each), `color=r,g,b` (emissive light colour), `power=P` (0.05..10 base-power
+  multiplier), `intensity=I` (0.05..8 local-light multiplier), `radius=R` (0..64 blocks), `off`
+  (rule created disabled). CLI rules are appended after persisted `materials.json` rules so they
+  win aspect by aspect; connected scopes flood-fill the loaded region once at load (seed air or
+  missing → exit 2); bad syntax → exit 2 with a message.
 - `--demo mesh|gradient` — demo modes, unchanged (no UI drawn; mesh demo renders through the
   HDR/post chain).
 - `--theme dark|light` — UI theme tokens (default: settings `theme`, which defaults to `system`
@@ -413,8 +430,8 @@ F9, wheel zoom over the viewport, RMB orbit/pan). Stills and `--frames` work unc
 - **Top bar (48 px) / status bar (28 px):** identical rects to Quick mode (`QuickLayout.compute`
   returns the same top-bar rects plus `studio`, `rail`, `panel`, `panel_view`), so nothing jumps
   when switching. The frame guide is skipped in Studio mode (Quick mode unchanged).
-- **Left icon rail (48 px, surface0):** 7 tabs — `W` World, `L` Look, `C` Camera, `F` Finishing,
-  `O` Overlay, `R` Render, `S` Settings — each a 40×46 item (20 px rounded letter tile + 8 px
+- **Left icon rail (48 px, surface0):** 8 tabs — `W` World, `L` Look, `C` Camera, `F` Finishing,
+  `O` Overlay, `R` Render, `S` Settings, `M` Materials — each a 40×46 item (20 px rounded letter tile + 8 px
   label); active tab = `selected` fill + 2 px amber bar on the left edge + amber tile + text1
   label; hover = `hover` fill. Clicking selects the tab and resets the scroll.
 - **Panel (`x = 48..368`, 320 px, surface1, 1 px hairlines on both vertical edges, 40 px tab
@@ -514,6 +531,16 @@ F9, wheel zoom over the viewport, RMB orbit/pan). Stills and `--frames` work unc
   `Reset all settings` (System theme, Golden Hour look → clears tweaks/filter/FX/time, 16:9,
   template follows aspect, default still size, default output folder; Studio mode and the active
   tab stay).
+- **Materials (M15, tab `M`):** Block states list (8 per page, `‹ Prev` / `Next ›`, page label
+  `1/13 · 99 states`, `Pick block`) → Override editor (Editing row, Class cycle Auto/Water/Glass/
+  Ice/Emissive/Metal/Foliage/Snow/Stone, Texture cycle Auto + every valid texture-bank layer,
+  Tint R/G/B sliders 0.2..2.0×, Makes emissive toggle, Light intensity 0.25..8×, Light radius
+  0..32 b, Light colour cycle Auto/Warm/Cool white/Cyan/Orange/Red/Violet) → Scope (2×2 buttons
+  World / Single / Connected / Box, scope summary + pick hint rows) → Rules list (per-rule row:
+  summary left, `On`/`Off` toggle zone, `×` delete zone, click = select for editing; up to 10
+  rows shown, `1/2 rules enabled` info, `Clear all rules`). Every control edits the selected
+  state's rule live; the first change creates one (exact state name, current scope). See
+  "Material overrides (M15)".
 
 ### Live overrides (`LookTweaks`)
 
@@ -1179,6 +1206,284 @@ window; all in `captures\`, gitignored):
   JPG only and has no Studio row yet); accumulation is sample-count based (no time budget /
   progress / cancel, no tiled 8K accumulation, no EXR/16-bit output); JPG is baseline 4:4:4;
   batch overwrites deterministic file names (no `-2` suffix); in-app batch previews are
-  1280-long-edge and each recipe frame blocks briefly (GPU still ~50–150 ms); clipboard holds
+  1280-long-edge and each recipe frame blocks briefly (GPU still ~50-150 ms); clipboard holds
   only the last in-app PNG still (not JPG/WebP or batch files); named shots / saved-shot list
   is still open; headless still creates a hidden Win32 window (not a windowless device path).
+
+## Material overrides (M15)
+
+Per-block / per-zone overrides of material class, texture, tint and light, applied at mesh time
+and in the app's light / water / metal scans — **without touching `mcdata`** (the tables stay the
+base; rules refine them per block).
+
+### Rule model (`app/materials.blood`)
+
+- `MaterialRule { id, enabled, selector, scope_kind, sx/sy/sz, x0..z1, seed_x/y/z,
+  connected_name, positions: Vec<MatPos>, class, texture, tint_r/g/b, em_color_r/g/b, em_power,
+  em_intensity, em_radius }`.
+- **Selector**: block name or small glob — exact `minecraft:lantern`, `prefix*`, `*suffix`,
+  `*contains*`, `*`, multiple `*` allowed (`blue*glass`). Compared on the stripped, lowercased
+  block path (namespace `ns:` and state suffix `[...`/`|...`/`{...` removed), ASCII
+  case-insensitive: `minecraft:Blue_Stained_Glass` matches `blue_stained_glass`.
+- **Scope** (`ScopeKind`): `World` (every block of that state), `Single { x,y,z }`, `Box`
+  (inclusive axis-aligned `x0..x1, y0..y1, z0..z1`, normalized to min/max at load), `Connected
+  { seed_x/y/z, connected_name, positions }` — an explicit, sorted, deduplicated position list
+  captured at pick/CLI-resolve time by a 6-neighbour breadth-first flood fill over the loaded
+  chunks from the seed, following **only blocks whose registry state name equals the seed's**
+  (so only the connected blue-glass cluster becomes water; identical glass elsewhere stays
+  glass), capped at `MAT_CONNECTED_CAP = 100_000` blocks. Positions outside the currently
+  loaded region simply never match; a resolved rule keeps its captured list (no re-flood on
+  region reload).
+- **Ordering**: rules are evaluated in order; a later matching rule overrides an earlier one for
+  the same aspect (class / texture / tint / light parameter); an aspect a rule leaves unset is
+  kept. `class=auto` = "no class change" (does not reset an earlier rule's class).
+- **MaterialClass → mesher** (`mesh.MCLASS_*` via `compile_material_overrides`):
+  - `Auto` — no classification change.
+  - `Water` — translucent + `VERTEX_WATER`, not opaque, cutout cleared, untinted quads get the
+    water colormap tint (`tint_kind` forced to water); synthetic cull group `MAT_GROUP_WATER`.
+  - `Glass`, `Ice` — translucent, not water (clears `VERTEX_WATER`), cutout cleared; shared
+    synthetic cull group `MAT_GROUP_GLASS`.
+  - `Emissive` / `Metal` / `Foliage` — sets `VERTEX_EMISSIVE` / `VERTEX_METAL` / `VERTEX_LEAF`
+    on non-translucent quads (each clears the other two flags; translucent quads never carry
+    them).
+  - `Snow`, `Stone` — forced solid: non-translucent, non-water; opaque again when the baked
+    model is a full 0..1 cube (`StateMesh.full_cube`).
+- **Texture override**: layer name normalized to the bank form (`minecraft:water_still` →
+  `block/water_still`; bare names get `block/`); every rule's texture is added to the
+  `TextureBank` before baking (`mesh.bake_registry_with_textures`, appended after the model
+  textures so existing layer indices stay stable); a name that still is not in the bank (layer
+  0) is ignored.
+- **Tint override**: `tint_r/g/b` is a **multiplier** (0,0,0 = no override); when on, each
+  component is clamped 0.05..4 (a non-positive component counts as 1.0) and multiplied into the
+  packed sRGB vertex tint (`mesh.mat_tint_mul_packed`), clamped to 255 — so for an untinted
+  texture a factor 0.5 is ≈ 0.22 in linear light (UI range 0.2..2.0×).
+- **Light override** (`em_*`, light-only rules can be `class=auto`): evaluated in
+  `material_light_for` — base spec from `mcdata.emissive_for`, or defaults (warm white
+  `1.0, 0.82, 0.58`, power 1.0, radius 10) when a rule makes a non-emissive block emissive with
+  `class Emissive`; `Water/Glass/Ice/Snow/Stone` switch an emitter off; `em_color_*` (any > 0)
+  replaces the colour, `em_radius` (> 0) the radius, `em_power` (> 0) the base-power multiplier,
+  `em_intensity` (> 0) the local-light multiplier. Final local light intensity =
+  `base_power × em_power × em_intensity × LIGHT_INTENSITY_SCALE (0.50)`; a lantern (power 3.2,
+  radius 12) at `intensity=4, radius=26` is 4× brighter with a 26-block pool.
+- **Water / metal scan** (`scan_water_metal_rules`): a Water-class block counts as water (so a
+  glass-as-water pond raises the caustics `water_level`), Metal as metal, and
+  Glass/Ice/Snow/Stone/Emissive/Foliage switch the block's water/metal classification off.
+  Other blocks keep the base `mesh.name_is_water` / `name_is_metal` kind.
+- **Persistence**: `%LOCALAPPDATA%\Voxel\materials.json` (`{ "version": 1, "rules": [...] }`
+  via `std.json`; enums in `snake_case`). Global (not per world/save): selectors match state
+  names and scopes carry world positions, so rules apply to whatever region is loaded. Missing /
+  unreadable / corrupt / wrong-typed documents load as `[]`; valid ones are normalized (clamps,
+  box corner order, sorted + deduped positions, dropped empty selectors, repaired ids).
+  Saved on every rule change (when the remesh runs) and on exit; skipped with `--no-settings`
+  (no load, no save — deterministic captures). `Clear all rules` removes every rule.
+- **CLI `--mat RULE`**: repeatable, world mode only, parsed by `parse_material_rule_arg`; see
+  the flag description above. CLI rules are appended after persisted rules; connected seeds are
+  flood-filled after the initial chunk decode and before the first scan/bake/mesh; a connected
+  CLI rule whose seed has no block exits 2 (`--mat: connected rule for '…' found no block at
+  seed (x, y, z)`); syntax errors exit 2 with the message.
+
+### Mesher mechanics (`mesh/overrides.blood`, `mesh/mesher.blood`)
+
+- `mesh.MatOverrides { rules: Vec<MatOverrideRule>, state_start, flat }` is bound once per build
+  with `MatOverrides.bind(table)`: for each state id, the indices of rules whose selector matches
+  that state's name (in rule order) are flattened into `flat[state_start[s]..state_start[s+1]]`.
+  States with no bound rules take the unchanged fast path (`ov_on` is false when there are no
+  rules, so the no-rule pipeline has zero override work).
+- `mesh_chunk` / `mesh_chunk_at` keep their signatures (empty override set);
+  `mesh_chunk_ov` / `mesh_chunk_at_ov` take `view MatOverrides` (the app's parallel mesher
+  closure captures it like the table/tint views).
+- Per section, the neighbor-info grid (bit 0 opaque, bit 1 translucent, bit 2 cutout, bits 8+
+  cull group) is filled with **effective** info when overrides are active: cells of rule-touched
+  states call `mat_eval_block` and `mat_info_from_eval`; a uniform section whose state is touched
+  builds a full 4096-cell effective grid instead of the constant fast path. Cross-section /
+  cross-chunk neighbor queries (`neighbor_info`) resolve out-of-section states through
+  `mat_effective_info(ov, table, state_id, base_info, wx, wy, wz)`, so a block turned translucent
+  stops culling opaque neighbours even across chunk borders, and AO samples the effective grid.
+- In the emit loop each block of a touched state evaluates its effective classification
+  (`MatEval`: translucency, water flag, opaque-like, clear-cutout, emissive/leaf/metal flags,
+  water class, cull group, texture layer, tint multiplier). Quads of translucent overrides go to
+  the translucent `MeshBuffers` with `VERTEX_TRANSLUCENT | VERTEX_WATER` (Water) or
+  `VERTEX_TRANSLUCENT` (Glass/Ice); texture overrides swap the quad layer; tint overrides
+  multiply the packed tint; `StateMesh` gained `full_cube` and precomputed
+  `water/emissive/leaf/metal` booleans so the hot loop no longer re-scans names per block.
+- Emissive surface gain is still the global `emissive_gain` (`VERTEX_EMISSIVE` only carries the
+  flag) — a per-block surface gain would need new vertex data and is a known gap; the rule's
+  colour/power/intensity only drive the local light pool.
+
+### Light scan, water level and state inventory (`app.blood`)
+
+- `collect_emissive_into(set, coords, registry, pivot, cands, rules)` resolves per-state scan
+  flags once (`rule_light_scan_flags`: `touched` = any enabled rule matches the name, `possible`
+  = base emissive or a matching rule with class Emissive). Untouched states keep the original
+  fast path; touched states evaluate `material_light_for` per block (candidate position =
+  block centre + 0.5, intensity = `power × 0.50`, radius/colour from the rule). The load
+  report's `lights:` line now lists rule-made emitters by block path (e.g.
+  `gold_block x12`, `blue_glazed_terracotta x398`).
+- `scan_water_metal_rules` counts rule water/metal classes as described above; `water:` line /
+  `water_level` follow.
+- `scan_state_counts` sums placed blocks **per block name** across all property/state ids
+  (e.g. every `minecraft:snow` layer state under `snow`), sorted by count desc then name, with a
+  preformatted `label` (`blue_stained_glass · 37`, trimmed to 32 bytes) — built once per load.
+
+### Applying rules (remesh path in `app.blood`)
+
+- `load_region` = `reset_region_runtime` → decode chunks → `resolve_material_rules` →
+  `build_region_resources(full=true)`; `build_region_resources` runs the emissive/water/metal
+  scans, (full only) Find-a-shot + state inventory + texture list, bakes with
+  `bake_registry_with_textures(pack, registry, extra_material_textures(rules))`, compiles
+  `rs.mat_ov = compile_material_overrides(rules, table)`, uploads the texture array, meshes all
+  chunks with `mesh_chunk_at_ov` in parallel and uploads.
+- Any rule change sets `q.mat_dirty`; the render loop then calls `remesh_region` — **no chunk
+  re-decode**: destroys old GPU meshes/texture array, clears/reuses buffers, rescans
+  lights/water/metal, re-bakes, re-meshes, re-uploads (camera / look / time untouched), prints
+  `materials: applied N rules, remeshed in X ms (Q quads, T trans quads, E emissive, water Y L)`,
+  saves `materials.json`, and marks the Studio info dirty. Streaming reloads reuse the current
+  rule list (already-resolved connected positions are kept). Timings (CardyCraft radius 5,
+  121 chunks): one rule remesh 584–742 ms (vs 529–740 ms full load); unmodified load mesh
+  28–32 ms, with rules 27–33 ms.
+- Picking: `camera_pick_ray` (camera.blood, pure, matches `camera_view_proj_fov` exactly:
+  Orbit/Fly perspective from the eye, Iso parallel from the ortho plane) → `raycast_blocks`
+  (Amanatides–Woo voxel DDA over `ChunkSet.state_at`, first existing non-air state) →
+  `apply_material_pick` (Single = block under cursor; Connected = flood fill of that state;
+  Box = corner A then B; Pick block = select state only; a miss keeps the mode armed and toasts;
+  Esc cancels).
+
+### Studio → Materials tab
+
+- Inventory rows (`RK_MATSTATE`, 8 per page, page label `1/13 · 99 states`, `‹ Prev`/`Next ›`
+  when more than one page; selected row = accent hairline). Clicking selects the state; if an
+  exact (wildcard-free) rule for that state exists it becomes the edited rule, otherwise the
+  editor shows defaults and the first control change creates one. `Pick block` arms a viewport
+  pick that selects any block's state (even outside the visible page).
+- Editor rows: `Editing` (state path), Class cycle, Texture cycle (Auto → every valid bank
+  layer → Auto, short names), Tint R/G/B sliders (0.2..2.0×; first change seeds 1,1,1; dragging
+  all back to 1.0× clears the tint override), Makes emissive toggle (class Emissive ↔ Auto),
+  Light intensity (0.25..8×, 1.0× = unset), Light radius (0..32 b, 0 = table default, integer),
+  Light colour cycle (Auto / Warm / Cool white / Cyan / Orange / Red / Violet).
+- Scope: `World | Single / Connected | Box` 2×2 buttons — `World` immediately switches the
+  edited rule to World; `Single` / `Connected` / `Box` arm the viewport pick (toast + `Pick`
+  hint row, Esc cancels; the armed button is highlighted). A completed pick writes the scope
+  (Single position; Connected seed + sorted positions; Box min/max corners) into the rule for
+  the picked state (Single/Connected select the picked state; Box keeps the state being edited).
+  Summary row (`Scope`): `World (all granite)`, `Single (x, y, z)`, `Connected · 3 blocks
+  (seed 506, 68, 903)`, `Box (x0, y0, z0)–(x1, y1, z1)`.
+- Rules list: up to 10 rule rows (`RK_MATRULE`): summary (`granite → Water · World · tex · t…`,
+  `cobblestone_wall · Connected(3) · light ×4`, trimmed to 38 bytes), `On`/`Off` toggle zone
+  (right 24..56 px) and `×` delete zone (right 24 px); clicking the row selects the rule and its
+  state for editing. `Rules` info row shows `1/2 rules enabled` / `No material rules`;
+  `Clear all rules` button deletes everything. Clicking a scope button, rule row or enabling/
+  toggling triggers the remesh + save line; `mat_dirty` is drained in the render loop before the
+  frame is drawn.
+- Interaction details: left clicks in the viewport only reach the pick path while a pick mode is
+  armed; clicks on rail/panel are consumed by the Studio shell first; the rail has 8 items
+  (`studio_rail_item(lo, 7)` = Materials). All displayed Materials strings are preformatted in
+  `refresh_material_view` on state change (inventory labels, page label, scope summary, rule
+  summaries, counts) and all per-frame drawing uses static or precomputed strings — no per-frame
+  allocations.
+
+### Verification (CardyCraft, radius 5 unless noted, RTX 3060 Laptop)
+
+- **Tests**: `blood test mesh gpu app` → 110 passed, 0 failed (22 mesh incl. 9 new override
+  tests; 88 app incl. 10 new materials tests: class mapping/presets/normalization, name/scope/
+  order, JSON round-trip + corrupt/partial + id repair, `--mat` parser valid/errors,
+  flood-fill clusters/cap/stop-on-other-state/connected resolve, light evaluation + scan
+  integration, water-metal class scan, state inventory aggregation, `camera_pick_ray` +
+  `raycast_blocks` DDA, Studio editor flow + rows/pager, `apply_material_pick` single/connected/
+  box/pick-block). `blood check mesh gpu app` ok; `blood lint mesh gpu app` → 0 findings.
+  Workspace-wide `blood test` includes the other agent's WIP `anvil/` package — see report.
+- **Smoke**: `--frames 60` exit 0 (60 frames in 0.57 s, 889,845 quads, 6,920 trans quads,
+  13,153 water, 1,213 metal, 974 emissive, 118 layers); `VX_D3D12_DEBUG=1 --frames 20` with a
+  texture/tint rule: exit 0, no debug-layer output; `--demo mesh` / `--demo gradient` exit 0;
+  `--help` lists `--mat`; bad `--mat` syntax → exit 2 with message; `--mat` without `--world` →
+  exit 2; connected seed with no block → exit 2 after the load log.
+- **CLI rule end-to-end** (`--mat "blue_stained_glass:class=water,scope=connected,at=-196,273,688"`
+  at `--center-chunk -16 48`, the glass dome of the Winter Wonderland build): connected fill =
+  **647 blocks** (largest blue-stained-glass cluster; 5 other clusters of 22/22/19/11/11 blocks
+  stay glass), `water:` 13,148 → 13,795 blocks, `water level Y` 72 → **274** (the glass-water
+  roof raises the caustics level), trans quads 13,863 → 14,111, load mesh 28–30 ms,
+  `materials: 1 rules loaded (1 enabled, 1 mesh overrides)`.
+- **Persistence**: edited a rule live in Studio without `--no-settings` → `materials.json`
+  written (`{"version":1,"rules":[{"id":1,...,"selector":"minecraft:granite","scope_kind":"world",
+  "class":"water",...}]}`); a second run loaded it (`materials: 1 rules loaded (1 enabled,
+  1 mesh overrides)`, water 13,153 → 70,352 blocks, quads 889,845 → 946,979, 106 translucent
+  meshes, exit 0). Backups of the profile files were restored afterwards.
+- **Memory**: idle world mode (radius 5) private bytes flat at **394.4 MB** for 22 s
+  (t=0,2,…,22 all 394.4); 4 repeated live rule applies (granite class Water → Glass → Ice →
+  Emissive, each a full remesh): 392.4 MB → 410.1 / 410.9 / 411.9 / 409.5 MB → **388.6 MB**
+  after 4 s settle (bounded, no growth per apply); remesh 608–709 ms each; exit 0.
+- **No-rules still**: `--radius 4 --size 1920x1080 --clock 2.0` golden-hour render is visually
+  identical to the old `captures\still-golden.png` (mean abs diff 7.8/255, 22 % pixels > 8 —
+  animated particles/grain/clouds differ because the old capture had no fixed clock); no-rule
+  meshing goes through the same `mesh_chunk` implementation with `ov_on = false`, and all
+  pre-existing mesh tests (exact flags/quads/counts) still pass.
+- **Scripted Studio test** (PowerShell `PostMessage`, 1280×720, `--no-settings --studio`):
+  open Materials tab → select `granite · 57199` → Class cycle (`Water`) → Texture cycle
+  (`bedrock`) → Tint R slider (0.62×) → scroll → `Connected` + viewport click at (700, 470)
+  (picked `cobblestone_wall` at (506, 68, 903), **3 blocks**) → `World` → toggle rule 0 off →
+  delete rule 0 → scroll → `Clear all rules`. Eight remesh lines: 7× `materials: applied 1/2
+  rules, remeshed in 584–641 ms (946,979 quads, 12,144 trans quads)` + final `applied 0 rules,
+  remeshed in 551 ms (889,845 quads, 6,920 trans quads)` back to baseline. F9 saved
+  3840×2160 (385 ms); app alive after F9; `WM_CLOSE` → exit 0; no leftover processes.
+
+### Captures (`captures\`)
+
+- `m15-lamp-base.png` — reference, no rules: `--preset starry_night --elev 16` at the player
+  pivot (the hut garden with soul lanterns).
+- `m15-lamp-boost.png` — same view + `--mat "soul_lantern:intensity=4,radius=26,
+  color=1,0.62,0.28,scope=single,at=498,71,897"`: that one soul lantern casts a large **warm**
+  pool over the hut while the other identical soul lanterns stay dim cool-cyan.
+- `m15-water-glass.png` — `--preset blue_hour --center-chunk -16 48 --fly -160 340 688` +
+  `--mat "blue_stained_glass:class=water,scope=connected,at=-196,273,688"`: the 647-block
+  connected blue-stained-glass cluster of the glass dome renders as glossy deep-navy water
+  (water shader, refracting/absorbing through the shell) while the five untouched
+  blue-stained-glass clusters (22/22/19/11/11 blocks) and panes stay light-blue glass.
+- `m15-water-glass-tex.png` — same view with `texture=minecraft:water_still,tint=0.7,0.9,1.2`
+  added (texture layer + tint override on top of the water class).
+- `m15-emissive-override.png` — `--preset starry_night --elev 16` +
+  `--mat "snow:class=emissive,intensity=0.8,radius=9,color=1,0.72,0.4,scope=box,
+  x0=510,y0=68,z0=893,x1=514,y1=68,z1=897"`: a 5×5 snow patch in front of the hut becomes
+  emissive and casts a warm light pool (`snow x25` in the lights line; `VERTEX_EMISSIVE` surface
+  glow + local lights).
+- `m15-texture-swap.png` — `--preset golden_hour --elev 16` + `--mat "snow:class=stone,
+  texture=minecraft:gold_block,tint=1.0,0.85,0.5,scope=box,x0=506,y0=68,z0=890,x1=522,y1=68,
+  z1=902"`: the box of snow ground becomes opaque gold-block-textured, warm-tinted tiles.
+- `m15-ui-materials.png` — live window, Studio → Materials tab (8-tab rail with `M`, Block
+  states list `deepslate · 1562207` … `andesite · 48481`, `1/13 · 99 states`, `Pick block`,
+  Override: Editing/Class/Texture/Tint R/G/B/Makes emissive, scrolled view).
+- `m15-ui-picked.png` — after live edits on `granite · 57199`: Class `Water`, Texture
+  `bedrock`, Tint R `0.62×` (three remesh lines, 3×3 granite now renders as water).
+- `m15-ui-connected.png` — scrolled to Scope after a viewport `Connected` pick: `Editing
+  cobblestone_wall`, Scope `Connected · 3 blocks (seed 506, 68, 903)`, Connected button
+  highlighted, `Pick —`.
+- `m15-ui-rules.png` — scrolled to Rules: two rule rows (`granite → Water · World · tex · t…`
+  On and `cobblestone_wall · World (off)` Off/×), `1/2 rules enabled`, `Clear all rules`.
+
+### Known gaps
+
+- Emissive surface gain is not per block: `VERTEX_EMISSIVE` is a flag and the world shader uses
+  the global `emissive_gain × EMISSIVE_SURFACE_GAIN`, so an `Emissive` rule glows at the same
+  albedo-scaled surface brightness as table-emissive blocks; `em_power` / `em_intensity` /
+  `em_color` only tune the local light pool (a per-block gain needs new vertex data / packing).
+- A water-class plane over empty air (e.g. the glass dome roof) reads very dark: the water
+  shader's depth-based absorption sees the far background through it (expected absorption, not
+  a bug); place water over nearby geometry for bright refraction.
+- Water/metal classification follows classes only for the scan; a rule's texture/tint never
+  changes the water level. The water level stays a global max water top (one glass-water pond
+  above real water raises caustics everywhere below it).
+- Overridden translucent blocks use synthetic cull groups (`0xFFF0` water / `0xFFF1` glass): an
+  overridden block adjacent to a native water/glass block draws the shared face twice (harmless
+  double blend); overridden blocks cull among themselves.
+- No brush/freehand painting (Single / Box / Connected / World only); box picks use two single
+  block clicks (no drag); Connected capture is capped at 100,000 positions and follows exact
+  state *name* (a seed's different property state is still the same block name).
+- Rules are global (`%LOCALAPPDATA%\Voxel\materials.json`), not stored per world or in scenes;
+  no undo; no named rule presets; the rules list shows at most 10 rows in the panel (all rules
+  still apply); texture cycle walks every bank layer (no search/picker); picking uses the live
+  camera aspect and ignores the frame-guide crop.
+- `--mat` parsing: `scope=box` accepts `box=x0,y0,z0,x1,y1,z1` or the six `x0..z1` keys; no
+  quoted/escaped selectors; numeric keys are non-negative (positions via `at`/`box` accept
+  negatives); unknown JSON enum values invalidate the whole `materials.json` (falls back to no
+  rules rather than skipping the bad rule).
+- Light candidate selection is unchanged (nearest 64 of 512 uploaded per frame): a world-scope
+  rule that makes hundreds of blocks emissive near the camera can push distant lanterns out of
+  the 64 uploaded lights.

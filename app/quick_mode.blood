@@ -1795,6 +1795,31 @@ pub struct QuickState {
     /// Formatted-value cache for Studio sliders/info (slot-keyed; rebuilt only on change).
     pub fmt_key: [f32; 64],
     pub fmt_txt: [str; 64],
+    // --- Materials tab (app/materials.blood): rules, region inventory, editor + pick state ---
+    pub mat_rules: Vec<MaterialRule>,
+    pub mat_states: Vec<MatStateCount>,
+    pub mat_state_idx: u64,
+    pub mat_page: u64,
+    pub mat_rule_idx: i64,
+    pub mat_scope: ScopeKind,
+    pub mat_pick_mode: u32,
+    pub mat_pick_pending: bool,
+    pub mat_pick_mx: f32,
+    pub mat_pick_my: f32,
+    pub mat_box_has_a: bool,
+    pub mat_box_a: [i32; 3],
+    pub mat_tex_names: Vec<str>,
+    pub mat_tex_short: Vec<str>,
+    pub mat_tex_idx: i64,
+    pub mat_rule_summaries: Vec<str>,
+    pub mat_scope_summary: str,
+    pub mat_page_label: str,
+    pub mat_state_label: str,
+    pub mat_rules_label: str,
+    pub mat_next_id: u64,
+    /// Set when rules change: the app loop remeshes and saves materials.json.
+    pub mat_dirty: bool,
+    pub mat_rev: u64,
 }
 
 pub fn QuickState.new() -> QuickState {
@@ -1879,6 +1904,29 @@ pub fn QuickState.new() -> QuickState {
         last_click_ms: 0u64,
         fmt_key: [0.0f32; 64],
         fmt_txt: ["", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", ""],
+        mat_rules: Vec.new<MaterialRule>(),
+        mat_states: Vec.new<MatStateCount>(),
+        mat_state_idx: 0u64,
+        mat_page: 0u64,
+        mat_rule_idx: -1i64,
+        mat_scope: ScopeKind.World,
+        mat_pick_mode: MAT_PICK_NONE,
+        mat_pick_pending: false,
+        mat_pick_mx: 0.0f32,
+        mat_pick_my: 0.0f32,
+        mat_box_has_a: false,
+        mat_box_a: [0i32, 0i32, 0i32],
+        mat_tex_names: Vec.new<str>(),
+        mat_tex_short: Vec.new<str>(),
+        mat_tex_idx: -1i64,
+        mat_rule_summaries: Vec.new<str>(),
+        mat_scope_summary: "",
+        mat_page_label: "",
+        mat_state_label: "",
+        mat_rules_label: "",
+        mat_next_id: 1u64,
+        mat_dirty: false,
+        mat_rev: 0u64,
     }
 }
 
@@ -2264,10 +2312,16 @@ pub fn QuickState.on_event(
         gpu.Event.KeyDown { vk, repeat } => {
             key_set(mut q.keys, vk, true)
             if vk == gpu.KEY_ESCAPE {
-                // Esc clears interaction state: held keys, drags, mouse capture.
+                // Esc clears interaction state: held keys, drags, mouse capture, Materials pick.
                 keys_clear(mut q.keys)
                 q.dragging_slider = false
                 q.studio_drag_id = 0u32
+                if q.mat_pick_mode != MAT_PICK_NONE {
+                    q.mat_pick_mode = MAT_PICK_NONE
+                    q.mat_box_has_a = false
+                    q.mat_pick_pending = false
+                    q.show_toast("Pick cancelled", true, 1.8f32)
+                }
                 if q.orbit_drag {
                     q.orbit_drag = false
                     let _ = app.set_mouse_capture(false)
@@ -2346,20 +2400,26 @@ pub fn QuickState.on_event(
                     q.request_render()
                 } else if hit(lo.shot_chip, q.mouse_x, q.mouse_y) {
                     q.next_shot()
-                } else if q.studio {
+                } else if q.studio && (hit(lo.rail, q.mouse_x, q.mouse_y) || hit(lo.panel, q.mouse_x, q.mouse_y)) {
                     let now_ms: u64 = std.sys.Clock.now() / 1_000_000u64
                     let _ = studio_on_mouse_down(mut q, lo, q.mouse_x, q.mouse_y, presets, now_ms)
-                } else if hit(lo.slider, q.mouse_x, q.mouse_y) {
+                } else if hit(lo.slider, q.mouse_x, q.mouse_y) && !q.studio {
                     q.dragging_slider = true
                     q.set_time_from_slider(q.mouse_x, lo.slider)
-                } else if hit(lo.recipe_chip, q.mouse_x, q.mouse_y) {
+                } else if hit(lo.recipe_chip, q.mouse_x, q.mouse_y) && !q.studio {
                     q.next_recipe_apply(presets)
-                } else if hit(lo.filter_chip, q.mouse_x, q.mouse_y) {
+                } else if hit(lo.filter_chip, q.mouse_x, q.mouse_y) && !q.studio {
                     q.cycle_filter()
-                } else if hit(lo.aspect_chip, q.mouse_x, q.mouse_y) {
+                } else if hit(lo.aspect_chip, q.mouse_x, q.mouse_y) && !q.studio {
                     q.toggle_aspect()
-                } else if hit(lo.effect_chip, q.mouse_x, q.mouse_y) {
+                } else if hit(lo.effect_chip, q.mouse_x, q.mouse_y) && !q.studio {
                     q.cycle_fx()
+                } else if q.mat_pick_mode != MAT_PICK_NONE && hit(lo.canvas, q.mouse_x, q.mouse_y) {
+                    // Materials pick mode: the next viewport left click casts a pick ray (handled
+                    // by the app loop with the loaded chunks; Esc cancels).
+                    q.mat_pick_pending = true
+                    q.mat_pick_mx = q.mouse_x
+                    q.mat_pick_my = q.mouse_y
                 }
             }
         }

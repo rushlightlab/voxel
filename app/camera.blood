@@ -391,6 +391,51 @@ pub fn camera_still_view_proj_fov(
     )
 }
 
+/// World-space viewport pick ray through client pixel `(px, py)` of a `w` x `h` viewport for
+/// the active camera mode: returns `(origin, unit_dir)`. Matches `camera_view_proj_fov` exactly
+/// (D3D clip space, NDC y up, vertical FOV): perspective modes start at the camera eye, Iso
+/// starts on the orthographic plane through the 320-block-back eye. Used by the Materials pick
+/// modes (pure; unit-tested in `app_tests.blood`).
+pub fn camera_pick_ray(
+    mode: CameraMode, pivot: [f32; 3], azimuth: f32, elevation_deg: f32, distance: f32,
+    fly_pos: [f32; 3], fly_yaw: f32, fly_pitch: f32, iso_size: f32, fov_deg: f32,
+    w: f32, h: f32, px: f32, py: f32,
+) -> ([f32; 3], [f32; 3]) {
+    let ww: f32 = if w > 1.0f32 { w } else { 1.0f32 }
+    let hh: f32 = if h > 1.0f32 { h } else { 1.0f32 }
+    let aspect: f32 = ww / hh
+    let ndc_x: f32 = (px / ww) * 2.0f32 - 1.0f32
+    let ndc_y: f32 = 1.0f32 - (py / hh) * 2.0f32
+    let up: [f32; 3] = [0.0f32, 1.0f32, 0.0f32]
+    if mode is .Iso {
+        let eye: [f32; 3] = orbit_eye(pivot, azimuth, elevation_deg, ISO_EYE_DIST)
+        let fwd = vec3_norm(vec3_sub(pivot, eye))
+        let side = vec3_norm(vec3_cross(fwd, up))
+        let up2 = vec3_cross(side, fwd)
+        let half_h: f32 = iso_size * 0.5f32
+        let half_w: f32 = half_h * aspect
+        let origin: [f32; 3] = [
+            eye[0u64] + side[0u64] * (ndc_x * half_w) + up2[0u64] * (ndc_y * half_h),
+            eye[1u64] + side[1u64] * (ndc_x * half_w) + up2[1u64] * (ndc_y * half_h),
+            eye[2u64] + side[2u64] * (ndc_x * half_w) + up2[2u64] * (ndc_y * half_h),
+        ]
+        return (origin, fwd)
+    }
+    let eye: [f32; 3] = if mode is .Fly { fly_pos } else { orbit_eye(pivot, azimuth, elevation_deg, distance) }
+    let fwd: [f32; 3] = if mode is .Fly { fly_forward(fly_yaw, fly_pitch) } else { vec3_norm(vec3_sub(pivot, eye)) }
+    let side = vec3_norm(vec3_cross(fwd, up))
+    let up2 = vec3_cross(side, fwd)
+    let tan_half: f32 = std.f32.tan(fov_rad_from_deg(fov_deg) * 0.5f32)
+    let sx: f32 = ndc_x * aspect * tan_half
+    let sy: f32 = ndc_y * tan_half
+    let dir = vec3_norm([
+        fwd[0u64] + side[0u64] * sx + up2[0u64] * sy,
+        fwd[1u64] + side[1u64] * sx + up2[1u64] * sy,
+        fwd[2u64] + side[2u64] * sx + up2[2u64] * sy,
+    ])
+    (eye, dir)
+}
+
 /// Camera position used for shading (specular, fog, light selection): Orbit/Iso use the orbit
 /// eye at the current distance (Iso's actual ortho eye sits 320 blocks back and would put the
 /// whole region past the fog range), Fly uses the fly position.

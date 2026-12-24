@@ -1,0 +1,410 @@
+/// Material override rules for the mesher: a compact, dependency-free view of the app's
+/// per-block / per-zone material rules (class / texture / tint) evaluated inside the chunk
+/// mesher. Pure (no pack, no GPU): unit-tested in `mesh_tests.blood`; the app compiles its
+/// persisted `MaterialRule`s into a `MatOverrides` (selector bound per state) and passes it to
+/// `mesh_chunk_at_ov`.
+///
+/// Semantics (documented once, shared with the app):
+///   * Selectors match the block-state path (namespace and state suffix stripped, ASCII
+///     case-insensitive) with `*` wildcards: exact, `*suffix`, `prefix*`, `*contains*`, `*`.
+///   * Rules are evaluated in order; a later matching rule overrides an earlier one for the
+///     same aspect (class / texture / tint); an aspect a rule does not set is kept.
+///   * Scopes: World (every block of the state), Single (one block position), Box (inclusive
+///     axis-aligned block box), List (an explicit sorted list of positions — connected regions
+///     and other position sets captured by the app).
+namespace mesh
+
+pub const MCLASS_AUTO: u8 = 0u8;
+pub const MCLASS_WATER: u8 = 1u8;
+pub const MCLASS_GLASS: u8 = 2u8;
+pub const MCLASS_ICE: u8 = 3u8;
+pub const MCLASS_EMISSIVE: u8 = 4u8;
+pub const MCLASS_METAL: u8 = 5u8;
+pub const MCLASS_FOLIAGE: u8 = 6u8;
+pub const MCLASS_SNOW: u8 = 7u8;
+pub const MCLASS_STONE: u8 = 8u8;
+
+pub const MSCOPE_WORLD: u8 = 0u8;
+pub const MSCOPE_SINGLE: u8 = 1u8;
+pub const MSCOPE_BOX: u8 = 2u8;
+pub const MSCOPE_LIST: u8 = 3u8;
+
+/// Synthetic translucent cull groups for overridden translucent blocks: all water-class
+/// overridden blocks share one group and all glass/ice-class overridden blocks another, so a
+/// glass-as-water pond culls its interior faces while never merging with real water/glass
+/// groups (a shared face between an overridden block and a native one is drawn twice, which
+/// is harmless).
+pub const MAT_GROUP_WATER: u32 = 0xFFF0u32;
+pub const MAT_GROUP_GLASS: u32 = 0xFFF1u32;
+/// Texture layer sentinel: no texture override.
+pub const MAT_LAYER_NONE: u32 = 0xFFFFFFFFu32;
+
+/// One block position (used by the sorted position list of a list-scoped rule).
+@derive(Eq, Show, Copy)
+pub struct MatPos3 {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+}
+
+/// One compiled override rule understood by the mesher. `texture_layer` is already resolved
+/// against the table's `TextureBank` (only valid when `has_texture` is true); `tint` is a
+/// vertex-tint multiplier (applied to the packed sRGB tint bytes, clamped).
+pub struct MatOverrideRule {
+    pub selector: str,
+    pub class_id: u8,
+    pub has_texture: bool,
+    pub texture_layer: u32,
+    pub has_tint: bool,
+    pub tint: [f32; 3],
+    pub scope_kind: u8,
+    /// Single: the position. Box: the min corner (`sx..sz`) and max corner (`ex..ez`).
+    pub sx: i32,
+    pub sy: i32,
+    pub sz: i32,
+    pub ex: i32,
+    pub ey: i32,
+    pub ez: i32,
+    /// List scope: positions sorted by (x, y, z) for binary-search containment.
+    pub positions: Vec<MatPos3>,
+}
+
+/// All compiled rules plus the per-state selector binding: `flat[state_start[s] ..
+/// state_start[s + 1]]` lists the rule indices (in rule order) whose selector matches state `s`.
+/// Unbound (or empty) overrides are a no-op for the mesher.
+pub struct MatOverrides {
+    pub rules: Vec<MatOverrideRule>,
+    pub state_start: Vec<u32>,
+    pub flat: Vec<u32>,
+}
+
+/// Effective per-block classification after applying every matching rule (base values when no
+/// rule applies).
+@derive(Eq, Show, Copy)
+pub struct MatEval {
+    pub active: bool,
+    pub is_trans: bool,
+    pub is_water: bool,
+    pub opaque_like: bool,
+    pub clear_cutout: bool,
+    pub flag_emissive: bool,
+    pub flag_leaf: bool,
+    pub flag_metal: bool,
+    /// True when a Water class override matched: untinted quads get the water colormap tint.
+    pub water_class: bool,
+    pub group: u32,
+    pub texture_layer: u32,
+    pub has_tint: bool,
+    pub tint: [f32; 3],
+}
+
+// ---------------------------------------------------------------------------
+// Pattern matching (block path + `*` glob, case-insensitive)
+// ---------------------------------------------------------------------------
+
+/// Block path used for selector matching: strips a namespace (`ns:`), a block-state suffix
+/// (`|`, `[`, `{`), surrounding spaces and lowercases ASCII:
+/// `minecraft:Blue_Stained_Glass` -> `blue_stained_glass`, `*Stained_Glass*` -> `*stained_glass*`.
+pub fn mat_path(name: str) -> str {
+    let b: [u8] = name
+    let a: u64 = 0u64
+    let n: u64 = b.len
+    while a < n && (b[a] == 32u8 || b[a] == 9u8) { a += 1u64 }
+    let end: u64 = n
+    let i: u64 = a
+    while i < n {
+        let c: u8 = b[i]
+        if c == 124u8 || c == 91u8 || c == 123u8 {
+            end = i
+            break
+        }
+        i += 1u64
+    }
+    while end > a && (b[end - 1u64] == 32u8 || b[end - 1u64] == 9u8) { end -= 1u64 }
+    let start: u64 = a
+    let j: u64 = a
+    while j < end {
+        if b[j] == 58u8 { start = j + 1u64 }
+        j += 1u64
+    }
+    if start >= end { return "" }
+    std.text.lower(name[start..end])
+}
+
+/// Greedy `*` glob over two already-lowercased byte strings (no allocation): `*` matches any
+/// run of bytes (including none); every other byte matches itself.
+pub fn mat_glob(pat: str, text: str) -> bool {
+    let p: [u8] = pat
+    let s: [u8] = text
+    let pi: u64 = 0u64
+    let si: u64 = 0u64
+    let star: i64 = -1i64
+    let mark: u64 = 0u64
+    while si < s.len {
+        if pi < p.len && p[pi] == 42u8 {
+            star = pi.to_i64()
+            mark = si
+            pi += 1u64
+        } else if pi < p.len && p[pi] == s[si] {
+            pi += 1u64
+            si += 1u64
+        } else if star >= 0i64 {
+            pi = star.to_u64() + 1u64
+            mark += 1u64
+            si = mark
+        } else {
+            return false
+        }
+    }
+    while pi < p.len && p[pi] == 42u8 { pi += 1u64 }
+    pi == p.len
+}
+
+/// True when `selector` (block name or `*` pattern: exact `minecraft:lantern`, `*suffix`,
+/// `prefix*`, `*contains*`, `*`) matches block-state name `name`. Both sides are compared on
+/// the stripped, lowercased path part.
+pub fn mat_name_matches(selector: str, name: str) -> bool {
+    let sp = mat_path(selector)
+    if sp.len() == 0u64 { return false }
+    let np = mat_path(name)
+    if np.len() == 0u64 { return false }
+    mat_glob(sp, np)
+}
+
+/// True when the rule has no `*` wildcard (so it selects exactly one block path).
+pub fn mat_selector_is_exact(selector: str) -> bool {
+    let b: [u8] = selector
+    let i: u64 = 0u64
+    while i < b.len {
+        if b[i] == 42u8 { return false }
+        i += 1u64
+    }
+    true
+}
+
+// ---------------------------------------------------------------------------
+// Scope containment
+// ---------------------------------------------------------------------------
+
+/// True when `(x, y, z)` lies inside rule `r`'s scope (World / Single / inclusive Box / sorted
+/// position list).
+pub fn mat_scope_contains(r: view MatOverrideRule, x: i32, y: i32, z: i32) -> bool {
+    if r.scope_kind == MSCOPE_WORLD { return true }
+    if r.scope_kind == MSCOPE_SINGLE {
+        return x == r.sx && y == r.sy && z == r.sz
+    }
+    if r.scope_kind == MSCOPE_BOX {
+        return x >= r.sx && x <= r.ex && y >= r.sy && y <= r.ey && z >= r.sz && z <= r.ez
+    }
+    let ps = r.positions.view_of()
+    let lo: u64 = 0u64
+    let hi: u64 = ps.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2u64
+        let p: MatPos3 = ps[mid]
+        if p.x < x || (p.x == x && (p.y < y || (p.y == y && p.z < z))) {
+            lo = mid + 1u64
+        } else if p.x == x && p.y == y && p.z == z {
+            return true
+        } else {
+            hi = mid
+        }
+    }
+    false
+}
+
+// ---------------------------------------------------------------------------
+// Binding + evaluation
+// ---------------------------------------------------------------------------
+
+/// Empty, unbound override set (the mesher's no-override fast path).
+pub fn MatOverrides.empty() -> MatOverrides {
+    MatOverrides {
+        rules: Vec.new<MatOverrideRule>(),
+        state_start: Vec.new<u32>(),
+        flat: Vec.new<u32>(),
+    }
+}
+
+/// Builds the per-state selector binding for the current `table`: for every state id, the
+/// indices of rules whose selector matches that state's name, in rule order. Re-run whenever
+/// the table or the rules change; `MatOverrides` with no rules binds to nothing.
+pub fn MatOverrides.bind(mut ov: MatOverrides, table: MeshTable) {
+    ov.state_start.clear()
+    ov.flat.clear()
+    let entries = table.entries.view_of()
+    let n = entries.len()
+    let rn = ov.rules.len()
+    let sid: u64 = 0u64
+    ov.state_start.push(0u32)
+    while sid < n {
+        let name: str = entries[sid].name
+        if rn > 0u64 && name.len() > 0u64 {
+            let rules = ov.rules.view_of()
+            let i: u64 = 0u64
+            while i < rn {
+                let sel: str = rules[i].selector
+                if mat_name_matches(sel, name) {
+                    ov.flat.push(i.to_u32())
+                }
+                i += 1u64
+            }
+        }
+        ov.state_start.push(ov.flat.len().to_u32())
+        sid += 1u64
+    }
+}
+
+/// True when state `state_id` has at least one selector-matching rule bound.
+@inline(always)
+pub fn mat_state_has_rules(ov: view MatOverrides, state_id: u64) -> bool {
+    let n = ov.state_start.len()
+    if state_id + 1u64 >= n { return false }
+    let st = ov.state_start.view_of()
+    st[state_id] != st[state_id + 1u64]
+}
+
+/// Evaluates all rules matching state `state_id` at world block position `(wx, wy, wz)` on top
+/// of the state's base classification (`entry`, `base_info`). Cheap: only the rules bound to
+/// this state are inspected, and callers skip states with no bound rules entirely.
+pub fn mat_eval_block(
+    ov: view MatOverrides, table: view MeshTable, state_id: u32, base_info: u32,
+    wx: i32, wy: i32, wz: i32,
+) -> MatEval {
+    let su = state_id.to_u64()
+    let entries = table.entries.view_of()
+    let e0: view StateMesh = entries[su]
+    let base_trans: bool = e0.translucent
+    let base_group: u32 = if base_trans { base_info >> 8u32 } else { 0u32 }
+    let e = MatEval {
+        active: false,
+        is_trans: base_trans,
+        is_water: base_trans && e0.water,
+        opaque_like: e0.opaque,
+        clear_cutout: false,
+        flag_emissive: !base_trans && e0.emissive,
+        flag_leaf: !base_trans && e0.leaf,
+        flag_metal: !base_trans && e0.metal,
+        water_class: false,
+        group: base_group,
+        texture_layer: MAT_LAYER_NONE,
+        has_tint: false,
+        tint: [1.0f32, 1.0f32, 1.0f32],
+    };
+    let st = ov.state_start.view_of()
+    let start = st[su].to_u64()
+    let end = st[su + 1u64].to_u64()
+    let flat = ov.flat.view_of()
+    let rules = ov.rules.view_of()
+    let k: u64 = start
+    while k < end {
+        let ri = flat[k].to_u64()
+        let r: view MatOverrideRule = rules[ri]
+        if mat_scope_contains(r, wx, wy, wz) {
+            e.active = true
+            let cid = r.class_id
+            if cid == MCLASS_WATER {
+                e.is_trans = true
+                e.is_water = true
+                e.opaque_like = false
+                e.clear_cutout = true
+                e.flag_emissive = false
+                e.flag_leaf = false
+                e.flag_metal = false
+                e.water_class = true
+                e.group = MAT_GROUP_WATER
+            } else if cid == MCLASS_GLASS || cid == MCLASS_ICE {
+                e.is_trans = true
+                e.is_water = false
+                e.opaque_like = false
+                e.clear_cutout = true
+                e.flag_emissive = false
+                e.flag_leaf = false
+                e.flag_metal = false
+                e.water_class = false
+                e.group = MAT_GROUP_GLASS
+            } else if cid == MCLASS_EMISSIVE {
+                if !e.is_trans {
+                    e.flag_emissive = true
+                    e.flag_leaf = false
+                    e.flag_metal = false
+                }
+            } else if cid == MCLASS_METAL {
+                if !e.is_trans {
+                    e.flag_metal = true
+                    e.flag_emissive = false
+                    e.flag_leaf = false
+                }
+            } else if cid == MCLASS_FOLIAGE {
+                if !e.is_trans {
+                    e.flag_leaf = true
+                    e.flag_emissive = false
+                    e.flag_metal = false
+                }
+            } else if cid == MCLASS_SNOW || cid == MCLASS_STONE {
+                e.is_trans = false
+                e.is_water = false
+                e.clear_cutout = false
+                e.water_class = false
+                e.group = 0u32
+                e.opaque_like = e0.full_cube
+                e.flag_emissive = e0.emissive
+                e.flag_leaf = e0.leaf
+                e.flag_metal = e0.metal
+            }
+            if r.has_texture { e.texture_layer = r.texture_layer }
+            if r.has_tint {
+                e.has_tint = true
+                e.tint = r.tint
+            }
+        }
+        k += 1u64
+    }
+    e
+}
+
+/// Effective neighbor-info word (bit 0 opaque, bit 1 translucent, bit 2 cutout, bits 8+ cull
+/// group) for a state at a world position, used by the mesher's cross-section/chunk neighbor
+/// queries when overrides are active.
+@inline(always)
+pub fn mat_effective_info(
+    ov: view MatOverrides, table: view MeshTable, state_id: u32, base_info: u32,
+    wx: i32, wy: i32, wz: i32,
+) -> u32 {
+    if !mat_state_has_rules(ov, state_id.to_u64()) { return base_info }
+    if state_id.to_u64() >= table.entries.len() { return base_info }
+    let e = mat_eval_block(ov, table, state_id, base_info, wx, wy, wz)
+    if !e.active { return base_info }
+    mat_info_from_eval(e, base_info)
+}
+
+/// Packs an effective evaluation into the mesher's per-cell info word.
+@inline(always)
+pub fn mat_info_from_eval(e: MatEval, base_info: u32) -> u32 {
+    let info: u32 = 0u32
+    if e.opaque_like { info = info | 1u32 }
+    if e.is_trans {
+        info = info | 2u32
+        let g: u32 = if e.is_water { MAT_GROUP_WATER } else { MAT_GROUP_GLASS }
+        info = info | (g << 8u32)
+    } else if (base_info & 4u32) != 0u32 && !e.clear_cutout {
+        info = info | 4u32
+    }
+    info
+}
+
+/// Multiplies a packed RGBA8 vertex tint (`gpu.tint_rgba` layout: R bits 0..7, G 8..15, B 16..23,
+/// A 24..31) by an RGB multiplier, clamping each channel to 0..255. Alpha is kept.
+pub fn mat_tint_mul_packed(base: u32, mul: [f32; 3]) -> u32 {
+    let a: u32 = (base >> 24u32) & 0xFFu32
+    let r: f32 = (base & 0xFFu32).to_f32() * mul[0]
+    let g: f32 = ((base >> 8u32) & 0xFFu32).to_f32() * mul[1]
+    let b: f32 = ((base >> 16u32) & 0xFFu32).to_f32() * mul[2]
+    let ri: i32 = (r + 0.5f32).to_i32()
+    let gi: i32 = (g + 0.5f32).to_i32()
+    let bi: i32 = (b + 0.5f32).to_i32()
+    let rc: u32 = (if ri < 0i32 { 0i32 } else if ri > 255i32 { 255i32 } else { ri }).to_u32()
+    let gc: u32 = (if gi < 0i32 { 0i32 } else if gi > 255i32 { 255i32 } else { gi }).to_u32()
+    let bc: u32 = (if bi < 0i32 { 0i32 } else if bi > 255i32 { 255i32 } else { bi }).to_u32()
+    rc | (gc << 8u32) | (bc << 16u32) | (a << 24u32)
+}

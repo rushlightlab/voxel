@@ -1,0 +1,1869 @@
+/// Material overrides: per-block / per-zone material class, texture, tint and light rules.
+///
+/// A `MaterialRule` selects blocks by state name/pattern (`minecraft:lantern`, `*stained_glass*`,
+/// `blue_*`, `*_glass`, `*`) and applies in a spatial scope:
+///   * `World`     — every block of that state,
+///   * `Single`    — one block position,
+///   * `Box`       — an inclusive axis-aligned block box,
+///   * `Connected` — an explicit position list captured by a 6-neighbour flood fill of the
+///                   same block state at capture time (so e.g. only the stained glass used as
+///                   water becomes water while identical glass elsewhere stays glass).
+/// Rules are evaluated in order; a later matching rule overrides an earlier one for the same
+/// aspect (class / texture / tint / light parameter) and an aspect a rule leaves unset is kept.
+///
+/// Rules are global (not per world/save): they are persisted to
+/// `%LOCALAPPDATA%\Voxel\materials.json` keyed by state names and world positions and apply to
+/// whatever region is loaded (`--no-settings` skips loading and saving). The module also owns
+/// the compact compiler into `mesh.MatOverrides`, the flood fill, the light/water/metal rule
+/// evaluation used by the app scans, the block-state inventory for the Materials tab, the voxel
+/// pick raycast and the `--mat` CLI rule parser. All pure logic is unit-tested in
+/// `app_tests.blood`.
+namespace app
+
+// ---------------------------------------------------------------------------
+// Rule model
+// ---------------------------------------------------------------------------
+
+/// Material class override (maps to mesher classification flags / name heuristics).
+@derive(std.Json, std.Eq, std.Show, Copy)
+@std.Json(rename_all: "snake_case")
+pub enum MaterialClass {
+    Auto,
+    Water,
+    Glass,
+    Ice,
+    Emissive,
+    Metal,
+    Foliage,
+    Snow,
+    Stone,
+}
+
+/// Spatial scope of a rule.
+@derive(std.Json, std.Eq, std.Show, Copy)
+@std.Json(rename_all: "snake_case")
+pub enum ScopeKind {
+    World,
+    Single,
+    Box,
+    Connected,
+}
+
+/// One block position persisted with a rule (connected regions, etc.).
+@derive(std.Json, std.Eq, std.Show, Copy)
+pub struct MatPos {
+    pub x: i32 = 0i32,
+    pub y: i32 = 0i32,
+    pub z: i32 = 0i32,
+}
+
+/// One persisted material-override rule. Field conventions:
+///   * `tint_r/g/b`: vertex-tint multiplier; 0,0,0 (all three) = no tint override. When on, each
+///     component is clamped to 0.05..4 (a non-positive component counts as 1.0).
+///   * `texture`: texture layer name override ("" = keep), normalized to the bank form
+///     (`minecraft:water_still` -> `block/water_still`).
+///   * `em_intensity`: local light intensity multiplier (0 = unset, UI range 0.25..8).
+///   * `em_radius`: local light radius in blocks (0 = table/default radius, UI range 0..32,
+///     CLI 0..64).
+///   * `em_power`: light power multiplier on the base power (0 = unset, 0.05..10).
+///   * `em_color_r/g/b`: emissive light colour override (0,0,0 = table/default colour).
+///   * `connected_name` / `positions`: connected-scope seed state name and captured positions
+///     (sorted by x, y, z for binary-search containment).
+@derive(std.Json, std.Eq, std.Show)
+pub struct MaterialRule {
+    pub id: u64 = 0u64,
+    pub enabled: bool = true,
+    pub selector: str = "",
+    pub scope_kind: ScopeKind = .World,
+    pub sx: i32 = 0i32,
+    pub sy: i32 = 0i32,
+    pub sz: i32 = 0i32,
+    pub x0: i32 = 0i32,
+    pub y0: i32 = 0i32,
+    pub z0: i32 = 0i32,
+    pub x1: i32 = 0i32,
+    pub y1: i32 = 0i32,
+    pub z1: i32 = 0i32,
+    pub seed_x: i32 = 0i32,
+    pub seed_y: i32 = 0i32,
+    pub seed_z: i32 = 0i32,
+    pub connected_name: str = "",
+    pub positions: Vec<MatPos> = [],
+    pub class: MaterialClass = .Auto,
+    pub texture: str = "",
+    pub tint_r: f32 = 0.0f32,
+    pub tint_g: f32 = 0.0f32,
+    pub tint_b: f32 = 0.0f32,
+    pub em_color_r: f32 = 0.0f32,
+    pub em_color_g: f32 = 0.0f32,
+    pub em_color_b: f32 = 0.0f32,
+    pub em_power: f32 = 0.0f32,
+    pub em_intensity: f32 = 0.0f32,
+    pub em_radius: f32 = 0.0f32,
+}
+
+/// `materials.json` document.
+@derive(std.Json, std.Eq, std.Show)
+pub struct MaterialRuleFile {
+    pub version: u32 = 1u32,
+    pub rules: Vec<MaterialRule> = [],
+}
+
+pub const MATERIAL_RULE_VERSION: u32 = 1u32;
+/// Cap on captured connected-scope positions (6-neighbour flood fill).
+pub const MAT_CONNECTED_CAP: u64 = 100_000u64;
+/// Materials tab inventory page size.
+pub const MAT_STATES_PER_PAGE: u64 = 8u64;
+/// Default light parameters for a non-emissive block made emissive by a rule (base power 1.0).
+pub const MAT_EM_DEFAULT_R: f32 = 1.0f32;
+pub const MAT_EM_DEFAULT_G: f32 = 0.82f32;
+pub const MAT_EM_DEFAULT_B: f32 = 0.58f32;
+pub const MAT_EM_DEFAULT_POWER: f32 = 1.0f32;
+pub const MAT_EM_DEFAULT_RADIUS: f32 = 10.0f32;
+
+pub const MAT_PICK_NONE: u32 = 0u32;
+pub const MAT_PICK_BLOCK: u32 = 1u32;
+pub const MAT_PICK_SINGLE: u32 = 2u32;
+pub const MAT_PICK_CONNECTED: u32 = 3u32;
+pub const MAT_PICK_BOX_A: u32 = 4u32;
+pub const MAT_PICK_BOX_B: u32 = 5u32;
+
+pub fn mat_clamp(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+pub fn mat_class_id(c: MaterialClass) -> u8 {
+    if c is .Water { return mesh.MCLASS_WATER }
+    if c is .Glass { return mesh.MCLASS_GLASS }
+    if c is .Ice { return mesh.MCLASS_ICE }
+    if c is .Emissive { return mesh.MCLASS_EMISSIVE }
+    if c is .Metal { return mesh.MCLASS_METAL }
+    if c is .Foliage { return mesh.MCLASS_FOLIAGE }
+    if c is .Snow { return mesh.MCLASS_SNOW }
+    if c is .Stone { return mesh.MCLASS_STONE }
+    mesh.MCLASS_AUTO
+}
+
+pub fn mat_class_from_name(s: str) -> Option<MaterialClass> {
+    let low = std.text.lower(s)
+    if low == "auto" || low == "" { return .Some(.Auto) }
+    if low == "water" { return .Some(.Water) }
+    if low == "glass" { return .Some(.Glass) }
+    if low == "ice" { return .Some(.Ice) }
+    if low == "emissive" { return .Some(.Emissive) }
+    if low == "metal" { return .Some(.Metal) }
+    if low == "foliage" || low == "leaf" || low == "leaves" { return .Some(.Foliage) }
+    if low == "snow" { return .Some(.Snow) }
+    if low == "stone" { return .Some(.Stone) }
+    .None
+}
+
+pub fn mat_class_title(c: MaterialClass) -> str {
+    if c is .Water { return "Water" }
+    if c is .Glass { return "Glass" }
+    if c is .Ice { return "Ice" }
+    if c is .Emissive { return "Emissive" }
+    if c is .Metal { return "Metal" }
+    if c is .Foliage { return "Foliage" }
+    if c is .Snow { return "Snow" }
+    if c is .Stone { return "Stone" }
+    "Auto"
+}
+
+/// Class cycle order for the Studio Materials editor.
+pub fn mat_class_step(c: MaterialClass, prev: bool) -> MaterialClass {
+    let i: u64 = 0u64
+    if c is .Water { i = 1u64 }
+    else if c is .Glass { i = 2u64 }
+    else if c is .Ice { i = 3u64 }
+    else if c is .Emissive { i = 4u64 }
+    else if c is .Metal { i = 5u64 }
+    else if c is .Foliage { i = 6u64 }
+    else if c is .Snow { i = 7u64 }
+    else if c is .Stone { i = 8u64 }
+    let n: u64 = 9u64
+    let j: u64 = if prev { (i + n - 1u64) % n } else { (i + 1u64) % n }
+    if j == 1u64 { return .Water }
+    if j == 2u64 { return .Glass }
+    if j == 3u64 { return .Ice }
+    if j == 4u64 { return .Emissive }
+    if j == 5u64 { return .Metal }
+    if j == 6u64 { return .Foliage }
+    if j == 7u64 { return .Snow }
+    if j == 8u64 { return .Stone }
+    .Auto
+}
+
+/// Emissive colour presets cycled by the Studio "Light colour" control.
+pub const MAT_COLOR_COUNT: u64 = 7u64;
+
+pub fn mat_color_title(i: u64) -> str {
+    let k: u64 = i % MAT_COLOR_COUNT
+    if k == 1u64 { return "Warm" }
+    if k == 2u64 { return "Cool white" }
+    if k == 3u64 { return "Cyan" }
+    if k == 4u64 { return "Orange" }
+    if k == 5u64 { return "Red" }
+    if k == 6u64 { return "Violet" }
+    "Auto"
+}
+
+pub fn mat_color_rgb(i: u64) -> [f32; 3] {
+    let k: u64 = i % MAT_COLOR_COUNT
+    if k == 1u64 { return [1.0f32, 0.62f32, 0.28f32] }
+    if k == 2u64 { return [0.85f32, 0.92f32, 1.0f32] }
+    if k == 3u64 { return [0.45f32, 0.85f32, 1.0f32] }
+    if k == 4u64 { return [1.0f32, 0.55f32, 0.20f32] }
+    if k == 5u64 { return [1.0f32, 0.25f32, 0.18f32] }
+    if k == 6u64 { return [0.70f32, 0.40f32, 1.0f32] }
+    [0.0f32, 0.0f32, 0.0f32]
+}
+
+/// Preset index matching a rule's emissive colour (0 = Auto/default when none matches).
+pub fn mat_color_index(r: MaterialRule) -> u64 {
+    if r.em_color_r <= 0.0f32 && r.em_color_g <= 0.0f32 && r.em_color_b <= 0.0f32 { return 0u64 }
+    let i: u64 = 1u64
+    while i < MAT_COLOR_COUNT {
+        let c = mat_color_rgb(i)
+        if mat_near(r.em_color_r, c[0u64]) && mat_near(r.em_color_g, c[1u64]) && mat_near(r.em_color_b, c[2u64]) {
+            return i
+        }
+        i += 1u64
+    }
+    0u64
+}
+
+priv fn mat_near(a: f32, b: f32) -> bool {
+    let d: f32 = a - b
+    let ad: f32 = if d < 0.0f32 { -d } else { d }
+    ad < 0.01f32
+}
+
+pub fn mat_scope_title(k: ScopeKind) -> str {
+    if k is .Single { return "Single" }
+    if k is .Box { return "Box" }
+    if k is .Connected { return "Connected" }
+    "World"
+}
+
+pub fn mat_scope_arg(s: str) -> Option<ScopeKind> {
+    let low = std.text.lower(s)
+    if low == "world" || low == "all" { return .Some(.World) }
+    if low == "single" || low == "block" { return .Some(.Single) }
+    if low == "box" { return .Some(.Box) }
+    if low == "connected" || low == "conn" || low == "flood" { return .Some(.Connected) }
+    .None
+}
+
+// ---------------------------------------------------------------------------
+// Text normalization
+// ---------------------------------------------------------------------------
+
+/// Trims spaces/tabs around `s`.
+pub fn mat_trim(s: str) -> str {
+    let b: [u8] = s
+    let a: u64 = 0u64
+    let e: u64 = b.len
+    while a < e && (b[a] == 32u8 || b[a] == 9u8) { a += 1u64 }
+    while e > a && (b[e - 1u64] == 32u8 || b[e - 1u64] == 9u8) { e -= 1u64 }
+    if e <= a { return "" }
+    s[a..e].clone()
+}
+
+/// Normalizes a rule texture name to the texture bank's layer naming: trims, strips
+/// `minecraft:`, and prefixes `block/` when no folder/namespace is given
+/// (`minecraft:water_still` -> `block/water_still`, `block/water_still` -> `block/water_still`).
+pub fn normalize_texture_name(name: str) -> str {
+    let s: str = mat_trim(name)
+    if s.len() == 0u64 { return "" }
+    let t: str = if s.starts_with("minecraft:") { s[10u64..s.len()].clone() } else { s.clone() }
+    if t.len() == 0u64 { return "" }
+    if std.text.contains(t, "/") || std.text.contains(t, ":") { return t }
+    "block/${t}"
+}
+
+/// Short label for a texture layer name (`block/water_still` -> `water_still`).
+pub fn mat_short_texture(name: str) -> str {
+    if name.starts_with("block/") { return name[6u64..name.len()].clone() }
+    name.clone()
+}
+
+/// Normalizes one rule: clamps numeric fields, normalizes the texture name, orders box
+/// corners, sorts + deduplicates + caps connected positions, clears malformed tint/colour.
+pub fn normalize_material_rule(rule: MaterialRule) -> MaterialRule {
+    let r = rule.clone()
+    r.selector = mat_trim(r.selector).clone()
+    r.texture = normalize_texture_name(r.texture).clone()
+    // Tint: all zero = off; otherwise every component is a multiplier in 0.05..4 (<= 0 reads 1).
+    if r.tint_r <= 0.0f32 && r.tint_g <= 0.0f32 && r.tint_b <= 0.0f32 {
+        r.tint_r = 0.0f32
+        r.tint_g = 0.0f32
+        r.tint_b = 0.0f32
+    } else {
+        r.tint_r = mat_clamp(if r.tint_r <= 0.0f32 { 1.0f32 } else { r.tint_r }, 0.05f32, 4.0f32)
+        r.tint_g = mat_clamp(if r.tint_g <= 0.0f32 { 1.0f32 } else { r.tint_g }, 0.05f32, 4.0f32)
+        r.tint_b = mat_clamp(if r.tint_b <= 0.0f32 { 1.0f32 } else { r.tint_b }, 0.05f32, 4.0f32)
+    }
+    if r.em_color_r <= 0.0f32 && r.em_color_g <= 0.0f32 && r.em_color_b <= 0.0f32 {
+        r.em_color_r = 0.0f32
+        r.em_color_g = 0.0f32
+        r.em_color_b = 0.0f32
+    } else {
+        r.em_color_r = mat_clamp(r.em_color_r, 0.0f32, 4.0f32)
+        r.em_color_g = mat_clamp(r.em_color_g, 0.0f32, 4.0f32)
+        r.em_color_b = mat_clamp(r.em_color_b, 0.0f32, 4.0f32)
+    }
+    if r.em_power <= 0.0f32 {
+        r.em_power = 0.0f32
+    } else {
+        r.em_power = mat_clamp(r.em_power, 0.05f32, 10.0f32)
+    }
+    if r.em_intensity <= 0.0f32 {
+        r.em_intensity = 0.0f32
+    } else {
+        r.em_intensity = mat_clamp(r.em_intensity, 0.05f32, 8.0f32)
+    }
+    if r.em_radius <= 0.0f32 {
+        r.em_radius = 0.0f32
+    } else {
+        r.em_radius = mat_clamp(r.em_radius, 0.0f32, 64.0f32)
+    }
+    // Box corners: normalized to min/max.
+    let bx0: i32 = if r.x0 <= r.x1 { r.x0 } else { r.x1 }
+    let bx1: i32 = if r.x0 <= r.x1 { r.x1 } else { r.x0 }
+    let by0: i32 = if r.y0 <= r.y1 { r.y0 } else { r.y1 }
+    let by1: i32 = if r.y0 <= r.y1 { r.y1 } else { r.y0 }
+    let bz0: i32 = if r.z0 <= r.z1 { r.z0 } else { r.z1 }
+    let bz1: i32 = if r.z0 <= r.z1 { r.z1 } else { r.z0 }
+    r.x0 = bx0
+    r.y0 = by0
+    r.z0 = bz0
+    r.x1 = bx1
+    r.y1 = by1
+    r.z1 = bz1
+    if r.scope_kind is .Connected {
+        let sorted: Vec<MatPos> = mat_sort_positions(r.positions.view_of(), MAT_CONNECTED_CAP)
+        r.positions = sorted
+    } else {
+        r.positions.clear()
+    }
+    r
+}
+
+/// Sorts positions by (x, y, z), drops duplicates and keeps at most `cap` entries.
+pub fn mat_sort_positions(ps: [MatPos], cap: u64) -> Vec<MatPos> {
+    let work: Vec<MatPos> = Vec.with_capacity<MatPos>(ps.len())
+    let i: u64 = 0u64
+    while i < ps.len() && i < cap {
+        work.push(ps[i])
+        i += 1u64
+    }
+    work.sort_by(|a: MatPos, b: MatPos| -> Ordering {
+        if a.x < b.x { Ordering.Less }
+        else if a.x > b.x { Ordering.Greater }
+        else if a.y < b.y { Ordering.Less }
+        else if a.y > b.y { Ordering.Greater }
+        else if a.z < b.z { Ordering.Less }
+        else if a.z > b.z { Ordering.Greater }
+        else { Ordering.Equal }
+    })
+    let out: Vec<MatPos> = Vec.with_capacity<MatPos>(work.len())
+    let j: u64 = 0u64
+    while j < work.len() {
+        let p = work.view_of()[j]
+        let dup: bool = if out.len() > 0u64 {
+            let q = out.view_of()[out.len() - 1u64]
+            q.x == p.x && q.y == p.y && q.z == p.z
+        } else {
+            false
+        }
+        if !dup { out.push(p) }
+        j += 1u64
+    }
+    out
+}
+
+/// Normalizes a list of rules, dropping rules with an empty selector, and assigns unique
+/// non-zero ids (keeping existing ids where possible).
+pub fn normalize_material_rules(rules: [MaterialRule]) -> Vec<MaterialRule> {
+    let out: Vec<MaterialRule> = Vec.with_capacity<MaterialRule>(rules.len())
+    let next_id: u64 = 1u64
+    let i: u64 = 0u64
+    while i < rules.len() {
+        let r = normalize_material_rule(rules[i].clone())
+        if r.selector.len() == 0u64 {
+            i += 1u64
+            continue
+        }
+        out.push(r)
+        i += 1u64
+    }
+    // Assign / repair ids: a zero id or a duplicate gets a fresh id above the current maximum.
+    let max_id: u64 = 0u64
+    let k: u64 = 0u64
+    while k < out.len() {
+        let idv = out.view_of()[k].id
+        if idv > max_id { max_id = idv }
+        k += 1u64
+    }
+    next_id = max_id + 1u64
+    let n = out.len()
+    let ov = out.slice_mut(0u64, n)
+    let a: u64 = 0u64
+    while a < n {
+        let idv = ov[a].id
+        let dup: bool = idv == 0u64
+        if !dup {
+            let b: u64 = 0u64
+            while b < a {
+                if ov[b].id == idv { dup = true }
+                b += 1u64
+            }
+        }
+        if dup {
+            let r = ov[a].clone()
+            r.id = next_id
+            next_id += 1u64
+            ov[a] = r
+        }
+        a += 1u64
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Matching helpers (delegate to the mesh pattern/scope primitives)
+// ---------------------------------------------------------------------------
+
+/// True when the rule's selector matches block-state name `name` (see `mesh.mat_name_matches`).
+pub fn rule_matches_name(rule: MaterialRule, name: str) -> bool {
+    mesh.mat_name_matches(rule.selector, name)
+}
+
+/// True when `(x, y, z)` lies inside the rule's spatial scope.
+pub fn rule_scope_contains(rule: MaterialRule, x: i32, y: i32, z: i32) -> bool {
+    if rule.scope_kind is .World { return true }
+    if rule.scope_kind is .Single {
+        return x == rule.sx && y == rule.sy && z == rule.sz
+    }
+    if rule.scope_kind is .Box {
+        return x >= rule.x0 && x <= rule.x1 && y >= rule.y0 && y <= rule.y1 && z >= rule.z0 && z <= rule.z1
+    }
+    // Connected: binary search over the sorted position list.
+    let ps = rule.positions.view_of()
+    let lo: u64 = 0u64
+    let hi: u64 = ps.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2u64
+        let p = ps[mid]
+        if p.x < x || (p.x == x && (p.y < y || (p.y == y && p.z < z))) {
+            lo = mid + 1u64
+        } else if p.x == x && p.y == y && p.z == z {
+            return true
+        } else {
+            hi = mid
+        }
+    }
+    false
+}
+
+/// True when an enabled rule matches both the state name and the block position. Rules are
+/// evaluated in list order; later matching rules override earlier ones aspect by aspect.
+pub fn rule_matches_block(rule: MaterialRule, name: str, x: i32, y: i32, z: i32) -> bool {
+    if !rule.enabled { return false }
+    if !rule_matches_name(rule, name) { return false }
+    rule_scope_contains(rule, x, y, z)
+}
+
+/// True when the rule sets a tint multiplier.
+pub fn rule_has_tint(r: MaterialRule) -> bool {
+    r.tint_r > 0.0f32 || r.tint_g > 0.0f32 || r.tint_b > 0.0f32
+}
+
+/// Effective tint multiplier of a rule ([1, 1, 1] when none).
+pub fn rule_tint_mult(r: MaterialRule) -> [f32; 3] {
+    if !rule_has_tint(r) { return [1.0f32, 1.0f32, 1.0f32] }
+    [
+        mat_clamp(if r.tint_r <= 0.0f32 { 1.0f32 } else { r.tint_r }, 0.05f32, 4.0f32),
+        mat_clamp(if r.tint_g <= 0.0f32 { 1.0f32 } else { r.tint_g }, 0.05f32, 4.0f32),
+        mat_clamp(if r.tint_b <= 0.0f32 { 1.0f32 } else { r.tint_b }, 0.05f32, 4.0f32),
+    ]
+}
+
+/// True when the rule changes the mesher classification/texture/tint (light-only rules are
+/// skipped by the mesher compiler).
+pub fn rule_affects_mesh(r: MaterialRule) -> bool {
+    !(r.class is .Auto) || r.texture.len() > 0u64 || rule_has_tint(r)
+}
+
+// ---------------------------------------------------------------------------
+// Persistence: %LOCALAPPDATA%\Voxel\materials.json
+// ---------------------------------------------------------------------------
+
+pub fn encode_material_rules(rules: [MaterialRule]) -> str {
+    let f = MaterialRuleFile { version: MATERIAL_RULE_VERSION, rules: normalize_material_rules(rules) }
+    std.json.encode<MaterialRuleFile>(f)
+}
+
+/// Decodes `materials.json` text; corrupt/wrong-typed documents give an empty list. Valid
+/// documents are normalized (clamps, ids, sorted positions, dropped invalid rules).
+pub fn decode_material_rules(text: str) -> Vec<MaterialRule> {
+    let parsed: MaterialRuleFile = std.json.decode<MaterialRuleFile>(text) ?? MaterialRuleFile {}
+    normalize_material_rules(parsed.rules.view_of())
+}
+
+/// `%LOCALAPPDATA%\Voxel\materials.json`, or "" when LOCALAPPDATA is not set.
+pub fn material_file_path() -> str needs { std.sys.Env } {
+    match std.sys.Env.var("LOCALAPPDATA") {
+        .Some(p) => "${p}\\Voxel\\materials.json",
+        .None => "",
+    }
+}
+
+/// Loads rules from `path`: missing/unreadable files and corrupt JSON give an empty list.
+pub fn load_material_rules(path: str) -> Vec<MaterialRule> needs { std.sys.Fs } {
+    if path.len() == 0u64 { return Vec.new<MaterialRule>() }
+    let text: str = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => { return Vec.new<MaterialRule>() },
+        std.Malformed { .. } => { return Vec.new<MaterialRule>() },
+    }
+    decode_material_rules(text)
+}
+
+/// Writes rules to `path` (creating the Voxel data folder when needed). Returns false when
+/// `path` is empty or the write fails.
+pub fn save_material_rules(path: str, rules: [MaterialRule]) -> bool needs { std.sys.Fs } {
+    if path.len() == 0u64 { return false }
+    let dir: str = path_dir(path)
+    if dir.len() > 0u64 {
+        std.sys.Fs.make_dir_all(dir) catch {
+            std.sys.IoError { .. } => { return false },
+        }
+    }
+    let text: str = encode_material_rules(rules)
+    std.sys.write_text(path, text) catch {
+        std.sys.IoError { .. } => { return false },
+    }
+    true
+}
+
+// ---------------------------------------------------------------------------
+// Mesher compiler
+// ---------------------------------------------------------------------------
+
+/// Unique normalized texture layer names referenced by rules (added to the texture bank before
+/// baking so override layers exist even when no model in the region uses them).
+pub fn extra_material_textures(rules: [MaterialRule]) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0u64
+    while i < rules.len() {
+        let t = normalize_texture_name(rules[i].texture)
+        if t.len() > 0u64 {
+            let dup: bool = false
+            let j: u64 = 0u64
+            while j < out.len() {
+                if out.view_of()[j] == t { dup = true }
+                j += 1u64
+            }
+            if !dup { out.push(t) }
+        }
+        i += 1u64
+    }
+    out
+}
+
+/// Compiles the app rules into the mesher's `MatOverrides` bound to `table`: only enabled rules
+/// that affect the mesh take part; texture names resolve to table layers (a texture that is not
+/// in the bank is ignored); connected rules with no positions are skipped.
+pub fn compile_material_overrides(rules: [MaterialRule], table: view mesh.MeshTable) -> mesh.MatOverrides {
+    let ov = mesh.MatOverrides.empty()
+    let i: u64 = 0u64
+    while i < rules.len() {
+        let r: view MaterialRule = rules[i]
+        i += 1u64
+        if !r.enabled || !rule_affects_mesh(r) { continue }
+        let sk: u8 = if r.scope_kind is .Single { mesh.MSCOPE_SINGLE }
+            else if r.scope_kind is .Box { mesh.MSCOPE_BOX }
+            else if r.scope_kind is .Connected { mesh.MSCOPE_LIST }
+            else { mesh.MSCOPE_WORLD }
+        let mr = mesh.MatOverrideRule {
+            selector: r.selector.clone(),
+            class_id: mat_class_id(r.class),
+            has_texture: false,
+            texture_layer: 0u32,
+            has_tint: false,
+            tint: [1.0f32, 1.0f32, 1.0f32],
+            scope_kind: sk,
+            sx: 0i32, sy: 0i32, sz: 0i32, ex: 0i32, ey: 0i32, ez: 0i32,
+            positions: Vec.new<mesh.MatPos3>(),
+        }
+        if r.scope_kind is .Single {
+            mr.sx = r.sx; mr.sy = r.sy; mr.sz = r.sz
+            mr.ex = r.sx; mr.ey = r.sy; mr.ez = r.sz
+        } else if r.scope_kind is .Box {
+            mr.sx = r.x0; mr.sy = r.y0; mr.sz = r.z0
+            mr.ex = r.x1; mr.ey = r.y1; mr.ez = r.z1
+        } else if r.scope_kind is .Connected {
+            let ps = r.positions.view_of()
+            if ps.len() == 0u64 { continue }
+            // Positions are stored sorted by (x, y, z) (normalize_material_rule / flood fill).
+            let j: u64 = 0u64
+            while j < ps.len() {
+                let p = ps[j]
+                mr.positions.push(mesh.MatPos3 { x: p.x, y: p.y, z: p.z })
+                j += 1u64
+            }
+        }
+        let t = normalize_texture_name(r.texture)
+        if t.len() > 0u64 {
+            let layer = table.textures.layer_of(t)
+            if layer != mesh.FALLBACK_LAYER {
+                mr.has_texture = true
+                mr.texture_layer = layer
+            }
+        }
+        if rule_has_tint(r) {
+            mr.has_tint = true
+            mr.tint = rule_tint_mult(r)
+        }
+        ov.rules.push(mr)
+    }
+    ov.bind(table)
+    ov
+}
+
+// ---------------------------------------------------------------------------
+// Connected capture (6-neighbour flood fill over the loaded region)
+// ---------------------------------------------------------------------------
+
+@derive(Eq, Hash, Show, Copy)
+pub struct MatBlockKey {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+}
+
+/// 6-neighbour BFS from `(sx, sy, sz)` over the loaded chunks in `set`: collects every block
+/// position whose block-state name equals the seed block's state name (exact registry name,
+/// e.g. all `minecraft:blue_stained_glass` connected to the seed), capped at `cap` positions
+/// and sorted by (x, y, z). Returns empty when the seed is missing or air. Also returns the
+/// matched state name via `flood_connected_info` (this wrapper returns only positions).
+priv fn flood_connected(
+    set: mesh.ChunkSet, registry: mcdata.BlockStateRegistry, sx: i32, sy: i32, sz: i32, cap: u64,
+) -> Vec<(i32, i32, i32)> {
+    let r = flood_connected_info(set, registry, sx, sy, sz, cap)
+    r.0
+}
+
+/// Like `flood_connected`, also returning the seed state's name ("" when nothing was matched).
+pub fn flood_connected_info(
+    set: mesh.ChunkSet, registry: mcdata.BlockStateRegistry, sx: i32, sy: i32, sz: i32, cap: u64,
+) -> (Vec<(i32, i32, i32)>, str) {
+    let out: Vec<(i32, i32, i32)> = []
+    let .Some(seed_id) = set.state_at(sx, sy, sz) else {
+        return (out, "")
+    }
+    let seed_name: str = match registry.get_view(seed_id) {
+        .Some(st) => st.name.clone(),
+        .None => { return (out, "") },
+    }
+    if seed_name.len() == 0u64 || mesh.name_is_air(seed_name) {
+        return (out, "")
+    }
+    if cap == 0u64 {
+        return (out, seed_name)
+    }
+    let queue: Vec<(i32, i32, i32)> = []
+    let seen: Map<MatBlockKey, bool> = Map.new()
+    queue.push((sx, sy, sz))
+    seen.insert(MatBlockKey { x: sx, y: sy, z: sz }, true)
+    let head: u64 = 0u64
+    let offs: [[i32; 3]; 6] = [
+        [1i32, 0i32, 0i32], [-1i32, 0i32, 0i32],
+        [0i32, 1i32, 0i32], [0i32, -1i32, 0i32],
+        [0i32, 0i32, 1i32], [0i32, 0i32, -1i32],
+    ]
+    while head < queue.len() {
+        let (cx, cy, cz) = queue.view_of()[head]
+        head += 1u64
+        out.push((cx, cy, cz))
+        if out.len() >= cap { break }
+        let oi: u64 = 0u64
+        while oi < 6u64 {
+            if out.len() + (queue.len() - head) >= cap { break }
+            let nx: i32 = cx + offs[oi][0u64]
+            let ny: i32 = cy + offs[oi][1u64]
+            let nz: i32 = cz + offs[oi][2u64]
+            let key = MatBlockKey { x: nx, y: ny, z: nz }
+            if !seen.contains(key) {
+                seen.insert(key, true)
+                match set.state_at(nx, ny, nz) {
+                    .Some(nid) => {
+                        match registry.get_view(nid) {
+                            .Some(st) => {
+                                if st.name == seed_name {
+                                    queue.push((nx, ny, nz))
+                                }
+                            },
+                            .None => {}
+                        }
+                    },
+                    .None => {}
+                }
+            }
+            oi += 1u64
+        }
+    }
+    out.sort_by(|a: (i32, i32, i32), b: (i32, i32, i32)| -> Ordering {
+        if a.0 < b.0 { Ordering.Less }
+        else if a.0 > b.0 { Ordering.Greater }
+        else if a.1 < b.1 { Ordering.Less }
+        else if a.1 > b.1 { Ordering.Greater }
+        else if a.2 < b.2 { Ordering.Less }
+        else if a.2 > b.2 { Ordering.Greater }
+        else { Ordering.Equal }
+    })
+    (out, seed_name)
+}
+
+/// Resolves a connected-scope rule with an empty position list by flood-filling from its seed
+/// through the loaded region (`set` + `registry`). Other rules are normalized and returned
+/// unchanged (a connected rule that already carries positions keeps them — stored positions
+/// outside the current region simply do not apply).
+pub fn resolve_connected_rule(rule: MaterialRule, set: mesh.ChunkSet, registry: mcdata.BlockStateRegistry) -> MaterialRule {
+    let r = normalize_material_rule(rule)
+    if r.scope_kind is .Connected && r.positions.len() == 0u64 {
+        let fi = flood_connected_info(set, registry, r.seed_x, r.seed_y, r.seed_z, MAT_CONNECTED_CAP)
+        let pos: Vec<MatPos> = Vec.with_capacity<MatPos>(fi.0.len())
+        let i: u64 = 0u64
+        while i < fi.0.len() {
+            let p = fi.0.view_of()[i]
+            pos.push(MatPos { x: p.0, y: p.1, z: p.2 })
+            i += 1u64
+        }
+        r.positions = mat_sort_positions(pos.view_of(), MAT_CONNECTED_CAP)
+        if r.connected_name.len() == 0u64 {
+            r.connected_name = fi.1.clone()
+        }
+    }
+    r
+}
+
+/// Resolves and normalizes a full rule list (connected rules with no captured positions get
+/// flood-filled from their seed).
+pub fn resolve_material_rules(rules: [MaterialRule], set: mesh.ChunkSet, registry: mcdata.BlockStateRegistry) -> Vec<MaterialRule> {
+    let out: Vec<MaterialRule> = Vec.with_capacity<MaterialRule>(rules.len())
+    let i: u64 = 0u64
+    while i < rules.len() {
+        let r = resolve_connected_rule(rules[i].clone(), set, registry)
+        if r.selector.len() > 0u64 { out.push(r) }
+        i += 1u64
+    }
+    normalize_material_rules(out.view_of())
+}
+
+// ---------------------------------------------------------------------------
+// Light / water / metal rule evaluation (app scans)
+// ---------------------------------------------------------------------------
+
+/// Emissive light result for one block: `power` already includes the base power, the rule
+/// power multiplier and the rule intensity multiplier (the app still multiplies by
+/// `LIGHT_INTENSITY_SCALE`); the app makes emissive blocks (table emissive OR a rule with
+/// class Emissive) into local lights with these parameters.
+///
+/// Evaluation walks the enabled rules matching the block in order:
+///   * class Emissive turns a non-emissive block into an emitter (base power 1.0, radius 10,
+///     warm-white colour when absent from the table); Water/Glass/Ice/Snow/Stone switch
+///     emissiveness off; other classes leave it unchanged.
+///   * `em_color_*` (any > 0) replaces the colour, `em_radius` (> 0) the radius, `em_power`
+///     (> 0) the base-power multiplier, `em_intensity` (> 0) the light intensity multiplier.
+/// Returns `.None` when the block does not emit after all matching rules.
+pub fn material_light_for(
+    rules: [MaterialRule], name: str, x: i32, y: i32, z: i32, base: Option<mcdata.EmissiveSpec>,
+) -> Option<mcdata.EmissiveSpec> {
+    let on: bool = false
+    let r: f32 = MAT_EM_DEFAULT_R
+    let g: f32 = MAT_EM_DEFAULT_G
+    let b: f32 = MAT_EM_DEFAULT_B
+    let power: f32 = MAT_EM_DEFAULT_POWER
+    let radius: f32 = MAT_EM_DEFAULT_RADIUS
+    match base {
+        .Some(sp) => {
+            on = true
+            r = sp.r
+            g = sp.g
+            b = sp.b
+            power = sp.power
+            radius = sp.radius
+        },
+        .None => {}
+    }
+    let power_mul: f32 = 1.0f32
+    let intensity: f32 = 1.0f32
+    let i: u64 = 0u64
+    while i < rules.len() {
+        let rule: view MaterialRule = rules[i]
+        i += 1u64
+        if !rule.enabled { continue }
+        if !rule_matches_block(rule, name, x, y, z) { continue }
+        let c = rule.class
+        if c is .Emissive {
+            on = true
+        } else if c is .Water || c is .Glass || c is .Ice || c is .Snow || c is .Stone {
+            on = false
+        }
+        if rule.em_color_r > 0.0f32 || rule.em_color_g > 0.0f32 || rule.em_color_b > 0.0f32 {
+            r = mat_clamp(rule.em_color_r, 0.0f32, 4.0f32)
+            g = mat_clamp(rule.em_color_g, 0.0f32, 4.0f32)
+            b = mat_clamp(rule.em_color_b, 0.0f32, 4.0f32)
+        }
+        if rule.em_radius > 0.0f32 { radius = mat_clamp(rule.em_radius, 0.0f32, 64.0f32) }
+        if rule.em_power > 0.0f32 { power_mul = mat_clamp(rule.em_power, 0.05f32, 10.0f32) }
+        if rule.em_intensity > 0.0f32 { intensity = mat_clamp(rule.em_intensity, 0.05f32, 8.0f32) }
+    }
+    if !on { return Option.None }
+    Option.Some(mcdata.EmissiveSpec { r: r, g: g, b: b, power: power * power_mul * intensity, radius: radius })
+}
+
+/// Per-state light-scan flags: `(touched, possible)`. `possible` = the block may be an emitter
+/// (base emissive or a matching enabled rule with class Emissive); `touched` = at least one
+/// enabled rule matches the state name (so the scan must evaluate rules per block).
+pub fn rule_light_scan_flags(rules: [MaterialRule], name: str, base_emissive: bool) -> (bool, bool) {
+    let touched: bool = false
+    let possible: bool = base_emissive
+    let i: u64 = 0u64
+    while i < rules.len() {
+        let rule: view MaterialRule = rules[i]
+        i += 1u64
+        if !rule.enabled { continue }
+        if rule_matches_name(rule, name) {
+            touched = true
+            if rule.class is .Emissive { possible = true }
+        }
+    }
+    (touched, possible)
+}
+
+/// True when some enabled rule with a non-Auto class matches `name` (water/metal scan must
+/// evaluate the state per block).
+pub fn rule_kind_touched(rules: [MaterialRule], name: str) -> bool {
+    let i: u64 = 0u64
+    while i < rules.len() {
+        let rule: view MaterialRule = rules[i]
+        i += 1u64
+        if !rule.enabled { continue }
+        if rule.class is .Auto { continue }
+        if rule_matches_name(rule, name) { return true }
+    }
+    false
+}
+
+/// Effective water/metal kind of one block after class overrides: 1 = water, 2 = metal, 0 = other.
+/// Water class -> water, Metal -> metal, Glass/Ice/Snow/Stone/Emissive/Foliage -> neither, Auto
+/// keeps the base kind. Later matching rules win.
+pub fn material_kind_for(rules: [MaterialRule], name: str, x: i32, y: i32, z: i32, base_kind: u8) -> u8 {
+    let kind: u8 = base_kind
+    let i: u64 = 0u64
+    while i < rules.len() {
+        let rule: view MaterialRule = rules[i]
+        i += 1u64
+        if !rule.enabled { continue }
+        let c = rule.class
+        if c is .Auto { continue }
+        if !rule_matches_block(rule, name, x, y, z) { continue }
+        if c is .Water { kind = 1u8 }
+        else if c is .Metal { kind = 2u8 }
+        else { kind = 0u8 }
+    }
+    kind
+}
+
+// ---------------------------------------------------------------------------
+// Block-state inventory for the Materials tab
+// ---------------------------------------------------------------------------
+
+/// One block state present in the loaded region with its placed-block count and preformatted
+/// display strings (built once per load; never per frame).
+@derive(Eq, Show)
+pub struct MatStateCount {
+    pub name: str,
+    pub short: str,
+    pub count: u64,
+    /// "blue_stained_glass · 1234" (path + count, trimmed to fit a panel row).
+    pub label: str,
+}
+
+/// Counts every non-air block name in the loaded region (all property/state ids of the same
+/// block name are summed, so e.g. every `minecraft:snow` layer state counts under `snow`),
+/// sorted by count descending (ties by name). `label` = `<short path> · <count>` trimmed to
+/// 32 bytes.
+pub fn scan_state_counts(
+    set: mesh.ChunkSet, coords: Vec<(i32, i32)>, registry: mcdata.BlockStateRegistry,
+) -> Vec<MatStateCount> {
+    let state_len: u64 = mcdata.BlockStateRegistry.len(registry)
+    let counts: Vec<u64> = Vec.filled(state_len, 0u64)
+    let cv = counts.slice_mut(0u64, state_len)
+    let ci: u64 = 0u64
+    while ci < coords.len() {
+        let (cx, cz) = coords.view_of()[ci]
+        match set.chunk_view(cx, cz) {
+            .Some(chunk) => {
+                for sec in chunk.sections {
+                    if sec.uniform {
+                        let u = sec.uniform_state.to_u64()
+                        if u < state_len { cv[u] = cv[u] + 4096u64 }
+                    } else {
+                        let cells = sec.cells.view_of()
+                        let k: u64 = 0u64
+                        while k < cells.len() {
+                            let s = cells[k].to_u64()
+                            if s < state_len { cv[s] = cv[s] + 1u64 }
+                            k += 1u64
+                        }
+                    }
+                }
+            },
+            .None => {}
+        }
+        ci += 1u64
+    }
+    // Aggregate the per-state-id counts into per-block-name totals.
+    let by_name: Map<str, u64> = Map.new()
+    let sid: u64 = 0u64
+    while sid < state_len {
+        let cnt = counts.view_of()[sid]
+        if cnt > 0u64 {
+            match registry.get_view(sid.to_u32()) {
+                .Some(st) => {
+                    if !mesh.name_is_air(st.name) {
+                        let prev: u64 = by_name.lookup(st.name.clone()) ?? 0u64
+                        by_name.insert(st.name.clone(), prev + cnt)
+                    }
+                },
+                .None => {}
+            }
+        }
+        sid += 1u64
+    }
+    let out: Vec<MatStateCount> = []
+    for key in by_name.keys_view() {
+        let name: str = key.clone()
+        let cnt: u64 = by_name.lookup(name.clone()) ?? 0u64
+        let short = mesh.mat_path(name)
+        let full = "${short} · ${cnt}"
+        let label = brief_text(full, 32u64)
+        out.push(MatStateCount { name: name, short: short, count: cnt, label: label })
+    }
+    out.sort_by(|a: MatStateCount, b: MatStateCount| -> Ordering {
+        if a.count > b.count { Ordering.Less }
+        else if a.count < b.count { Ordering.Greater }
+        else if a.name < b.name { Ordering.Less }
+        else if a.name > b.name { Ordering.Greater }
+        else { Ordering.Equal }
+    })
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Voxel pick raycast
+// ---------------------------------------------------------------------------
+
+@derive(Eq, Show, Copy)
+pub struct MatPickHit {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub state_id: u32,
+}
+
+priv fn mat_floor_f32(v: f32) -> i32 {
+    let t = v.to_i32()
+    if v < 0.0f32 && t.to_f32() != v { t - 1i32 } else { t }
+}
+
+/// Voxel DDA (Amanatides & Woo): walks the block grid from `origin` along `dir` (normalized
+/// internally, need not be unit) up to `max_dist` blocks and returns the first block whose
+/// state exists and is not air. Uses `ChunkSet.state_at` + registry names; missing chunks read
+/// as empty. Pure (unit-tested with a synthetic chunk set).
+pub fn raycast_blocks(
+    set: mesh.ChunkSet, registry: mcdata.BlockStateRegistry,
+    origin: [f32; 3], dir: [f32; 3], max_dist: f32,
+) -> Option<MatPickHit> {
+    let d = vec3_norm(dir)
+    if d[0u64] == 0.0f32 && d[1u64] == 0.0f32 && d[2u64] == 0.0f32 { return Option.None }
+    let ox: f32 = origin[0u64]
+    let oy: f32 = origin[1u64]
+    let oz: f32 = origin[2u64]
+    let x: i32 = mat_floor_f32(ox)
+    let y: i32 = mat_floor_f32(oy)
+    let z: i32 = mat_floor_f32(oz)
+    let step_x: i32 = if d[0u64] > 0.0f32 { 1i32 } else if d[0u64] < 0.0f32 { -1i32 } else { 0i32 }
+    let step_y: i32 = if d[1u64] > 0.0f32 { 1i32 } else if d[1u64] < 0.0f32 { -1i32 } else { 0i32 }
+    let step_z: i32 = if d[2u64] > 0.0f32 { 1i32 } else if d[2u64] < 0.0f32 { -1i32 } else { 0i32 }
+    let inf: f32 = 1.0e30f32
+    let tdx: f32 = if d[0u64] != 0.0f32 { 1.0f32 / (if d[0u64] < 0.0f32 { -d[0u64] } else { d[0u64] }) } else { inf }
+    let tdy: f32 = if d[1u64] != 0.0f32 { 1.0f32 / (if d[1u64] < 0.0f32 { -d[1u64] } else { d[1u64] }) } else { inf }
+    let tdz: f32 = if d[2u64] != 0.0f32 { 1.0f32 / (if d[2u64] < 0.0f32 { -d[2u64] } else { d[2u64] }) } else { inf }
+    let tmx: f32 = if d[0u64] > 0.0f32 {
+        ((x + 1i32).to_f32() - ox) * tdx
+    } else if d[0u64] < 0.0f32 {
+        (ox - x.to_f32()) * tdx
+    } else { inf }
+    let tmy: f32 = if d[1u64] > 0.0f32 {
+        ((y + 1i32).to_f32() - oy) * tdy
+    } else if d[1u64] < 0.0f32 {
+        (oy - y.to_f32()) * tdy
+    } else { inf }
+    let tmz: f32 = if d[2u64] > 0.0f32 {
+        ((z + 1i32).to_f32() - oz) * tdz
+    } else if d[2u64] < 0.0f32 {
+        (oz - z.to_f32()) * tdz
+    } else { inf }
+    let t: f32 = 0.0f32
+    let i: u64 = 0u64
+    while t <= max_dist && i < 2048u64 {
+        match set.state_at(x, y, z) {
+            .Some(sid) => {
+                match registry.get_view(sid) {
+                    .Some(st) => {
+                        if !mesh.name_is_air(st.name) {
+                            return Option.Some(MatPickHit { x: x, y: y, z: z, state_id: sid })
+                        }
+                    },
+                    .None => {}
+                }
+            },
+            .None => {}
+        }
+        if tmx <= tmy && tmx <= tmz {
+            x += step_x
+            t = tmx
+            tmx += tdx
+        } else if tmy <= tmz {
+            y += step_y
+            t = tmy
+            tmy += tdy
+        } else {
+            z += step_z
+            t = tmz
+            tmz += tdz
+        }
+        i += 1u64
+    }
+    Option.None
+}
+
+// ---------------------------------------------------------------------------
+// --mat CLI rule parser
+// ---------------------------------------------------------------------------
+
+/// Parses one `--mat` rule argument:
+///   SELECTOR:key=value,key=value,...   (selector = block name or `*` pattern, namespace ok)
+/// Keys (defaults in brackets):
+///   class=auto|water|glass|ice|emissive|metal|foliage|snow|stone   [auto]
+///   scope=world|single|connected|box                               [world]
+///   at=x,y,z            position for scope=single or connected seed (required for both)
+///   box=x0,y0,z0,x1,y1,z1   box corners (or x0=,y0=,z0=,x1=,y1=,z1=) for scope=box
+///   texture=NAME        texture layer override (`minecraft:water_still` or `block/water_still`)
+///   tint=r,g,b          vertex-tint multiplier (0.05..4 each; e.g. 0.6,0.8,1.4)
+///   color=r,g,b         emissive light colour override (e.g. 1,0.6,0.3)
+///   power=P             light power multiplier on the base power (0.05..10)
+///   intensity=I         local light intensity multiplier (0.05..8)
+///   radius=R            local light radius in blocks (0..64)
+///   off                 creates the rule disabled
+/// Exit-2-worthy syntax problems return `.Err(message)`.
+pub fn parse_material_rule_arg(text: str) -> Result<MaterialRule, str> {
+    let b: [u8] = text
+    let eq: i64 = -1i64
+    let i: u64 = 0u64
+    while i < b.len {
+        if b[i] == 61u8 {
+            eq = i.to_i64()
+            break
+        }
+        i += 1u64
+    }
+    if eq <= 0i64 { return .Err("--mat expects SELECTOR:key=value,... (no '=' found)") }
+    let colon: i64 = -1i64
+    let j0: u64 = eq.to_u64()
+    let j: u64 = j0
+    while j > 0u64 {
+        j -= 1u64
+        if b[j] == 58u8 {
+            colon = j.to_i64()
+            break
+        }
+    }
+    if colon <= 0i64 { return .Err("--mat expects SELECTOR:key=value,... (missing ':' before the options)") }
+    let sel_raw: str = mat_trim(text[0u64..colon.to_u64()])
+    if sel_raw.len() == 0u64 { return .Err("--mat selector is empty") }
+    let params: str = text[colon.to_u64() + 1u64..b.len].clone()
+    let rule = MaterialRule {}
+    rule.selector = sel_raw.clone()
+    rule.enabled = true
+    let parts = std.text.split(params, ",")
+    let has_at: bool = false
+    let has_box: bool = false
+    let has_x0: bool = false
+    let has_y0: bool = false
+    let has_z0: bool = false
+    let has_x1: bool = false
+    let has_y1: bool = false
+    let has_z1: bool = false
+    let pi: u64 = 0u64
+    while pi < parts.len() {
+        let tok: str = mat_trim(parts[pi])
+        if tok.len() == 0u64 {
+            pi += 1u64
+            continue
+        }
+        if tok == "off" {
+            rule.enabled = false
+            pi += 1u64
+            continue
+        }
+        let tb: [u8] = tok
+        let teq: i64 = -1i64
+        let ti: u64 = 0u64
+        while ti < tb.len {
+            if tb[ti] == 61u8 {
+                teq = ti.to_i64()
+                break
+            }
+            ti += 1u64
+        }
+        if teq < 0i64 { return .Err("--mat: expected key=value, got '${tok}'") }
+        let key: str = mat_trim(tok[0u64..teq.to_u64()])
+        let val: str = mat_trim(tok[teq.to_u64() + 1u64..tb.len])
+        if key == "class" {
+            match mat_class_from_name(val) {
+                .Some(c) => { rule.class = c },
+                .None => { return .Err("--mat: unknown class '${val}' (auto|water|glass|ice|emissive|metal|foliage|snow|stone)") },
+            }
+        } else if key == "scope" {
+            match mat_scope_arg(val) {
+                .Some(s) => { rule.scope_kind = s },
+                .None => { return .Err("--mat: unknown scope '${val}' (world|single|connected|box)") },
+            }
+        } else if key == "at" {
+            if pi + 2u64 >= parts.len() { return .Err("--mat: at expects x,y,z") }
+            let .Some(ax) = parse_i64(val) else { return .Err("--mat: at expects integer x,y,z") }
+            let .Some(ay) = parse_i64(mat_trim(parts[pi + 1u64])) else { return .Err("--mat: at expects integer x,y,z") }
+            let .Some(az) = parse_i64(mat_trim(parts[pi + 2u64])) else { return .Err("--mat: at expects integer x,y,z") }
+            rule.sx = ax.to_i32()
+            rule.sy = ay.to_i32()
+            rule.sz = az.to_i32()
+            rule.seed_x = ax.to_i32()
+            rule.seed_y = ay.to_i32()
+            rule.seed_z = az.to_i32()
+            has_at = true
+            pi += 2u64
+        } else if key == "box" {
+            if pi + 5u64 >= parts.len() { return .Err("--mat: box expects x0,y0,z0,x1,y1,z1") }
+            let .Some(bx0) = parse_i64(val) else { return .Err("--mat: box expects 6 integers") }
+            let .Some(by0) = parse_i64(mat_trim(parts[pi + 1u64])) else { return .Err("--mat: box expects 6 integers") }
+            let .Some(bz0) = parse_i64(mat_trim(parts[pi + 2u64])) else { return .Err("--mat: box expects 6 integers") }
+            let .Some(bx1) = parse_i64(mat_trim(parts[pi + 3u64])) else { return .Err("--mat: box expects 6 integers") }
+            let .Some(by1) = parse_i64(mat_trim(parts[pi + 4u64])) else { return .Err("--mat: box expects 6 integers") }
+            let .Some(bz1) = parse_i64(mat_trim(parts[pi + 5u64])) else { return .Err("--mat: box expects 6 integers") }
+            rule.x0 = bx0.to_i32()
+            rule.y0 = by0.to_i32()
+            rule.z0 = bz0.to_i32()
+            rule.x1 = bx1.to_i32()
+            rule.y1 = by1.to_i32()
+            rule.z1 = bz1.to_i32()
+            has_box = true
+            pi += 5u64
+        } else if key == "x0" || key == "y0" || key == "z0" || key == "x1" || key == "y1" || key == "z1" {
+            let .Some(iv) = parse_i64(val) else { return .Err("--mat: ${key} expects an integer") }
+            if key == "x0" { rule.x0 = iv.to_i32(); has_x0 = true }
+            else if key == "y0" { rule.y0 = iv.to_i32(); has_y0 = true }
+            else if key == "z0" { rule.z0 = iv.to_i32(); has_z0 = true }
+            else if key == "x1" { rule.x1 = iv.to_i32(); has_x1 = true }
+            else if key == "y1" { rule.y1 = iv.to_i32(); has_y1 = true }
+            else { rule.z1 = iv.to_i32(); has_z1 = true }
+        } else if key == "texture" {
+            let t = normalize_texture_name(val)
+            if t.len() == 0u64 { return .Err("--mat: texture name is empty") }
+            rule.texture = t
+        } else if key == "tint" {
+            if pi + 2u64 >= parts.len() { return .Err("--mat: tint expects r,g,b") }
+            let .Some(tr) = parse_nonneg_f32(val) else { return .Err("--mat: tint expects three numbers r,g,b") }
+            let .Some(tg) = parse_nonneg_f32(mat_trim(parts[pi + 1u64])) else { return .Err("--mat: tint expects three numbers r,g,b") }
+            let .Some(tb2) = parse_nonneg_f32(mat_trim(parts[pi + 2u64])) else { return .Err("--mat: tint expects three numbers r,g,b") }
+            rule.tint_r = tr
+            rule.tint_g = tg
+            rule.tint_b = tb2
+            pi += 2u64
+        } else if key == "color" {
+            if pi + 2u64 >= parts.len() { return .Err("--mat: color expects r,g,b") }
+            let .Some(cr) = parse_nonneg_f32(val) else { return .Err("--mat: color expects three numbers r,g,b") }
+            let .Some(cg) = parse_nonneg_f32(mat_trim(parts[pi + 1u64])) else { return .Err("--mat: color expects three numbers r,g,b") }
+            let .Some(cb) = parse_nonneg_f32(mat_trim(parts[pi + 2u64])) else { return .Err("--mat: color expects three numbers r,g,b") }
+            rule.em_color_r = cr
+            rule.em_color_g = cg
+            rule.em_color_b = cb
+            pi += 2u64
+        } else if key == "power" {
+            let .Some(pv) = parse_nonneg_f32(val) else { return .Err("--mat: power expects a number") }
+            if pv <= 0.0f32 { return .Err("--mat: power must be > 0") }
+            rule.em_power = pv
+        } else if key == "intensity" {
+            let .Some(iv) = parse_nonneg_f32(val) else { return .Err("--mat: intensity expects a number") }
+            if iv <= 0.0f32 { return .Err("--mat: intensity must be > 0") }
+            rule.em_intensity = iv
+        } else if key == "radius" {
+            let .Some(rv) = parse_nonneg_f32(val) else { return .Err("--mat: radius expects a number") }
+            rule.em_radius = rv
+        } else {
+            return .Err("--mat: unknown key '${key}' (class, scope, at, box, x0..z1, texture, tint, color, power, intensity, radius, off)")
+        }
+        pi += 1u64
+    }
+    if rule.scope_kind is .Single || rule.scope_kind is .Connected {
+        if !has_at { return .Err("--mat: scope=${mat_scope_arg_title_low(rule.scope_kind)} requires at=x,y,z") }
+    } else if rule.scope_kind is .Box {
+        let complete: bool = has_box || (has_x0 && has_y0 && has_z0 && has_x1 && has_y1 && has_z1)
+        if !complete { return .Err("--mat: scope=box requires box=x0,y0,z0,x1,y1,z1 (or x0..z1 keys)") }
+    }
+    .Ok(normalize_material_rule(rule))
+}
+
+priv fn mat_scope_arg_title_low(k: ScopeKind) -> str {
+    if k is .Single { return "single" }
+    if k is .Box { return "box" }
+    if k is .Connected { return "connected" }
+    "world"
+}
+
+// ---------------------------------------------------------------------------
+// Materials tab editor state (works on QuickState; called from studio.blood / app.blood)
+// ---------------------------------------------------------------------------
+
+/// "blue_stained_glass → Water · Connected(37) · light ×6" summary for the rules list.
+pub fn mat_rule_summary(r: MaterialRule) -> str {
+    let path = mesh.mat_path(r.selector)
+    let name_part: str = if path.len() > 22u64 { "${path[0u64..22u64]}…" } else { path.clone() }
+    let s: str = "${name_part}"
+    if !(r.class is .Auto) {
+        s.push(" → ")
+        s.push(mat_class_title(r.class))
+    }
+    if r.scope_kind is .Single {
+        s.push(" · Single")
+    } else if r.scope_kind is .Box {
+        s.push(" · Box")
+    } else if r.scope_kind is .Connected {
+        s.push(" · Connected(${r.positions.len()})")
+    } else {
+        s.push(" · World")
+    }
+    if r.texture.len() > 0u64 { s.push(" · tex") }
+    if rule_has_tint(r) { s.push(" · tint") }
+    if r.em_intensity > 0.0f32 {
+        let iv: f32 = round_dec(r.em_intensity, 1u8)
+        s.push(" · light ×${iv}")
+    } else if r.class is .Emissive {
+        s.push(" · light")
+    }
+    if r.em_radius > 0.0f32 {
+        let rv: f32 = round_dec(r.em_radius, 0u8)
+        s.push(" r${rv}")
+    }
+    if r.selector.len() > 0u64 && !mesh.mat_selector_is_exact(r.selector) { s.push(" ~") }
+    if !r.enabled { s.push(" (off)") }
+    brief_text(s, 38u64)
+}
+
+/// Returns the currently edited rule, or `.None` when no rule is selected (new-rule state).
+pub fn mat_active_rule(q: QuickState) -> Option<MaterialRule> {
+    if q.mat_rule_idx < 0i64 { return Option.None }
+    let i = q.mat_rule_idx.to_u64()
+    match q.mat_rules.get_view(i) {
+        .Some(r) => Option.Some(r.to_owned()),
+        .None => Option.None,
+    }
+}
+
+/// Stores `r` at index `idx` of `q.mat_rules` (no-op when out of range).
+pub fn mat_store_rule(mut q: QuickState, idx: i64, r: MaterialRule) {
+    if idx < 0i64 { return }
+    let i = idx.to_u64()
+    let n = q.mat_rules.len()
+    if i >= n { return }
+    let mv = q.mat_rules.slice_mut(0u64, n)
+    mv[i] = r.clone()
+}
+
+/// First rule whose selector is an exact (wildcard-free) match for `name`; -1 when none.
+pub fn mat_find_exact_rule(q: QuickState, name: str) -> i64 {
+    let np = mesh.mat_path(name)
+    let i: u64 = 0u64
+    while i < q.mat_rules.len() {
+        let r = q.mat_rules.view_of()[i].clone()
+        if mesh.mat_selector_is_exact(r.selector) && mesh.mat_path(r.selector) == np {
+            return i.to_i64()
+        }
+        i += 1u64
+    }
+    -1i64
+}
+
+/// Index of inventory state matching `name` (by stripped path), -1 when absent.
+pub fn mat_state_index(q: QuickState, name: str) -> i64 {
+    let np = mesh.mat_path(name)
+    let i: u64 = 0u64
+    while i < q.mat_states.len() {
+        if q.mat_states.view_of()[i].short == np { return i.to_i64() }
+        i += 1u64
+    }
+    -1i64
+}
+
+/// Rebuilds the preformatted Materials-tab strings (state label, page label, scope summary,
+/// rule summaries, texture index of the edited rule). Called on load / selection / edits only —
+/// never per frame.
+pub fn refresh_material_view(mut q: QuickState) {
+    let n_states = q.mat_states.len()
+    if q.mat_state_idx >= n_states { q.mat_state_idx = 0u64 }
+    let pages: u64 = if n_states == 0u64 { 1u64 } else { (n_states + MAT_STATES_PER_PAGE - 1u64) / MAT_STATES_PER_PAGE }
+    if q.mat_page >= pages { q.mat_page = pages - 1u64 }
+    if n_states > 0u64 {
+        q.mat_state_label = q.mat_states.view_of()[q.mat_state_idx].short.clone()
+    } else {
+        q.mat_state_label = "—"
+    }
+    q.mat_page_label = "${q.mat_page + 1u64}/${pages} · ${n_states} states"
+    // Active rule (or the default scope for the next rule).
+    let active = mat_active_rule(q)
+    let has_rule: bool = match active { .Some(_) => true, .None => false }
+    if has_rule {
+        let r = match active { .Some(v) => v, .None => MaterialRule {} }
+        if r.scope_kind is .Single {
+            q.mat_scope_summary = "Single (${r.sx}, ${r.sy}, ${r.sz})"
+        } else if r.scope_kind is .Box {
+            q.mat_scope_summary = "Box (${r.x0}, ${r.y0}, ${r.z0})–(${r.x1}, ${r.y1}, ${r.z1})"
+        } else if r.scope_kind is .Connected {
+            let cnt = r.positions.len()
+            if cnt == 0u64 {
+                q.mat_scope_summary = "Connected (no blocks captured)"
+            } else {
+                q.mat_scope_summary = "Connected · ${cnt} blocks (seed ${r.seed_x}, ${r.seed_y}, ${r.seed_z})"
+            }
+        } else {
+            q.mat_scope_summary = "World (all ${q.mat_state_label})"
+        }
+        // Texture cycle index of the active rule (-1 = Auto / not in bank list).
+        let ti: i64 = -1i64
+        if r.texture.len() > 0u64 {
+            let j: u64 = 0u64
+            while j < q.mat_tex_names.len() {
+                if q.mat_tex_names.view_of()[j] == r.texture { ti = j.to_i64(); break }
+                j += 1u64
+            }
+        }
+        q.mat_tex_idx = ti
+    } else {
+        if q.mat_scope is .World { q.mat_scope_summary = "World (default for new rule)" }
+        else { q.mat_scope_summary = mat_scope_title(q.mat_scope).clone() }
+        q.mat_tex_idx = -1i64
+    }
+    // Rule list summaries (rebuilt only on edits).
+    let sums: Vec<str> = Vec.with_capacity<str>(q.mat_rules.len())
+    let i: u64 = 0u64
+    while i < q.mat_rules.len() {
+        sums.push(mat_rule_summary(q.mat_rules.view_of()[i].clone()))
+        i += 1u64
+    }
+    q.mat_rule_summaries = sums
+    if q.mat_rules.len() == 0u64 {
+        q.mat_rules_label = "No material rules"
+    } else {
+        let on: u64 = 0u64
+        let j: u64 = 0u64
+        while j < q.mat_rules.len() {
+            if q.mat_rules.view_of()[j].enabled { on += 1u64 }
+            j += 1u64
+        }
+        q.mat_rules_label = "${on}/${q.mat_rules.len()} rules enabled"
+    }
+}
+
+/// Marks the rules dirty (triggers a remesh + save) and refreshes the preformatted strings.
+pub fn mat_touch(mut q: QuickState) {
+    q.mat_dirty = true
+    q.mat_rev += 1u64
+    refresh_material_view(mut q)
+}
+
+/// Installs the region inventory + bank texture names into QuickState after a load and selects
+/// the top state (first exact-matching rule if any).
+pub fn QuickState.set_material_context(mut q: QuickState, states: [MatStateCount], tex_names: [str]) {
+    q.mat_states.clear()
+    let i: u64 = 0u64
+    while i < states.len() {
+        q.mat_states.push(states[i].clone())
+        i += 1u64
+    }
+    q.mat_tex_names.clear()
+    q.mat_tex_short.clear()
+    let j: u64 = 0u64
+    while j < tex_names.len() {
+        let n = tex_names[j]
+        q.mat_tex_names.push(n.clone())
+        q.mat_tex_short.push(mat_short_texture(n))
+        j += 1u64
+    }
+    q.mat_state_idx = 0u64
+    q.mat_page = 0u64
+    q.mat_rule_idx = -1i64
+    q.mat_scope = .World
+    q.mat_pick_mode = MAT_PICK_NONE
+    q.mat_pick_pending = false
+    // Keep ids above any loaded rule id.
+    let max_id: u64 = q.mat_next_id
+    let k: u64 = 0u64
+    while k < q.mat_rules.len() {
+        let idv = q.mat_rules.view_of()[k].id
+        if idv >= max_id { q.mat_next_id = idv + 1u64 }
+        k += 1u64
+    }
+    if q.mat_states.len() > 0u64 {
+        mat_select_state(mut q, 0u64)
+    } else {
+        refresh_material_view(mut q)
+    }
+}
+
+/// Selects inventory state `idx` for editing: if an exact rule for that state exists it becomes
+/// the edited rule (and its scope/texture are shown); otherwise the editor shows defaults and
+/// the first control change creates a rule.
+pub fn mat_select_state(mut q: QuickState, idx: u64) {
+    if idx >= q.mat_states.len() { refresh_material_view(mut q); return }
+    q.mat_state_idx = idx
+    q.mat_page = idx / MAT_STATES_PER_PAGE
+    let name = q.mat_states.view_of()[idx].name.clone()
+    let ri = mat_find_exact_rule(q, name)
+    q.mat_rule_idx = ri
+    if ri >= 0i64 {
+        let r = q.mat_rules.view_of()[ri.to_u64()].clone()
+        q.mat_scope = r.scope_kind
+    } else {
+        q.mat_scope = .World
+    }
+    refresh_material_view(mut q)
+}
+
+/// Selects rule `idx` for editing (also selects its state in the inventory when it is an exact
+/// selector present in the loaded region).
+pub fn mat_select_rule(mut q: QuickState, idx: i64) {
+    if idx < 0i64 || idx.to_u64() >= q.mat_rules.len() { return }
+    q.mat_rule_idx = idx
+    let r = q.mat_rules.view_of()[idx.to_u64()].clone()
+    q.mat_scope = r.scope_kind
+    if mesh.mat_selector_is_exact(r.selector) {
+        let si = mat_state_index(q, r.selector)
+        if si >= 0i64 {
+            q.mat_state_idx = si.to_u64()
+            q.mat_page = q.mat_state_idx / MAT_STATES_PER_PAGE
+        }
+    }
+    refresh_material_view(mut q)
+}
+
+/// Ensures the editor has an active rule: returns its index, creating a rule for the selected
+/// state with the current scope when none is being edited (-1 when no state is available).
+pub fn mat_ensure_rule(mut q: QuickState) -> i64 {
+    if q.mat_rule_idx >= 0i64 && q.mat_rule_idx.to_u64() < q.mat_rules.len() {
+        return q.mat_rule_idx
+    }
+    if q.mat_state_idx >= q.mat_states.len() { return -1i64 }
+    let name = q.mat_states.view_of()[q.mat_state_idx].name.clone()
+    let existing = mat_find_exact_rule(q, name)
+    if existing >= 0i64 {
+        q.mat_rule_idx = existing
+        return existing
+    }
+    let r = MaterialRule {}
+    r.id = q.mat_next_id
+    q.mat_next_id += 1u64
+    r.enabled = true
+    r.selector = name
+    r.scope_kind = q.mat_scope
+    q.mat_rules.push(r)
+    let idx = q.mat_rules.len() - 1u64
+    q.mat_rule_idx = idx.to_i64()
+    idx.to_i64()
+}
+
+/// Class cycle of the edited rule (creates the rule on first change).
+pub fn mat_cycle_class(mut q: QuickState, prev: bool) {
+    let idx = mat_ensure_rule(mut q)
+    if idx < 0i64 { return }
+    let r = q.mat_rules.view_of()[idx.to_u64()].clone()
+    r.class = mat_class_step(r.class, prev)
+    mat_store_rule(mut q, idx, r)
+    mat_touch(mut q)
+}
+
+/// Texture cycle of the edited rule: Auto -> bank layer 0 -> ... -> Auto.
+pub fn mat_cycle_texture(mut q: QuickState, prev: bool) {
+    let idx = mat_ensure_rule(mut q)
+    if idx < 0i64 { return }
+    let r = q.mat_rules.view_of()[idx.to_u64()].clone()
+    let n: u64 = q.mat_tex_names.len()
+    let cur: u64 = 0u64
+    if r.texture.len() > 0u64 {
+        let j: u64 = 0u64
+        while j < n {
+            if q.mat_tex_names.view_of()[j] == r.texture { cur = j + 1u64; break }
+            j += 1u64
+        }
+    }
+    let ring: u64 = n + 1u64
+    let next: u64 = if prev { (cur + ring - 1u64) % ring } else { (cur + 1u64) % ring }
+    if next == 0u64 || n == 0u64 {
+        r.texture = ""
+    } else {
+        r.texture = q.mat_tex_names.view_of()[next - 1u64].clone()
+    }
+    mat_store_rule(mut q, idx, r)
+    mat_touch(mut q)
+}
+
+/// Light colour preset cycle of the edited rule.
+pub fn mat_cycle_color(mut q: QuickState, prev: bool) {
+    let idx = mat_ensure_rule(mut q)
+    if idx < 0i64 { return }
+    let r = q.mat_rules.view_of()[idx.to_u64()].clone()
+    let cur = mat_color_index(r)
+    let next: u64 = if prev { (cur + MAT_COLOR_COUNT - 1u64) % MAT_COLOR_COUNT } else { (cur + 1u64) % MAT_COLOR_COUNT }
+    let c = mat_color_rgb(next)
+    r.em_color_r = c[0u64]
+    r.em_color_g = c[1u64]
+    r.em_color_b = c[2u64]
+    mat_store_rule(mut q, idx, r)
+    mat_touch(mut q)
+}
+
+/// True when the edited rule makes its blocks emissive (class Emissive).
+pub fn mat_emissive_on(q: QuickState) -> bool {
+    match mat_active_rule(q) {
+        .Some(r) => r.class is .Emissive,
+        .None => false,
+    }
+}
+
+/// "Makes emissive" toggle: class Emissive <-> Auto (creates the rule on first change).
+pub fn mat_toggle_emissive(mut q: QuickState) {
+    let idx = mat_ensure_rule(mut q)
+    if idx < 0i64 { return }
+    let r = q.mat_rules.view_of()[idx.to_u64()].clone()
+    if r.class is .Emissive {
+        r.class = .Auto
+    } else {
+        r.class = .Emissive
+    }
+    mat_store_rule(mut q, idx, r)
+    mat_touch(mut q)
+}
+
+/// Scope "World" button: clears any armed pick and switches the edited rule (or the default
+/// scope for a new rule) to World.
+pub fn mat_choose_scope_world(mut q: QuickState) {
+    q.mat_pick_mode = MAT_PICK_NONE
+    q.mat_scope = .World
+    if q.mat_rule_idx >= 0i64 && q.mat_rule_idx.to_u64() < q.mat_rules.len() {
+        let idx = q.mat_rule_idx
+        let r = q.mat_rules.view_of()[idx.to_u64()].clone()
+        if !(r.scope_kind is .World) {
+            r.scope_kind = .World
+            r.positions.clear()
+            mat_store_rule(mut q, idx, r)
+            mat_touch(mut q)
+            return
+        }
+    }
+    refresh_material_view(mut q)
+}
+
+/// Arms a viewport pick mode (Single / Connected / Box / Pick block) and shows a toast hint.
+pub fn mat_arm_pick(mut q: QuickState, mode: u32) {
+    q.mat_pick_mode = mode
+    if mode == MAT_PICK_BOX_A || mode == MAT_PICK_BOX_B { q.mat_box_has_a = false }
+    let hint: str = mat_pick_hint(mode)
+    q.show_toast(hint, true, 3.0f32)
+}
+
+/// True when the Materials scope button `kind` (0 World, 1 Single, 2 Connected, 3 Box) is the
+/// active target (armed pick mode or the scope of the edited rule).
+pub fn mat_scope_button_active(q: QuickState, kind: u32) -> bool {
+    if q.mat_pick_mode == MAT_PICK_SINGLE { return kind == 1u32 }
+    if q.mat_pick_mode == MAT_PICK_CONNECTED { return kind == 2u32 }
+    if q.mat_pick_mode == MAT_PICK_BOX_A || q.mat_pick_mode == MAT_PICK_BOX_B { return kind == 3u32 }
+    if kind == 0u32 { return q.mat_scope is .World }
+    if kind == 1u32 { return q.mat_scope is .Single }
+    if kind == 2u32 { return q.mat_scope is .Connected }
+    q.mat_scope is .Box
+}
+
+/// Static pick-mode hint shown in the Materials tab and as the arm toast.
+pub fn mat_pick_hint(mode: u32) -> str {
+    if mode == MAT_PICK_BLOCK { return "Pick block: click a block in the viewport (Esc cancels)" }
+    if mode == MAT_PICK_SINGLE { return "Single: click a block in the viewport (Esc cancels)" }
+    if mode == MAT_PICK_CONNECTED { return "Connected: click a block to flood-fill its type (Esc cancels)" }
+    if mode == MAT_PICK_BOX_A { return "Box: click corner A in the viewport (Esc cancels)" }
+    if mode == MAT_PICK_BOX_B { return "Box: click corner B in the viewport (Esc cancels)" }
+    "—"
+}
+
+/// Deletes rule `idx`, keeping the editor selection consistent.
+pub fn mat_delete_rule(mut q: QuickState, idx: i64) {
+    if idx < 0i64 || idx.to_u64() >= q.mat_rules.len() { return }
+    let di = idx.to_u64()
+    let out: Vec<MaterialRule> = Vec.with_capacity<MaterialRule>(q.mat_rules.len() - 1u64)
+    let i: u64 = 0u64
+    while i < q.mat_rules.len() {
+        if i != di { out.push(q.mat_rules.view_of()[i].clone()) }
+        i += 1u64
+    }
+    q.mat_rules = out
+    if q.mat_rule_idx == idx {
+        q.mat_rule_idx = -1i64
+        q.mat_scope = .World
+    } else if q.mat_rule_idx > idx {
+        q.mat_rule_idx -= 1i64
+    }
+    mat_touch(mut q)
+}
+
+/// Toggles the enabled flag of rule `idx`.
+pub fn mat_toggle_rule(mut q: QuickState, idx: i64) {
+    if idx < 0i64 || idx.to_u64() >= q.mat_rules.len() { return }
+    let r = q.mat_rules.view_of()[idx.to_u64()].clone()
+    r.enabled = !r.enabled
+    mat_store_rule(mut q, idx, r)
+    mat_touch(mut q)
+}
+
+/// "Clear all rules": removes every material rule.
+pub fn mat_clear_rules(mut q: QuickState) {
+    let had: bool = q.mat_rules.len() > 0u64
+    q.mat_rules.clear()
+    q.mat_rule_idx = -1i64
+    q.mat_scope = .World
+    q.mat_pick_mode = MAT_PICK_NONE
+    if had { mat_touch(mut q) } else { refresh_material_view(mut q) }
+}
+
+/// Displayed value of the Materials-tab sliders (defaults when no rule is edited yet).
+pub fn mat_slider_value(q: QuickState, id: u32) -> f32 {
+    let r = match mat_active_rule(q) {
+        .Some(v) => v,
+        .None => {
+            if id == CID_T_MAT_RADIUS { return 0.0f32 }
+            return 1.0f32
+        },
+    }
+    if id == CID_T_MAT_TINT_R {
+        if rule_has_tint(r) { return mat_clamp(if r.tint_r <= 0.0f32 { 1.0f32 } else { r.tint_r }, 0.2f32, 2.0f32) }
+        return 1.0f32
+    }
+    if id == CID_T_MAT_TINT_G {
+        if rule_has_tint(r) { return mat_clamp(if r.tint_g <= 0.0f32 { 1.0f32 } else { r.tint_g }, 0.2f32, 2.0f32) }
+        return 1.0f32
+    }
+    if id == CID_T_MAT_TINT_B {
+        if rule_has_tint(r) { return mat_clamp(if r.tint_b <= 0.0f32 { 1.0f32 } else { r.tint_b }, 0.2f32, 2.0f32) }
+        return 1.0f32
+    }
+    if id == CID_T_MAT_LIGHT {
+        if r.em_intensity > 0.0f32 { return mat_clamp(r.em_intensity, 0.25f32, 8.0f32) }
+        return 1.0f32
+    }
+    if id == CID_T_MAT_RADIUS { return mat_clamp(r.em_radius, 0.0f32, 32.0f32) }
+    0.0f32
+}
+
+/// Applies a Materials-tab slider value (creates the rule on first change; all-1.0 tint clears
+/// the tint override; intensity/radius 1.0/0 clear their override).
+pub fn mat_slider_set(mut q: QuickState, id: u32, v: f32) {
+    let idx = mat_ensure_rule(mut q)
+    if idx < 0i64 { return }
+    let r = q.mat_rules.view_of()[idx.to_u64()].clone()
+    if id == CID_T_MAT_TINT_R || id == CID_T_MAT_TINT_G || id == CID_T_MAT_TINT_B {
+        let val = mat_clamp(v, 0.2f32, 2.0f32)
+        if !rule_has_tint(r) {
+            r.tint_r = 1.0f32
+            r.tint_g = 1.0f32
+            r.tint_b = 1.0f32
+        }
+        if id == CID_T_MAT_TINT_R { r.tint_r = val }
+        else if id == CID_T_MAT_TINT_G { r.tint_g = val }
+        else { r.tint_b = val }
+        if mat_near(r.tint_r, 1.0f32) && mat_near(r.tint_g, 1.0f32) && mat_near(r.tint_b, 1.0f32) {
+            r.tint_r = 0.0f32
+            r.tint_g = 0.0f32
+            r.tint_b = 0.0f32
+        }
+    } else if id == CID_T_MAT_LIGHT {
+        let val = mat_clamp(v, 0.25f32, 8.0f32)
+        r.em_intensity = if mat_near(val, 1.0f32) { 0.0f32 } else { val }
+    } else if id == CID_T_MAT_RADIUS {
+        let val = mat_clamp(v, 0.0f32, 32.0f32)
+        r.em_radius = if val < 0.5f32 { 0.0f32 } else { val.to_i32().to_f32() }
+    } else {
+        return
+    }
+    mat_store_rule(mut q, idx, r)
+    mat_touch(mut q)
+}
+
+/// Double-click reset for the Materials-tab sliders.
+pub fn mat_slider_reset(mut q: QuickState, id: u32) {
+    let idx = mat_ensure_rule(mut q)
+    if idx < 0i64 { return }
+    let r = q.mat_rules.view_of()[idx.to_u64()].clone()
+    if id == CID_T_MAT_TINT_R || id == CID_T_MAT_TINT_G || id == CID_T_MAT_TINT_B {
+        if !rule_has_tint(r) { return }
+        if id == CID_T_MAT_TINT_R { r.tint_r = 1.0f32 }
+        else if id == CID_T_MAT_TINT_G { r.tint_g = 1.0f32 }
+        else { r.tint_b = 1.0f32 }
+        if mat_near(r.tint_r, 1.0f32) && mat_near(r.tint_g, 1.0f32) && mat_near(r.tint_b, 1.0f32) {
+            r.tint_r = 0.0f32
+            r.tint_g = 0.0f32
+            r.tint_b = 0.0f32
+        }
+    } else if id == CID_T_MAT_LIGHT {
+        r.em_intensity = 0.0f32
+    } else if id == CID_T_MAT_RADIUS {
+        r.em_radius = 0.0f32
+    } else {
+        return
+    }
+    mat_store_rule(mut q, idx, r)
+    mat_touch(mut q)
+}
+
+/// Processes a pending viewport pick (`q.mat_pick_mx/my` in client pixels) for the active pick
+/// mode: casts the camera ray through the loaded voxels, then selects the state / captures a
+/// single block / flood-fills a connected region / records a box corner. Returns true when the
+/// rules changed (caller remeshes). Picking a block for `MAT_PICK_BLOCK` (or box corner A)
+/// returns false.
+pub fn apply_material_pick(
+    mut q: QuickState, set: mesh.ChunkSet, registry: mcdata.BlockStateRegistry, w: f32, h: f32,
+) -> bool {
+    let mode: u32 = q.mat_pick_mode
+    if mode == MAT_PICK_NONE { return false }
+    let (origin, dir) = camera_pick_ray(
+        q.camera_mode, q.pivot, q.azimuth, q.elevation_deg, q.distance, q.fly_pos, q.fly_yaw,
+        q.fly_pitch, q.iso_size, q.fov_deg, w, h, q.mat_pick_mx, q.mat_pick_my,
+    )
+    let hit = match raycast_blocks(set, registry, origin, dir, 512.0f32) {
+        .Some(hv) => hv,
+        .None => {
+            q.show_toast("No block under the cursor — try again (Esc cancels)", false, 2.5f32)
+            return false
+        },
+    }
+    let state_name: str = match registry.get_view(hit.state_id) {
+        .Some(st) => st.name.clone(),
+        .None => { return false },
+    }
+    let shot = mesh.mat_path(state_name)
+    if mode == MAT_PICK_BLOCK {
+        q.mat_pick_mode = MAT_PICK_NONE
+        let si = mat_state_index(q, state_name)
+        if si >= 0i64 { mat_select_state(mut q, si.to_u64()) }
+        let cnt: u64 = if q.mat_states.len() > 0u64 { q.mat_states.view_of()[q.mat_state_idx].count } else { 0u64 }
+        q.show_toast("Selected ${shot} (${cnt} blocks)", true, 2.5f32)
+        return false
+    }
+    if mode == MAT_PICK_SINGLE {
+        q.mat_pick_mode = MAT_PICK_NONE
+        let si = mat_state_index(q, state_name)
+        if si >= 0i64 { mat_select_state(mut q, si.to_u64()) }
+        let ri = mat_ensure_rule(mut q)
+        if ri < 0i64 { return false }
+        let r = q.mat_rules.view_of()[ri.to_u64()].clone()
+        r.scope_kind = .Single
+        r.sx = hit.x
+        r.sy = hit.y
+        r.sz = hit.z
+        r.positions.clear()
+        mat_store_rule(mut q, ri, r)
+        q.mat_scope = .Single
+        mat_touch(mut q)
+        q.show_toast("Single: ${shot} at (${hit.x}, ${hit.y}, ${hit.z})", true, 2.5f32)
+        return true
+    }
+    if mode == MAT_PICK_CONNECTED {
+        q.mat_pick_mode = MAT_PICK_NONE
+        let si = mat_state_index(q, state_name)
+        if si >= 0i64 { mat_select_state(mut q, si.to_u64()) }
+        let ri = mat_ensure_rule(mut q)
+        if ri < 0i64 { return false }
+        let fi = flood_connected_info(set, registry, hit.x, hit.y, hit.z, MAT_CONNECTED_CAP)
+        let r = q.mat_rules.view_of()[ri.to_u64()].clone()
+        r.scope_kind = .Connected
+        r.seed_x = hit.x
+        r.seed_y = hit.y
+        r.seed_z = hit.z
+        r.connected_name = state_name.clone()
+        r.positions.clear()
+        let i: u64 = 0u64
+        while i < fi.0.len() {
+            let p = fi.0.view_of()[i]
+            r.positions.push(MatPos { x: p.0, y: p.1, z: p.2 })
+            i += 1u64
+        }
+        mat_store_rule(mut q, ri, r)
+        q.mat_scope = .Connected
+        mat_touch(mut q)
+        let cnt = fi.0.len()
+        q.show_toast("Connected: ${shot} · ${cnt} blocks at (${hit.x}, ${hit.y}, ${hit.z})", true, 3.0f32)
+        return true
+    }
+    if mode == MAT_PICK_BOX_A {
+        q.mat_box_a = [hit.x, hit.y, hit.z]
+        q.mat_box_has_a = true
+        q.mat_pick_mode = MAT_PICK_BOX_B
+        q.show_toast("Corner A (${hit.x}, ${hit.y}, ${hit.z}) — click corner B (Esc cancels)", true, 2.5f32)
+        return false
+    }
+    if mode == MAT_PICK_BOX_B {
+        q.mat_pick_mode = MAT_PICK_NONE
+        if q.mat_state_idx >= q.mat_states.len() {
+            let si = mat_state_index(q, state_name)
+            if si >= 0i64 { mat_select_state(mut q, si.to_u64()) }
+        }
+        let ri = mat_ensure_rule(mut q)
+        if ri < 0i64 {
+            q.show_toast("Select a block state first", false, 2.5f32)
+            return false
+        }
+        let ax = q.mat_box_a[0u64]
+        let ay = q.mat_box_a[1u64]
+        let az = q.mat_box_a[2u64]
+        let x0: i32 = if ax <= hit.x { ax } else { hit.x }
+        let y0: i32 = if ay <= hit.y { ay } else { hit.y }
+        let z0: i32 = if az <= hit.z { az } else { hit.z }
+        let x1: i32 = if ax <= hit.x { hit.x } else { ax }
+        let y1: i32 = if ay <= hit.y { hit.y } else { ay }
+        let z1: i32 = if az <= hit.z { hit.z } else { az }
+        let r = q.mat_rules.view_of()[ri.to_u64()].clone()
+        r.scope_kind = .Box
+        r.x0 = x0
+        r.y0 = y0
+        r.z0 = z0
+        r.x1 = x1
+        r.y1 = y1
+        r.z1 = z1
+        mat_store_rule(mut q, ri, r)
+        q.mat_scope = .Box
+        mat_touch(mut q)
+        q.show_toast("Box (${x0}, ${y0}, ${z0}) – (${x1}, ${y1}, ${z1})", true, 3.0f32)
+        return true
+    }
+    false
+}
