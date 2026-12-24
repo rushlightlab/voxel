@@ -12,7 +12,7 @@ namespace app
 ///   look      look preset id ("golden_hour", …)
 ///   filter    camera filter id ("natural", …)
 ///   fx_layer  0 Off / 1 Flare / 2 Leak / 3 Star / 4 All
-///   aspect    "16:9" | "1:1"
+///   aspect    "16:9" | "1:1" | "4:5" | "3:2" | "9:16" | "2.39:1"
 ///   template  "" = follow aspect, else "clean" | "gallery" | "cinema"
 ///   still_w/h still size override (0/0 = aspect default)
 ///   out_dir   still output folder override ("" = %USERPROFILE%\Pictures\Voxel)

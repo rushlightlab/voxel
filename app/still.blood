@@ -28,9 +28,11 @@ pub enum StillTemplate {
     Cinema,
 }
 
-/// Template that matches a Quick-mode aspect: 16:9 -> Clean full frame, 1:1 -> Gallery card.
+/// Template that matches a Quick-mode aspect: 1:1 -> Gallery card, 2.39:1 -> Cinema
+/// letterbox, the rest (16:9, 4:5, 3:2, 9:16) -> Clean full frame.
 pub fn still_template_for(aspect: FrameAspect) -> StillTemplate {
     if aspect is .Square1x1 { return .Gallery }
+    if aspect is .Cinema239 { return .Cinema }
     .Clean
 }
 
@@ -65,14 +67,20 @@ pub fn resolve_template_arg(arg: str) -> Option<StillTemplate> {
     .None
 }
 
-/// Default still target size for an aspect: 3840x2160 for 16:9, 2048x2048 for 1:1.
+/// Default still target size for an aspect:
+///   16:9 -> 3840x2160, 1:1 -> 2048x2048, 4:5 -> 2160x2700, 3:2 -> 3240x2160,
+///   9:16 -> 2160x3840, 2.39:1 -> 3840x1608.
 pub fn default_still_size(aspect: FrameAspect) -> (u32, u32) {
     if aspect is .Square1x1 { return (2048u32, 2048u32) }
+    if aspect is .Portrait4x5 { return (2160u32, 2700u32) }
+    if aspect is .Landscape3x2 { return (3240u32, 2160u32) }
+    if aspect is .Tall9x16 { return (2160u32, 3840u32) }
+    if aspect is .Cinema239 { return (3840u32, 1608u32) }
     (3840u32, 2160u32)
 }
 
 /// Effective target size for a still: the explicit `--size WxH` when given, else the aspect
-/// default (16:9 -> 3840x2160, 1:1 -> 2048x2048).
+/// default (`default_still_size`).
 pub fn still_target_size(aspect: FrameAspect, has_size: bool, sw: u32, sh: u32) -> (u32, u32) {
     if has_size && sw >= 1u32 && sh >= 1u32 { return (sw, sh) }
     default_still_size(aspect)
@@ -177,43 +185,42 @@ pub fn still_layout(w: f32, h: f32, template: StillTemplate, logo_aspect: f32) -
     let margin: f32 = 0.0f32
 
     if template is .Gallery {
-        // Centered square crop: the square is the output when it is already square; otherwise
-        // the area outside it is dimmed with 55 % black.
-        let side: f32 = if ww < hh { ww } else { hh }
-        let fx: f32 = (ww - side) * 0.5f32
-        let fy: f32 = (hh - side) * 0.5f32
-        frame = Rect.new(fx, fy, side, side)
-        dt = Rect.new(0.0f32, 0.0f32, ww, fy)
-        db = Rect.new(0.0f32, fy + side, ww, hh - fy - side)
-        dl = Rect.new(0.0f32, fy, fx, side)
-        dr = Rect.new(fx + side, fy, ww - fx - side, side)
-        dim = dt.h > 0.5f32 || db.h > 0.5f32 || dl.w > 0.5f32 || dr.w > 0.5f32
-        // Gallery hairline: inset 3 % of the square, 2 px at the 760 px reference scaled by
-        // height (so ~5-6 px at 4K), minimum 2 px.
-        let inset: f32 = side * 0.03f32
+        // Full-frame gallery card at any aspect: the whole output is the card (no square crop,
+        // no dim strips), hairline border inset 3 % of each side (identical to 3 % of the side
+        // for a square output) and credits/logo inside the border at the bottom corners.
+        frame = full
+        dim = false
+        let ix: f32 = ww * 0.03f32
+        let iy: f32 = hh * 0.03f32
         let thick: f32 = 2.0f32 * scale
         bt = if thick < 2.0f32 { 2.0f32 } else { thick }
-        border = Rect.new(fx + inset, fy + inset, side - 2.0f32 * inset, side - 2.0f32 * inset)
-        margin = inset + 24.0f32 * scale
-        let row_bottom: f32 = fy + side - margin
+        border = Rect.new(ix, iy, ww - 2.0f32 * ix, hh - 2.0f32 * iy)
+        let mx: f32 = ix + 24.0f32 * scale
+        let my: f32 = iy + 24.0f32 * scale
+        margin = mx
+        let row_bottom: f32 = hh - my
         let lh0: f32 = 62.0f32 * scale
         let lhh: f32 = lh0
         let lww: f32 = lh0 * aspect
-        if lww > side * 0.30f32 {
-            let k: f32 = (side * 0.30f32) / lww
+        if lww > ww * 0.30f32 {
+            let k: f32 = (ww * 0.30f32) / lww
             lww = lww * k
             lhh = lhh * k
         }
-        logo = Rect.new(fx + side - margin - lww, row_bottom - lhh, lww, lhh)
+        logo = Rect.new(ww - mx - lww, row_bottom - lhh, lww, lhh)
         credits_size = 15.0f32 * scale
         mark_size = 15.0f32 * scale
-        credits_x = fx + margin
+        credits_x = mx
         credits_cy = row_bottom - lhh * 0.5f32
     } else if template is .Cinema {
-        // 2.39:1 content band centered in the output; black bars fill the rest.
+        // 2.39:1 content band centered in the output; black bars fill the rest. Outputs that are
+        // already ~2.39:1 (the 3840x1608 native target included) are full-bleed with no bars.
         let out_ratio: f32 = ww / hh
-        if out_ratio < STILL_CINEMA_RATIO {
-            // Output taller/narrower than scope (e.g. 16:9): letterbox bars top + bottom.
+        let rel: f32 = if out_ratio > STILL_CINEMA_RATIO { out_ratio / STILL_CINEMA_RATIO } else { STILL_CINEMA_RATIO / out_ratio }
+        if rel <= 1.01f32 {
+            content = full
+        } else if out_ratio < STILL_CINEMA_RATIO {
+            // Output taller/narrower than scope (e.g. 16:9, 4:5, 9:16): letterbox bars top + bottom.
             let ch: f32 = ww / STILL_CINEMA_RATIO
             let y0: f32 = (hh - ch) * 0.5f32
             content = Rect.new(0.0f32, y0, ww, ch)

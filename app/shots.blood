@@ -1,0 +1,577 @@
+/// `app.shots`: Find-a-shot auto scout. During the region scan every loaded block state is
+/// classified as natural terrain / uninteresting / interesting build block (concrete, glass,
+/// quartz, planks + wooden building blocks, bricks, lanterns, copper, prismarine, wool,
+/// terracotta, purpur, …); per-chunk interesting counts, weighted scores (+1 bonus for
+/// glassy/emissive blocks), block-center sums and dominant block are accumulated, then ranked
+/// with horizontal non-maximum suppression (~24 blocks) into up to 5 `ShotCandidate`s.
+/// Pure helpers (`block_is_interesting`, `shot_block_weight`, `select_shot_indices`) are
+/// unit-tested in `app/app_tests.blood`.
+namespace app
+
+/// Find-a-shot framing constants shared by the scout (eye clearance) and `apply_shot`:
+/// composed 3/4 view (azimuth 41.25 deg, elevation 30 deg), distance `24 + sqrt(count)` clamped
+/// 26..55 blocks, up to 5 candidates, base horizontal NMS separation 24 blocks.
+pub const SHOT_AZIMUTH_DEG: f32 = 41.25f32
+pub const SHOT_ELEVATION_DEG: f32 = 30.0f32
+pub const SHOT_DIST_MIN: f32 = 26.0f32
+pub const SHOT_DIST_MAX: f32 = 55.0f32
+pub const SHOT_MAX: u64 = 5u64
+pub const SHOT_NMS_BASE: f32 = 24.0f32
+
+/// Orbit distance used to frame a candidate cluster with `count` interesting blocks:
+/// `24 + sqrt(count)`, clamped to 26..55 blocks.
+pub fn shot_distance(count: u64) -> f32 {
+    let d: f32 = 24.0f32 + std.f32.sqrt(count.to_f32())
+    if d < SHOT_DIST_MIN { return SHOT_DIST_MIN }
+    if d > SHOT_DIST_MAX { return SHOT_DIST_MAX }
+    d
+}
+
+/// Orbit eye position used when a shot candidate is applied (camera clearance check in the
+/// scout uses the same formula so it never accepts a candidate whose camera starts inside a tree).
+pub fn shot_eye(center: [f32; 3], count: u64) -> [f32; 3] {
+    let az: f32 = SHOT_AZIMUTH_DEG * (std.f32.PI / 180.0f32)
+    let el: f32 = SHOT_ELEVATION_DEG * (std.f32.PI / 180.0f32)
+    let d: f32 = shot_distance(count)
+    let ce: f32 = std.f32.cos(el)
+    [
+        center[0u64] + d * std.f32.cos(az) * ce,
+        center[1u64] + d * std.f32.sin(el),
+        center[2u64] + d * std.f32.sin(az) * ce,
+    ]
+}
+
+/// Short block path without namespace or block-state suffix:
+/// "minecraft:oak_stairs[facing=east]" -> "oak_stairs".
+pub fn block_path(name: str) -> str {
+    let bytes: [u8] = name
+    let end: u64 = bytes.len
+    let i: u64 = 0u64
+    while i < bytes.len {
+        let c: u8 = bytes[i]
+        if c == 124u8 || c == 91u8 || c == 123u8 { // '|' '[' '{'
+            end = i
+            break
+        }
+        i += 1u64
+    }
+    let base: str = name[0u64..end]
+    let bb: [u8] = base
+    let start: u64 = 0u64
+    let j: u64 = 0u64
+    while j < bb.len {
+        if bb[j] == 58u8 { // ':'
+            start = j + 1u64
+        }
+        j += 1u64
+    }
+    base[start..bb.len].clone()
+}
+
+/// Natural terrain / vegetation / fluids that must never drive a shot candidate (checked on the
+/// short block path). Built variants (stone_bricks, mossy_stone_bricks, deepslate_bricks, …)
+/// stay interesting — only the plain natural forms are excluded here.
+priv fn is_natural_block(p: str) -> bool {
+    // Exact names.
+    if p == "stone" || p == "cobblestone" || p == "smooth_stone" || p == "mossy_cobblestone" { return true }
+    if p == "deepslate" || p == "cobbled_deepslate" || p == "tuff" || p == "diorite" || p == "granite"
+        || p == "andesite" || p == "gravel" || p == "clay" || p == "bedrock" || p == "dirt"
+        || p == "coarse_dirt" || p == "rooted_dirt" || p == "dirt_path" || p == "podzol" || p == "mycelium"
+        || p == "mud" || p == "packed_mud" || p == "basalt" || p == "smooth_basalt" || p == "calcite"
+        || p == "dripstone_block" || p == "pointed_dripstone" || p == "moss_block" || p == "moss_carpet"
+        || p == "glow_lichen" || p == "fern" || p == "large_fern" || p == "dead_bush" || p == "bamboo"
+        || p == "sugar_cane" || p == "cactus" || p == "vine" || p == "hanging_roots" || p == "spore_blossom"
+        || p == "short_grass" || p == "tall_grass" || p == "seagrass" || p == "tall_seagrass"
+        || p == "snow" || p == "ice" || p == "packed_ice" || p == "blue_ice" || p == "frosted_ice"
+        || p == "water" || p == "lava" || p == "air" || p == "cave_air" || p == "void_air" {
+        return true
+    }
+    // Natural families by substring.
+    if std.text.contains(p, "snow") { return true }
+    if std.text.contains(p, "grass") { return true }
+    if std.text.contains(p, "dirt") { return true }
+    if std.text.contains(p, "sand") { return true }
+    if std.text.contains(p, "leaves") { return true }
+    // Ores are natural terrain (copper_ore / deepslate_copper_ore must not count as "copper").
+    if std.text.contains(p, "_ore") { return true }
+    if std.text.contains(p, "raw_") { return true }
+    if std.text.contains(p, "tuff") { return true }
+    if std.text.contains(p, "diorite") || std.text.contains(p, "granite") || std.text.contains(p, "andesite") {
+        return true
+    }
+    // Vegetation: saplings, flowers, crops, aquatic plants, mushrooms, azaleas.
+    if std.text.contains(p, "sapling") || std.text.contains(p, "flower") || std.text.contains(p, "tulip")
+        || std.text.contains(p, "dandelion") || std.text.contains(p, "poppy") || std.text.contains(p, "orchid")
+        || std.text.contains(p, "lilac") || std.text.contains(p, "rose") || std.text.contains(p, "peony")
+        || std.text.contains(p, "sunflower") || std.text.contains(p, "cornflower") || std.text.contains(p, "lily")
+        || std.text.contains(p, "azalea") || std.text.contains(p, "mushroom") || std.text.contains(p, "kelp")
+        || std.text.contains(p, "coral") || std.text.contains(p, "crop") || std.text.contains(p, "wheat")
+        || std.text.contains(p, "carrots") || std.text.contains(p, "potatoes") || std.text.contains(p, "beetroots")
+        || std.text.contains(p, "melon_stem") || std.text.contains(p, "pumpkin_stem") {
+        return true
+    }
+    // Ice family (avoid matching words like "service"/"licen" by anchoring on the suffix).
+    let pb: [u8] = p
+    if pb.len >= 3u64 && p[pb.len - 3u64..pb.len] == "ice" { return true }
+    false
+}
+
+/// True when `p` starts with wood name `w` followed by '_' (so "oak_..." matches "oak" but not
+/// "dark_oak_...").
+priv fn wood_prefix(p: str, w: str) -> bool {
+    if p.len() <= w.len { return false }
+    if p[0u64..w.len] != w { return false }
+    let pb: [u8] = p
+    pb[w.len] == 95u8 // '_'
+}
+
+priv fn is_wood_building(p: str) -> bool {
+    if std.text.contains(p, "_log") || std.text.contains(p, "_wood") || std.text.contains(p, "planks") {
+        return true
+    }
+    let woods: [str; 12] = [
+        "oak", "spruce", "birch", "jungle", "acacia", "dark_oak", "mangrove", "cherry", "crimson", "warped",
+        "pale_oak", "bamboo",
+    ]
+    let wi: u64 = 0u64
+    while wi < 12u64 {
+        let w: str = woods[wi]
+        if wood_prefix(p, w) {
+            if std.text.contains(p, "_stairs") || std.text.contains(p, "_slab") || std.text.contains(p, "_fence")
+                || std.text.contains(p, "_door") || std.text.contains(p, "_trapdoor") || std.text.contains(p, "_button")
+                || std.text.contains(p, "_pressure_plate") || std.text.contains(p, "_sign") || std.text.contains(p, "_mosaic")
+                || std.text.contains(p, "_block") && w == "bamboo" {
+                return true
+            }
+        }
+        wi += 1u64
+    }
+    false
+}
+
+/// Weight of a block state for the Find-a-shot scout: 0 = natural/uninteresting, 1 = interesting
+/// build block, 2 = interesting + bonus (glassy or emissive: glass family, lanterns, glowstone,
+/// end rods, shroomlight, froglights, …). Accepts full registry names ("minecraft:white_concrete")
+/// or bare paths ("white_concrete").
+pub fn shot_block_weight(name: str) -> u32 {
+    let p: str = block_path(name)
+    if p.len() == 0u64 { return 0u32 }
+    if is_natural_block(p) { return 0u32 }
+    let hit: bool = false
+    if std.text.contains(p, "concrete") { hit = true }
+    else if std.text.contains(p, "glass") { hit = true }
+    else if std.text.contains(p, "quartz") { hit = true }
+    else if std.text.contains(p, "brick") { hit = true }
+    else if std.text.contains(p, "deepslate_tile") { hit = true }
+    else if std.text.contains(p, "lantern") || p == "glowstone" || p == "end_rod" || p == "shroomlight"
+        || p == "beacon" || p == "redstone_lamp" || std.text.contains(p, "froglight") || std.text.contains(p, "candle") {
+        hit = true
+    }
+    else if std.text.contains(p, "copper") { hit = true }
+    else if std.text.contains(p, "prismarine") { hit = true }
+    else if std.text.contains(p, "wool") { hit = true }
+    else if std.text.contains(p, "terracotta") { hit = true }
+    else if std.text.contains(p, "purpur") { hit = true }
+    else if std.text.contains(p, "amethyst") { hit = true }
+    else if std.text.contains(p, "bookshelf") || std.text.contains(p, "crafting_table") { hit = true }
+    else if std.text.contains(p, "anvil") || std.text.contains(p, "iron_bars") { hit = true }
+    else if std.text.contains(p, "nether_wart_block") || std.text.contains(p, "obsidian") { hit = true }
+    else if is_wood_building(p) { hit = true }
+    if !hit { return 0u32 }
+    // Bonus weight for glassy / emissive blocks (lanterns, sea lanterns, glowstone, …).
+    if std.text.contains(p, "glass") { return 2u32 }
+    match mcdata.emissive_for(name) {
+        .Some(_) => { return 2u32 },
+        .None => {},
+    }
+    if p == "glowstone" || p == "sea_lantern" || p == "shroomlight" || p == "end_rod" { return 2u32 }
+    1u32
+}
+
+/// True when `name` is an interesting player-built block for the Find-a-shot scout.
+pub fn block_is_interesting(name: str) -> bool {
+    shot_block_weight(name) > 0u32
+}
+
+/// "white_concrete" -> "White Concrete" (Title Case words; used for the shot chip/toast labels).
+pub fn pretty_block_name(short: str) -> str {
+    let bytes: [u8] = short
+    let b = std.text.Builder.new()
+    let start_word: bool = true
+    let i: u64 = 0u64
+    while i < bytes.len {
+        let c: u8 = bytes[i]
+        if c == 95u8 || c == 32u8 {
+            if b.len() > 0u64 { b.push_byte(32u8) }
+            start_word = true
+        } else {
+            let ch: u8 = c
+            if start_word && c >= 97u8 && c <= 122u8 { ch = c - 32u8 }
+            if !start_word && c >= 65u8 && c <= 90u8 { ch = c + 32u8 }
+            b.push_byte(ch)
+            start_word = false
+        }
+        i += 1u64
+    }
+    b.finish()
+}
+
+/// One ranked Find-a-shot candidate: world-space center (mean of interesting block centers),
+/// interesting block count, dominant block short path + display label, source chunk.
+@derive(Eq, Show)
+pub struct ShotCandidate {
+    pub center: [f32; 3],
+    pub count: u64,
+    pub dominant: str,
+    pub label: str,
+    pub chunk_cx: i32,
+    pub chunk_cz: i32,
+}
+
+/// Per-chunk scout statistic (pure input for `select_shot_indices`): world center, interesting
+/// block count and weighted score (count + bonus for glassy/emissive blocks).
+@derive(Eq, Show, Copy)
+pub struct ShotStat {
+    pub center: [f32; 3],
+    pub count: u64,
+    pub score: u64,
+}
+
+/// Horizontal suppression radius around an already-chosen candidate: at least `min_sep` blocks
+/// (the ~24-block base separation), growing to `2 * sqrt(count)` for large clusters (hubs /
+/// giant trees, e.g. count 900 -> 60 blocks) so the next candidate is never placed inside the
+/// same build's canopy.
+pub fn shot_suppress_radius(count: u64, min_sep: f32) -> f32 {
+    let r: f32 = 2.0f32 * std.f32.sqrt(count.to_f32())
+    if r > min_sep { r } else { min_sep }
+}
+
+/// Ranks candidate stats by descending score (tie-break: count, then lower index), then applies
+/// horizontal non-maximum suppression: a candidate within `shot_suppress_radius(chosen.count,
+/// min_sep)` blocks (XZ distance) of an already-chosen one is skipped. Returns up to `max_n`
+/// indices into `stats`.
+pub fn select_shot_indices(stats: [ShotStat], max_n: u64, min_sep: f32) -> Vec<u64> {
+    let n: u64 = stats.len()
+    let order: Vec<u64> = Vec.with_capacity<u64>(n)
+    let i: u64 = 0u64
+    while i < n {
+        if stats[i].count > 0u64 { order.push(i) }
+        i += 1u64
+    }
+    let m: u64 = order.len()
+    // Insertion sort of indices (m <= number of loaded chunks, tiny).
+    let ov = order.slice_mut(0u64, m)
+    let a: u64 = 1u64
+    while a < m {
+        let key: u64 = ov[a]
+        let ks: u64 = stats[key].score
+        let kc: u64 = stats[key].count
+        let b: u64 = a
+        while b > 0u64 {
+            let prev: u64 = ov[b - 1u64]
+            let ps: u64 = stats[prev].score
+            let pc: u64 = stats[prev].count
+            let shift: bool = ps < ks || (ps == ks && (pc < kc || (pc == kc && prev > key)))
+            if !shift { break }
+            ov[b] = prev
+            b -= 1u64
+        }
+        ov[b] = key
+        a += 1u64
+    }
+    let out: Vec<u64> = Vec.with_capacity<u64>(if max_n < m { max_n } else { m })
+    let oi: u64 = 0u64
+    while oi < m && out.len() < max_n {
+        let idx: u64 = ov[oi]
+        oi += 1u64
+        let c = stats[idx].center
+        let ok: bool = true
+        let ov2 = out.view_of()
+        let j: u64 = 0u64
+        while j < ov2.len() {
+            let chosen: u64 = ov2[j]
+            let sep: f32 = shot_suppress_radius(stats[chosen].count, min_sep)
+            let sep2: f32 = sep * sep
+            let o = stats[chosen].center
+            let dx: f32 = c[0u64] - o[0u64]
+            let dz: f32 = c[2u64] - o[2u64]
+            if dx * dx + dz * dz < sep2 {
+                ok = false
+                break
+            }
+            j += 1u64
+        }
+        if ok { out.push(idx) }
+    }
+    out
+}
+
+/// Per-chunk accumulator used while scanning loaded sections (heap/move; cloned per access).
+priv struct ShotChunkAcc {
+    count: u64,
+    score: u64,
+    sx: f64,
+    sy: f64,
+    sz: f64,
+    top_state: [u64; 6],
+    top_count: [u64; 6],
+    top_n: u64,
+}
+
+priv fn add_shot_block(
+    mut accs: Vec<ShotChunkAcc>, ci: u64, state: u64, n: u64, sx: f64, sy: f64, sz: f64, w: u64,
+) {
+    let sv = accs.slice_mut(ci, ci + 1u64)
+    let a = sv[0u64].clone()
+    a.count += n
+    a.score += n * w
+    a.sx += sx
+    a.sy += sy
+    a.sz += sz
+    let found: bool = false
+    let ti: u64 = 0u64
+    while ti < a.top_n && !found {
+        if a.top_state[ti] == state {
+            a.top_count[ti] += n
+            found = true
+        } else {
+            ti += 1u64
+        }
+    }
+    if !found {
+        if a.top_n < 6u64 {
+            a.top_state[a.top_n] = state
+            a.top_count[a.top_n] = n
+            a.top_n += 1u64
+        } else {
+            let min_i: u64 = 0u64
+            let min_c: u64 = a.top_count[0u64]
+            let j: u64 = 1u64
+            while j < 6u64 {
+                if a.top_count[j] < min_c {
+                    min_c = a.top_count[j]
+                    min_i = j
+                }
+                j += 1u64
+            }
+            if n > min_c {
+                a.top_state[min_i] = state
+                a.top_count[min_i] = n
+            }
+        }
+    }
+    sv[0u64] = a
+}
+
+priv fn shot_floor_i32(v: f32) -> i32 {
+    let t: i32 = v.to_i32()
+    if v < 0.0f32 && t.to_f32() > v { return t - 1i32 }
+    t
+}
+
+priv fn shot_floor_div16(v: i32) -> i32 {
+    if v >= 0i32 { return v / 16i32 }
+    -((-v + 15i32) / 16i32)
+}
+
+/// True when the integer cell containing `p` holds a non-air block in the loaded region
+/// (outside the loaded chunks counts as open air). Used to reject candidates whose 3/4 orbit
+/// eye would start inside a canopy or wall.
+priv fn shot_point_blocked(
+    set: mesh.ChunkSet, air_flags: [u8], state_len: u64, p: [f32; 3],
+) -> bool {
+    let bx: i32 = shot_floor_i32(p[0u64])
+    let by: i32 = shot_floor_i32(p[1u64])
+    let bz: i32 = shot_floor_i32(p[2u64])
+    let cx: i32 = shot_floor_div16(bx)
+    let cz: i32 = shot_floor_div16(bz)
+    let sy: i32 = shot_floor_div16(by)
+    let lx: u64 = (bx - cx * 16i32).to_u64()
+    let lz: u64 = (bz - cz * 16i32).to_u64()
+    let ly: u64 = (by - sy * 16i32).to_u64()
+    match set.chunk_view(cx, cz) {
+        .Some(chunk) => {
+            for sec in chunk.sections {
+                if sec.y != sy { continue }
+                if sec.uniform {
+                    let uid = sec.uniform_state.to_u64()
+                    if uid < state_len { return air_flags[uid] == 0u8 }
+                    return false
+                }
+                let k: u64 = lx + (lz << 4u64) + (ly << 8u64)
+                let cells = sec.cells.view_of()
+                if k < cells.len() {
+                    let s = cells[k].to_u64()
+                    if s < state_len { return air_flags[s] == 0u8 }
+                }
+                return false
+            }
+        },
+        .None => {},
+    }
+    false
+}
+
+/// True when the first 40 % of the eye -> candidate-center sight line (4 samples at 10/20/30/40 %
+/// of the segment) passes through solids — a canopy or wall between the camera and the build.
+/// The far end is not tested because the candidate's own build surrounds its center.
+priv fn shot_ray_blocked(
+    set: mesh.ChunkSet, air_flags: [u8], state_len: u64, eye: [f32; 3], center: [f32; 3],
+) -> bool {
+    let f: f32 = 0.10f32
+    while f <= 0.401f32 {
+        let p: [f32; 3] = [
+            eye[0u64] + (center[0u64] - eye[0u64]) * f,
+            eye[1u64] + (center[1u64] - eye[1u64]) * f,
+            eye[2u64] + (center[2u64] - eye[2u64]) * f,
+        ]
+        if shot_point_blocked(set, air_flags, state_len, p) { return true }
+        f += 0.10f32
+    }
+    false
+}
+
+/// Scans every loaded section once, accumulating interesting-block statistics per chunk, ranks
+/// them with `select_shot_indices` (24-block base horizontal separation + adaptive radius for
+/// big clusters) and fills `out` with up to 5 candidates whose 3/4 orbit eye is clear of blocks
+/// (cleared first: reusable across region reloads). Pure CPU, called during `load_region`.
+pub fn scan_shots_into(
+    set: mesh.ChunkSet, coords: Vec<(i32, i32)>, registry: mcdata.BlockStateRegistry,
+    mut out: Vec<ShotCandidate>,
+) {
+    out.clear()
+    let state_len: u64 = mcdata.BlockStateRegistry.len(registry)
+    let kinds: Vec<u8> = Vec.filled(state_len, 0u8)
+    let airs: Vec<u8> = Vec.filled(state_len, 0u8)
+    let kv = kinds.slice_mut(0u64, state_len)
+    let avf = airs.slice_mut(0u64, state_len)
+    let sid: u64 = 0u64
+    while sid < state_len {
+        match registry.get_view(sid.to_u32()) {
+            .Some(st) => {
+                let short: str = mcdata.emissive_path(st.name)
+                if short == "air" || short == "cave_air" || short == "void_air" || short == "structure_void" {
+                    avf[sid] = 1u8
+                }
+                if block_is_interesting(st.name) {
+                    let w: u32 = shot_block_weight(st.name)
+                    if w > 0u32 { kv[sid] = w.to_u8() }
+                }
+            },
+            .None => {}
+        }
+        sid += 1u64
+    }
+    let kview = kinds.view_of()
+    let air_flags = airs.view_of()
+    let zero_acc = ShotChunkAcc {
+        count: 0u64, score: 0u64, sx: 0.0f64, sy: 0.0f64, sz: 0.0f64,
+        top_state: [0u64; 6], top_count: [0u64; 6], top_n: 0u64,
+    }
+    let n_chunks: u64 = coords.len()
+    let accs: Vec<ShotChunkAcc> = Vec.filled(n_chunks, zero_acc)
+    let ci: u64 = 0u64
+    while ci < n_chunks {
+        let (cx, cz) = coords.view_of()[ci]
+        let wx0: i32 = cx * 16i32
+        let wz0: i32 = cz * 16i32
+        match set.chunk_view(cx, cz) {
+            .Some(chunk) => {
+                for sec in chunk.sections {
+                    let wy0: i32 = sec.y * 16i32
+                    if sec.uniform {
+                        let uid = sec.uniform_state.to_u64()
+                        if uid < state_len {
+                            let w: u64 = kview[uid].to_u64()
+                            if w > 0u64 {
+                                // 4096 cells; mean block center for a uniform section is section
+                                // origin + 8 on each axis (block centers are +0.5, mean of 0..15).
+                                let bx: f64 = (wx0.to_f64() + 8.0f64) * 4096.0f64
+                                let by: f64 = (wy0.to_f64() + 8.0f64) * 4096.0f64
+                                let bz: f64 = (wz0.to_f64() + 8.0f64) * 4096.0f64
+                                add_shot_block(mut accs, ci, uid, 4096u64, bx, by, bz, w)
+                            }
+                        }
+                    } else {
+                        let cells = sec.cells.view_of()
+                        let k: u64 = 0u64
+                        while k < cells.len() {
+                            let s = cells[k].to_u64()
+                            if s < state_len {
+                                let w: u64 = kview[s].to_u64()
+                                if w > 0u64 {
+                                    let lx = (k & 15u64).to_i32()
+                                    let lz = ((k >> 4u64) & 15u64).to_i32()
+                                    let ly = ((k >> 8u64) & 15u64).to_i32()
+                                    let bx: f64 = (wx0 + lx).to_f64() + 0.5f64
+                                    let by: f64 = (wy0 + ly).to_f64() + 0.5f64
+                                    let bz: f64 = (wz0 + lz).to_f64() + 0.5f64
+                                    add_shot_block(mut accs, ci, s, 1u64, bx, by, bz, w)
+                                }
+                            }
+                            k += 1u64
+                        }
+                    }
+                }
+            },
+            .None => {}
+        }
+        ci += 1u64
+    }
+    // Per-chunk stats (1:1 with chunk index) + top-5 NMS selection.
+    let av = accs.view_of()
+    let stats: Vec<ShotStat> = Vec.with_capacity<ShotStat>(n_chunks)
+    let si: u64 = 0u64
+    while si < n_chunks {
+        let a = av[si].clone()
+        if a.count > 0u64 {
+            let cx_f: f32 = (a.sx / a.count.to_f64()).to_f32()
+            let cy_f: f32 = (a.sy / a.count.to_f64()).to_f32()
+            let cz_f: f32 = (a.sz / a.count.to_f64()).to_f32()
+            stats.push(ShotStat { center: [cx_f, cy_f, cz_f], count: a.count, score: a.score })
+        } else {
+            stats.push(ShotStat { center: [0.0f32, 0.0f32, 0.0f32], count: 0u64, score: 0u64 })
+        }
+        si += 1u64
+    }
+    // Rank a few extra candidates so candidates whose orbit eye starts inside a canopy/wall can
+    // be skipped while still filling up to SHOT_MAX candidates.
+    let chosen: Vec<u64> = select_shot_indices(stats.view_of(), 16u64, SHOT_NMS_BASE)
+    let chi: u64 = 0u64
+    while chi < chosen.len() && out.len() < SHOT_MAX {
+        let idx: u64 = chosen[chi]
+        chi += 1u64
+        let a = av[idx].clone()
+        let center: [f32; 3] = stats.view_of()[idx].center
+        let eye: [f32; 3] = shot_eye(center, a.count)
+        if shot_point_blocked(set, air_flags, state_len, eye) { continue }
+        if shot_ray_blocked(set, air_flags, state_len, eye, center) { continue }
+        // Dominant state = top-list slot with the largest count.
+        let dom_state: u64 = a.top_state[0u64]
+        let dom_count: u64 = a.top_count[0u64]
+        let tj: u64 = 1u64
+        while tj < a.top_n {
+            if a.top_count[tj] > dom_count {
+                dom_count = a.top_count[tj]
+                dom_state = a.top_state[tj]
+            }
+            tj += 1u64
+        }
+        let dom_short: str = ""
+        match registry.get_view(dom_state.to_u32()) {
+            .Some(st) => { dom_short = mcdata.emissive_path(st.name) },
+            .None => {},
+        }
+        let pretty: str = pretty_block_name(dom_short)
+        let label: str = "${pretty} · ${a.count} blocks"
+        let (cx, cz) = coords.view_of()[idx]
+        out.push(ShotCandidate {
+            center: center,
+            count: a.count,
+            dominant: dom_short,
+            label: label,
+            chunk_cx: cx,
+            chunk_cz: cz,
+        })
+    }
+}

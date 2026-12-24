@@ -413,41 +413,109 @@ test "clock formatting and slider mapping" {
     assert slider_value_from_x(100.0f32, 0.0f32, 100.0f32) == 0.0f32
 }
 
-test "aspect toggle, argument parsing and frame-guide geometry" {
+test "aspect set: labels, ratios, six-step cycle, argument parsing and frame-guide geometry" {
+    // Cycle order: 16:9 -> 1:1 -> 4:5 -> 3:2 -> 9:16 -> 2.39:1 -> 16:9.
     assert FrameAspect.Wide16x9.toggled() is .Square1x1
-    assert FrameAspect.Square1x1.toggled() is .Wide16x9
-    assert FrameAspect.Wide16x9.toggled().toggled() is .Wide16x9
+    assert FrameAspect.Square1x1.toggled() is .Portrait4x5
+    assert FrameAspect.Portrait4x5.toggled() is .Landscape3x2
+    assert FrameAspect.Landscape3x2.toggled() is .Tall9x16
+    assert FrameAspect.Tall9x16.toggled() is .Cinema239
+    assert FrameAspect.Cinema239.toggled() is .Wide16x9
+    assert FrameAspect.Wide16x9.toggled().toggled().toggled().toggled().toggled() is .Cinema239
+    let cyc: FrameAspect = FrameAspect.Wide16x9
+    let ci: u64 = 0u64
+    while ci < 6u64 {
+        cyc = cyc.next()
+        ci += 1u64
+    }
+    assert cyc is .Wide16x9
     assert FrameAspect.Wide16x9.label() == "16:9"
     assert FrameAspect.Square1x1.label() == "1:1"
+    assert FrameAspect.Portrait4x5.label() == "4:5"
+    assert FrameAspect.Landscape3x2.label() == "3:2"
+    assert FrameAspect.Tall9x16.label() == "9:16"
+    assert FrameAspect.Cinema239.label() == "2.39:1"
+    assert near(FrameAspect.Wide16x9.ratio(), 16.0f32 / 9.0f32)
+    assert near(FrameAspect.Square1x1.ratio(), 1.0f32)
+    assert near(FrameAspect.Portrait4x5.ratio(), 0.8f32)
+    assert near(FrameAspect.Landscape3x2.ratio(), 1.5f32)
+    assert near(FrameAspect.Tall9x16.ratio(), 0.5625f32)
+    assert near(FrameAspect.Cinema239.ratio(), 2.39f32)
+    assert aspect_is_full(FrameAspect.Wide16x9)
+    assert !aspect_is_full(FrameAspect.Square1x1) && !aspect_is_full(FrameAspect.Portrait4x5)
+    assert !aspect_is_full(FrameAspect.Landscape3x2) && !aspect_is_full(FrameAspect.Tall9x16) && !aspect_is_full(FrameAspect.Cinema239)
+
     assert resolve_aspect_arg("1:1") == .Some(FrameAspect.Square1x1)
     assert resolve_aspect_arg("1x1") == .Some(FrameAspect.Square1x1)
     assert resolve_aspect_arg("square") == .Some(FrameAspect.Square1x1)
     assert resolve_aspect_arg("16:9") == .Some(FrameAspect.Wide16x9)
     assert resolve_aspect_arg("wide") == .Some(FrameAspect.Wide16x9)
+    assert resolve_aspect_arg("4:5") == .Some(FrameAspect.Portrait4x5)
+    assert resolve_aspect_arg("4x5") == .Some(FrameAspect.Portrait4x5)
+    assert resolve_aspect_arg("portrait") == .Some(FrameAspect.Portrait4x5)
+    assert resolve_aspect_arg("3:2") == .Some(FrameAspect.Landscape3x2)
+    assert resolve_aspect_arg("9:16") == .Some(FrameAspect.Tall9x16)
+    assert resolve_aspect_arg("9x16") == .Some(FrameAspect.Tall9x16)
+    assert resolve_aspect_arg("vertical") == .Some(FrameAspect.Tall9x16)
+    assert resolve_aspect_arg("2.39:1") == .Some(FrameAspect.Cinema239)
+    assert resolve_aspect_arg("2.39") == .Some(FrameAspect.Cinema239)
+    assert resolve_aspect_arg("scope") == .Some(FrameAspect.Cinema239)
+    assert resolve_aspect_arg("cinema") == .Some(FrameAspect.Cinema239)
     assert resolve_aspect_arg("4:3").is_none()
+    assert resolve_aspect_arg("nope").is_none()
 
     let canvas = Rect.new(0.0f32, 48.0f32, 1264.0f32, 645.0f32)
-    let wide = frame_rect(canvas, FrameAspect.Wide16x9, 611.0f32)
+    let band: f32 = 611.0f32
+    // 16:9 = full viewport, no dim/guide (whole canvas, not limited by the dock band).
+    let wide = frame_rect(canvas, FrameAspect.Wide16x9, band)
     assert wide.x == 0.0f32 && wide.y == 48.0f32 && wide.w == 1264.0f32 && wide.h == 645.0f32
 
     // 1:1: largest square between the canvas top and the dock band, centered horizontally.
-    let sq = frame_rect(canvas, FrameAspect.Square1x1, 611.0f32)
+    let sq = frame_rect(canvas, FrameAspect.Square1x1, band)
     assert near(sq.w, 563.0f32) && near(sq.h, 563.0f32)
     assert near(sq.y, 48.0f32)
     assert near(sq.x, (1264.0f32 - 563.0f32) * 0.5f32)
-    // Square is centered and inside the allowed band, and clears the dock.
     assert near(sq.x + sq.w * 0.5f32, canvas.w * 0.5f32)
-    assert sq.bottom() <= 611.0f32
+    assert sq.bottom() <= band
     assert sq.x >= 0.0f32 && sq.right() <= canvas.w
-    // Tall narrow canvas: width limits the square.
+
+    // 4:5 and 9:16 are narrower than the viewport: height-limited, centered, dim left/right.
+    let p45 = frame_rect(canvas, FrameAspect.Portrait4x5, band)
+    assert near(p45.h, 563.0f32) && near(p45.w, 563.0f32 * 0.8f32)
+    assert near(p45.y, 48.0f32) && near(p45.x, (1264.0f32 - p45.w) * 0.5f32)
+    assert near(p45.w / p45.h, 0.8f32)
+    let p916 = frame_rect(canvas, FrameAspect.Tall9x16, band)
+    assert near(p916.h, 563.0f32) && near(p916.w, 563.0f32 * 9.0f32 / 16.0f32)
+    assert near(p916.y, 48.0f32) && near(p916.x, (1264.0f32 - p916.w) * 0.5f32)
+    assert p916.w < p45.w
+    // 3:2 is narrower than the band (2.1): height-limited, dim sides.
+    let p32 = frame_rect(canvas, FrameAspect.Landscape3x2, band)
+    assert near(p32.h, 563.0f32) && near(p32.w, 563.0f32 * 1.5f32)
+    assert near(p32.x, (1264.0f32 - p32.w) * 0.5f32)
+    // 2.39:1 is wider than the band (1264/563 = 2.245): width-limited crop band, dim top/bottom.
+    let scope = frame_rect(canvas, FrameAspect.Cinema239, band)
+    assert near(scope.w, 1264.0f32) && near(scope.x, 0.0f32)
+    assert near(scope.h, 1264.0f32 / 2.39f32)
+    assert scope.h < 563.0f32
+    assert near(scope.y, 48.0f32 + (563.0f32 - scope.h) * 0.5f32)
+
+    // Tall narrow canvas (9:16 viewport): width limits square/landscape aspects, height fits 9:16.
     let tall = Rect.new(0.0f32, 48.0f32, 400.0f32, 900.0f32)
     let sq2 = frame_rect(tall, FrameAspect.Square1x1, 1000.0f32)
     assert near(sq2.w, 400.0f32) && near(sq2.h, 400.0f32)
     assert sq2.x == 0.0f32
     assert near(sq2.y, 48.0f32 + (952.0f32 - 400.0f32) * 0.5f32)
+    // 9:16 frame in a 400x952 band (band ratio 0.42 < 0.5625): width-limited, dim top/bottom.
+    let tall916 = frame_rect(tall, FrameAspect.Tall9x16, 1000.0f32)
+    assert near(tall916.w, 400.0f32) && near(tall916.h, 400.0f32 * 16.0f32 / 9.0f32)
+    assert near(tall916.x, 0.0f32) && near(tall916.y, 48.0f32 + (952.0f32 - tall916.h) * 0.5f32)
+    let tall239 = frame_rect(tall, FrameAspect.Cinema239, 1000.0f32)
+    assert near(tall239.w, 400.0f32) && near(tall239.h, 400.0f32 / 2.39f32)
     // Degenerate bottom limit clamps to zero size rather than inverting.
     let sq3 = frame_rect(canvas, FrameAspect.Square1x1, 10.0f32)
     assert sq3.w == 0.0f32 && sq3.h == 0.0f32
+    let sc3 = frame_rect(canvas, FrameAspect.Cinema239, 10.0f32)
+    assert sc3.w == 0.0f32 && sc3.h == 0.0f32
 }
 
 test "orbit drag and wheel zoom clamping" {
@@ -572,9 +640,14 @@ test "quick state: defaults, look cycling, slider and rig switching" {
     assert !q.time_mode_custom
     assert near(q.time_hours, blue_t)
 
-    // Aspect toggles with the chip logic.
+    // Aspect toggles with the chip logic (cycles through all six presets).
     assert q.aspect.toggled() is .Square1x1
-    assert q.aspect.toggled().toggled() is .Wide16x9
+    assert q.aspect.toggled().toggled() is .Portrait4x5
+    assert q.aspect.toggled().toggled().toggled().toggled().toggled().toggled() is .Wide16x9
+    q.toggle_aspect()
+    assert q.aspect is .Square1x1
+    q.toggle_aspect()
+    assert q.aspect is .Portrait4x5
 }
 
 // ---------------------------------------------------------------------------
@@ -592,10 +665,19 @@ priv fn project_ndc(m: [f32; 16], p: [f32; 3]) -> (f32, f32) {
 test "still target sizes, --size parsing and templates" {
     assert default_still_size(FrameAspect.Wide16x9) == (3840u32, 2160u32)
     assert default_still_size(FrameAspect.Square1x1) == (2048u32, 2048u32)
+    assert default_still_size(FrameAspect.Portrait4x5) == (2160u32, 2700u32)
+    assert default_still_size(FrameAspect.Landscape3x2) == (3240u32, 2160u32)
+    assert default_still_size(FrameAspect.Tall9x16) == (2160u32, 3840u32)
+    assert default_still_size(FrameAspect.Cinema239) == (3840u32, 1608u32)
     assert still_target_size(FrameAspect.Wide16x9, false, 100u32, 100u32) == (3840u32, 2160u32)
     assert still_target_size(FrameAspect.Square1x1, false, 100u32, 100u32) == (2048u32, 2048u32)
+    assert still_target_size(FrameAspect.Portrait4x5, false, 0u32, 0u32) == (2160u32, 2700u32)
+    assert still_target_size(FrameAspect.Landscape3x2, false, 0u32, 0u32) == (3240u32, 2160u32)
+    assert still_target_size(FrameAspect.Tall9x16, false, 0u32, 0u32) == (2160u32, 3840u32)
+    assert still_target_size(FrameAspect.Cinema239, false, 0u32, 0u32) == (3840u32, 1608u32)
     assert still_target_size(FrameAspect.Square1x1, true, 1024u32, 1024u32) == (1024u32, 1024u32)
     assert still_target_size(FrameAspect.Wide16x9, true, 1920u32, 1080u32) == (1920u32, 1080u32)
+    assert still_target_size(FrameAspect.Tall9x16, true, 720u32, 1280u32) == (720u32, 1280u32)
 
     match parse_size_arg("3840x2160") {
         .Some(wh) => assert wh.0 == 3840u32 && wh.1 == 2160u32,
@@ -625,6 +707,10 @@ test "still target sizes, --size parsing and templates" {
 
     assert still_template_for(FrameAspect.Wide16x9) is .Clean
     assert still_template_for(FrameAspect.Square1x1) is .Gallery
+    assert still_template_for(FrameAspect.Portrait4x5) is .Clean
+    assert still_template_for(FrameAspect.Landscape3x2) is .Clean
+    assert still_template_for(FrameAspect.Tall9x16) is .Clean
+    assert still_template_for(FrameAspect.Cinema239) is .Cinema
     assert resolve_template_arg("clean") == .Some(StillTemplate.Clean)
     assert resolve_template_arg("FULL") == .Some(StillTemplate.Clean)
     assert resolve_template_arg("gallery") == .Some(StillTemplate.Gallery)
@@ -676,27 +762,38 @@ test "still layout: 1:1 gallery card at 2048 (border inset, credits, logo)" {
     assert extreme.logo.h < wide.logo.h
 }
 
-test "still layout: 1:1 gallery guide dims outside a non-square output" {
-    // 16:9 output with the gallery template: centered square crop, dim strips on left/right.
-    let lo = still_layout(1920.0f32, 1080.0f32, StillTemplate.Gallery, 1.0f32)
-    assert lo.dim
-    assert near(lo.frame.w, 1080.0f32) && near(lo.frame.h, 1080.0f32)
-    assert near(lo.frame.x, (1920.0f32 - 1080.0f32) * 0.5f32) && near(lo.frame.y, 0.0f32)
-    assert near(lo.dim_left.x, 0.0f32) && near(lo.dim_left.w, 420.0f32) && near(lo.dim_left.h, 1080.0f32)
-    assert near(lo.dim_right.x, 1500.0f32) && near(lo.dim_right.w, 420.0f32)
-    assert near(lo.dim_top.h, 0.0f32) && near(lo.dim_bottom.h, 0.0f32)
-    // Border/credits/logo are anchored inside the square crop, not the full output.
-    assert lo.border.x > 420.0f32 && lo.border.right() < 1500.0f32
-    assert lo.credits_x > 420.0f32 && lo.credits_x < 600.0f32
-    assert near(lo.logo.right(), 1500.0f32 - lo.margin)
-    assert near(lo.credits_x, 420.0f32 + lo.margin)
-
-    // Tall output (e.g. 1:1 target padded into 1080x1920): centered square, dim top/bottom.
-    let tall = still_layout(1080.0f32, 1920.0f32, StillTemplate.Gallery, 1.0f32)
-    assert tall.dim
-    assert near(tall.frame.x, 0.0f32) && near(tall.frame.y, 420.0f32)
-    assert near(tall.dim_top.h, 420.0f32) && near(tall.dim_bottom.y, 1500.0f32) && near(tall.dim_bottom.h, 420.0f32)
-    assert near(tall.dim_left.w, 0.0f32) && near(tall.dim_right.w, 0.0f32)
+test "still layout: gallery on non-square aspects is full-frame (no square crop, no dim)" {
+    // 3:2 gallery output (3240x2160): full frame, 3 % inset border, credits/logo inside corners.
+    let lo = still_layout(3240.0f32, 2160.0f32, StillTemplate.Gallery, 1.0f32)
+    assert !lo.dim
+    assert near(lo.frame.x, 0.0f32) && near(lo.frame.y, 0.0f32)
+    assert near(lo.frame.w, 3240.0f32) && near(lo.frame.h, 2160.0f32)
+    let ix: f32 = 3240.0f32 * 0.03f32
+    let iy: f32 = 2160.0f32 * 0.03f32
+    let scale: f32 = 2160.0f32 / 760.0f32
+    assert near(lo.border.x, ix) && near(lo.border.y, iy)
+    assert near(lo.border.w, 3240.0f32 - 2.0f32 * ix) && near(lo.border.h, 2160.0f32 - 2.0f32 * iy)
+    assert near(lo.border_thickness, 2.0f32 * scale)
+    assert near(lo.credits_x, ix + 24.0f32 * scale)
+    assert near(lo.credits_size, 15.0f32 * scale) && near(lo.mark_size, 15.0f32 * scale)
+    assert near(lo.logo.h, 62.0f32 * scale) && near(lo.logo.w, 62.0f32 * scale)
+    assert near(lo.logo.right(), 3240.0f32 - ix - 24.0f32 * scale)
+    assert near(lo.logo.bottom(), 2160.0f32 - iy - 24.0f32 * scale)
+    assert near(lo.credits_cy, lo.logo.y + lo.logo.h * 0.5f32)
+    assert near(lo.bar_top.h, 0.0f32) && near(lo.bar_bottom.h, 0.0f32)
+    // 4:5 gallery (2160x2700): same full-frame card, portrait.
+    let p45 = still_layout(2160.0f32, 2700.0f32, StillTemplate.Gallery, 1.0f32)
+    assert !p45.dim
+    assert near(p45.border.x, 2160.0f32 * 0.03f32) && near(p45.border.y, 2700.0f32 * 0.03f32)
+    assert near(p45.border.w, 2160.0f32 - 2.0f32 * 0.03f32 * 2160.0f32)
+    assert near(p45.border.h, 2700.0f32 - 2.0f32 * 0.03f32 * 2700.0f32)
+    assert p45.credits_x > p45.border.x && p45.logo.right() < p45.border.right()
+    assert near(p45.credits_cy, p45.logo.y + p45.logo.h * 0.5f32)
+    // 1:1 is unchanged (square card: border inset 3 % of the side = per-axis 3 %).
+    let sq = still_layout(2048.0f32, 2048.0f32, StillTemplate.Gallery, 1.0f32)
+    assert !sq.dim
+    assert near(sq.border.x, 2048.0f32 * 0.03f32) && near(sq.border.y, 2048.0f32 * 0.03f32)
+    assert near(sq.border.w, 2048.0f32 - 2.0f32 * 2048.0f32 * 0.03f32)
 }
 
 test "still layout: clean 16:9 full frame and cinema letterbox" {
@@ -2378,11 +2475,20 @@ test "studio tabs, sections, row layout and scroll clamp" {
     assert studio_wheel_scroll(95.0f32, 100.0f32, -360i32) == 100.0f32
     assert studio_wheel_scroll(5.0f32, 100.0f32, 360i32) == 0.0f32
 
-    // Every tab builds a non-empty row list with unique-height content; 1280x760 Look fits without scroll.
+    // Every tab builds a non-empty row list with unique-height content; the Look tab now has
+    // the Recipes grid and scrolls inside a 1280x760 client (605 px viewport).
     let full_view = Rect.new(48.0f32, 88.0f32, 320.0f32, 605.0f32)
     q.studio_scroll = 0.0f32
     let look_full: StudioRows = studio_build_rows(q, panel, full_view)
-    assert look_full.max_scroll == 0.0f32
+    assert look_full.max_scroll > 0.0f32
+    let has_recipe_row: bool = false
+    let li: u64 = 0u64
+    while li < look_full.n {
+        let rr = look_full.items[li]
+        if rr.kind == RK_BUTTON && rr.id == CID_B_RECIPE0 { has_recipe_row = true }
+        li += 1u64
+    }
+    assert has_recipe_row
     let tab: u64 = 0u64
     while tab < STUDIO_TAB_COUNT {
         let qt = QuickState.new()
@@ -2504,7 +2610,17 @@ test "studio controls: preset/fx/size/theme/template/particle/dof/home buttons" 
     assert qs.still_w == 7680u32 && qs.still_h == 4320u32 && qs.target_label() == "7680 × 4320"
     studio_control_click(mut qs, CID_B_SIZE0 + 2u32, 2u32, false, presets.view_of())
     assert qs.still_w == 3840u32 && qs.still_h == 2160u32
-    assert size_preset_count() == 7u64 && size_preset_label(0u64) == "1920 × 1080"
+    assert size_preset_count() == 8u64 && size_preset_label(0u64) == "1920 × 1080"
+    assert size_preset_label(7u64) == "2160 × 3840"
+    studio_control_click(mut qs, CID_B_SIZE0 + 7u32, 7u32, false, presets.view_of())
+    assert qs.still_w == 2160u32 && qs.still_h == 3840u32 && qs.target_label() == "2160 × 3840"
+    // Aspect-default targets outside the preset grid still report their true label.
+    let q45 = QuickState.new()
+    q45.aspect = FrameAspect.Portrait4x5
+    assert q45.target_label() == "2160 × 2700"
+    let q239 = QuickState.new()
+    q239.aspect = FrameAspect.Cinema239
+    assert q239.target_label() == "3840 × 1608"
     // 1:1 default target is 2048x2048.
     let q1 = QuickState.new()
     q1.aspect = FrameAspect.Square1x1
@@ -2547,6 +2663,22 @@ test "studio controls: preset/fx/size/theme/template/particle/dof/home buttons" 
     studio_cycle_step(mut qs, CID_C_ASPECT, false)
     assert qs.aspect is .Square1x1 && qs.effective_template() is .Gallery
     assert studio_cycle_value(qs, CID_C_ASPECT) == "1:1" && studio_cycle_active(qs, CID_C_ASPECT)
+    studio_cycle_step(mut qs, CID_C_ASPECT, false)
+    assert qs.aspect is .Portrait4x5 && studio_cycle_value(qs, CID_C_ASPECT) == "4:5"
+    assert qs.effective_template() is .Clean && studio_cycle_active(qs, CID_C_ASPECT)
+    studio_cycle_step(mut qs, CID_C_ASPECT, false)
+    assert qs.aspect is .Landscape3x2 && studio_cycle_value(qs, CID_C_ASPECT) == "3:2"
+    studio_cycle_step(mut qs, CID_C_ASPECT, false)
+    assert qs.aspect is .Tall9x16 && studio_cycle_value(qs, CID_C_ASPECT) == "9:16"
+    studio_cycle_step(mut qs, CID_C_ASPECT, false)
+    assert qs.aspect is .Cinema239 && studio_cycle_value(qs, CID_C_ASPECT) == "2.39:1"
+    assert qs.effective_template() is .Cinema && studio_cycle_active(qs, CID_C_ASPECT)
+    studio_cycle_step(mut qs, CID_C_ASPECT, false)
+    assert qs.aspect is .Wide16x9 && !studio_cycle_active(qs, CID_C_ASPECT)
+    assert qs.effective_template() is .Clean
+    // Previous arrow walks back to 2.39:1.
+    studio_cycle_step(mut qs, CID_C_ASPECT, true)
+    assert qs.aspect is .Cinema239
     studio_cycle_step(mut qs, CID_C_ASPECT, false)
     assert qs.aspect is .Wide16x9
 
@@ -2637,6 +2769,13 @@ test "settings json: round-trip, defaults, corrupt and partial input" {
     let lbl = decode_app_settings("{\"theme\":\"Dark\",\"look\":\"Starry Night\",\"filter\":\"Tungsten 800\",\"aspect\":\"square\",\"template\":\"letterbox\"}")
     assert lbl.theme == "dark" && lbl.look == "starry_night" && lbl.filter == "tungsten_800"
     assert lbl.aspect == "1:1" && lbl.template == "cinema"
+    // All six aspect labels round-trip through settings (lenient aliases normalize to the label).
+    assert decode_app_settings("{\"aspect\":\"4:5\"}").aspect == "4:5"
+    assert decode_app_settings("{\"aspect\":\"3:2\"}").aspect == "3:2"
+    assert decode_app_settings("{\"aspect\":\"9:16\"}").aspect == "9:16"
+    assert decode_app_settings("{\"aspect\":\"2.39\"}").aspect == "2.39:1"
+    assert decode_app_settings("{\"aspect\":\"cinema\"}").aspect == "2.39:1"
+    assert decode_app_settings("{\"aspect\":\"vertical\"}").aspect == "9:16"
 
     // Snapshot from QuickState -> settings -> back.
     let q = QuickState.new()
@@ -2786,4 +2925,478 @@ test "studio path helpers: basename, brief text, block position, reset all setti
     assert q.filter_idx == 0u64 && q.fx_layer == 0u64
     assert q.studio // Studio mode itself stays as it is
     assert q.settings_rev > 0u64
+}
+
+// ---------------------------------------------------------------------------
+// M13: full aspect set, recipes, Find a shot
+// ---------------------------------------------------------------------------
+
+test "still view-proj keeps the vertical FOV for every aspect (9:16, 4:5, 3:2, 2.39:1)" {
+    let pivot: [f32; 3] = [10.0f32, 64.0f32, -5.0f32]
+    let eye = orbit_eye(pivot, 0.72f32, 38.0f32, 40.0f32)
+    let fov_y: f32 = 45.0f32 * (std.f32.PI / 180.0f32)
+    let wide = still_view_proj(eye, pivot, fov_y, 0.1f32, 500.0f32, 1920u32, 1080u32)
+    let wide_aspect: f32 = 1920.0f32 / 1080.0f32
+    // 9:16 vertical still: same vertical FOV element, horizontal scale widened proportionally.
+    let tall = still_view_proj(eye, pivot, fov_y, 0.1f32, 500.0f32, 2160u32, 3840u32)
+    assert near_tol(tall[5u64], wide[5u64], 0.0001f32)
+    assert near_tol(tall[0u64], wide[0u64] * (wide_aspect / (2160.0f32 / 3840.0f32)), 0.001f32)
+    // 4:5 portrait, 3:2 landscape, 2.39:1 scope: same vertical FOV, aspect-scaled horizontal.
+    let a45 = still_view_proj(eye, pivot, fov_y, 0.1f32, 500.0f32, 2160u32, 2700u32)
+    assert near_tol(a45[5u64], wide[5u64], 0.0001f32)
+    assert near_tol(a45[0u64], wide[0u64] * (wide_aspect / (2160.0f32 / 2700.0f32)), 0.001f32)
+    let a32 = still_view_proj(eye, pivot, fov_y, 0.1f32, 500.0f32, 3240u32, 2160u32)
+    assert near_tol(a32[5u64], wide[5u64], 0.0001f32)
+    assert near_tol(a32[0u64], wide[0u64] * (wide_aspect / (3240.0f32 / 2160.0f32)), 0.001f32)
+    let a239 = still_view_proj(eye, pivot, fov_y, 0.1f32, 500.0f32, 3840u32, 1608u32)
+    assert near_tol(a239[5u64], wide[5u64], 0.0001f32)
+    assert near_tol(a239[0u64], wide[0u64] * (wide_aspect / (3840.0f32 / 1608.0f32)), 0.001f32)
+    // The look-at target stays centered and world-up projects to the same vertical NDC in all.
+    let above: [f32; 3] = [pivot[0u64], pivot[1u64] + 12.0f32, pivot[2u64]]
+    let (wux, wuy) = project_ndc(wide, above)
+    let (tux, tuy) = project_ndc(tall, above)
+    let (_, c_uy) = project_ndc(a239, above)
+    assert near_tol(tuy, wuy, 0.001f32) && near_tol(tux, wux, 0.001f32)
+    assert near_tol(c_uy, wuy, 0.001f32)
+    let (tcx, tcy) = project_ndc(tall, pivot)
+    assert near_tol(tcx, 0.0f32, 0.0005f32) && near_tol(tcy, 0.0f32, 0.0005f32)
+}
+
+test "still layout: cinema native 2.39:1 has no bars, narrower aspects get bars, clean vertical" {
+    // Native 2.39:1 target 3840x1608: full-bleed scope, no bars (ratio 2.388 is within tolerance).
+    let native = still_layout(3840.0f32, 1608.0f32, StillTemplate.Cinema, 1.0f32)
+    assert near(native.bar_top.h, 0.0f32) && near(native.bar_bottom.h, 0.0f32)
+    assert near(native.bar_left.w, 0.0f32) && near(native.bar_right.w, 0.0f32)
+    assert near(native.content.w, 3840.0f32) && near(native.content.h, 1608.0f32)
+    assert near(native.content.x, 0.0f32) && near(native.content.y, 0.0f32)
+    // Credits/logo sit at the bottom safe area (no bar).
+    let pad: f32 = 0.045f32 * 1608.0f32
+    assert near(native.credits_x, pad)
+    assert near(native.logo.bottom(), 1608.0f32 - pad)
+    // 16:9 with cinema: letterbox bars top + bottom, 2.39:1 band, unchanged.
+    let cin = still_layout(3840.0f32, 2160.0f32, StillTemplate.Cinema, 1.0f32)
+    assert near(cin.content.h, 3840.0f32 / 2.39f32)
+    assert cin.bar_top.h > 100.0f32 && near(cin.bar_top.h, cin.bar_bottom.h)
+    // 4:5 cinema: taller output still gets top/bottom bars around a full-width 2.39:1 band.
+    let p45 = still_layout(2160.0f32, 2700.0f32, StillTemplate.Cinema, 1.0f32)
+    assert near(p45.content.w, 2160.0f32) && near(p45.content.h, 2160.0f32 / 2.39f32)
+    assert p45.bar_top.h > 800.0f32 && near(p45.bar_top.h, p45.bar_bottom.h)
+    assert near(p45.bar_top.h + p45.content.h + p45.bar_bottom.h, 2700.0f32)
+    // 9:16 cinema: full-width scope band with big bars top/bottom.
+    let tall = still_layout(2160.0f32, 3840.0f32, StillTemplate.Cinema, 1.0f32)
+    assert near(tall.content.h, 2160.0f32 / 2.39f32)
+    assert near(tall.bar_top.h + tall.content.h + tall.bar_bottom.h, 3840.0f32)
+    // 9:16 clean full-bleed: no bars, no border, credits/logo bottom corners.
+    let vclean = still_layout(2160.0f32, 3840.0f32, StillTemplate.Clean, 1.0f32)
+    assert !vclean.dim && vclean.border_thickness == 0.0f32
+    assert near(vclean.content.w, 2160.0f32) && near(vclean.content.h, 3840.0f32)
+    let vpad: f32 = 0.045f32 * 3840.0f32
+    assert near(vclean.credits_x, vpad)
+    assert near(vclean.logo.right(), 2160.0f32 - vpad)
+    assert near(vclean.credits_size, 15.0f32 * (3840.0f32 / 760.0f32))
+}
+
+test "recipes: 7 bundles with valid look/filter/fx/aspect/template and --recipe resolution" {
+    assert recipe_count() == 7u64
+    assert resolve_recipe_arg("diorama_card") == .Some(0u64)
+    assert resolve_recipe_arg("Diorama Card") == .Some(0u64)
+    assert resolve_recipe_arg("CINEMATIC_VISTA") == .Some(1u64)
+    assert resolve_recipe_arg("close_up_portrait") == .Some(2u64)
+    assert resolve_recipe_arg("Close-up Portrait") == .Some(2u64)
+    assert resolve_recipe_arg("night_hub_poster") == .Some(3u64)
+    assert resolve_recipe_arg("snow_postcard") == .Some(4u64)
+    assert resolve_recipe_arg("ocean_view") == .Some(5u64)
+    assert resolve_recipe_arg("vertical_story") == .Some(6u64)
+    assert resolve_recipe_arg("Vertical Story") == .Some(6u64)
+    assert resolve_recipe_arg("vista") == .Some(1u64)
+    assert resolve_recipe_arg("nope").is_none()
+    // Every bundle references existing look / filter ids, a valid FX layer and an aspect/template.
+    let i: u64 = 0u64
+    while i < recipe_count() {
+        let r = recipe_spec(i)
+        assert r.id == RECIPE_IDS[i]
+        assert r.name == RECIPE_LABELS[i]
+        assert resolve_recipe_arg(r.id) == .Some(i)
+        assert resolve_look_arg(r.look_id).is_some()
+        assert resolve_filter_arg(r.filter_id).is_some()
+        assert r.fx_layer < fx_layer_count()
+        assert r.fov_deg >= FOV_MIN_DEG && r.fov_deg <= FOV_MAX_DEG
+        assert r.distance >= 12.0f32 && r.distance <= 120.0f32
+        assert r.elevation_deg >= -5.0f32 && r.elevation_deg <= 85.0f32
+        let lbl: str = recipe_label(i)
+        assert lbl.len() > 0u64
+        i += 1u64
+    }
+    // Specific bundle definitions.
+    let d = recipe_spec(0u64)
+    assert d.look_id == "diorama_white" && d.filter_id == "natural" && d.fx_layer == 0u64
+    assert d.aspect is .Square1x1 && d.template is .Gallery
+    assert near(d.elevation_deg, 24.0f32) && near(d.tilt_shift, 0.35f32)
+    let c = recipe_spec(1u64)
+    assert c.look_id == "golden_hour" && c.filter_id == "golden_warm" && c.fx_layer == 1u64
+    assert c.aspect is .Cinema239 && c.template is .Cinema
+    assert c.has_time && near(c.time_hours, 17.8f32) && near(c.azimuth_deg, 184.0f32) && near(c.elevation_deg, 12.0f32)
+    assert c.lens_flare > 0.75f32
+    let p = recipe_spec(2u64)
+    assert p.look_id == "clean_daylight" && p.filter_id == "portrait_400" && p.aspect is .Wide16x9
+    assert near(p.fov_deg, 38.0f32) && near(p.distance, 18.0f32) && p.dof_enabled
+    assert near(p.dof_aperture, 0.85f32) && near(p.dof_max_blur, 8.0f32)
+    let n = recipe_spec(3u64)
+    assert n.look_id == "starry_night" && n.fx_layer == 3u64 && n.aspect is .Square1x1
+    assert n.template is .Gallery && n.has_particles && n.particle_kind == 2u32
+    let s = recipe_spec(4u64)
+    assert s.look_id == "snow_spires" && s.aspect is .Landscape3x2 && s.template is .Clean
+    let o = recipe_spec(5u64)
+    assert o.look_id == "clean_daylight" && o.aspect is .Wide16x9 && o.water_reflection > 1.2f32
+    let v = recipe_spec(6u64)
+    assert v.look_id == "pastel_dream" && v.aspect is .Tall9x16 && v.template is .Clean
+    assert near(v.elevation_deg, 18.0f32) && near(v.distance, 28.0f32) && v.dof_enabled
+}
+
+test "recipes: apply_recipe sets look/filter/fx/aspect/template/camera/fov/DOF and clears tweaks" {
+    let presets = scene.builtin_presets()
+    let q = QuickState.new()
+    q.set_camera_mode(CameraMode.Orbit)
+    // Pre-existing tweak from a previous look is cleared by the bundle.
+    studio_slider_set(mut q, CID_T_EXPOSURE, 1.4f32)
+    studio_slider_set(mut q, CID_T_SATURATION, 1.3f32)
+    q.filter_idx = 5u64
+    q.fx_layer = 4u64
+    q.apply_recipe(0u64, presets.view_of())
+    assert q.recipe_applied && q.recipe_idx == 0u64 && recipe_active(q, 0u64)
+    assert q.look_id == "diorama_white" && q.filter_idx == 0u64 && q.fx_layer == 0u64
+    assert q.aspect is .Square1x1 && q.still_template is .Gallery && q.has_template_pick
+    assert near(q.elevation_deg, 24.0f32) && near(q.distance, 40.0f32) && near(q.fov_deg, 45.0f32)
+    assert near(q.azimuth, 41.25f32 * std.f32.PI / 180.0f32)
+    assert !q.time_mode_custom && !q.tweaks.has_exposure && !q.tweaks.has_saturation
+    assert q.tweaks.has_tilt_shift && near(q.tweaks.tilt_shift, 0.35f32)
+    assert near(q.current_rig().tilt_shift, 0.35f32)
+
+    // Cinematic Vista: 2.39:1 + Cinema, time override 17.8, flare layer strong, golden filter.
+    q.apply_recipe(1u64, presets.view_of())
+    assert q.look_id == "golden_hour" && q.filter_idx == filter_index_of("golden_warm")
+    assert q.fx_layer == 1u64 && q.aspect is .Cinema239 && q.still_template is .Cinema
+    assert q.time_mode_custom && near(q.time_hours, 17.8f32)
+    assert near(q.azimuth, 184.0f32 * std.f32.PI / 180.0f32) && near(q.elevation_deg, 12.0f32)
+    assert near(q.distance, 42.0f32) && near(q.fov_deg, 45.0f32)
+    assert q.tweaks.has_lens_flare && near(q.current_rig().lens_flare, 0.95f32)
+    assert recipe_active(q, 1u64) && !recipe_active(q, 0u64)
+
+    // Close-up Portrait: DOF on, aperture 0.85, max blur 8, fov 38, distance 18.
+    q.apply_recipe(2u64, presets.view_of())
+    assert q.look_id == "clean_daylight" && q.filter_idx == filter_index_of("portrait_400")
+    assert q.fx_layer == 0u64 && q.aspect is .Wide16x9 && q.still_template is .Clean
+    assert near(q.fov_deg, 38.0f32) && near(q.distance, 18.0f32) && near(q.elevation_deg, 16.0f32)
+    assert q.dof_on() && q.tweaks.has_dof_aperture && near(q.tweaks.dof_aperture, 0.85f32)
+    assert q.tweaks.has_dof_max_blur && near(q.tweaks.dof_max_blur, 8.0f32)
+    assert near(q.focus_dist(), 18.0f32)
+    let rig = q.current_rig()
+    assert rig.dof_enabled > 0.5f32 && near(rig.dof_aperture, 0.85f32) && near(rig.dof_max_blur, 8.0f32)
+
+    // Night Hub Poster: starry night, star layer, 1:1 gallery, dust particles.
+    q.apply_recipe(3u64, presets.view_of())
+    assert q.look_id == "starry_night" && q.fx_layer == 3u64 && q.aspect is .Square1x1
+    assert q.still_template is .Gallery && near(q.elevation_deg, 16.0f32)
+    assert q.tweaks.has_particle_kind && q.tweaks.particle_kind == 2u32
+    assert near(q.tweaks.particle_amount, 0.30f32)
+    assert q.current_rig().star_filter >= 0.7f32
+
+    // Snow Postcard: snow spires, 3:2 clean, elev 14.
+    q.apply_recipe(4u64, presets.view_of())
+    assert q.look_id == "snow_spires" && q.aspect is .Landscape3x2 && q.still_template is .Clean
+    assert near(q.elevation_deg, 14.0f32) && !tweaks_any(q.tweaks)
+
+    // Ocean View: clean daylight, low elev 9, az 65, strong water reflection tweak.
+    q.apply_recipe(5u64, presets.view_of())
+    assert q.look_id == "clean_daylight" && q.aspect is .Wide16x9
+    assert near(q.elevation_deg, 9.0f32) && near(q.azimuth, 65.0f32 * std.f32.PI / 180.0f32) && q.tweaks.has_water_reflection
+    assert near(q.current_rig().water_reflection, 1.45f32)
+
+    // Vertical Story: pastel dream, 9:16 clean, elev 18, distance 28, subtle DOF, exposure 0.86x.
+    q.apply_recipe(6u64, presets.view_of())
+    assert q.look_id == "pastel_dream" && q.aspect is .Tall9x16 && q.still_template is .Clean
+    assert near(q.elevation_deg, 18.0f32) && near(q.distance, 28.0f32)
+    assert q.dof_on() && near(q.current_rig().dof_aperture, 0.32f32)
+    assert near(q.current_rig().dof_max_blur, 5.0f32)
+    assert q.tweaks.has_exposure && near(q.tweaks.exposure_mul, 0.86f32)
+    assert near(q.current_rig().exposure, look_rig("pastel_dream").exposure * 0.86f32)
+
+    // Quick chip click: cycles from the current recipe to the next and applies it.
+    q.recipe_idx = 0u64
+    q.next_recipe_apply(presets.view_of())
+    assert q.recipe_idx == 1u64 && q.look_id == "golden_hour" && q.aspect is .Cinema239
+    assert recipe_label(q.recipe_idx) == "Cinematic Vista"
+    // One-shot: changing look/filter manually leaves the remaining recipe bits.
+    q.set_look("noir", presets.view_of())
+    assert q.aspect is .Cinema239 && q.still_template is .Cinema && q.recipe_applied
+    assert !recipe_active(q, 1u64)
+}
+
+test "find a shot: block_is_interesting classifies build blocks vs natural terrain" {
+    // Interesting build blocks (true).
+    assert block_is_interesting("minecraft:white_concrete")
+    assert block_is_interesting("minecraft:red_concrete")
+    assert block_is_interesting("minecraft:blue_concrete_powder")
+    assert block_is_interesting("minecraft:glass")
+    assert block_is_interesting("minecraft:tinted_glass")
+    assert block_is_interesting("minecraft:white_stained_glass")
+    assert block_is_interesting("minecraft:white_stained_glass_pane")
+    assert block_is_interesting("minecraft:quartz_block")
+    assert block_is_interesting("minecraft:quartz_pillar")
+    assert block_is_interesting("minecraft:quartz_bricks")
+    assert block_is_interesting("minecraft:smooth_quartz")
+    assert block_is_interesting("minecraft:chiseled_quartz_block")
+    assert block_is_interesting("minecraft:oak_planks")
+    assert block_is_interesting("minecraft:oak_stairs")
+    assert block_is_interesting("minecraft:oak_slab")
+    assert block_is_interesting("minecraft:spruce_fence")
+    assert block_is_interesting("minecraft:birch_door")
+    assert block_is_interesting("minecraft:oak_trapdoor")
+    assert block_is_interesting("minecraft:dark_oak_stairs")
+    assert block_is_interesting("minecraft:oak_log")
+    assert block_is_interesting("minecraft:stripped_spruce_log")
+    assert block_is_interesting("minecraft:oak_wood")
+    assert block_is_interesting("minecraft:stone_bricks")
+    assert block_is_interesting("minecraft:mossy_stone_bricks")
+    assert block_is_interesting("minecraft:cracked_stone_bricks")
+    assert block_is_interesting("minecraft:chiseled_stone_bricks")
+    assert block_is_interesting("minecraft:bricks")
+    assert block_is_interesting("minecraft:deepslate_bricks")
+    assert block_is_interesting("minecraft:deepslate_tiles")
+    assert block_is_interesting("minecraft:red_nether_bricks")
+    assert block_is_interesting("minecraft:lantern")
+    assert block_is_interesting("minecraft:soul_lantern")
+    assert block_is_interesting("minecraft:sea_lantern")
+    assert block_is_interesting("minecraft:glowstone")
+    assert block_is_interesting("minecraft:end_rod")
+    assert block_is_interesting("minecraft:shroomlight")
+    assert block_is_interesting("minecraft:copper_block")
+    assert block_is_interesting("minecraft:exposed_copper")
+    assert block_is_interesting("minecraft:weathered_copper")
+    assert block_is_interesting("minecraft:oxidized_copper")
+    assert block_is_interesting("minecraft:waxed_oxidized_copper")
+    assert block_is_interesting("minecraft:prismarine")
+    assert block_is_interesting("minecraft:dark_prismarine")
+    assert block_is_interesting("minecraft:prismarine_bricks")
+    assert block_is_interesting("minecraft:red_wool")
+    assert block_is_interesting("minecraft:white_terracotta")
+    assert block_is_interesting("minecraft:blue_glazed_terracotta")
+    assert block_is_interesting("minecraft:purpur_pillar")
+    assert block_is_interesting("minecraft:amethyst_block")
+    assert block_is_interesting("minecraft:bookshelf")
+    assert block_is_interesting("minecraft:crafting_table")
+    assert block_is_interesting("minecraft:anvil")
+    assert block_is_interesting("minecraft:iron_bars")
+    // State suffixes are stripped before classification.
+    assert block_is_interesting("minecraft:oak_stairs[facing=east,half=bottom]")
+    // Bare paths work too.
+    assert block_is_interesting("white_concrete")
+
+    // Natural / uninteresting terrain (false).
+    assert !block_is_interesting("minecraft:snow_block")
+    assert !block_is_interesting("minecraft:snow_layer")
+    assert !block_is_interesting("minecraft:powder_snow")
+    assert !block_is_interesting("minecraft:grass_block")
+    assert !block_is_interesting("minecraft:short_grass")
+    assert !block_is_interesting("minecraft:tall_grass")
+    assert !block_is_interesting("minecraft:dirt")
+    assert !block_is_interesting("minecraft:dirt_path")
+    assert !block_is_interesting("minecraft:stone")
+    assert !block_is_interesting("minecraft:cobblestone")
+    assert !block_is_interesting("minecraft:deepslate")
+    assert !block_is_interesting("minecraft:tuff")
+    assert !block_is_interesting("minecraft:diorite")
+    assert !block_is_interesting("minecraft:granite")
+    assert !block_is_interesting("minecraft:andesite")
+    assert !block_is_interesting("minecraft:gravel")
+    assert !block_is_interesting("minecraft:sand")
+    assert !block_is_interesting("minecraft:red_sandstone")
+    assert !block_is_interesting("minecraft:clay")
+    assert !block_is_interesting("minecraft:water")
+    assert !block_is_interesting("minecraft:ice")
+    assert !block_is_interesting("minecraft:packed_ice")
+    assert !block_is_interesting("minecraft:blue_ice")
+    assert !block_is_interesting("minecraft:oak_leaves")
+    assert !block_is_interesting("minecraft:spruce_leaves")
+    assert !block_is_interesting("minecraft:moss_block")
+    assert !block_is_interesting("minecraft:mossy_cobblestone")
+    assert !block_is_interesting("minecraft:fern")
+    assert !block_is_interesting("minecraft:poppy")
+    assert !block_is_interesting("minecraft:glow_lichen")
+    assert !block_is_interesting("minecraft:copper_ore")
+    assert !block_is_interesting("minecraft:deepslate_copper_ore")
+    assert !block_is_interesting("minecraft:raw_copper_block")
+    assert !block_is_interesting("minecraft:bedrock")
+    assert !block_is_interesting("minecraft:air")
+    assert !block_is_interesting("minecraft:oak_sapling")
+    // Weight: glass + emissive blocks get bonus weight 2, plain build blocks weight 1.
+    assert shot_block_weight("minecraft:white_concrete") == 1u32
+    assert shot_block_weight("minecraft:oak_planks") == 1u32
+    assert shot_block_weight("minecraft:glass") == 2u32
+    assert shot_block_weight("minecraft:white_stained_glass_pane") == 2u32
+    assert shot_block_weight("minecraft:sea_lantern") == 2u32
+    assert shot_block_weight("minecraft:soul_lantern") == 2u32
+    assert shot_block_weight("minecraft:glowstone") == 2u32
+    assert shot_block_weight("minecraft:snow_block") == 0u32
+    // Pretty display label.
+    assert pretty_block_name("white_concrete") == "White Concrete"
+    assert pretty_block_name("oak_planks") == "Oak Planks"
+    assert pretty_block_name("sea_lantern") == "Sea Lantern"
+}
+
+test "find a shot: candidate ranking with score order and 24-block horizontal NMS" {
+    let stats: Vec<ShotStat> = Vec.with_capacity<ShotStat>(7u64)
+    stats.push(ShotStat { center: [0.0f32, 64.0f32, 0.0f32], count: 100u64, score: 100u64 })
+    stats.push(ShotStat { center: [10.0f32, 64.0f32, 0.0f32], count: 90u64, score: 120u64 }) // suppressed by 0 (10 blocks away) despite higher score
+    stats.push(ShotStat { center: [60.0f32, 64.0f32, 0.0f32], count: 60u64, score: 60u64 })
+    stats.push(ShotStat { center: [70.0f32, 64.0f32, 10.0f32], count: 50u64, score: 50u64 }) // within 24 of [60,0]
+    stats.push(ShotStat { center: [-60.0f32, 64.0f32, 0.0f32], count: 40u64, score: 40u64 })
+    stats.push(ShotStat { center: [0.0f32, 64.0f32, 200.0f32], count: 0u64, score: 0u64 }) // empty chunk ignored
+    stats.push(ShotStat { center: [0.0f32, 64.0f32, 30.0f32], count: 40u64, score: 40u64 }) // tie: chosen before idx 4? no, within 24 of 0
+    let chosen = select_shot_indices(stats.view_of(), 5u64, 24.0f32)
+    // Order: idx1 (120) first, idx0 (100) dropped (10 blocks from idx1), idx2 (60), idx3 dropped, idx4 (40), idx6 dropped? idx6 is 30 blocks from idx1 (at 10,0) and idx0 not chosen; 30 >= 24 so idx6 is far from idx1 and idx2? dist to idx2 (60,0) = 66 -> allowed.
+    // Wait: idx1 is chosen first; idx0 is suppressed (10 away). idx2 chosen. idx4 chosen. idx6 vs idx1 (10,0 -> dx -10, dz 30, dist 31.6 >= 24) allowed.
+    assert chosen.len() == 4u64
+    assert chosen[0u64] == 1u64
+    assert chosen[1u64] == 2u64
+    assert chosen[2u64] == 4u64
+    assert chosen[3u64] == 6u64
+    // Cap at max_n.
+    let two = select_shot_indices(stats.view_of(), 2u64, 24.0f32)
+    assert two.len() == 2u64 && two[0u64] == 1u64 && two[1u64] == 2u64
+    // Score tie-break: higher count first, then lower index.
+    let ties: Vec<ShotStat> = Vec.with_capacity<ShotStat>(3u64)
+    ties.push(ShotStat { center: [0.0f32, 64.0f32, 0.0f32], count: 50u64, score: 50u64 })
+    ties.push(ShotStat { center: [100.0f32, 64.0f32, 0.0f32], count: 80u64, score: 50u64 })
+    ties.push(ShotStat { center: [200.0f32, 64.0f32, 0.0f32], count: 50u64, score: 50u64 })
+    let t = select_shot_indices(ties.view_of(), 3u64, 24.0f32)
+    assert t.len() == 3u64 && t[0u64] == 1u64 && t[1u64] == 0u64 && t[2u64] == 2u64
+    // Excluded chunk (count 0) alone yields no candidates.
+    let none: Vec<ShotStat> = Vec.with_capacity<ShotStat>(1u64)
+    none.push(ShotStat { center: [1.0f32, 2.0f32, 3.0f32], count: 0u64, score: 0u64 })
+    assert select_shot_indices(none.view_of(), 5u64, 24.0f32).len() == 0u64
+    // Distance framing helper: 24 + sqrt(count), clamped 26..55.
+    assert near(shot_distance(0u64), 26.0f32)
+    assert near(shot_distance(400u64), 44.0f32)
+    assert near(shot_distance(1000000u64), 55.0f32)
+    // Suppression radius: base 24 for small clusters, 2*sqrt(count) for large hubs/trees.
+    assert near(shot_suppress_radius(9u64, 24.0f32), 24.0f32)
+    assert near(shot_suppress_radius(100u64, 24.0f32), 24.0f32)
+    assert near(shot_suppress_radius(400u64, 24.0f32), 40.0f32)
+    assert near_tol(shot_suppress_radius(1456u64, 24.0f32), 76.3f32, 0.05f32)
+    // A big chosen cluster (count 900 -> radius 60) suppresses a candidate 50 blocks away.
+    let big: Vec<ShotStat> = Vec.with_capacity<ShotStat>(2u64)
+    big.push(ShotStat { center: [0.0f32, 64.0f32, 0.0f32], count: 900u64, score: 900u64 })
+    big.push(ShotStat { center: [50.0f32, 64.0f32, 0.0f32], count: 500u64, score: 500u64 })
+    assert select_shot_indices(big.view_of(), 5u64, 24.0f32).len() == 1u64
+    // 60+ blocks away is kept.
+    let big2: Vec<ShotStat> = Vec.with_capacity<ShotStat>(2u64)
+    big2.push(ShotStat { center: [0.0f32, 64.0f32, 0.0f32], count: 900u64, score: 900u64 })
+    big2.push(ShotStat { center: [62.0f32, 64.0f32, 0.0f32], count: 500u64, score: 500u64 })
+    let b2 = select_shot_indices(big2.view_of(), 5u64, 24.0f32)
+    assert b2.len() == 2u64 && b2[0u64] == 0u64 && b2[1u64] == 1u64
+    // Framing eye formula matches the orbit eye at azimuth 41.25 deg / elevation 30 deg.
+    let eye = shot_eye([10.0f32, 64.0f32, 20.0f32], 400u64)
+    let oeye = orbit_eye([10.0f32, 64.0f32, 20.0f32], 41.25f32 * std.f32.PI / 180.0f32, 30.0f32, shot_distance(400u64))
+    assert near(eye[0u64], oeye[0u64]) && near(eye[1u64], oeye[1u64]) && near(eye[2u64], oeye[2u64])
+}
+
+test "find a shot: set_shots, apply_shot framing, cycling, clamp and Fly/Iso switch" {
+    let presets = scene.builtin_presets()
+    let q = QuickState.new()
+    assert q.shot_chip_txt == "Find a shot" && q.shot_n == 0u64 && !q.shot_applied
+    q.next_shot() // no candidates: no-op
+    assert !q.shot_applied && q.shot_chip_txt == "Find a shot"
+    q.pivot_base_y = 64.0f32
+    q.pivot = [0.0f32, 64.0f32, 0.0f32]
+    q.azimuth = 0.3f32
+    q.elevation_deg = 40.0f32
+    q.distance = 80.0f32
+    let look_before: str = q.look_id.clone()
+    let cands: Vec<ShotCandidate> = Vec.with_capacity<ShotCandidate>(7u64)
+    cands.push(ShotCandidate { center: [100.0f32, 70.0f32, -50.0f32], count: 400u64, dominant: "white_concrete", label: "White Concrete · 400 blocks", chunk_cx: 6, chunk_cz: -4 })
+    cands.push(ShotCandidate { center: [150.0f32, 200.0f32, 80.0f32], count: 9u64, dominant: "lantern", label: "Lantern · 9 blocks", chunk_cx: 9, chunk_cz: 5 })
+    cands.push(ShotCandidate { center: [-140.0f32, 10.0f32, 60.0f32], count: 100u64, dominant: "glass", label: "Glass · 100 blocks", chunk_cx: -9, chunk_cz: 4 })
+    cands.push(ShotCandidate { center: [20.0f32, 66.0f32, 20.0f32], count: 50u64, dominant: "oak_planks", label: "Oak Planks · 50 blocks", chunk_cx: 1, chunk_cz: 1 })
+    cands.push(ShotCandidate { center: [30.0f32, 66.0f32, 30.0f32], count: 25u64, dominant: "bricks", label: "Bricks · 25 blocks", chunk_cx: 1, chunk_cz: 1 })
+    cands.push(ShotCandidate { center: [40.0f32, 66.0f32, 40.0f32], count: 5u64, dominant: "bookshelf", label: "Bookshelf · 5 blocks", chunk_cx: 2, chunk_cz: 2 })
+    cands.push(ShotCandidate { center: [50.0f32, 66.0f32, 50.0f32], count: 5u64, dominant: "anvil", label: "Anvil · 5 blocks", chunk_cx: 3, chunk_cz: 3 })
+    q.set_shots(cands.view_of())
+    // At most 5 candidates are kept; chip hints clickability before the first press.
+    assert q.shot_n == 5u64 && q.shot_chip_txt == "Find a shot ▾"
+    assert q.shot_labels[0u64] == "White Concrete · 400 blocks" && q.shot_dominant[0u64] == "white_concrete"
+    assert q.shot_counts[0u64] == 400u64 && near(q.shot_centers[0u64][0u64], 100.0f32)
+    // First press applies candidate 0 (top): orbit pivot at candidate, 3/4 framing, look untouched.
+    q.next_shot()
+    assert q.shot_applied && q.shot_idx == 0u64 && q.shot_chip_txt == "Shot 1/5 ▾"
+    assert q.camera_mode is .Orbit
+    assert near(q.pivot[0u64], 100.0f32) && near(q.pivot[1u64], 70.0f32) && near(q.pivot[2u64], -50.0f32)
+    assert near(q.azimuth, 41.25f32 * std.f32.PI / 180.0f32)
+    assert near(q.elevation_deg, 30.0f32) && near(q.distance, 44.0f32)
+    assert q.look_id == look_before && !tweaks_any(q.tweaks) && q.filter_idx == 0u64
+    assert q.toast_visible() && q.toast_ok && q.toast_text == "White Concrete · 400 blocks"
+    // Next press advances; distance clamps for tiny clusters, pivot Y clamps to base +-40.
+    q.next_shot()
+    assert q.shot_idx == 1u64 && q.shot_chip_txt == "Shot 2/5 ▾"
+    assert near(q.distance, 27.0f32) && near(q.pivot[1u64], 104.0f32)
+    assert q.toast_text == "Lantern · 9 blocks"
+    // Cycling wraps after the last candidate back to 0 (and Y clamps low).
+    q.apply_shot(2u64)
+    assert near(q.pivot[1u64], 24.0f32) // 10 clamped to 64 - 40
+    q.apply_shot(4u64)
+    q.next_shot()
+    assert q.shot_idx == 0u64 && q.shot_chip_txt == "Shot 1/5 ▾"
+    // Applying from Fly or Iso switches to Orbit and frames the candidate.
+    q.set_camera_mode(CameraMode.Fly)
+    assert q.camera_mode is .Fly
+    q.apply_shot(3u64)
+    assert q.camera_mode is .Orbit && q.shot_idx == 3u64
+    assert near(q.pivot[0u64], 20.0f32) && near(q.pivot[2u64], 20.0f32)
+    assert near(q.distance, shot_distance(50u64))
+    q.set_camera_mode(CameraMode.Iso)
+    q.apply_shot(0u64)
+    assert q.camera_mode is .Orbit && q.shot_idx == 0u64
+
+    // Region reload refresh: index clamps to the new candidate count; empty scan resets.
+    q.apply_shot(4u64)
+    assert q.shot_idx == 4u64
+    let fewer: Vec<ShotCandidate> = Vec.with_capacity<ShotCandidate>(2u64)
+    fewer.push(ShotCandidate { center: [1.0f32, 65.0f32, 2.0f32], count: 10u64, dominant: "glass", label: "Glass · 10 blocks", chunk_cx: 0, chunk_cz: 0 })
+    fewer.push(ShotCandidate { center: [30.0f32, 65.0f32, 40.0f32], count: 50u64, dominant: "bricks", label: "Bricks · 50 blocks", chunk_cx: 1, chunk_cz: 2 })
+    q.set_shots(fewer.view_of())
+    assert q.shot_n == 2u64 && q.shot_idx == 1u64 && q.shot_applied
+    assert q.shot_chip_txt == "Shot 2/2 ▾"
+    assert q.shot_labels[1u64] == "Bricks · 50 blocks" && q.shot_labels[2u64] == ""
+    let empty: Vec<ShotCandidate> = Vec.with_capacity<ShotCandidate>(0u64)
+    q.set_shots(empty.view_of())
+    assert q.shot_n == 0u64 && !q.shot_applied && q.shot_chip_txt == "Find a shot"
+    // Studio buttons: Recipes grid + Find-a-shot world list apply the same bundles / candidates.
+    q.set_shots(fewer.view_of())
+    q.apply_shot(0u64)
+    assert studio_button_active(q, CID_B_SHOT0, 0u32) && !studio_button_active(q, CID_B_SHOT0, 1u32)
+    studio_control_click(mut q, CID_B_SHOT_NEXT, 0u32, false, presets.view_of())
+    assert q.shot_idx == 1u64 && q.shot_applied
+    studio_control_click(mut q, CID_B_SHOT0, 0u32, false, presets.view_of())
+    assert q.shot_idx == 0u64
+    studio_control_click(mut q, CID_B_RECIPE0 + 1u32, 1u32, false, presets.view_of())
+    assert q.recipe_idx == 1u64 && q.look_id == "golden_hour" && q.aspect is .Cinema239
+    assert studio_button_active(q, CID_B_RECIPE0 + 1u32, 1u32) && !studio_button_active(q, CID_B_RECIPE0, 0u32)
+    assert studio_button_label(CID_B_RECIPE0 + 3u32, 3u32) == "Night Hub Poster"
+    assert studio_button_label(CID_B_SHOT_NEXT, 0u32) == "Next shot"
+    // Studio World tab lists the Find-a-shot candidates as buttons while candidates exist.
+    q.studio_tab = 0u64
+    q.studio_scroll = 0.0f32
+    let panel = Rect.new(48.0f32, 48.0f32, 320.0f32, 644.0f32)
+    let view = Rect.new(48.0f32, 88.0f32, 320.0f32, 605.0f32)
+    let rows = studio_build_rows(q, panel, view)
+    let has_shot0: bool = false
+    let has_next: bool = false
+    let ri: u64 = 0u64
+    while ri < rows.n {
+        let rr = rows.items[ri]
+        if rr.kind == RK_BUTTON && rr.id == CID_B_SHOT0 && rr.arg == 0u32 { has_shot0 = true }
+        if rr.kind == RK_BUTTON && rr.id == CID_B_SHOT_NEXT { has_next = true }
+        ri += 1u64
+    }
+    assert has_shot0 && has_next
 }

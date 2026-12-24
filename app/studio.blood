@@ -51,11 +51,13 @@ pub const RK_RIGINFO: u32 = 9u32;
 pub const SEC_LOOK_PRESET: u32 = 1u32;
 pub const SEC_LOOK_ESSENTIALS: u32 = 2u32;
 pub const SEC_LOOK_ADVANCED: u32 = 3u32;
+pub const SEC_LOOK_RECIPES: u32 = 4u32;
 pub const SEC_CAM_CAMERA: u32 = 10u32;
 pub const SEC_CAM_DOF: u32 = 11u32;
 pub const SEC_CAM_NAV: u32 = 12u32;
 pub const SEC_WORLD_INFO: u32 = 20u32;
 pub const SEC_WORLD_ACTIONS: u32 = 21u32;
+pub const SEC_WORLD_SHOTS: u32 = 22u32;
 pub const SEC_FIN_FILTER: u32 = 30u32;
 pub const SEC_FIN_ACTIVE: u32 = 31u32;
 pub const SEC_OV_FRAME: u32 = 40u32;
@@ -132,6 +134,9 @@ pub const CID_B_THEME_LIGHT: u32 = 92u32;
 pub const CID_B_SIZE0: u32 = 100u32; // +0..6 (size preset)
 pub const CID_B_RESET_SETTINGS: u32 = 110u32;
 pub const CID_B_RENDER_STILL: u32 = 111u32;
+pub const CID_B_RECIPE0: u32 = 120u32; // +0..6 (recipe index)
+pub const CID_B_SHOT0: u32 = 130u32; // +0..4 (shot candidate index)
+pub const CID_B_SHOT_NEXT: u32 = 135u32;
 
 // Info row ids (RK_INFO / RK_INFO2).
 pub const I_WORLD_TITLE: u32 = 1u32;
@@ -158,6 +163,7 @@ pub const I_DEVICE: u32 = 21u32;
 pub const I_ACCENT: u32 = 22u32;
 pub const I_DATA_DIR: u32 = 23u32;
 pub const I_SETTINGS_FILE: u32 = 24u32;
+pub const I_SHOTS: u32 = 25u32;
 // Rig-info row ids (Finishing → Active effects; RK_RIGINFO).
 pub const R_FILTER: u32 = 1u32;
 pub const R_FX: u32 = 2u32;
@@ -169,14 +175,16 @@ pub const R_PARTICLES: u32 = 7u32;
 pub const R_GRAIN: u32 = 8u32;
 pub const R_VIGNETTE: u32 = 9u32;
 
-/// Still output size presets shown as buttons in Studio → Render.
-pub const SIZE_PRESETS: [str; 7] = [
+/// Still output size presets shown as buttons in Studio → Render (incl. the 2160×3840 vertical
+/// preset for 9:16 story stills).
+pub const SIZE_PRESETS: [str; 8] = [
     "1920 × 1080", "2560 × 1440", "3840 × 2160", "1024 × 1024", "2048 × 2048", "4096 × 4096", "7680 × 4320",
+    "2160 × 3840",
 ];
-pub const SIZE_PRESET_W: [u32; 7] = [1920u32, 2560u32, 3840u32, 1024u32, 2048u32, 4096u32, 7680u32];
-pub const SIZE_PRESET_H: [u32; 7] = [1080u32, 1440u32, 2160u32, 1024u32, 2048u32, 4096u32, 4320u32];
+pub const SIZE_PRESET_W: [u32; 8] = [1920u32, 2560u32, 3840u32, 1024u32, 2048u32, 4096u32, 7680u32, 2160u32];
+pub const SIZE_PRESET_H: [u32; 8] = [1080u32, 1440u32, 2160u32, 1024u32, 2048u32, 4096u32, 4320u32, 3840u32];
 
-pub fn size_preset_count() -> u64 { 7u64 }
+pub fn size_preset_count() -> u64 { 8u64 }
 
 pub fn size_preset_label(idx: u64) -> str {
     SIZE_PRESETS[idx % size_preset_count()]
@@ -457,8 +465,13 @@ pub fn QuickState.target_label(q: QuickState) -> str {
         if tw == SIZE_PRESET_W[i] && th == SIZE_PRESET_H[i] { return size_preset_label(i) }
         i += 1u64
     }
+    // Aspect-default targets that are not in the preset grid (4:5, 3:2, 2.39:1, ...).
     if tw == 3840u32 && th == 2160u32 { return "3840 × 2160" }
-    "2048 × 2048"
+    if tw == 2048u32 && th == 2048u32 { return "2048 × 2048" }
+    if tw == 2160u32 && th == 2700u32 { return "2160 × 2700" }
+    if tw == 3240u32 && th == 2160u32 { return "3240 × 2160" }
+    if tw == 3840u32 && th == 1608u32 { return "3840 × 1608" }
+    "Custom"
 }
 
 /// Jumps the camera focus to a Home target (0 = spawn, 1 = player; falls back to spawn when the
@@ -503,6 +516,8 @@ pub fn QuickState.reset_camera(mut q: QuickState) {
 pub fn QuickState.reset_all_settings(mut q: QuickState, presets: [scene.LookPreset]) {
     q.appearance = "system"
     q.set_look("golden_hour", presets)
+    q.recipe_applied = false
+    q.recipe_idx = 0u64
     q.aspect = FrameAspect.Wide16x9
     q.has_template_pick = false
     q.still_template = StillTemplate.Clean
@@ -881,7 +896,7 @@ pub fn studio_cycle_active(q: QuickState, id: u32) -> bool {
     if id == CID_C_FILTER { return q.filter_idx != 0u64 }
     if id == CID_C_PARTICLES { return q.particle_kind_effective() != 0u32 }
     if id == CID_C_FX { return q.fx_layer != 0u64 }
-    if id == CID_C_ASPECT { return q.aspect is .Square1x1 }
+    if id == CID_C_ASPECT { return !aspect_is_full(q.aspect) }
     if id == CID_C_TEMPLATE { return q.has_template_pick }
     false
 }
@@ -902,7 +917,12 @@ pub fn studio_cycle_step(mut q: QuickState, id: u32, prev: bool) {
         q.fx_layer = if prev { prev_fx_layer(q.fx_layer) } else { next_fx_layer(q.fx_layer) }
         q.settings_rev += 1u64
     } else if id == CID_C_ASPECT {
-        q.toggle_aspect()
+        if prev {
+            q.aspect = q.aspect.prev()
+            q.settings_rev += 1u64
+        } else {
+            q.toggle_aspect()
+        }
     } else if id == CID_C_TEMPLATE {
         q.cycle_template(prev)
     }
@@ -910,8 +930,11 @@ pub fn studio_cycle_step(mut q: QuickState, id: u32, prev: bool) {
 
 pub fn studio_button_label(id: u32, arg: u32) -> str {
     if id >= CID_B_PRESET0 && id < CID_B_PRESET0 + 8u32 { return look_title(look_id_at(arg.to_u64())) }
+    if id >= CID_B_RECIPE0 && id < CID_B_RECIPE0 + 7u32 { return recipe_label(arg.to_u64()) }
+    if id >= CID_B_SHOT0 && id < CID_B_SHOT0 + 5u32 { return "Shot ${arg + 1u32}" }
     if id >= CID_B_FX0 && id < CID_B_FX0 + 5u32 { return fx_layer_short(arg.to_u64()) }
-    if id >= CID_B_SIZE0 && id < CID_B_SIZE0 + 7u32 { return size_preset_label(arg.to_u64()) }
+    if id >= CID_B_SIZE0 && id < CID_B_SIZE0 + 8u32 { return size_preset_label(arg.to_u64()) }
+    if id == CID_B_SHOT_NEXT { return "Next shot" }
     if id == CID_B_RESET_TWEAKS { return "Reset overrides" }
     if id == CID_B_MODE_ORBIT { return "Orbit" }
     if id == CID_B_MODE_FLY { return "Fly" }
@@ -932,8 +955,10 @@ pub fn studio_button_label(id: u32, arg: u32) -> str {
 
 pub fn studio_button_active(q: QuickState, id: u32, arg: u32) -> bool {
     if id >= CID_B_PRESET0 && id < CID_B_PRESET0 + 8u32 { return q.look_id == look_id_at(arg.to_u64()) }
+    if id >= CID_B_RECIPE0 && id < CID_B_RECIPE0 + 7u32 { return recipe_active(q, arg.to_u64()) }
+    if id >= CID_B_SHOT0 && id < CID_B_SHOT0 + 5u32 { return q.shot_applied && q.shot_idx == arg.to_u64() }
     if id >= CID_B_FX0 && id < CID_B_FX0 + 5u32 { return q.fx_layer == arg.to_u64() }
-    if id >= CID_B_SIZE0 && id < CID_B_SIZE0 + 7u32 { return q.size_preset_active(arg.to_u64()) }
+    if id >= CID_B_SIZE0 && id < CID_B_SIZE0 + 8u32 { return q.size_preset_active(arg.to_u64()) }
     if id == CID_B_MODE_ORBIT { return q.camera_mode is .Orbit }
     if id == CID_B_MODE_FLY { return q.camera_mode is .Fly }
     if id == CID_B_MODE_ISO { return q.camera_mode is .Iso }
@@ -957,12 +982,24 @@ pub fn studio_control_click(
         q.set_look(look_id_at(arg.to_u64()), presets)
         return
     }
+    if id >= CID_B_RECIPE0 && id < CID_B_RECIPE0 + 7u32 {
+        q.apply_recipe(arg.to_u64(), presets)
+        return
+    }
+    if id >= CID_B_SHOT0 && id < CID_B_SHOT0 + 5u32 {
+        q.apply_shot(arg.to_u64())
+        return
+    }
+    if id == CID_B_SHOT_NEXT {
+        q.next_shot()
+        return
+    }
     if id >= CID_B_FX0 && id < CID_B_FX0 + 5u32 {
         q.fx_layer = arg.to_u64() % fx_layer_count()
         q.settings_rev += 1u64
         return
     }
-    if id >= CID_B_SIZE0 && id < CID_B_SIZE0 + 7u32 {
+    if id >= CID_B_SIZE0 && id < CID_B_SIZE0 + 8u32 {
         q.set_size_preset(arg.to_u64())
         return
     }
@@ -1183,6 +1220,7 @@ pub fn studio_info_label(id: u32) -> str {
     if id == I_ACCENT { return "Accent" }
     if id == I_DATA_DIR { return "Data folder" }
     if id == I_SETTINGS_FILE { return "Settings file" }
+    if id == I_SHOTS { return "Shot candidates" }
     "Info"
 }
 
@@ -1212,6 +1250,7 @@ pub fn studio_info_value(q: QuickState, info: StudioInfo, id: u32) -> str {
     if id == I_ACCENT { return "Amber #E6A23C" }
     if id == I_DATA_DIR { return non_empty(info.data_dir) }
     if id == I_SETTINGS_FILE { return non_empty(info.settings_file) }
+    if id == I_SHOTS { return if q.shot_n == 0u64 { "none" } else { q.shot_labels[0u64].clone() } }
     "—"
 }
 
@@ -1311,11 +1350,13 @@ pub fn studio_section_label(sec: u32) -> str {
     if sec == SEC_LOOK_PRESET { return "Preset" }
     if sec == SEC_LOOK_ESSENTIALS { return "Essentials" }
     if sec == SEC_LOOK_ADVANCED { return "Advanced" }
+    if sec == SEC_LOOK_RECIPES { return "Recipes" }
     if sec == SEC_CAM_CAMERA { return "Camera" }
     if sec == SEC_CAM_DOF { return "Depth of field" }
     if sec == SEC_CAM_NAV { return "Navigation" }
     if sec == SEC_WORLD_INFO { return "World info" }
     if sec == SEC_WORLD_ACTIONS { return "Actions" }
+    if sec == SEC_WORLD_SHOTS { return "Find a shot" }
     if sec == SEC_FIN_FILTER { return "Camera filter & FX" }
     if sec == SEC_FIN_ACTIVE { return "Active effects" }
     if sec == SEC_OV_FRAME { return "Frame" }
@@ -1389,11 +1430,32 @@ pub fn studio_build_rows(q: QuickState, panel: Rect, view: Rect) -> StudioRows {
             rb_row(mut rb, RK_BUTTON, CID_B_BACK_SPAWN, 0u32, STUDIO_BTN_H + 2.0f32)
             rb.y += 6.0f32
         }
+        rb_section(mut rb, SEC_WORLD_SHOTS)
+        if section_open(q, SEC_WORLD_SHOTS) {
+            if q.shot_n == 0u64 {
+                rb_row(mut rb, RK_INFO, I_SHOTS, 0u32, STUDIO_INFO_H)
+                rb.y += 6.0f32
+            } else {
+                let si: u64 = 0u64
+                while si < q.shot_n {
+                    rb_row(mut rb, RK_BUTTON, CID_B_SHOT0 + si.to_u32(), si.to_u32(), STUDIO_BTN_H + 2.0f32)
+                    rb.y += 6.0f32
+                    si += 1u64
+                }
+                rb_row(mut rb, RK_BUTTON, CID_B_SHOT_NEXT, 0u32, STUDIO_BTN_H + 2.0f32)
+                rb.y += 6.0f32
+            }
+        }
     } else if tab == 1u64 {
         // ---- Look --------------------------------------------------------
         rb_section(mut rb, SEC_LOOK_PRESET)
         if section_open(q, SEC_LOOK_PRESET) {
             rb_grid(mut rb, RK_BUTTON, CID_B_PRESET0, 0u32, 8u64, 2u64, 26.0f32, 6.0f32)
+            rb.y += 10.0f32
+        }
+        rb_section(mut rb, SEC_LOOK_RECIPES)
+        if section_open(q, SEC_LOOK_RECIPES) {
+            rb_grid(mut rb, RK_BUTTON, CID_B_RECIPE0, 0u32, 7u64, 2u64, 26.0f32, 6.0f32)
             rb.y += 10.0f32
         }
         rb_section(mut rb, SEC_LOOK_ESSENTIALS)
@@ -1527,7 +1589,7 @@ pub fn studio_build_rows(q: QuickState, panel: Rect, view: Rect) -> StudioRows {
         // ---- Render ------------------------------------------------------
         rb_section(mut rb, SEC_REN_SIZE)
         if section_open(q, SEC_REN_SIZE) {
-            rb_grid(mut rb, RK_BUTTON, CID_B_SIZE0, 0u32, 7u64, 2u64, 26.0f32, 6.0f32)
+            rb_grid(mut rb, RK_BUTTON, CID_B_SIZE0, 0u32, 8u64, 2u64, 26.0f32, 6.0f32)
             rb.y += 8.0f32
             rb_row(mut rb, RK_INFO, I_TARGET, 0u32, STUDIO_INFO_H)
             rb.y += 4.0f32
@@ -1785,8 +1847,13 @@ priv fn draw_studio_row(
         )
     } else if r.kind == RK_BUTTON {
         let pressed: bool = q.press_flash > 0.0f32 && q.press_id == r.id
+        let lbl: str = studio_button_label(r.id, r.arg)
+        if r.id >= CID_B_SHOT0 && r.id < CID_B_SHOT0 + 5u32 {
+            let si: u64 = r.arg.to_u64()
+            if si < q.shot_n && q.shot_labels[si].len() > 0u64 { lbl = q.shot_labels[si].clone() }
+        }
         panel_button(
-            app, th, mut b, r.rect, studio_button_label(r.id, r.arg), false, hov, pressed,
+            app, th, mut b, r.rect, lbl, false, hov, pressed,
             studio_button_active(q, r.id, r.arg),
         )
     } else if r.kind == RK_PRIMARY {

@@ -188,7 +188,8 @@ priv fn usage() -> str {
     let s: str = ""
     s.push("usage: voxel [--world <folder>] [--jar <path>] [--radius N] [--demo mesh|gradient]\n")
     s.push("             [--adapter N] [--w N] [--h N] [--frames N] [--tearing] [--help]\n")
-    s.push("             [--theme dark|light] [--aspect 16:9|1:1] [--preset ID] [--filter ID] [--elev DEG]\n")
+    s.push("             [--theme dark|light] [--aspect 16:9|1:1|4:5|3:2|9:16|2.39:1] [--preset ID] [--filter ID]\n")
+    s.push("             [--recipe ID] [--shot N] [--elev DEG]\n")
     s.push("             [--render <out.png>] [--size WxH] [--template clean|gallery|cinema]\n")
     s.push("             [--credits \"TITLE | BY AUTHOR\"] [--logo <path>] [--mark \"text\"] [--out <dir>]\n")
     s.push("  --world DIR   render a Minecraft Java world around the player/spawn instead of the demo\n")
@@ -201,7 +202,12 @@ priv fn usage() -> str {
     s.push("  --frames N    exit after N presented frames (default: 0 = until closed)\n")
     s.push("  --tearing     present without vsync with ALLOW_TEARING when supported\n")
     s.push("  --theme NAME  Quick mode UI theme: dark (default) or light\n")
-    s.push("  --aspect A    16:9 (default full frame) or 1:1 (square gallery frame guide)\n")
+    s.push("  --aspect A    output frame: 16:9 (default full frame), 1:1, 4:5, 3:2, 9:16 or 2.39:1\n")
+    s.push("  --recipe ID   apply a recipe bundle (look + filter + FX + frame + camera + tweaks):\n")
+    s.push("                diorama_card, cinematic_vista, close_up_portrait, night_hub_poster,\n")
+    s.push("                snow_postcard, ocean_view, vertical_story (ids or labels); explicit\n")
+    s.push("                --preset/--filter/--fx/--aspect/--template/--size flags override it\n")
+    s.push("  --shot N      Find a shot: frame the orbit camera on candidate N (1-based, top 5)\n")
     s.push("  --preset ID   initial Quick look (8 rigs): golden_hour, clean_daylight, blue_hour,\n")
     s.push("                starry_night, diorama_white, snow_spires, pastel_dream, noir (or labels)\n")
     s.push("  --filter ID   camera filter override after the preset: natural, golden_warm, portrait_400,\n")
@@ -216,9 +222,11 @@ priv fn usage() -> str {
     s.push("  --time H      custom time of day in hours (decimal or HH:MM) driving the Light slider\n")
     s.push("  --render PATH CLI render mode (world mode): render one still PNG after warm-up, save it\n")
     s.push("                to PATH, print 'still saved: <path> (WxH, N ms)' and exit 0\n")
-    s.push("  --size WxH    still target size (default: 3840x2160 for 16:9, 2048x2048 for 1:1)\n")
-    s.push("  --template T  still frame: clean (full bleed), gallery (1:1 card), cinema (2.39:1 bars);\n")
-    s.push("                default follows --aspect (16:9 -> clean, 1:1 -> gallery)\n")
+    s.push("  --size WxH    still target size (default follows --aspect: 16:9 3840x2160, 1:1 2048x2048,\n")
+    s.push("                4:5 2160x2700, 3:2 3240x2160, 9:16 2160x3840, 2.39:1 3840x1608)\n")
+    s.push("  --template T  still frame: clean (full bleed), gallery (card border), cinema (2.39:1 bars);\n")
+    s.push("                default follows --aspect (16:9/4:5/3:2/9:16 -> clean, 1:1 -> gallery,\n")
+    s.push("                2.39:1 -> cinema)\n")
     s.push("  --credits S   credits text drawn bottom-left in stills (gallery defaults to 'credits')\n")
     s.push("  --logo PATH   logo image (PNG) drawn bottom-right in stills\n")
     s.push("  --mark S      mark text drawn bottom-right when no --logo is given\n")
@@ -234,6 +242,7 @@ priv fn usage() -> str {
     s.push("  controls: Ctrl+1/Ctrl+2 Quick/Studio, Tab/C camera mode, RMB orbit/look,\n")
     s.push("            Shift+RMB/MMB pan, wheel zoom, Fly WASD + Q/E (+Shift x4, Ctrl x0.25),\n")
     s.push("            Home spawn/player focus, [ / ] time -/+ 1 h, H hide UI, F9 render still,\n")
+    s.push("            Ctrl+Shift+F cycle Find-a-shot candidates, Find a shot chip click = next shot,\n")
     s.push("            Esc release mouse; Studio: wheel over the panel scrolls, double-click a slider resets\n")
     s.push("  world streaming: the region (radius chunks) reloads around the camera focus when it\n")
     s.push("            moves past (radius*16 - 24) blocks from the region center chunk\n")
@@ -1186,6 +1195,8 @@ priv struct RegionState {
     water_level_y: f32,
     water_blocks: u64,
     metal_blocks: u64,
+    /// Find-a-shot candidates from the latest region scan (top 5, reused across reloads).
+    shot_cands: Vec<ShotCandidate>,
 }
 
 /// Empty region state (bakes the empty registry once; the first `load_region` fills it).
@@ -1233,6 +1244,7 @@ priv fn RegionState.new(pack: mcdata.Pack) -> RegionState needs { std.sys.Fs } {
         water_level_y: -1000.0f32,
         water_blocks: 0u64,
         metal_blocks: 0u64,
+        shot_cands: Vec.with_capacity<ShotCandidate>(5u64),
     }
 }
 
@@ -1285,6 +1297,7 @@ priv fn load_region(
     rs.water_level_y = -1000.0f32
     rs.water_blocks = 0u64
     rs.metal_blocks = 0u64
+    rs.shot_cands.clear()
 
     let t_dec = std.sys.Clock.now()
     rs.registry = mcdata.BlockStateRegistry.new()
@@ -1354,6 +1367,9 @@ priv fn load_region(
     rs.water_level_y = water_scan.water_level
     rs.water_blocks = water_scan.water_blocks
     rs.metal_blocks = water_scan.metal_blocks
+
+    // Find-a-shot scan: interesting build-block clusters per chunk, ranked with NMS top 5.
+    scan_shots_into(rs.set, rs.chunk_coords, rs.registry, mut rs.shot_cands)
 
     let t_bake = std.sys.Clock.now()
     rs.table = mesh.bake_registry(pack, rs.registry)
@@ -1455,6 +1471,28 @@ priv fn load_region(
         mi += 1u64
     }
     .Ok(())
+}
+
+/// One-line Find-a-shot report printed at load and after every reload:
+/// `shots: N candidates (top: <block> x<count> at (x, y, z))` or `shots: none`.
+priv fn shots_line(cands: Vec<ShotCandidate>) -> str {
+    let n: u64 = cands.len()
+    if n == 0u64 { return "shots: none\n" }
+    let c = cands.view_of()[0u64]
+    let px: f32 = round_dec(c.center[0u64], 1u8)
+    let py: f32 = round_dec(c.center[1u64], 1u8)
+    let pz: f32 = round_dec(c.center[2u64], 1u8)
+    let s: str = "shots: ${n} candidates (top: ${c.dominant} x${c.count} at (${px}, ${py}, ${pz}))\n"
+    let i: u64 = 1u64
+    while i < n {
+        let k = cands.view_of()[i]
+        let kx: f32 = round_dec(k.center[0u64], 1u8)
+        let ky: f32 = round_dec(k.center[1u64], 1u8)
+        let kz: f32 = round_dec(k.center[2u64], 1u8)
+        s.push("  shot ${i + 1u64}: ${k.dominant} x${k.count} at (${kx}, ${ky}, ${kz}) chunk (${k.chunk_cx}, ${k.chunk_cz})\n")
+        i += 1u64
+    }
+    s
 }
 
 /// Concise one-line region load report printed on the initial load and every reload.
@@ -1577,8 +1615,13 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     let filter_arg: str = ""
     let has_filter_arg: bool = false
     let elev_deg: f32 = 38.0f32
+    let has_elev_arg: bool = false
     let azimuth_deg: f32 = 41.25f32
     let has_azimuth_arg: bool = false
+    let recipe_arg: u64 = 0u64
+    let has_recipe_arg: bool = false
+    let shot_arg: i64 = 0i64
+    let has_shot_arg: bool = false
     let camera_arg: CameraMode = CameraMode.Orbit
     let camera_arg_set: bool = false
     let has_center_arg: bool = false
@@ -1696,9 +1739,31 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                     has_aspect_arg = true
                 }
                 .None => {
-                    let _ = write_out("error: --aspect expects '16:9' or '1:1'\n")
+                    let _ = write_out("error: --aspect expects 16:9, 1:1, 4:5, 3:2, 9:16 or 2.39:1\n")
                     return 2u8
                 }
+            }
+            ai += 1u64
+        } else if a == "--recipe" && ai + 1u64 < args.len() {
+            match resolve_recipe_arg(args[ai + 1u64]) {
+                .Some(id) => {
+                    recipe_arg = id
+                    has_recipe_arg = true
+                }
+                .None => {
+                    let _ = write_out("error: --recipe expects diorama_card, cinematic_vista, close_up_portrait, night_hub_poster, snow_postcard, ocean_view or vertical_story\n")
+                    return 2u8
+                }
+            }
+            ai += 1u64
+        } else if a == "--shot" && ai + 1u64 < args.len() {
+            let v = parse_i64(args[ai + 1u64]) ?? 0i64
+            if v >= 1i64 && v <= 5i64 {
+                shot_arg = v
+                has_shot_arg = true
+            } else {
+                let _ = write_out("error: --shot expects a candidate number 1..5\n")
+                return 2u8
             }
             ai += 1u64
         } else if a == "--preset" && ai + 1u64 < args.len() {
@@ -1729,6 +1794,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             let v = parse_i64(args[ai + 1u64]) ?? 999i64
             if v >= -5i64 && v <= 85i64 {
                 elev_deg = v.to_f32()
+                has_elev_arg = true
             } else {
                 let _ = write_out("error: --elev expects an integer in -5..85 degrees\n")
                 return 2u8
@@ -1917,6 +1983,10 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         let _ = write_out("error: --render requires --world <folder>\n")
         return 2u8
     }
+    if has_shot_arg && !world_mode {
+        let _ = write_out("error: --shot requires --world <folder>\n")
+        return 2u8
+    }
     // Still watermark/logo inputs: decode the logo once (PNG etc. via pkg/image).
     let logo: LogoImage = empty_logo()
     if has_logo_arg {
@@ -2007,17 +2077,28 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     // appearance and the output-folder override follow.
     let presets = scene.builtin_presets()
     let q = QuickState.new()
+    // Precedence: explicit CLI flags > --recipe bundle > loaded settings > defaults. A recipe is
+    // applied after the look/settings selection; explicit --preset/--filter/--fx/--aspect/
+    // --template/--size flags then override the matching recipe facet.
     if has_preset_arg {
         q.set_look(preset_arg, presets.view_of())
-    } else if !no_settings {
+    } else if !no_settings && !has_recipe_arg {
         match resolve_look_arg(loaded_settings.look) {
             .Some(id) => { q.set_look(id, presets.view_of()) },
             .None => {},
         }
     }
+    if has_recipe_arg {
+        q.apply_recipe(recipe_arg, presets.view_of())
+        if has_preset_arg {
+            // An explicit --preset overrides the recipe's look (set_look also resets its filter,
+            // FX layer, time and tweaks; the recipe's aspect/template stay unless flagged).
+            q.set_look(preset_arg, presets.view_of())
+        }
+    }
     if has_filter_arg {
         q.filter_idx = filter_index_of(filter_arg)
-    } else if !no_settings {
+    } else if !no_settings && !has_recipe_arg {
         match resolve_filter_arg(loaded_settings.filter) {
             .Some(id) => { q.filter_idx = filter_index_of(id) },
             .None => {},
@@ -2025,12 +2106,12 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     }
     if has_fx_arg {
         q.fx_layer = fx_layer_arg
-    } else if !no_settings && loaded_settings.fx_layer <= 4u32 {
+    } else if !no_settings && !has_recipe_arg && loaded_settings.fx_layer <= 4u32 {
         q.fx_layer = loaded_settings.fx_layer.to_u64()
     }
     if has_aspect_arg {
         q.aspect = aspect_arg
-    } else if !no_settings {
+    } else if !no_settings && !has_recipe_arg {
         match resolve_aspect_arg(loaded_settings.aspect) {
             .Some(a) => { q.aspect = a },
             .None => {},
@@ -2039,7 +2120,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     if has_template_arg {
         q.still_template = template_arg
         q.has_template_pick = true
-    } else if !no_settings && loaded_settings.template.len() > 0u64 {
+    } else if !no_settings && !has_recipe_arg && loaded_settings.template.len() > 0u64 {
         match resolve_template_arg(loaded_settings.template) {
             .Some(t) => {
                 q.still_template = t
@@ -2066,7 +2147,9 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         q.appearance = normalize_appearance(loaded_settings.theme).clone()
     }
     q.out_dir = out_dir_arg_override.clone()
-    q.elevation_deg = elev_deg
+    if has_elev_arg {
+        q.elevation_deg = elev_deg
+    }
     if has_azimuth_arg {
         q.azimuth = azimuth_deg * (std.f32.PI / 180.0f32)
     }
@@ -2263,6 +2346,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         }
         load_msg.push(water_line)
         load_msg.push("metal: ${rs.metal_blocks} blocks (${rs.state_metal} states)\n")
+        load_msg.push(shots_line(rs.shot_cands))
         let post_line: str = "post: golden hour, exposure 0.56, ACES"
         if st0.post { post_line.push(", HDR scene") } else { post_line.push(", HDR scene off") }
         if st0.bloom { post_line.push(", bloom 1/2+1/4") } else { post_line.push(", bloom off") }
@@ -2303,6 +2387,20 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             q.fly_pos = pos
             q.fly_yaw = yaw
             q.fly_pitch = pitch
+        }
+        // Find a shot: store the ranked candidates in QuickState (chip label, Studio list) and
+        // optionally frame candidate N (1-based) from `--shot N`.
+        q.set_shots(rs.shot_cands.view_of())
+        if has_shot_arg {
+            let want: u64 = shot_arg.to_u64() - 1u64
+            if shot_arg >= 1i64 && want < q.shot_n {
+                q.apply_shot(want)
+            } else {
+                let _ = err_line("--shot ${shot_arg}: only ${q.shot_n} shot candidates in the loaded region");
+                cleanup_meshes(app, rs.mesh_ids, rs.trans_mesh_ids, rs.tex_id);
+                app.destroy();
+                return 2u8;
+            }
         }
     } else if is_mesh {
         // 3b. Mesh demo uploads: procedural texture array + two static meshes (between frames).
@@ -2476,6 +2574,8 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                                 (region_cz * 16i32 + 8i32).to_f32(),
                             ]
                             let _ = write_out(region_line(rs, region_cx, region_cz, rl_ms))
+                            let _ = write_out(shots_line(rs.shot_cands))
+                            q.set_shots(rs.shot_cands.view_of())
                             studio_info_dirty = true
                         },
                         .Err(m) => {

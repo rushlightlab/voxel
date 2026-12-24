@@ -1025,43 +1025,137 @@ pub fn format_time_hours(t: f32) -> str {
 /// Win32 virtual-key code for F9 (still render shortcut in world mode).
 pub const KEY_F9: i32 = 120i32
 
-/// Output frame aspect toggled by the dock aspect chip and `--aspect`.
+/// Output frame aspect cycled by the dock aspect chip, the Studio Overlay/Render aspect cycles
+/// and `--aspect`. Six presets: 16:9 (default full viewport), 1:1, 4:5, 3:2, 9:16 and 2.39:1.
 @derive(Eq, Show, Copy)
 pub enum FrameAspect {
     Wide16x9,
     Square1x1,
+    Portrait4x5,
+    Landscape3x2,
+    Tall9x16,
+    Cinema239,
 }
 
+/// Next aspect in the cycle: 16:9 -> 1:1 -> 4:5 -> 3:2 -> 9:16 -> 2.39:1 -> 16:9.
+pub fn FrameAspect.next(a: FrameAspect) -> FrameAspect {
+    if a is .Wide16x9 { return .Square1x1 }
+    if a is .Square1x1 { return .Portrait4x5 }
+    if a is .Portrait4x5 { return .Landscape3x2 }
+    if a is .Landscape3x2 { return .Tall9x16 }
+    if a is .Tall9x16 { return .Cinema239 }
+    .Wide16x9
+}
+
+/// Reverse step (Studio cycle left-arrow): 16:9 -> 2.39:1 -> 9:16 -> 3:2 -> 4:5 -> 1:1 -> 16:9.
+pub fn FrameAspect.prev(a: FrameAspect) -> FrameAspect {
+    if a is .Wide16x9 { return .Cinema239 }
+    if a is .Cinema239 { return .Tall9x16 }
+    if a is .Tall9x16 { return .Landscape3x2 }
+    if a is .Landscape3x2 { return .Portrait4x5 }
+    if a is .Portrait4x5 { return .Square1x1 }
+    .Wide16x9
+}
+
+/// Chip click step: advances to the next of the six aspects.
 pub fn FrameAspect.toggled(a: FrameAspect) -> FrameAspect {
-    if a is .Square1x1 { return .Wide16x9 }
-    .Square1x1
+    a.next()
 }
 
 pub fn FrameAspect.label(a: FrameAspect) -> str {
     if a is .Square1x1 { return "1:1" }
+    if a is .Portrait4x5 { return "4:5" }
+    if a is .Landscape3x2 { return "3:2" }
+    if a is .Tall9x16 { return "9:16" }
+    if a is .Cinema239 { return "2.39:1" }
     "16:9"
 }
 
-/// Parses `--aspect`: "1:1" / "1x1" / "square" → Square1x1, "16:9" / "16x9" / "wide" → Wide16x9.
+/// Width / height ratio of the aspect (used by the frame guide + still sizes).
+pub fn FrameAspect.ratio(a: FrameAspect) -> f32 {
+    if a is .Square1x1 { return 1.0f32 }
+    if a is .Portrait4x5 { return 4.0f32 / 5.0f32 }
+    if a is .Landscape3x2 { return 3.0f32 / 2.0f32 }
+    if a is .Tall9x16 { return 9.0f32 / 16.0f32 }
+    if a is .Cinema239 { return 2.39f32 }
+    16.0f32 / 9.0f32
+}
+
+/// True for the default full-viewport aspect (16:9): no frame guide / dim / active chip styling.
+pub fn aspect_is_full(a: FrameAspect) -> bool {
+    if a is .Wide16x9 { return true }
+    false
+}
+
+/// Parses `--aspect` (and settings): accepts all six labels plus lenient aliases:
+/// "16:9"/"16x9"/"wide", "1:1"/"1x1"/"square", "4:5"/"4x5"/"portrait",
+/// "3:2"/"3x2"/"landscape", "9:16"/"9x16"/"vertical"/"tall"/"story",
+/// "2.39:1"/"2.39"/"2.35:1"/"scope"/"cinema".
 pub fn resolve_aspect_arg(arg: str) -> Option<FrameAspect> {
     let low = std.text.lower(arg)
+    if low == "16:9" || low == "16x9" || low == "wide" || low == "widescreen" { return .Some(FrameAspect.Wide16x9) }
     if low == "1:1" || low == "1x1" || low == "square" { return .Some(FrameAspect.Square1x1) }
-    if low == "16:9" || low == "16x9" || low == "wide" { return .Some(FrameAspect.Wide16x9) }
+    if low == "4:5" || low == "4x5" || low == "portrait" { return .Some(FrameAspect.Portrait4x5) }
+    if low == "3:2" || low == "3x2" || low == "landscape" || low == "photo" { return .Some(FrameAspect.Landscape3x2) }
+    if low == "9:16" || low == "9x16" || low == "vertical" || low == "tall" || low == "story" { return .Some(FrameAspect.Tall9x16) }
+    if low == "2.39:1" || low == "2.39" || low == "2.39x1" || low == "2.35:1" || low == "2.35" || low == "239"
+        || low == "scope" || low == "cinema" || low == "cinemascope" {
+        return .Some(FrameAspect.Cinema239)
+    }
+    if std.text.contains(low, "2.39") || std.text.contains(low, "2.35") || std.text.contains(low, "scope")
+        || std.text.contains(low, "cinema") {
+        return .Some(FrameAspect.Cinema239)
+    }
+    if std.text.contains(low, "9:16") || std.text.contains(low, "9x16") || std.text.contains(low, "vertical")
+        || std.text.contains(low, "tall") || std.text.contains(low, "story") {
+        return .Some(FrameAspect.Tall9x16)
+    }
+    if std.text.contains(low, "4:5") || std.text.contains(low, "4x5") || std.text.contains(low, "portrait") {
+        return .Some(FrameAspect.Portrait4x5)
+    }
+    if std.text.contains(low, "3:2") || std.text.contains(low, "3x2") || std.text.contains(low, "landscape") {
+        return .Some(FrameAspect.Landscape3x2)
+    }
+    if std.text.contains(low, "16:9") || std.text.contains(low, "16x9") || std.text.contains(low, "wide") {
+        return .Some(FrameAspect.Wide16x9)
+    }
+    if std.text.contains(low, "1:1") || std.text.contains(low, "1x1") || std.text.contains(low, "square") {
+        return .Some(FrameAspect.Square1x1)
+    }
     .None
 }
 
-/// Frame-guide rect inside the canvas: the whole canvas for 16:9, or the largest square that
-/// fits between the top of the canvas and `bottom_limit` (the top of the dock band), centered
-/// horizontally in the canvas.
+/// Frame-guide rect inside the canvas. 16:9 is the whole canvas (full viewport, no dim). Every
+/// other aspect is the largest rect of that ratio inside the band from the canvas top to
+/// `bottom_limit` (the top of the dock band), centered horizontally and vertically in the band:
+/// narrower aspects (1:1, 4:5, 3:2, 9:16) are height-limited and dim left/right; wider aspects
+/// (2.39:1) are width-limited and dim top/bottom.
 pub fn frame_rect(canvas: Rect, aspect: FrameAspect, bottom_limit: f32) -> Rect {
     if aspect is .Wide16x9 { return canvas }
     let avail_h: f32 = if bottom_limit - canvas.y > 0.0f32 { bottom_limit - canvas.y } else { 0.0f32 }
-    let side: f32 = if canvas.w < avail_h { canvas.w } else { avail_h }
-    return Rect {
-        x: canvas.x + (canvas.w - side) * 0.5f32,
-        y: canvas.y + (avail_h - side) * 0.5f32,
-        w: side,
-        h: side,
+    let r: f32 = aspect.ratio()
+    let fw: f32 = 0.0f32
+    let fh: f32 = 0.0f32
+    if canvas.w > 0.0f32 && avail_h > 0.0f32 && r > 0.0f32 {
+        let avail_ratio: f32 = canvas.w / avail_h
+        if avail_ratio > r {
+            // Band is wider than the aspect: height-limited (dim left/right).
+            fh = avail_h
+            fw = avail_h * r
+        } else if avail_ratio < r {
+            // Band is narrower than the aspect: width-limited (dim top/bottom).
+            fw = canvas.w
+            fh = canvas.w / r
+        } else {
+            fw = canvas.w
+            fh = avail_h
+        }
+    }
+    Rect {
+        x: canvas.x + (canvas.w - fw) * 0.5f32,
+        y: canvas.y + (avail_h - fh) * 0.5f32,
+        w: fw,
+        h: fh,
     }
 }
 
@@ -1096,12 +1190,48 @@ pub fn zoom_distance(distance: f32, wheel_delta: i32) -> f32 {
     d
 }
 
-// Recipe label cycle in the bottom dock (recipe chip is still a label-only cycle).
+// Recipes: one-click bundles of look + filter + FX layer + output frame + camera framing + tweaks.
 // Filter labels/cycles live in app/filters.blood (10 camera filters).
 pub const RECIPE_LABELS: [str; 7] = [
     "Diorama Card", "Cinematic Vista", "Close-up Portrait", "Night Hub Poster", "Snow Postcard", "Ocean View",
     "Vertical Story",
 ]
+
+/// Settings/`--recipe` ids in the same order as `RECIPE_LABELS`.
+pub const RECIPE_IDS: [str; 7] = [
+    "diorama_card", "cinematic_vista", "close_up_portrait", "night_hub_poster", "snow_postcard", "ocean_view",
+    "vertical_story",
+]
+
+/// One-click recipe bundle. Look/filter/fx/aspect/template/camera/fov are always applied; tweaks
+/// use 0 (or `has_particles` / `has_lens` false) as "not set" so each bundle only overrides what
+/// it needs on top of the look rig it selects.
+@derive(Eq, Show)
+pub struct RecipeSpec {
+    pub id: str,
+    pub name: str,
+    pub look_id: str,
+    pub filter_id: str,
+    pub fx_layer: u64,
+    pub aspect: FrameAspect,
+    pub template: StillTemplate,
+    pub has_time: bool,
+    pub time_hours: f32,
+    pub azimuth_deg: f32,
+    pub elevation_deg: f32,
+    pub distance: f32,
+    pub fov_deg: f32,
+    pub dof_enabled: bool,
+    pub dof_aperture: f32,
+    pub dof_max_blur: f32,
+    pub tilt_shift: f32,
+    pub water_reflection: f32,
+    pub exposure_mul: f32,
+    pub has_particles: bool,
+    pub particle_kind: u32,
+    pub particle_amount: f32,
+    pub lens_flare: f32,
+}
 
 pub fn recipe_count() -> u64 { 7u64 }
 
@@ -1111,6 +1241,305 @@ pub fn recipe_label(idx: u64) -> str {
 
 pub fn next_recipe(idx: u64) -> u64 {
     (idx + 1u64) % recipe_count()
+}
+
+priv fn recipe_base(
+    id: str, look_id: str, filter_id: str, fx_layer: u64, aspect: FrameAspect, template: StillTemplate, name: str,
+) -> RecipeSpec {
+    RecipeSpec {
+        id: id.clone(), name: name.clone(), look_id: look_id.clone(), filter_id: filter_id.clone(),
+        fx_layer: fx_layer, aspect: aspect,
+        template: template,
+        has_time: false, time_hours: 0.0f32,
+        azimuth_deg: 41.25f32, elevation_deg: 38.0f32, distance: 40.0f32, fov_deg: CAM_FOV_Y_DEG,
+        dof_enabled: false, dof_aperture: 0.0f32, dof_max_blur: 8.0f32, tilt_shift: 0.0f32,
+        water_reflection: 0.0f32, exposure_mul: 0.0f32,
+        has_particles: false, particle_kind: 0u32, particle_amount: 0.0f32,
+        lens_flare: 0.0f32,
+    }
+}
+
+/// Recipe bundle at `idx` (wraps around the 7 recipes). Pure; called on click / CLI only.
+pub fn recipe_spec(idx: u64) -> RecipeSpec {
+    let i: u64 = idx % recipe_count()
+    if i == 1u64 {
+        // Sunset backlit vista, 2.39:1 cinema bars, golden filter + strong lens flare.
+        let r = recipe_base(
+            "cinematic_vista", "golden_hour", "golden_warm", 1u64, FrameAspect.Cinema239,
+            StillTemplate.Cinema, "Cinematic Vista",
+        )
+        r.has_time = true
+        r.time_hours = 17.8f32
+        r.azimuth_deg = 184.0f32
+        r.elevation_deg = 12.0f32
+        r.distance = 42.0f32
+        r.lens_flare = 0.95f32
+        return r
+    }
+    if i == 2u64 {
+        // Tight portrait lens on the compound with shallow macro DOF.
+        let r = recipe_base(
+            "close_up_portrait", "clean_daylight", "portrait_400", 0u64, FrameAspect.Wide16x9,
+            StillTemplate.Clean, "Close-up Portrait",
+        )
+        r.elevation_deg = 16.0f32
+        r.distance = 18.0f32
+        r.fov_deg = 38.0f32
+        r.dof_enabled = true
+        r.dof_aperture = 0.85f32
+        r.dof_max_blur = 8.0f32
+        return r
+    }
+    if i == 3u64 {
+        // Starry night square poster with star filter + drifting dust motes.
+        let r = recipe_base(
+            "night_hub_poster", "starry_night", "natural", 3u64, FrameAspect.Square1x1,
+            StillTemplate.Gallery, "Night Hub Poster",
+        )
+        r.elevation_deg = 16.0f32
+        r.distance = 40.0f32
+        r.has_particles = true
+        r.particle_kind = 2u32
+        r.particle_amount = 0.30f32
+        return r
+    }
+    if i == 4u64 {
+        // Cool overcast snow postcard in 3:2.
+        let r = recipe_base(
+            "snow_postcard", "snow_spires", "natural", 0u64, FrameAspect.Landscape3x2,
+            StillTemplate.Clean, "Snow Postcard",
+        )
+        r.elevation_deg = 14.0f32
+        r.distance = 40.0f32
+        return r
+    }
+    if i == 5u64 {
+        // Low daylight water view: strong mirror reflections on the pond.
+        let r = recipe_base(
+            "ocean_view", "clean_daylight", "natural", 0u64, FrameAspect.Wide16x9, StillTemplate.Clean, "Ocean View",
+        )
+        r.azimuth_deg = 65.0f32
+        r.elevation_deg = 9.0f32
+        r.distance = 40.0f32
+        r.water_reflection = 1.45f32
+        return r
+    }
+    if i == 6u64 {
+        // Pastel 9:16 vertical story with subtle macro DOF.
+        let r = recipe_base(
+            "vertical_story", "pastel_dream", "natural", 0u64, FrameAspect.Tall9x16,
+            StillTemplate.Clean, "Vertical Story",
+        )
+        r.elevation_deg = 18.0f32
+        r.distance = 28.0f32
+        r.dof_enabled = true
+        r.dof_aperture = 0.32f32
+        r.dof_max_blur = 5.0f32
+        r.tilt_shift = 0.15f32
+        r.exposure_mul = 0.86f32
+        return r
+    }
+    // Diorama Card: studio-white backdrop, 1:1 gallery card, high tilt-shift edge blur.
+    let r = recipe_base(
+        "diorama_card", "diorama_white", "natural", 0u64, FrameAspect.Square1x1,
+        StillTemplate.Gallery, "Diorama Card",
+    )
+    r.elevation_deg = 24.0f32
+    r.distance = 40.0f32
+    r.tilt_shift = 0.35f32
+    r
+}
+
+/// Resolves `--recipe`: ids ("diorama_card") or labels ("Diorama Card"), case-insensitive, plus
+/// lenient keywords; returns the recipe index or None when unknown.
+pub fn resolve_recipe_arg(arg: str) -> Option<u64> {
+    let low = std.text.lower(arg)
+    let i: u64 = 0u64
+    while i < recipe_count() {
+        let r = recipe_spec(i)
+        if low == r.id { return .Some(i) }
+        let nl = std.text.lower(r.name)
+        if low == nl { return .Some(i) }
+        i += 1u64
+    }
+    if std.text.contains(low, "diorama") || low == "card" { return .Some(0u64) }
+    if std.text.contains(low, "cinematic") || std.text.contains(low, "vista") { return .Some(1u64) }
+    if std.text.contains(low, "close") || std.text.contains(low, "portrait") { return .Some(2u64) }
+    if std.text.contains(low, "night") || std.text.contains(low, "hub") { return .Some(3u64) }
+    if std.text.contains(low, "snow") || std.text.contains(low, "postcard") { return .Some(4u64) }
+    if std.text.contains(low, "ocean") || std.text.contains(low, "water") { return .Some(5u64) }
+    if std.text.contains(low, "vertical") || std.text.contains(low, "story") { return .Some(6u64) }
+    .None
+}
+
+/// True when recipe `idx` was the last applied bundle and its look + aspect are still in effect
+/// (drives the Studio Recipes / Quick recipe chip highlight; one-shot: manual edits clear it
+/// when the look or frame changes).
+pub fn recipe_active(q: QuickState, idx: u64) -> bool {
+    if !q.recipe_applied { return false }
+    let i: u64 = idx % recipe_count()
+    if q.recipe_idx != i { return false }
+    let r = recipe_spec(i)
+    q.look_id == r.look_id && q.aspect == r.aspect
+}
+
+/// Applies a recipe bundle: resets the look (which clears filter/FX/time/tweaks), then sets the
+/// recipe's filter, FX layer, aspect, still template, time override, orbit framing, FOV and
+/// its DOF/tilt-shift/water/particle/flare tweaks. Does not change the camera mode (a Fly pose
+/// is re-derived from the recipe orbit so the view matches). One-shot bundle: later manual
+/// look/filter edits leave the remaining recipe bits alone.
+pub fn QuickState.apply_recipe(mut q: QuickState, idx: u64, presets: [scene.LookPreset]) {
+    let i: u64 = idx % recipe_count()
+    let r = recipe_spec(i)
+    q.recipe_idx = i
+    q.recipe_applied = true
+    q.set_look(r.look_id, presets)
+    q.filter_idx = filter_index_of(r.filter_id)
+    q.fx_layer = r.fx_layer
+    q.aspect = r.aspect
+    q.still_template = r.template
+    q.has_template_pick = true
+    if r.has_time {
+        q.time_mode_custom = true
+        q.time_hours = r.time_hours
+    }
+    q.azimuth = r.azimuth_deg * (std.f32.PI / 180.0f32)
+    q.elevation_deg = r.elevation_deg
+    q.distance = r.distance
+    q.fov_deg = r.fov_deg
+    let t = LookTweaks.new()
+    if r.dof_enabled {
+        t.has_dof_enabled = true
+        t.dof_enabled = true
+        t.has_dof_max_blur = true
+        t.dof_max_blur = r.dof_max_blur
+    }
+    if r.dof_aperture > 0.0f32 {
+        t.has_dof_aperture = true
+        t.dof_aperture = r.dof_aperture
+    }
+    if r.tilt_shift > 0.0f32 {
+        t.has_tilt_shift = true
+        t.tilt_shift = r.tilt_shift
+    }
+    if r.water_reflection > 0.0f32 {
+        t.has_water_reflection = true
+        t.water_reflection = r.water_reflection
+    }
+    if r.exposure_mul > 0.0f32 {
+        t.has_exposure = true
+        t.exposure_mul = r.exposure_mul
+    }
+    if r.has_particles {
+        t.has_particle_kind = true
+        t.particle_kind = r.particle_kind
+        t.has_particle_amount = true
+        t.particle_amount = r.particle_amount
+    }
+    if r.lens_flare > 0.0f32 {
+        t.has_lens_flare = true
+        t.lens_flare = r.lens_flare
+    }
+    q.tweaks = t
+    if q.camera_mode is .Fly {
+        let (pos, yaw, pitch) = fly_from_orbit(q.pivot, q.azimuth, q.elevation_deg, q.distance)
+        q.fly_pos = pos
+        q.fly_yaw = yaw
+        q.fly_pitch = pitch
+    }
+    q.settings_rev += 1u64
+}
+
+/// Recipe chip click (Quick dock): advances to the next recipe and applies its bundle.
+pub fn QuickState.next_recipe_apply(mut q: QuickState, presets: [scene.LookPreset]) {
+    let i: u64 = next_recipe(q.recipe_idx)
+    q.apply_recipe(i, presets)
+}
+
+// ---------------------------------------------------------------------------
+// Find a shot (auto scout) state helpers
+// ---------------------------------------------------------------------------
+
+/// Rebuilds the cached shot-chip label: "Find a shot" (no candidates), "Find a shot ▾" (candidates
+/// available, none applied yet) or "Shot i/N ▾" after applying one. Called on load / clicks only
+/// so the per-frame layout never builds a string.
+pub fn QuickState.refresh_shot_chip(mut q: QuickState) {
+    if q.shot_n == 0u64 {
+        q.shot_chip_txt = "Find a shot"
+    } else if q.shot_applied {
+        q.shot_chip_txt = "Shot ${q.shot_idx + 1u64}/${q.shot_n} ▾"
+    } else {
+        q.shot_chip_txt = "Find a shot ▾"
+    }
+}
+
+/// Stores up to 5 shot candidates from the latest region scan into the fixed-size QuickState
+/// arrays (allocation-free copy of centers/counts; label strings cloned once per load). Keeps the
+/// current index clamped and refreshes the cached chip label.
+pub fn QuickState.set_shots(mut q: QuickState, cands: [ShotCandidate]) {
+    let n: u64 = cands.len()
+    let m: u64 = if n < 5u64 { n } else { 5u64 }
+    q.shot_n = m
+    let i: u64 = 0u64
+    while i < 5u64 {
+        if i < m && i < n {
+            let c = cands[i]
+            q.shot_centers[i] = c.center
+            q.shot_counts[i] = c.count
+            q.shot_dominant[i] = c.dominant.clone()
+            q.shot_labels[i] = c.label.clone()
+        } else {
+            q.shot_centers[i] = [0.0f32, 0.0f32, 0.0f32]
+            q.shot_counts[i] = 0u64
+            q.shot_dominant[i] = ""
+            q.shot_labels[i] = ""
+        }
+        i += 1u64
+    }
+    if q.shot_n == 0u64 {
+        q.shot_applied = false
+        q.shot_idx = 0u64
+    } else if q.shot_idx >= q.shot_n {
+        q.shot_idx = q.shot_n - 1u64
+    }
+    q.refresh_shot_chip()
+}
+
+/// Applies shot candidate `idx`: switches to Orbit if in Fly/Iso (view conversion is overridden
+/// below), moves the orbit pivot to the candidate's world center (Y clamped to base +-40), frames
+/// it with a composed 3/4 angle (azimuth 41.25 deg, elevation 30 deg, distance from the cluster
+/// count) and shows its "<block> · N blocks" label as a status toast. Look/time/filter/FX/tweaks
+/// are left untouched.
+pub fn QuickState.apply_shot(mut q: QuickState, idx: u64) {
+    if q.shot_n == 0u64 { return }
+    let i: u64 = idx % q.shot_n
+    if q.camera_mode is .Fly || q.camera_mode is .Iso {
+        q.set_camera_mode(CameraMode.Orbit)
+    }
+    let c = q.shot_centers[i]
+    let py: f32 = c[1u64]
+    let lo: f32 = q.pivot_base_y - 40.0f32
+    let hi: f32 = q.pivot_base_y + 40.0f32
+    if py < lo { py = lo }
+    if py > hi { py = hi }
+    q.pivot = [c[0u64], py, c[2u64]]
+    q.azimuth = SHOT_AZIMUTH_DEG * (std.f32.PI / 180.0f32)
+    q.elevation_deg = SHOT_ELEVATION_DEG
+    q.distance = shot_distance(q.shot_counts[i])
+    q.shot_idx = i
+    q.shot_applied = true
+    q.refresh_shot_chip()
+    let label: str = q.shot_labels[i].clone()
+    if label.len() > 0u64 {
+        q.show_toast(label, true, 2.5f32)
+    }
+}
+
+/// Cycles the shot candidates: first press applies candidate 0, later presses advance (wrapping).
+pub fn QuickState.next_shot(mut q: QuickState) {
+    if q.shot_n == 0u64 { return }
+    let next: u64 = if q.shot_applied { (q.shot_idx + 1u64) % q.shot_n } else { q.shot_idx % q.shot_n }
+    q.apply_shot(next)
 }
 
 // ---------------------------------------------------------------------------
@@ -1190,10 +1619,22 @@ pub struct QuickState {
     /// Time of day in hours (slider position and readout, 0..24).
     pub time_hours: f32,
     pub recipe_idx: u64,
+    /// True once a recipe bundle was applied (one-shot; drives the recipe highlight).
+    pub recipe_applied: bool,
     pub filter_idx: u64,
     /// Finishing FX layer selection (0 Off, 1 Flare, 2 Leak, 3 Star, 4 All) for `+ Effect`.
     pub fx_layer: u64,
     pub aspect: FrameAspect,
+    // --- Find a shot (auto scout) candidates from the latest region scan (fixed-size) ---
+    pub shot_n: u64,
+    pub shot_idx: u64,
+    pub shot_applied: bool,
+    pub shot_centers: [[f32; 3]; 5],
+    pub shot_counts: [u64; 5],
+    pub shot_dominant: [str; 5],
+    pub shot_labels: [str; 5],
+    /// Cached canvas-chip label ("Find a shot" / "Find a shot ▾" / "Shot i/N ▾").
+    pub shot_chip_txt: str,
     pub studio: bool,
     pub dragging_slider: bool,
     pub render_flash: f32,
@@ -1286,9 +1727,18 @@ pub fn QuickState.new() -> QuickState {
         time_mode_custom: false,
         time_hours: 17.333f32,
         recipe_idx: 0u64,
+        recipe_applied: false,
         filter_idx: 0u64,
         fx_layer: 0u64,
         aspect: FrameAspect.Wide16x9,
+        shot_n: 0u64,
+        shot_idx: 0u64,
+        shot_applied: false,
+        shot_centers: [[0.0f32, 0.0f32, 0.0f32]; 5],
+        shot_counts: [0u64; 5],
+        shot_dominant: ["", "", "", "", ""],
+        shot_labels: ["", "", "", "", ""],
+        shot_chip_txt: "Find a shot",
         studio: false,
         dragging_slider: false,
         render_flash: 0.0f32,
@@ -1396,7 +1846,8 @@ pub fn QuickState.cycle_fx(mut q: QuickState) {
     q.settings_rev += 1u64
 }
 
-/// Toggles the output aspect (16:9 <-> 1:1) and marks settings dirty.
+/// Cycles the output aspect through all six presets (16:9 → 1:1 → 4:5 → 3:2 → 9:16 → 2.39:1)
+/// and marks settings dirty.
 pub fn QuickState.toggle_aspect(mut q: QuickState) {
     q.aspect = q.aspect.toggled()
     q.settings_rev += 1u64
@@ -1604,7 +2055,7 @@ pub fn QuickLayout.compute(app: gpu.App, q: QuickState, w: f32, h: f32) -> Quick
     let panel_view = Rect.new(panel.x, panel.y + STUDIO_HEADER_H, panel.w, view_h)
     let orbit_x: f32 = if q.studio { panel.right() + 12.0f32 } else { 16.0f32 }
     let orbit_chip = Rect.new(orbit_x, TOPBAR_H + 12.0f32, orbit_w, CHIP_H)
-    let shot_label: str = "Find a shot"
+    let shot_label: str = q.shot_chip_txt
     let shot_w: f32 = chip_width(app, shot_label)
     let shot_chip = Rect.new(w - 16.0f32 - shot_w, TOPBAR_H + 12.0f32, shot_w, CHIP_H)
 
@@ -1746,6 +2197,9 @@ pub fn QuickState.on_event(
                     if !ctrl {
                         q.cycle_camera()
                     }
+                } else if ctrl && key_is(q.keys, KEY_SHIFT) && vk == KEY_F {
+                    // Ctrl+Shift+F cycles the Find-a-shot candidates.
+                    q.next_shot()
                 } else if vk == KEY_HOME {
                     q.home_jump()
                 } else if vk == KEY_LBRACKET {
@@ -1800,6 +2254,8 @@ pub fn QuickState.on_event(
                     q.next_look(presets)
                 } else if hit(lo.render_btn, q.mouse_x, q.mouse_y) {
                     q.request_render()
+                } else if hit(lo.shot_chip, q.mouse_x, q.mouse_y) {
+                    q.next_shot()
                 } else if q.studio {
                     let now_ms: u64 = std.sys.Clock.now() / 1_000_000u64
                     let _ = studio_on_mouse_down(mut q, lo, q.mouse_x, q.mouse_y, presets, now_ms)
@@ -1807,7 +2263,7 @@ pub fn QuickState.on_event(
                     q.dragging_slider = true
                     q.set_time_from_slider(q.mouse_x, lo.slider)
                 } else if hit(lo.recipe_chip, q.mouse_x, q.mouse_y) {
-                    q.recipe_idx = next_recipe(q.recipe_idx)
+                    q.next_recipe_apply(presets)
                 } else if hit(lo.filter_chip, q.mouse_x, q.mouse_y) {
                     q.cycle_filter()
                 } else if hit(lo.aspect_chip, q.mouse_x, q.mouse_y) {
@@ -1936,28 +2392,31 @@ priv fn hovered(q: QuickState, r: Rect) -> bool {
     q.has_mouse && hit(r, q.mouse_x, q.mouse_y)
 }
 
-/// Frame guide for 1:1 crops (Quick mode only): dims the canvas outside the centered square
-/// crop, draws the 1 px gallery border inset 3% and the credits/logo placeholders.
+/// Frame guide for non-16:9 crops (Quick mode only; Studio skips it): dims the canvas outside
+/// the centered aspect frame (left/right for narrower aspects, top/bottom for 2.39:1), draws the
+/// 1 px gallery hairline border inset 3% of the frame's shorter side and the credits/logo
+/// placeholders inside the frame. 16:9 is the full viewport (no dim, no guide).
 pub fn draw_frame_guide(
     app: gpu.App, th: Theme, mut b: gpu.UiBatch, q: QuickState, lo: QuickLayout,
 ) needs { std.mem.Arena, gpu.Vx } {
-    if q.aspect is .Square1x1 {
-        let c = lo.canvas
-        let f = lo.frame
-        let dim: u32 = rgba(0u8, 0u8, 0u8, 140u8)
-        ui_rect(mut b, c.x, c.y, c.w, f.y - c.y, dim)
-        ui_rect(mut b, c.x, f.bottom(), c.w, c.bottom() - f.bottom(), dim)
-        ui_rect(mut b, c.x, f.y, f.x - c.x, f.h, dim)
-        ui_rect(mut b, f.right(), f.y, c.right() - f.right(), f.h, dim)
-        let inset: f32 = f.w * 0.03f32
-        let border: u32 = rgba(255u8, 255u8, 255u8, 150u8)
-        ui_outline_rect(mut b, f.x + inset, f.y + inset, f.w - 2.0f32 * inset, f.h - 2.0f32 * inset, border)
-        let margin: f32 = f.w * 0.055f32
-        let cy: f32 = f.bottom() - inset - 20.0f32
-        let soft: u32 = rgba(255u8, 255u8, 255u8, 185u8)
-        ui_text_left_mid(app, mut b, f.x + margin, cy, "credits", 12.0f32, gpu.TEXT_MEDIUM, soft)
-        ui_text_right_mid(app, mut b, f.right() - margin, cy, "logo", 12.0f32, gpu.TEXT_MEDIUM, soft)
-    }
+    if q.aspect is .Wide16x9 { return }
+    let c = lo.canvas
+    let f = lo.frame
+    if f.w <= 0.0f32 || f.h <= 0.0f32 { return }
+    let dim: u32 = rgba(0u8, 0u8, 0u8, 140u8)
+    ui_rect(mut b, c.x, c.y, c.w, f.y - c.y, dim)
+    ui_rect(mut b, c.x, f.bottom(), c.w, c.bottom() - f.bottom(), dim)
+    ui_rect(mut b, c.x, f.y, f.x - c.x, f.h, dim)
+    ui_rect(mut b, f.right(), f.y, c.right() - f.right(), f.h, dim)
+    let m: f32 = if f.w < f.h { f.w } else { f.h }
+    let inset: f32 = m * 0.03f32
+    let border: u32 = rgba(255u8, 255u8, 255u8, 150u8)
+    ui_outline_rect(mut b, f.x + inset, f.y + inset, f.w - 2.0f32 * inset, f.h - 2.0f32 * inset, border)
+    let margin: f32 = m * 0.055f32
+    let cy: f32 = f.bottom() - inset - 20.0f32
+    let soft: u32 = rgba(255u8, 255u8, 255u8, 185u8)
+    ui_text_left_mid(app, mut b, f.x + margin, cy, "credits", 12.0f32, gpu.TEXT_MEDIUM, soft)
+    ui_text_right_mid(app, mut b, f.right() - margin, cy, "logo", 12.0f32, gpu.TEXT_MEDIUM, soft)
 }
 
 /// Top bar (48 px, surface1 + bottom hairline): mark, wordmark, world chip, look chip,
@@ -1988,12 +2447,13 @@ pub fn draw_topbar(
 }
 
 /// Two quiet canvas chips: camera mode + hint (top-left; right of the Studio panel in Studio
-/// mode — `lo.orbit_chip` already carries that x) and "Find a shot" (top-right).
+/// mode — `lo.orbit_chip` already carries that x) and the Find-a-shot chip (top-right: "Find a
+/// shot" / "Find a shot ▾" / "Shot i/N ▾", accent hairline once a candidate is applied).
 pub fn draw_canvas_chips(
     app: gpu.App, th: Theme, mut b: gpu.UiBatch, q: QuickState, lo: QuickLayout,
 ) needs { std.mem.Arena, gpu.Vx } {
-    draw_canvas_chip(app, th, mut b, lo.orbit_chip, camera_chip_label(q.camera_mode, q.fly_speed), hovered(q, lo.orbit_chip))
-    draw_canvas_chip(app, th, mut b, lo.shot_chip, "Find a shot", false)
+    draw_canvas_chip(app, th, mut b, lo.orbit_chip, camera_chip_label(q.camera_mode, q.fly_speed), hovered(q, lo.orbit_chip), false)
+    draw_canvas_chip(app, th, mut b, lo.shot_chip, q.shot_chip_txt, hovered(q, lo.shot_chip), q.shot_applied)
 }
 
 /// Status bar (28 px, surface1 + top hairline): adapter/size/fps left, Auto quality or the
@@ -2041,7 +2501,7 @@ pub fn draw_quick(
 
     // --- 4. Bottom dock: flat surface1, hairline, radius 14, no shadow ---
     ui_panel(mut b, lo.dock.x, lo.dock.y, lo.dock.w, lo.dock.h, PANEL_RADIUS, th.surface1, th.hairline)
-    chip(app, th, mut b, lo.recipe_chip.x, lo.recipe_chip.y, lo.recipe_chip.w, lo.recipe_chip.h, recipe_label(q.recipe_idx), ChipState { hovered: hovered(q, lo.recipe_chip), active: false })
+    chip(app, th, mut b, lo.recipe_chip.x, lo.recipe_chip.y, lo.recipe_chip.w, lo.recipe_chip.h, recipe_label(q.recipe_idx), ChipState { hovered: hovered(q, lo.recipe_chip), active: q.recipe_applied })
 
     // Light label + slider + time readout.
     ui_text_left_mid(app, mut b, lo.light_label_x, lo.slider_cy, "Light", LABEL_TEXT_PX, gpu.TEXT_REGULAR, th.text2)
@@ -2053,7 +2513,7 @@ pub fn draw_quick(
     let filter_lbl: str = "${filter_label(q.filter_idx)} ▾"
     let aspect_lbl: str = "${q.aspect.label()} ▾"
     chip(app, th, mut b, lo.filter_chip.x, lo.filter_chip.y, lo.filter_chip.w, lo.filter_chip.h, filter_lbl, ChipState { hovered: hovered(q, lo.filter_chip), active: false })
-    chip(app, th, mut b, lo.aspect_chip.x, lo.aspect_chip.y, lo.aspect_chip.w, lo.aspect_chip.h, aspect_lbl, ChipState { hovered: hovered(q, lo.aspect_chip), active: q.aspect is .Square1x1 })
+    chip(app, th, mut b, lo.aspect_chip.x, lo.aspect_chip.y, lo.aspect_chip.w, lo.aspect_chip.h, aspect_lbl, ChipState { hovered: hovered(q, lo.aspect_chip), active: !aspect_is_full(q.aspect) })
     let fx_lbl: str = fx_layer_label(q.fx_layer)
     chip(app, th, mut b, lo.effect_chip.x, lo.effect_chip.y, lo.effect_chip.w, lo.effect_chip.h, fx_lbl, ChipState { hovered: hovered(q, lo.effect_chip), active: q.fx_layer != 0u64 })
     chip(app, th, mut b, lo.logo_chip.x, lo.logo_chip.y, lo.logo_chip.w, lo.logo_chip.h, "Logo", ChipState { hovered: hovered(q, lo.logo_chip), active: false })
@@ -2065,12 +2525,13 @@ pub fn draw_quick(
 /// Quiet chip over the viewport: surface2 at 90% alpha, 1px hairline, 12px text2 (text1 when
 /// hovered).
 priv fn draw_canvas_chip(
-    app: gpu.App, th: Theme, mut b: gpu.UiBatch, r: Rect, label: str, hover: bool,
+    app: gpu.App, th: Theme, mut b: gpu.UiBatch, r: Rect, label: str, hover: bool, active: bool,
 ) needs { std.mem.Arena, gpu.Vx } {
     let base: u32 = if hover { th.hover } else { th.surface2 }
     let fill: u32 = with_alpha(base, 0.90f32)
-    let border: u32 = with_alpha(th.hairline, 1.0f32)
+    let accent: u32 = if th.light { th.accent_ink } else { th.accent }
+    let border: u32 = if active { with_alpha(accent, 1.0f32) } else { with_alpha(th.hairline, 1.0f32) }
     ui_panel(mut b, r.x, r.y, r.w, r.h, CHIP_RADIUS, fill, border)
-    let fg: u32 = if hover { th.text1 } else { th.text2 }
+    let fg: u32 = if hover || active { th.text1 } else { th.text2 }
     ui_text_centered(app, mut b, r.x, r.y, r.w, r.h, label, CHIP_TEXT_PX, gpu.TEXT_REGULAR, fg)
 }

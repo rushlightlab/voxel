@@ -12,13 +12,14 @@ the render loop, and from M5 the **Quick mode** UI shell over the live world. `m
 | `package.blood` | Deps: `gpu` (`allow_ffi`), `anvil`, `mcdata`, `mesh`, `scene`, `image` (PNG logo decode + PNG still encode). Entry `app.main`. |
 | `app.blood` | CLI flags, DXGI adapter list, window/device creation, world loading (`RegionState` + `load_region`: chunks → registry → bake → mesh → upload; reusable across streaming reloads, old GPU meshes destroyed before re-upload), the render loop (camera tick + region re-center check → shadow → sky/world → translucent → UI), still triggers (Render 4K / F9 / `--render`), title bar, load report (`lights: ...`, `water: ...`, `metal: ...`, concise `region: center chunk (cx, cz), ...` line on every load/reload), summary, exit codes. Also owns the emissive light collection: `collect_emissive_into` scans loaded sections with `mcdata.emissive_for` (block centers, 512 nearest the camera focus, reusable buffer), `select_lights_into` picks the nearest 64 to the camera each frame and uploads via `gpu.App.set_lights`; `--lights off` uploads none and zeroes god rays. |
 | `camera.blood` | Pure camera model shared by the live loop and stills: `CameraMode` (Orbit / Fly / Iso, `next`, `label`, `hint`, `resolve_camera_arg`, `camera_chip_label`), Orbit/Iso pan + clamping (`orbit_pan`, `iso_pan`, `orbit_blocks_per_px`, `iso_blocks_per_px`, `clamp_pivot_y`), Fly look/move (`fly_forward`, `fly_right`, `fly_look`, `fly_look_at`, `fly_move_vector`, speed step, `fly_from_orbit`, `orbit_from_fly`), iso zoom, view-projections with explicit vertical FOV (`orbit_view_proj_fov`, `fly_view_proj_fov`, `iso_view_proj` ortho D3D 0..1 + aspect, `camera_view_proj_fov`, `camera_still_view_proj_fov`, `fov_rad_from_deg`; `FOV_MIN_DEG` 25 / `FOV_MAX_DEG` 80), `camera_shade_eye` / `camera_focus` / `camera_focus_dist`, Home focus cycle (`home_step`), time step (`time_step_hours`), region re-center (`recenter_threshold`, `recenter_chunk`), 256-bit held-key helpers (`key_set`, `key_is`, `keys_clear`) and the virtual-key constants (incl. `KEY_1`/`KEY_2` for Ctrl+1/Ctrl+2). |
-| `studio.blood` | Studio workspace shell + live overrides + panel widgets: `LookTweaks` (per-field `has_*` flags + absolute values, Exposure as a multiplier; `apply_tweaks`, `tweak_count`, `tweaks_any`), tab/section/control-id constants, `studio_build_rows` (fixed-size stack array of `StudioRow`s with screen rects + `vis` clip flag from the shared scroll offset — same list drives hit-testing and drawing), `QuickState` Studio helpers (`set_studio`, `set_studio_tab`, `toggle_section`, `reset_tweaks`, `dof_on`, `focus_dist`, `effective_template`, `cycle_template`, `set_size_preset`, `size_preset_active`, `target_label`, `home_goto`, `reset_camera`, `reset_all_settings`, `to_settings`), slider specs/value mapping/clamping/reset (`studio_slider_*`, `slider_track_rect`), cycle/toggle/button logic (`studio_control_click`, `studio_cycle_step`, `particle_kind_title`), slot-cached number formatting (`fmt_cached`, `studio_slider_text`, `studio_rig_text` — no per-frame string building), `StudioInfo`/`StudioStrings` read-only info strings, path/format helpers (`path_basename`, `brief_text`, `format_block_pos`, `round_dec`, `wrap_deg_180`), widgets (`panel_slider`, `panel_toggle`, `panel_cycle`, `panel_button`, `section_header`, `info_row`, `info_wide`, `studio_dot`), `draw_studio` + rail/row drawing, and interaction (`studio_on_mouse_down`, `studio_on_mouse_drag`, `studio_on_wheel`, `studio_scroll_clamped`, `studio_wheel_scroll`). |
+| `studio.blood` | Studio workspace shell + live overrides + panel widgets: `LookTweaks` (per-field `has_*` flags + absolute values, Exposure as a multiplier; `apply_tweaks`, `tweak_count`, `tweaks_any`), tab/section/control-id constants, `SIZE_PRESETS` (8: 1080p → 8K incl. 1024/2048/4096 squares + 2160×3840 vertical), `studio_build_rows` (fixed-size stack array of `StudioRow`s with screen rects + `vis` clip flag from the shared scroll offset — same list drives hit-testing and drawing; Look → Recipes grid `CID_B_RECIPE0..6`, World → Find a shot list `CID_B_SHOT0..4` + `CID_B_SHOT_NEXT`), `QuickState` Studio helpers (`set_studio`, `set_studio_tab`, `toggle_section`, `reset_tweaks`, `dof_on`, `focus_dist`, `effective_template`, `cycle_template`, `set_size_preset`, `size_preset_active`, `target_label`, `home_goto`, `reset_camera`, `reset_all_settings`, `to_settings`), slider specs/value mapping/clamping/reset (`studio_slider_*`, `slider_track_rect`), cycle/toggle/button logic (`studio_control_click` incl. recipes + shots, `studio_cycle_step` incl. prev/next aspect, `particle_kind_title`), slot-cached number formatting (`fmt_cached`, `studio_slider_text`, `studio_rig_text` — no per-frame string building), `StudioInfo`/`StudioStrings` read-only info strings, path/format helpers (`path_basename`, `brief_text`, `format_block_pos`, `round_dec`, `wrap_deg_180`), widgets (`panel_slider`, `panel_toggle`, `panel_cycle`, `panel_button`, `section_header`, `info_row`, `info_wide`, `studio_dot`), `draw_studio` + rail/row drawing, and interaction (`studio_on_mouse_down`, `studio_on_mouse_drag`, `studio_on_wheel`, `studio_scroll_clamped`, `studio_wheel_scroll`). |
 | `settings.blood` | App-level `settings.json` (`%LOCALAPPDATA%\Voxel\settings.json`): `AppSettings` (`@derive(std.Json)`: `theme` system/dark/light, `studio_on`, `look`, `filter`, `fx_layer`, `aspect`, `template` ("" = follow aspect), `still_w`/`still_h` (0 = default), `out_dir` override), `normalize_settings`, `normalize_appearance`, `resolve_theme_name` (System → dark today; no OS registry API in std), `appearance_summary`, `encode_app_settings`, `decode_app_settings` (corrupt / wrong-typed JSON → defaults), `app_data_dir`, `settings_file_path`, `load_app_settings`, `save_app_settings`. |
 | `theme.blood` | Design tokens from `docs/ui-drafts.md` ("Colors — dark and light themes"): `Theme.dark()` / `Theme.light()` / `theme_for(name)`, RGBA8 packing helpers (`rgba`, `rgb`, `with_alpha`), `clamp01`, `lerpf`. |
 | `ui.blood` | 2D primitives over `gpu.UiBatch` (rects, rounded rects via CPU triangle fans, circles, panels, outlines, text helpers) and the Voxel widgets: `chip`, `primary_button`, `plain_text_toggle`, `slider`, plus `Rect` + `hit(rect, x, y)`. |
 | `filters.blood` | Camera-filter table (10 film-style filters: `FilterSpec`, `filters()`, `filter_at`, static allocation-free `filter_label`/`filter_name`/`filter_id_at`, `next_filter`/`prev_filter`, `filter_index_of`, `resolve_filter_arg`) and the pure `apply_filter(rig, spec)` merge over a `LightRig` (multiplicative bloom/sat/contrast/exposure/tint/gamma, additive lift/vignette/warmth/halation/grain, mono max; FX fields pass through). |
-| `quick_mode.blood` | Quick mode state, layout, interaction and drawing, plus the shared QuickState used by Studio: light rigs (`time_rig`, `look_rig` with 8 preset rigs, static `look_id_at`, `time_in_rig`, `rig_to_params` incl. `emissive_gain`, `leaf_translucency`, `godray_intensity`, `godray_decay`, `micro_pbr`, water mood fields, cloud slab `cloud_altitude`/`cloud_thickness`/`cloud_cover`/`cloud_speed`, particle `particle_kind`/`particle_amount`/`particle_size`/`particle_speed`/`particle_bokeh` and finishing FX `lens_flare`/`leak`/`leak_phase`/`star_filter` fields), preset/recipe/filter/aspect cycles, FX-layer helpers (`fx_layer_count`, `fx_layer_label`, `next_fx_layer`, `fx_layer_has_flare`/`_leak`/`_star`, `resolve_fx_arg`, `apply_fx` with the chip floors flare ≥0.75 / leak ≥0.6 / star ≥0.7), orbit camera helpers (`orbit_eye`, `orbit_drag`, `zoom_distance`), `QuickState` (looks/time/filter/fx_layer/aspect, camera mode + pivot + fly pose + `iso_size`/`fly_speed`, held keys, Home targets, `ui_hidden`, `render_requested` + toast, `current_rig` = base rig + Light time + Studio `LookTweaks` + filter + FX layer; Studio tab/scroll/collapse/drag/press state, appearance, `tweaks`, `fov_deg`, still size/template/out_dir overrides, `last_saved_path`/`last_saved_name`, settings revision, reload request, 64-slot format cache), `QuickState.set_camera_mode`/`cycle_camera`/`cycle_fx`/`home_jump`/`step_time`/`set_studio`/`request_render`/`toggle_aspect`, `QuickLayout.compute` (also returns `studio`/`rail`/`panel`/`panel_view`; top bar unchanged; camera chip moves right of the panel in Studio), `QuickState.on_event` (mouse, Studio panel routing, wheel-over-panel scroll, Ctrl+1/Ctrl+2 Quick/Studio, Tab/C, Home, `[`/`]`, H), `QuickState.tick`, `draw_frame_guide`/`draw_topbar`/`draw_canvas_chips`/`draw_statusbar` (shared with `draw_studio`), `draw_quick`. |
-| `still.blood` | Still composition/export: `StillTemplate` (clean / gallery / cinema, `next_template`, `template_name`, `template_title`), target-size defaults + `--size` parsing, pure `still_layout` (frame crop, dim strips, gallery border inset, credits/logo boxes, letterbox bars, text scale from the 760 px live reference), `still_view_proj` (vertical-FOV-preserving reprojection, used by the Orbit still path; Fly/Iso stills use `camera_still_view_proj` with the active camera mode), output naming (`StillName`, `still_file_name`, `still_output_path`, `unique_output_path`, `sanitize_slug`, `path_dir`), `LogoImage` + `load_logo` (pkg/image decode + Lanczos cap), `build_still_overlay` (overlay-only UI batches: guide/border/credits/mark + logo image quads, multi-copy soft shadow so credits read on white backdrops), `render_still_png` (gpu still render → PNG encode). |
+| `quick_mode.blood` | Quick mode state, layout, interaction and drawing, plus the shared QuickState used by Studio: light rigs (`time_rig`, `look_rig` with 8 preset rigs, static `look_id_at`, `time_in_rig`, `rig_to_params` incl. `emissive_gain`, `leaf_translucency`, `godray_intensity`, `godray_decay`, `micro_pbr`, water mood fields, cloud slab `cloud_altitude`/`cloud_thickness`/`cloud_cover`/`cloud_speed`, particle `particle_kind`/`particle_amount`/`particle_size`/`particle_speed`/`particle_bokeh` and finishing FX `lens_flare`/`leak`/`leak_phase`/`star_filter` fields), preset/filter/FX cycles, `FrameAspect` (6 presets: `Wide16x9`, `Square1x1`, `Portrait4x5`, `Landscape3x2`, `Tall9x16`, `Cinema239`; `next`/`prev`/`toggled`/`label`/`ratio`, `resolve_aspect_arg`, `aspect_is_full`, `frame_rect` center crop/pad guide), recipes (`RECIPE_LABELS`, `RECIPE_IDS`, `RecipeSpec`, `recipe_spec`, `resolve_recipe_arg`, `recipe_active`, `QuickState.apply_recipe`/`next_recipe_apply`), Find-a-shot state (`QuickState.set_shots`/`apply_shot`/`next_shot`, cached `shot_chip_txt`, `refresh_shot_chip`, fixed 5-slot candidate arrays), FX-layer helpers (`fx_layer_count`, `fx_layer_label`, `next_fx_layer`, `fx_layer_has_flare`/`_leak`/`_star`, `resolve_fx_arg`, `apply_fx` with the chip floors flare ≥0.75 / leak ≥0.6 / star ≥0.7), orbit camera helpers (`orbit_eye`, `orbit_drag`, `zoom_distance`), `QuickState` (looks/time/filter/fx_layer/aspect, recipe_idx/recipe_applied, shot candidates, camera mode + pivot + fly pose + `iso_size`/`fly_speed`, held keys, Home targets, `ui_hidden`, `render_requested` + toast, `current_rig` = base rig + Light time + Studio `LookTweaks` + filter + FX layer; Studio tab/scroll/collapse/drag/press state, appearance, `tweaks`, `fov_deg`, still size/template/out_dir overrides, `last_saved_path`/`last_saved_name`, settings revision, reload request, 64-slot format cache), `QuickState.set_camera_mode`/`cycle_camera`/`cycle_fx`/`home_jump`/`step_time`/`set_studio`/`request_render`/`toggle_aspect`, `QuickLayout.compute` (also returns `studio`/`rail`/`panel`/`panel_view`; top bar unchanged; camera chip moves right of the panel in Studio), `QuickState.on_event` (mouse, Studio panel routing, wheel-over-panel scroll, Ctrl+1/Ctrl+2 Quick/Studio, Tab/C, Ctrl+Shift+F next shot, Home, `[`/`]`, H), `QuickState.tick`, `draw_frame_guide` (all non-16:9 aspects)/`draw_topbar`/`draw_canvas_chips`/`draw_statusbar` (shared with `draw_studio`), `draw_quick`. |
+| `shots.blood` | Find-a-shot auto scout: `block_path`, `block_is_interesting` / `shot_block_weight` (0 natural/uninteresting, 1 interesting build block, 2 glassy/emissive bonus; concrete/glass/quartz/bricks/wood building blocks/lanterns/copper/prismarine/wool/terracotta/purpur/… vs natural terrain), `pretty_block_name`, `ShotCandidate` (`center`, `count`, `dominant`, `label`, chunk), `ShotStat`, `shot_suppress_radius` (24-block base, `2*sqrt(count)` for hubs), `select_shot_indices` (score ranking + horizontal NMS), `shot_distance` (`24+sqrt(count)` clamped 26..55), `shot_eye`, `scan_shots_into` (per-chunk count/score/center/dominant top-list accumulation, top 16 ranked, candidates whose orbit eye cell or first 40 % of the sight line is blocked are skipped, up to 5 kept; reusable output buffer). |
+| `still.blood` | Still composition/export: `StillTemplate` (clean / gallery / cinema, `next_template`, `template_name`, `template_title`), `still_template_for` (1:1 → Gallery, 2.39:1 → Cinema, others → Clean), `default_still_size` / `still_target_size` for all six aspects (16:9 3840×2160, 1:1 2048×2048, 4:5 2160×2700, 3:2 3240×2160, 9:16 2160×3840, 2.39:1 3840×1608) + `--size` parsing, pure `still_layout` (full-frame gallery card border inset 3 % per axis at any aspect, credits/logo inside the border, cinema 2.39:1 bars — no bars when the output is already ~2.39:1, letterbox for narrower aspects, pillarbox for wider; clean full-bleed; text scale from the 760 px live reference), `still_view_proj` (vertical-FOV-preserving reprojection for any W/H aspect; Fly/Iso stills use `camera_still_view_proj` with the active camera mode), output naming (`StillName`, `still_file_name`, `still_output_path`, `unique_output_path`, `sanitize_slug`, `path_dir`), `LogoImage` + `load_logo` (pkg/image decode + Lanczos cap), `build_still_overlay` (overlay-only UI batches: guide/border/credits/mark + logo image quads, multi-copy soft shadow so credits read on white backdrops), `render_still_png` (gpu still render → PNG encode). |
 | `app_tests.blood` | Pure-logic tests (tokens, hit testing, time→sun arc, time/preset rigs incl. HDR post/cloud/moon/star values, 8 preset rigs / backdrop / mist / DOF / tilt-shift expectations, 10-filter table + `apply_filter` merge + `--filter` parsing, `SceneParams` mapping, clock formatting, slider mapping, aspect + frame-guide geometry, orbit drag / zoom clamps, recipe/filter cycles, `QuickState` transitions incl. filter reset + custom time keeping rig defaults; still target sizes + `--size`/template parsing, gallery/clean/cinema layout geometry, output naming + paths, 1:1 vertical-FOV projection, render request + toast; M9: camera mode cycle/hints/`--camera` parsing, orbit/iso pan math + distance scaling + Y clamp, iso zoom and fly speed steps, Fly look/pitch clamp/move vector/boost/slow, orbit↔fly view-direction preservation, iso ortho projection finite/centered/aspect-aware + still view-proj per mode, Home spawn/player alternation, re-center threshold inside/outside + chunk guard, `[`/`]` time step wrap + Custom chip, held-key bitset helpers; finishing FX: rig `lens_flare`/`leak`/`leak_phase`/`star_filter` values per look, `rig_to_params`/`time_in_rig`/`apply_filter`/`apply_world_params` passthrough, FX layer labels/cycle/`--fx` parsing, chip floor merge + preset reset + still params, `+ Effect` / `FX: …` QuickState cycle). |
 
 ## Flags
@@ -26,7 +27,8 @@ the render loop, and from M5 the **Quick mode** UI shell over the live world. `m
 ```
 voxel [--world <folder>] [--jar <path>] [--radius N] [--demo mesh|gradient]
       [--adapter N] [--w N] [--h N] [--frames N] [--tearing] [--help]
-      [--theme dark|light] [--aspect 16:9|1:1] [--preset ID] [--filter ID] [--elev DEG]
+      [--theme dark|light] [--aspect 16:9|1:1|4:5|3:2|9:16|2.39:1] [--preset ID] [--filter ID]
+      [--recipe ID] [--shot N] [--elev DEG]
       [--azimuth DEG] [--camera orbit|fly|iso] [--center X Z] [--center-chunk CX CZ]
       [--fly X Y Z] [--time H] [--lights on|off] [--fxaa on|off]
       [--particles on|off|snow|dust|embers] [--weather none|snow|dust|embers]
@@ -45,8 +47,20 @@ voxel [--world <folder>] [--jar <path>] [--radius N] [--demo mesh|gradient]
   HDR/post chain).
 - `--theme dark|light` — UI theme tokens (default: settings `theme`, which defaults to `system`
   → dark today); overrides the loaded setting for this run.
-- `--aspect 16:9|1:1` — initial output frame; `1:1` shows the square gallery frame guide and
-  selects the gallery still template + 2048×2048 default target.
+- `--aspect A` — initial output frame, one of the six presets: `16:9` (default full viewport,
+  no guide, Clean template, 3840×2160), `1:1` (square guide, Gallery template, 2048×2048),
+  `4:5` (portrait guide, Clean, 2160×2700), `3:2` (landscape guide, Clean, 3240×2160), `9:16`
+  (tall guide, Clean, 2160×3840), `2.39:1` (scope crop band, Cinema, 3840×1608). Lenient
+  aliases (`16x9`, `square`, `portrait`, `landscape`, `vertical`/`tall`/`story`, `2.39`/`2.35`/
+  `scope`/`cinema`) are accepted by `resolve_aspect_arg` (settings + CLI).
+- `--recipe ID` — apply a one-click recipe bundle before any other explicit CLI flag: ids
+  `diorama_card`, `cinematic_vista`, `close_up_portrait`, `night_hub_poster`, `snow_postcard`,
+  `ocean_view`, `vertical_story` (or display names / keywords). Precedence: **CLI flag >
+  `--recipe` bundle > loaded settings > defaults**; explicit `--preset`/`--filter`/`--fx`/
+  `--aspect`/`--template`/`--size`/`--time`/`--elev`/`--azimuth` flags override the matching
+  recipe facet afterwards (`--preset` also resets the recipe's filter/FX/tweaks via `set_look`).
+- `--shot N` — Find a shot: after the startup region load, frame the orbit camera on candidate
+  N (1-based, top 5). Exits 2 if the loaded region has fewer candidates. Requires `--world`.
 - `--preset ID` — initial look (8 rigs): `golden_hour` (default), `clean_daylight`, `blue_hour`,
   `starry_night`, `diorama_white`, `snow_spires`, `pastel_dream`, `noir` (ids or labels,
   case-insensitive). Selecting a preset resets the filter to its default (`natural`) and the
@@ -91,10 +105,11 @@ voxel [--world <folder>] [--jar <path>] [--radius N] [--demo mesh|gradient]
   camera/look/time, writes the PNG to PATH, prints
   `still saved: <path> (WxH, N ms)`, prints the normal summary and exits 0 (exit 2 on bad
   arguments, 5 if the still render/write fails).
-- `--size WxH` — still target size, 1..8192 per side (default: 3840×2160 for 16:9, 2048×2048 for
-  1:1). Applies to both `--render` and the in-app Render 4K / F9 path.
-- `--template clean|gallery|cinema` — still frame template (default follows `--aspect`: 16:9 →
-  `clean`, 1:1 → `gallery`).
+- `--size WxH` — still target size, 1..8192 per side (default follows `--aspect`: 3840×2160 for
+  16:9, 2048×2048 for 1:1, 2160×2700 for 4:5, 3240×2160 for 3:2, 2160×3840 for 9:16, 3840×1608
+  for 2.39:1). Applies to both `--render` and the in-app Render 4K / F9 path.
+- `--template clean|gallery|cinema` — still frame template (default follows `--aspect`: 1:1 →
+  `gallery`, 2.39:1 → `cinema`, 16:9/4:5/3:2/9:16 → `clean`).
 - `--credits "TITLE | BY AUTHOR"` — credits text drawn bottom-left in stills (gallery defaults to
   the placeholder `credits` when omitted).
 - `--logo PATH` — logo image (PNG/JPEG/etc., decoded through `pkg/image`, downscaled to ≤ 512 px
@@ -122,18 +137,27 @@ Layout follows `docs/ui-drafts.md` "Draft 1 — Quick mode", scaled to the live 
 - **Canvas chips (over the viewport, 28 px tall, radius 6, surface2 @ 90% alpha):** top-left
   camera mode + control hint: Orbit `Orbit · RMB orbit · Shift+RMB pan`, Fly
   `Fly · WASD move · RMB look · Q/E up/down · <N> b/s` (move speed from the wheel), Iso
-  `Iso · RMB orbit · wheel zoom`; top-right `Find a shot`.
-- **Frame guide:** only for `1:1` — the canvas outside the centered square crop (the square sits
-  between the top bar and the dock band) is dimmed with black 55%, a 1 px white 59% hairline is
-  inset 3% inside the square (gallery border), and "credits" / "logo" placeholders sit
-  bottom-left / bottom-right inside the square.
+  `Iso · RMB orbit · wheel zoom`; top-right **Find a shot** chip — label `Find a shot` (no
+  candidates), `Find a shot ▾` (candidates available, none applied), `Shot i/N ▾` after applying
+  one, accent hairline + text1 once a candidate is applied; clicking cycles the candidates
+  (`next_shot`, see "Find a shot" below) and a toast in the status bar shows
+  `"<Block Name> · N blocks"`.
+- **Frame guide (Quick mode only; Studio skips it):** 16:9 is the full viewport (no dim, no
+  guide). Every other aspect draws the centered aspect frame inside the band between the top
+  bar and the dock band: the canvas outside `frame_rect` is dimmed with black 55% (left/right
+  for narrower aspects 1:1, 4:5, 3:2, 9:16; top/bottom for the wider 2.39:1 crop band), a 1 px
+  white 59% hairline sits inset 3% of the frame's shorter side, and "credits" / "logo"
+  placeholders sit bottom-left / bottom-right inside the frame.
 - **Bottom dock (44 px tall, centered, bottom edge 56 px above the window bottom = 28 px above
-  the status bar, surface1, 1 px hairline, radius 14, no shadow):** recipe chip (label cycles
-  Diorama Card → Cinematic Vista → Close-up Portrait → Night Hub Poster → Snow Postcard → Ocean
-  View → Vertical Story), `Light` label + slider (124 px track, 4 px track, accent fill, 12 px
-  knob) + `HH:MM` readout, **filter chip** (cycles the 10 camera filters Natural → Golden Warm →
-  Portrait 400 → Tungsten 800 → Vivid → Mono Classic → Noir → Pastel Dream → Pro-Mist → Vintage
-  90s), aspect chip (`16:9 ▾` ↔ `1:1 ▾`, active accent hairline when 1:1), **FX chip** (cycles
+  the status bar, surface1, 1 px hairline, radius 14, no shadow):** **recipe chip** (shows the
+  current recipe name; clicking advances Diorama Card → Cinematic Vista → Close-up Portrait →
+  Night Hub Poster → Snow Postcard → Ocean View → Vertical Story and applies the bundle; accent
+  hairline while the applied recipe's look + aspect are still in effect), `Light` label +
+  slider (124 px track, 4 px track, accent fill, 12 px knob) + `HH:MM` readout, **filter chip**
+  (cycles the 10 camera filters Natural → Golden Warm → Portrait 400 → Tungsten 800 → Vivid →
+  Mono Classic → Noir → Pastel Dream → Pro-Mist → Vintage 90s), **aspect chip** (cycles all six
+  aspects 16:9 → 1:1 → 4:5 → 3:2 → 9:16 → 2.39:1 → 16:9; label `16:9 ▾` / `1:1 ▾` / `4:5 ▾` /
+  `3:2 ▾` / `9:16 ▾` / `2.39:1 ▾`, active accent hairline whenever non-16:9), **FX chip** (cycles
   the finishing FX layer Off → Flare → Leak → Star → All → Off; labels `+ Effect` (off),
   `FX: Flare`, `FX: Leak`, `FX: Star`, `FX: All`; active accent styling when on; chip width is
   re-measured from the current label), `Logo`.
@@ -183,11 +207,12 @@ Layout follows `docs/ui-drafts.md` "Draft 1 — Quick mode", scaled to the live 
 
 - The loaded region is `radius` chunks around a center chunk (`--radius 0..8`, default 4;
   `region_cx`, `region_cz`). `load_region` decodes, scans (emissive candidates near the camera
-  focus, water/metal), bakes, meshes in parallel and uploads into one reusable `RegionState`;
-  before each reload it destroys the old GPU meshes/texture array and clears the mesh/origin/
-  light-candidate buffers (no per-reload growth). It prints a concise line on every load/reload:
-  `region: center chunk (cx, cz), N chunks, M quads, T trans quads, W water, K metal, E emissive,
-  decode .. ms, bake .. ms, mesh .. ms, upload .. ms (R ms)`.
+  focus, water/metal/shots), bakes, meshes in parallel and uploads into one reusable
+  `RegionState`; before each reload it destroys the old GPU meshes/texture array and clears the
+  mesh/origin/light-candidate/shot-candidate buffers (no per-reload growth). It prints a concise
+  line on every load/reload: `region: center chunk (cx, cz), N chunks, M quads, T trans quads,
+  W water, K metal, E emissive, decode .. ms, bake .. ms, mesh .. ms, upload .. ms (R ms)` plus
+  the `shots:` candidate lines and, after reloads, refreshes the Find-a-shot list.
 - **Trigger:** each frame the camera focus (Fly position; Orbit/Iso pivot) is compared with the
   center chunk's world center; if the horizontal distance exceeds `(radius*16) - 24` blocks
   (floored at 8; radius 4 → 40, radius 5 → 56) and the focus is in a different chunk, the
@@ -270,8 +295,27 @@ Layout follows `docs/ui-drafts.md` "Draft 1 — Quick mode", scaled to the live 
   vignette 0.20). Merge rules: bloom/sat/contrast/exposure/tint/gamma multiply; warmth,
   lift, vignette, halation and grain add (clamped); mono takes the max. Filters are applied to
   live frames and stills and never change backdrop/mist/DOF.
-- **Recipe chip** — cycles labels only in this shell (recipes are still placeholder labels).
-- **Aspect chip** — toggles 16:9 ↔ 1:1, showing/hiding the frame guide live.
+- **Recipes** (Quick recipe chip, Studio → Look → Recipes grid, `--recipe ID`) — one-click
+  bundles applied by `QuickState.apply_recipe`: `set_look` (resets filter/FX/time/tweaks),
+  then the recipe's filter, FX layer, aspect, still template (explicit pick), optional custom
+  time override, orbit framing (azimuth/elevation/distance), FOV, and its tweaks
+  (`LookTweaks`: DOF on/aperture/max blur, tilt-shift, water reflection, particle kind/amount,
+  lens flare, exposure multiplier). One-shot bundle: manual look/filter/aspect edits afterwards
+  leave the remaining recipe bits alone. The 7 bundles:
+
+  | # | id / chip | look | filter | FX | frame | template | camera / time | tweaks |
+  |---|---|---|---|---|---|---|---|---|
+  | 0 | `diorama_card` Diorama Card | `diorama_white` | natural | off | 1:1 | Gallery | elev 24, az 41.25, dist 40, fov 45 | tilt-shift 0.35 |
+  | 1 | `cinematic_vista` Cinematic Vista | `golden_hour` | golden_warm | Flare | 2.39:1 | Cinema | time 17.8, az 184, elev 12, dist 42, fov 45 | lens flare 0.95 |
+  | 2 | `close_up_portrait` Close-up Portrait | `clean_daylight` | portrait_400 | off | 16:9 | Clean | elev 16, dist 18, fov 38 | DOF on, aperture 0.85, max blur 8 |
+  | 3 | `night_hub_poster` Night Hub Poster | `starry_night` | natural | Star | 1:1 | Gallery | elev 16, dist 40, fov 45 | dust kind 2, amount 0.30 |
+  | 4 | `snow_postcard` Snow Postcard | `snow_spires` | natural | off | 3:2 | Clean | elev 14, dist 40, fov 45 | — |
+  | 5 | `ocean_view` Ocean View | `clean_daylight` | natural | off | 16:9 | Clean | az 65, elev 9, dist 40, fov 45 | water reflection 1.45 |
+  | 6 | `vertical_story` Vertical Story | `pastel_dream` | natural | off | 9:16 | Clean | elev 18, dist 28, fov 45 | DOF on, aperture 0.32, max blur 5, tilt 0.15, exposure ×0.86 |
+
+- **Aspect chip** — cycles all six aspects (16:9 → 1:1 → 4:5 → 3:2 → 9:16 → 2.39:1), updating
+  the live frame guide, aspect chip label/highlight and (when no explicit template was picked)
+  the still template + default target size.
 - **Render 4K** — renders the current view as an offscreen PNG still (see below), saves it to
   the output directory and shows a transient `Saved 3840×2160 PNG` toast in the status bar
   (~3 s, green; red error pill on failure). **F9** (world mode) does the same. **Quick / Studio**
@@ -280,11 +324,51 @@ Layout follows `docs/ui-drafts.md` "Draft 1 — Quick mode", scaled to the live 
   switching loses nothing (see "Studio mode" below). **FX chip
   (`+ Effect` / `FX: …`)** — click cycles the finishing FX layer Off → Flare → Leak → Star →
   All → Off; on states raise the matching params to the chip floors and the chip shows active
-  accent styling; a preset selection resets it to Off. **World chip / Find a shot / Logo / ⋯ /
-  camera chip** — hover affordance only, no popovers yet (camera mode/hints are driven by keys
-  `Tab`/`C`, not by clicking the chip).
+  accent styling; a preset selection resets it to Off. **World chip / Logo / ⋯ / camera chip**
+  — hover affordance only, no popovers yet (camera mode/hints are driven by keys `Tab`/`C`,
+  not by clicking the chip). **Find a shot chip** — cycles shot candidates (see below).
 - All chips lighten on hover (`hover` fill, text1); primary button hover is `accent_hover`;
   slider knob grows slightly on hover/drag.
+
+### Find a shot (auto scout)
+
+- **Scan:** during `load_region` (after the water/metal scan) `scan_shots_into` walks the loaded
+  sections once: every block state is classified by `block_is_interesting` / `shot_block_weight`
+  — natural terrain is excluded (stone, cobblestone, deepslate, tuff, diorite/granite/andesite,
+  gravel, sand*, dirt*, grass*, snow*, ice*, leaves*, clay, water, ores `*_ore`, raw blocks,
+  moss_block/mossy_cobblestone, plants/flowers/saplings/ferns, glow_lichen, bedrock, air …),
+  while built blocks count as interesting: concrete + concrete_powder, glass/stained glass/pane,
+  quartz (block/pillar/bricks/smooth/chiseled), planks + wooden building blocks (`*_log`,
+  `*_wood`, stairs/slabs/fences/gates/doors/trapdoors/buttons/pressure plates/signs of the wood
+  families), bricks (stone/mossy/cracked/chiseled/deepslate/nether/red nether/mud), deepslate
+  tiles, lanterns, soul/sea lanterns, glowstone, end rod, shroomlight, froglights, candles,
+  beacon, redstone lamp, copper + exposed/weathered/oxidized/waxed variants, prismarine (+
+  dark/bricks), wool, terracotta + glazed, purpur, amethyst, bookshelf, crafting table, anvil,
+  iron bars, obsidian, nether wart block. Glass-family and emissive blocks get weight 2 (score
+  bonus), other interesting blocks weight 1.
+- **Per-chunk stats:** count, weighted score, sum of block centers, and a 6-slot top-list of
+  dominant block states. Candidates are the per-chunk cluster centers (`sum / count`), ranked by
+  score (tie-break count, lower index) with horizontal non-maximum suppression: an already
+  chosen candidate suppresses the next ones within `shot_suppress_radius(count, 24)` blocks in
+  XZ (`24` base, `2*sqrt(count)` for big hubs/trees so a second candidate is not placed inside
+  the same build). The top 16 ranked clusters are checked for camera clearance (the 3/4 orbit
+  eye cell and 4 samples along the first 40 % of the eye→pivot sight line must be air in the
+  loaded chunks) and up to 5 candidates are kept. Each candidate stores world center, count,
+  dominant short block path, label `"<Pretty Block> · N blocks"` and source chunk. Load/reload
+  log: `shots: N candidates (top: <name> x<count> at (x, y, z))` followed by one
+  `shot i: <name> x<count> at (x, y, z) chunk (cx, cz)` line per remaining candidate.
+- **Apply:** `QuickState.apply_shot` / `next_shot` (Find a shot chip click → first press
+  candidate 1, later presses advance and wrap; `Ctrl+Shift+F` cycles too; Studio → World →
+  Find a shot lists the candidates as buttons + `Next shot`; CLI `--shot N` applies after the
+  startup load). Applying switches Fly/Iso to Orbit, moves the orbit pivot to the candidate's
+  world center (Y clamped to `pivot_base_y ± 40`), frames it at azimuth 41.25°, elevation 30°,
+  distance `24 + sqrt(count)` clamped 26–55 blocks, and shows the candidate label as a toast.
+  Look, time, filter, FX and tweaks are never changed. The cache label becomes `Shot i/N ▾`
+  (accent hairline). If the candidate is far from the region center the normal streaming reload
+  fires around the new focus (camera stays put) and the candidate list refreshes for the new
+  region with the current index clamped. Studio World shows the candidate list (up to 5 buttons
+  with the active one highlighted) plus `Next shot`; with no candidates it shows
+  `Shot candidates: none`.
 
 ## Studio mode
 
@@ -343,9 +427,11 @@ F9, wheel zoom over the viewport, RMB orbit/pan). Stills and `--frames` work unc
   meshed`, Quads, Vertices, Translucent `quads · meshes`, Light candidates, Metal blocks, Water
   `level Y`/none, Camera position; Actions: `Reload region` (forces a synchronous re-center
   reload at the current focus chunk, even inside the streaming threshold), `Back to player`,
-  `Back to spawn`.
+  `Back to spawn`; `Find a shot` (candidate buttons `"<Block> · N blocks"` with active
+  highlight, plus `Next shot`; `Shot candidates: none` when the scan found nothing).
 - **Look:** sections `Preset` (grid of the 8 look rigs using `set_look`; active = accent
-  hairline), `Essentials` (Light time slider 0..24 h, Filter cycle, Exposure `0.25..1.5 × rig
+  hairline), `Recipes` (2-column grid of the 7 recipe bundles using `apply_recipe`; active
+  highlight while the recipe's look + aspect are in effect), `Essentials` (Light time slider 0..24 h, Filter cycle, Exposure `0.25..1.5 × rig
   exposure`, Bloom `0..1.2`, Cloud cover `0..1`, Particles kind cycle None/Snow/Dust/Embers,
   Particle amount `0..1`, Water wave `0..1.5`, God rays `0..1`, FX layer cycle), `Advanced`
   (collapsed by default: Saturation `0.5..1.5`, Contrast `0.6..1.5`, Warmth `−0.3..0.3`,
@@ -366,13 +452,16 @@ F9, wheel zoom over the viewport, RMB orbit/pan). Stills and `--frames` work unc
   Lens flare / Light leak / Star filter sliders (0..1.2), and a read-only `Active effects` list
   computed from the effective rig (camera filter, FX layer, god rays, lens flare, light leak,
   star filter, particles `kind · amount`, film grain, vignette).
-- **Overlay:** Frame — Aspect cycle (16:9 ↔ 1:1), Template cycle (Clean / Gallery / Cinema;
-  cycling marks an explicit template pick); Branding — read-only Credits (wide), Mark, Logo
-  (`loaded W×H` or `none`), Placeholders (`credits · logo`).
-- **Render:** Output size — 7 preset buttons (`1920×1080`, `2560×1440`, `3840×2160`,
-  `1024×1024`, `2048×2048`, `4096×4096`, `7680×4320`; click sets `still_w`/`still_h`, active
-  highlight matches the effective target incl. the aspect default), Target row (effective
-  `W × H`); Presentation — Template cycle, Aspect cycle, Output folder (wide); Save — amber
+- **Overlay:** Frame — Aspect cycle (all six: 16:9 → 1:1 → 4:5 → 3:2 → 9:16 → 2.39:1, `‹` goes
+  back; label shows `16:9` / `1:1` / `4:5` / `3:2` / `9:16` / `2.39:1`, active hairline when
+  non-16:9), Template cycle (Clean / Gallery / Cinema; cycling marks an explicit template pick);
+  Branding — read-only Credits (wide), Mark, Logo (`loaded W×H` or `none`), Placeholders
+  (`credits · logo`).
+- **Render:** Output size — 8 preset buttons (`1920×1080`, `2560×1440`, `3840×2160`,
+  `1024×1024`, `2048×2048`, `4096×4096`, `7680×4320`, `2160×3840` vertical; click sets
+  `still_w`/`still_h`, active highlight matches the effective target incl. the aspect default),
+  Target row (effective `W × H`, all aspect defaults incl. `2160 × 2700`, `3240 × 2160`,
+  `3840 × 1608`); Presentation — Template cycle, Aspect cycle, Output folder (wide); Save — amber
   `Render still` primary button (same request path as Render 4K / F9, uses the chosen size /
   template / aspect / folder), Last saved (wide; file name of the last in-app still, set after
   a save; also printed to stdout and shown in the status-bar toast).
@@ -412,7 +501,7 @@ F9, wheel zoom over the viewport, RMB orbit/pan). Stills and `--frames` work unc
   aspect/template values → defaults, FX layer wraps 0..4, half-set or out-of-range still size →
   0/0). Precedence: **CLI flag > loaded settings > built-in default**.
 - Persisted fields: `theme` (`system|dark|light`), `studio_on`, `look` (preset id), `filter`
-  (filter id), `fx_layer` (0..4), `aspect` (`16:9|1:1`), `template` (`clean|gallery|cinema`, `""`
+  (filter id), `fx_layer` (0..4), `aspect` (`16:9|1:1|4:5|3:2|9:16|2.39:1`), `template` (`clean|gallery|cinema`, `""`
   = follow aspect), `still_w`/`still_h` (0 = aspect default), `out_dir` (override; `--out` takes
   precedence and the effective folder is written). Live slider tweaks, time-of-day and last-saved
   path are not persisted.
@@ -441,19 +530,24 @@ and the current rig's `emissive_gain` / `leaf_translucency` / `godray_*` values.
   and animation clock as the live frame; only `view_proj` is recomputed for the target aspect
   with the **vertical FOV kept** (`still_view_proj`: same `mat4_look_at`, `mat4_perspective`
   with `aspect = W/H`), so a 1:1 still is the centered horizontal crop of the 16:9 view (same
-  vertical extent as the preview's square guide, same center column).
-- **Target size:** `--size WxH` when given, else 3840×2160 for 16:9 and 2048×2048 for 1:1
-  (the aspect follows the current chip / `--aspect`).
-- **Templates** (`app/still.blood`): `clean` (16:9 default) = full-bleed output, no dim/border,
-  credits/logo only when provided; `gallery` (1:1 default) = output is the square card, hairline
-  border inset 3 % of the square (2 px × H/760, white ~38 % alpha), credits bottom-left and
-  logo/mark bottom-right inside the border (placeholders `credits`/`logo` when omitted); if a
-  gallery still is rendered at a non-square size, the centered square crop is kept and the rest
-  is dimmed 55 % black. `cinema` = 2.39:1 content band with black letterbox bars (or pillarbox
-  for outputs wider than 2.39:1), credits left and logo right on the bottom bar. All sizes
-  (credits `15 × H/760`, logo box `62 × H/760` in gallery / `52 × H/760` clean, border
-  thickness, margins) scale from the 760 px live reference; credits and marks get a soft drop
-  shadow so they stay readable over snow/sky.
+  vertical extent as the preview's square guide, same center column). The same formula works
+  for every aspect/size: 4:5, 3:2, 9:16 and 2.39:1 stills keep the live camera's vertical FOV
+  (horizontal extent follows W/H), matching the live frame guide geometry for that aspect.
+- **Target size:** `--size WxH` when given, else the aspect default: 16:9 → 3840×2160, 1:1 →
+  2048×2048, 4:5 → 2160×2700, 3:2 → 3240×2160, 9:16 → 2160×3840, 2.39:1 → 3840×1608 (the aspect
+  follows the current chip / `--aspect` / recipe).
+- **Templates** (`app/still.blood`): `clean` (16:9, 4:5, 3:2, 9:16 default) = full-bleed output,
+  no dim/border, credits/logo only when provided; `gallery` (1:1 default) = full-frame card at
+  any aspect: hairline border inset 3 % of each side (2 px × H/760, white ~38 % alpha; for a
+  square output identical to 3 % of the side), credits bottom-left and logo/mark bottom-right
+  inside the border (placeholders `credits`/`logo` when omitted), no dim strips / no square
+  crop; `cinema` (2.39:1 default) = 2.39:1 content band: outputs already ~2.39:1 (incl. the
+  native 3840×1608 target, within 1 %) are full-bleed with no bars, narrower outputs (16:9,
+  4:5, 9:16) get black letterbox bars top + bottom, wider outputs get pillarbox bars left +
+  right; credits left and logo right on the bottom bar (or bottom safe area when there are no
+  bars). All sizes (credits `15 × H/760`, logo box `62 × H/760` in gallery / `52 × H/760` clean,
+  border thickness, margins) scale from the 760 px live reference; credits and marks get a soft
+  drop shadow so they stay readable over snow/sky.
 - **Logo image:** `--logo path` is decoded with `pkg/image` (`load_logo`), Lanczos-resampled
   down to ≤ 512 px on the long edge if larger, and passed to the shim as straight RGBA8. The
   shim uploads it into a temporary `R8G8B8A8_UNORM_SRGB` texture (SRV slot 73) and draws the
@@ -469,9 +563,9 @@ and the current rig's `emissive_gain` / `leaf_translucency` / `godray_*` values.
   `still saved: <path> (WxH, N ms)` to stdout (N = render + encode + write wall time); in-app
   also shows `Saved <W>×<H> PNG` in the status bar for ~3 s (or a red `Still failed` /
   `Save failed` pill).
-- **CLI render mode:** `voxel --world DIR --render out.png [--size WxH] [--aspect 16:9|1:1]
-  [--preset ID] [--elev DEG] [--radius N] [--credits "..."] [--logo path.png] [--mark "..."]
-  [--template ...]` opens the normal window, loads the world, renders 3 warm-up frames, renders
+- **CLI render mode:** `voxel --world DIR --render out.png [--size WxH] [--aspect A] [--recipe ID]
+  [--preset ID] [--filter ID] [--fx MODE] [--shot N] [--elev DEG] [--radius N] [--credits "..."]
+  [--logo path.png] [--mark "..."] [--template ...]` opens the normal window, loads the world, renders 3 warm-up frames, renders
   the still, writes `out.png`, prints `still saved: …`, prints the summary and exits 0. This is
   the automated verification path; `--frames N`, `--demo mesh`, `--demo gradient` are unchanged.
 
@@ -746,7 +840,8 @@ window; all in `captures\`, gitignored):
   already sized for 16,384, the Studio panel simply exceeded the old Blood-side cap.
 - **Known gaps:** no popovers/menus/tooltips, no text-field editing for credits/mark/logo or
   logo visibility toggle (read-only rows from CLI args), no image/logo path picker or open-folder
-  shell action (rows show the paths only), no Recipes or Find-a-shot cards, no watermark layer
+  shell action (rows show the paths only), no recipe thumbnails / hover previews (Recipes exist
+  as a button grid from M13), no watermark layer
   stack or placement gizmos, no Finishing layer stack (reorder/delete/visibility) or camera-filter
   preview cards, no adapter/quality/present-mode selectors or keybinding editor, no recent worlds
   / reopen-last-world, no `System` OS light/dark detection (resolves to dark), no search box,
@@ -755,6 +850,121 @@ window; all in `captures\`, gitignored):
 - **Locked-but-visible:** tab/panel content is clipped manually per row (no scissor), so a row
   that only partially fits the viewport is hidden until fully visible; very narrow windows keep
   the fixed 368 px shell width.
+
+### M13: Recipes, Find a shot, full aspect set
+
+- **Aspect set (`FrameAspect`):** six presets — 16:9 (`Wide16x9`, default full viewport),
+  1:1 (`Square1x1`), 4:5 (`Portrait4x5`), 3:2 (`Landscape3x2`), 9:16 (`Tall9x16`), 2.39:1
+  (`Cinema239`); `next`/`prev`/`toggled` cycle, `label()` gives `16:9` / `1:1` / `4:5` / `3:2` /
+  `9:16` / `2.39:1`, `ratio()` 16/9, 1, 0.8, 1.5, 9/16, 2.39. `--aspect` and settings accept all
+  six labels + lenient aliases; settings normalize unknown values back to `16:9`. Default still
+  sizes: 16:9 3840×2160, 1:1 2048×2048, 4:5 2160×2700, 3:2 3240×2160, 9:16 2160×3840, 2.39:1
+  3840×1608; templates follow aspect (1:1 → Gallery, 2.39:1 → Cinema, others → Clean).
+- **Live frame guide:** `frame_rect` fits the aspect into the band between top bar and dock
+  band (16:9 = full canvas); `draw_frame_guide` draws dim strips outside (left/right for 1:1,
+  4:5, 3:2, 9:16; top/bottom for 2.39:1), the 3 % inset white hairline and the `credits`/`logo`
+  placeholders inside the frame; Studio skips the guide. Aspect chip shows the label and active
+  accent hairline whenever non-16:9; Studio Overlay/Render aspect cycles step forward/back
+  through all six.
+- **Recipes:** the 7 bundles in the table above are applied by the Quick recipe chip (cycles +
+  applies), the Studio → Look → Recipes 2-column grid, and `--recipe ID` (ids/display names/
+  keywords). Applying resets the look via `set_look` (clears filter/FX/time/tweaks), then sets
+  filter, FX layer, aspect, explicit still template, time override, orbit framing, FOV and
+  recipe tweaks (`has_dof_enabled`/`aperture`/`max_blur`, `tilt_shift`, `water_reflection`,
+  particles kind/amount, `lens_flare`, `exposure_mul`); a Fly pose is re-derived from the
+  recipe orbit so stills/live match; a recipe is one-shot (manual edits leave the other bits).
+  `recipe_active` highlights the recipe chip/grid button while its look + aspect are still in
+  effect. Capture-driven tuning vs. the first suggested values: Close-up Portrait aperture
+  0.85 / max blur 8 (was 1.1 / 10 — macro blur swallowed the arch), Ocean View az 65° / elev 9°
+  (centres the compound under a big sky; CardyCraft has no open ocean near spawn), Vertical
+  Story elev 18° / distance 28 / aperture 0.32 / max blur 5 / exposure ×0.86 (larger subject,
+  tamed the pastel highlight blow-out).
+- **Find a shot:** `block_is_interesting` / `shot_block_weight` classify build blocks vs natural
+  terrain; `scan_shots_into` accumulates per-chunk count/score/center/dominant-block stats,
+  `select_shot_indices` ranks by score and applies horizontal NMS with adaptive radius
+  (`shot_suppress_radius`: 24-block base, `2*sqrt(count)` for hubs), then up to 16 ranked
+  clusters are camera-clearance checked (orbit eye cell + 4 samples along the first 40 % of the
+  sight line must be air) so up to 5 candidates remain. Quick canvas chip `Find a shot` /
+  `Find a shot ▾` / `Shot i/N ▾` (click = next candidate, accent hairline when applied),
+  `Ctrl+Shift+F` cycles, Studio → World → Find a shot lists candidates + `Next shot`, CLI
+  `--shot N` applies candidate N after the startup load. Applying switches Fly/Iso → Orbit,
+  pivot = candidate center (Y clamped base ±40), azimuth 41.25°, elevation 30°, distance
+  `24 + sqrt(count)` clamped 26..55, toast `"<Block> · N blocks"`, look/time/filter/FX/tweaks
+  untouched; candidates refresh on region reload with the index clamped.
+- **CardyCraft radius 5 (spawn region chunk (31, 56), pivot player (499.3, 68.4, 899.8)):**
+  `shots: 5 candidates (top: oak_wood x1456 at (585.0, 83.8, 899.8))`; full list printed at load:
+  1. `oak_wood` ×1456 at (585.0, 83.8, 899.8) chunk (36, 56)
+  2. `prismarine` ×853 at (439.9, 84.8, 905.6) chunk (27, 56)
+  3. `spruce_wood` ×389 at (493.1, 83.9, 935.2) chunk (30, 58)
+  4. `spruce_wood` ×208 at (538.5, 71.1, 821.1) chunk (33, 51)
+  5. `spruce_wood` ×170 at (451.4, 72.0, 823.4) chunk (28, 51)
+  (the world's hub is a forest of giant decorated spruce/oak trees built from wood, prismarine,
+  glazed terracotta and planks; the top candidate frames the giant hub tree with the garden
+  compound at lower right). Naive 24-block NMS paired with big-cluster radius + eye/ray clearance
+  prevents later candidates whose 3/4 orbit eye would start inside a neighbouring canopy.
+- **Captures** (CardyCraft radius 5, `--no-settings`, `--render` unless noted):
+  - `captures\m13-recipe-diorama.png` — `--recipe diorama_card --size 1536x1536`: Diorama White
+    studio card, mist cloud sea, tilt-shift edges, gallery border inset 3 %, credits/logo
+    placeholders.
+  - `captures\m13-recipe-cinematic.png` — `--recipe cinematic_vista --size 1600x670`: 2.39:1
+    native scope vista (Cinema template, full-bleed no bars at native aspect), Golden Hour at
+    17:48, Golden Warm filter, strong lens flare + god rays + sun between the spruces; extra
+    `captures\m13-recipe-cinematic-bars.png` (`--size 1600x900`) shows the same recipe's Cinema
+    letterbox bars top/bottom on a 16:9 output.
+  - `captures\m13-recipe-portrait.png` — `--recipe close_up_portrait --size 1280x720`: Clean
+    Daylight + Portrait 400, fov 38°/distance 18° on the compound, DOF on (aperture 0.85,
+    max blur 8), clean 16:9.
+  - `captures\m13-recipe-vertical.png` — `--recipe vertical_story --size 720x1280`: Pastel Dream
+    9:16 clean vertical, subtle DOF, pink sparkles, exposure ×0.86.
+  - `captures\m13-recipe-night.png` — `--recipe night_hub_poster --size 1280x1280`: Starry Night
+    1:1 gallery card, star filter sparkles on lanterns, dust bokeh, moon.
+  - `captures\m13-recipe-snow.png` — `--recipe snow_postcard --size 1440x960`: Snow Spires 3:2
+    clean postcard, overcast sky, falling snow bokeh.
+  - `captures\m13-recipe-ocean.png` — `--recipe ocean_view --size 1280x720`: Clean Daylight low
+    wide vista (elev 9°, az 65°) with the water-reflection 1.45 tweak (extra capture).
+  - `captures\m13-aspect-916.png` — live window (1280×760 client, `--aspect 9:16`): tall 9:16
+    frame guide with dim left/right, hairline border + credits/logo placeholders, aspect chip
+    `9:16 ▾` active, Find a shot chip `Find a shot ▾`.
+  - `captures\m13-find-a-shot.png` — live window (`--shot 1`, captured before the toast fades):
+    chip `Shot 1/5 ▾` with accent hairline, view re-framed on the top candidate (giant hub tree
+    + compound), status-bar toast `Oak Wood · 1456 blocks`, look/filter/FX unchanged.
+- **Scripted interaction** (PostMessage clicks/keys + client-area captures, 1280×760 client,
+  radius 5, `--no-settings`): Find-a-shot chip click → `Shot 1/5 ▾` + toast `Oak Wood · 1456
+  blocks` (relaunchless flow; row reloads around the new focus and refreshes candidates),
+  second click → `Shot 2/5 ▾` (`Light Blue Glazed Terracotta · 420 blocks`, tree cluster view),
+  `Ctrl+Shift+F` → `Shot 3/5 ▾`, recipe chip click → `Cinematic Vista` (chip active, look
+  `Custom ▾` 17:48, filter `Golden Warm ▾`, FX `FX: Flare`, aspect `2.39:1 ▾` with crop-band
+  guide, recipe chip `Cinematic Vista`), second click → `Close-up Portrait` (look `Clean
+  Daylight ▾`, filter `Portrait 400 ▾`, aspect 16:9, 12:00, DOF blur visible); WM_CLOSE exit 0,
+  no leftover voxel process. Studio World tab capture shows the `Find a shot` section listing
+  `Oak Wood · 1456 blocks`, `Prismarine · 853 blocks`, `Spruce Wood · 389 blocks`, … + `Next
+  shot`.
+- **Checks:** `blood check gpu app` ok, `blood lint gpu app` 0 findings, `blood test` 151 green
+  (7 new: aspect set/labels/ratios/six-step cycle/--aspect parsing/frame-rect geometry for all
+  six; still view-proj vertical FOV for 9:16/4:5/3:2/2.39:1; gallery full-frame at 3:2/4:5,
+  cinema native no bars + narrower bars, clean vertical; recipe definitions/resolution; recipe
+  apply state per bundle + ticks; `block_is_interesting` true/false + weights; candidate ranking
+  + adaptive NMS; Find-a-shot state/cycle/clamp/Fly-Iso switch/Studio buttons/World rows),
+  `--frames 60` exit 0 (Quick 104 fps, Studio 114 fps, `--recipe cinematic_vista` 138 fps),
+  `VX_D3D12_DEBUG=1 --frames 20` clean in Quick, Studio and `--shot 2`, `--demo mesh` /
+  `--demo gradient` exit 0, 1:1 Diorama White gallery card re-rendered with the old flags is
+  visually identical (mean abs diff 1.3/255 sampled vs the existing animated-mist capture; the
+  `--recipe diorama_card` 2048×2048 still with credits+logo differs by 0.34/255 from the old
+  flow), still sizes 59–131 ms, memory flat over 20 s idle radius 5 Quick: private bytes
+  `408.2 MB` at 0/5/10/15/20 s (working set 251.5 MB), no leftover `voxel.exe`.
+- **Known gaps:** no recipe thumbnails / hover previews (recipes are text buttons + one-shot
+  bundles), no true floating-diorama clip-region cut-outs (Diorama Card still uses the Studio
+  White backdrop + mist band), no widescreen exclusive 21:9 or custom aspect input beyond the
+  six presets, no live guide for the chosen still template (gallery / cinema bars are previewed
+  only as the generic aspect frame), no thumbnail rendering for shot chips/Studio rows and no
+  hover preview of another candidate (the chip only cycles), Find-a-shot clusters are chunk-
+  granular (large builds straddling chunks split into several clusters; adaptive NMS + camera
+  clearance skip bad frames but no true build segmentation or player-placed block tracking
+  exists), Find-a-shot does not apply a suggested look/recipe (camera framing only, per the
+  M13 scope) and has no clip-region fit, candidates refresh after a streaming reload so indices
+  can refer to a different list, the 22 `scene` presets are still not expanded beyond the 8
+  baked rigs, and the Ocean View recipe has no open ocean in CardyCraft to showcase water
+  reflections (verified via the rig tweak + low wide framing).
 
 ### Quick mode visuals / known gaps
 
@@ -788,5 +998,5 @@ window; all in `captures\`, gitignored):
   (`F`), no `F11` fullscreen, no `P` time-lapse, no `V` compare, no camera bookmarks/paths, no
   smooth interpolation on mode switch (state is converted so the view does not jump), and Fly
   has no world-Y clamp. Presets are baked rigs in `app/quick_mode.blood` (the 22 scene presets
-  exist in `scene` but only these 8 are wired to the chip/`--preset`); recipe chip is still
-  label-only.
+  exist in `scene` but only these 8 are wired to the chip/`--preset`); recipes are the 7
+  one-click bundles described in "M13" above.

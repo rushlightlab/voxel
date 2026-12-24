@@ -118,9 +118,15 @@ is left uncommitted:
       emitters, per-layer stack UI (visibility/strength/reorder/delete), stylised effect cards.
 - [ ] **Finishing stack UI**: layers list (visibility, strength, reorder, delete), camera-filter cards with hover
       preview, lens dirt, spark/orb FX emitters placed by gizmo, overlay-image layers.
-- [ ] **Recipes** (`Diorama Card`, `Cinematic Vista`, `Close-up Portrait`, `Night Hub Poster`, `Snow Postcard`,
-      `Ocean View`, `Vertical Story`) as one-click bundles wired to the Quick bar.
-- [ ] **Find a shot** auto-scout chips from the world inventory; world-mood look suggestion.
+- [x] **Recipes** (2026-12-23): 7 one-click bundles (`diorama_card`, `cinematic_vista`, `close_up_portrait`,
+      `night_hub_poster`, `snow_postcard`, `ocean_view`, `vertical_story`) wired to the Quick recipe chip,
+      Studio → Look → Recipes grid and `--recipe ID` — each sets look/filter/FX/aspect/template/camera/FOV/time
+      + DOF/tilt/water/particle/flare/exposure tweaks (`apply_recipe`); explicit CLI flags override.
+- [x] **Find a shot** (auto scout, 2026-12-23): `block_is_interesting`/`shot_block_weight` classify build
+      blocks vs natural terrain during `load_region`; per-chunk stats ranked with adaptive horizontal NMS
+      + camera eye/ray clearance → top 5 candidates (`shots:` load log); Quick chip `Find a shot`/`Shot i/N ▾`
+      cycles, `Ctrl+Shift+F`, Studio → World list + `Next shot`, `--shot N`, toast `"<Block> · N blocks"`.
+      Still open: world-mood look suggestion, candidate thumbnails, clip-region fit, player-placed tracking.
 - [ ] **Overlay / watermark layers** in UI (title/byline/mark editing, size/opacity, logo path picker) driving
       the still layout.
 - [ ] **Settings persistence** (`%LOCALAPPDATA%\Voxel\settings.json`), Appearance System/Dark/Light default,
@@ -138,7 +144,9 @@ is left uncommitted:
 - [ ] **Accumulation / supersample** still mode (jittered samples, exposure locked).
 - [ ] **JPG / WebP** export + quality; **transparent-background PNG** (alpha matte).
 - [ ] **Shots list + batch render** (named shots, render one/all, queue progress).
-- [ ] **Output presets UI** (aspect × size table: 1080×1080, 1920×1080, 3840×2160, 2160×3840…), remembered target.
+- [x] **Output presets UI** (aspect × size table: 1080×1080, 1920×1080, 3840×2160, 2160×3840…), remembered target.
+      (2026-12-23: full aspect set 16:9 / 1:1 / 4:5 / 3:2 / 9:16 / 2.39:1 with live frame guides + per-aspect
+      default still sizes/templates, 8 Render size presets incl. 2160×3840, remembered target via settings.json.)
 - [ ] Windowless CLI render path (no warm-up window) for automation.
 - [ ] Clipboard copy of last still; open output folder.
 
