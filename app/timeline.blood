@@ -1,0 +1,733 @@
+/// `app.timeline`: camera path / timeline model (M18) — keyframes, Catmull-Rom spline sampling,
+/// easing, live capture of the current camera pose, playhead/playback state on `QuickState`, and
+/// the animation export plan (frame count / naming, ffmpeg argument builder, ffmpeg lookup and
+/// process launch). Pure / allocation-light so everything except the ffmpeg run is unit-tested
+/// in `app_tests.blood`; `app.blood` drives the live loop, stills and the MP4 encode.
+namespace app
+
+// ---------------------------------------------------------------------------
+// Constants
+// ---------------------------------------------------------------------------
+
+/// Camera path duration range (seconds) edited by the Studio Duration slider.
+pub const PATH_DURATION_MIN: f32 = 2.0f32;
+pub const PATH_DURATION_MAX: f32 = 120.0f32;
+pub const PATH_DURATION_DEFAULT: f32 = 12.0f32;
+/// Hard cap on keyframes kept in a path (Add key here / parser).
+pub const PATH_MAX_KEYS: u64 = 32u64;
+/// Fly-mode capture looks this many blocks ahead of the fly position for the key target.
+pub const PATH_FLY_TARGET_DIST: f32 = 24.0f32;
+/// Default FOV for CLI path keys that omit the fov field.
+pub const PATH_KEY_FOV_DEFAULT: f32 = 45.0f32;
+/// Studio animation FPS cycle and default.
+pub const ANIM_FPS_DEFAULT: u32 = 24u32;
+pub const ANIM_FPS_CHOICES: [u32; 4] = [12u32, 24u32, 30u32, 60u32];
+/// Key-minimum epsilon: a captured/parsed key within this many seconds of an existing key
+/// replaces it (upsert), and the parser rejects duplicate key times.
+pub const PATH_KEY_EPS: f32 = 0.001f32;
+/// Range accepted by the CLI --path-duration / --seconds flags (wider than the UI slider so
+/// tiny test clips like 4 frames @ 12 fps = 0.34 s work).
+pub const PATH_CLI_DURATION_MIN: f32 = 0.05f32;
+pub const PATH_CLI_DURATION_MAX: f32 = 3600.0f32;
+pub const ANIM_FPS_MIN: u32 = 1u32;
+pub const ANIM_FPS_MAX: u32 = 120u32;
+
+// ---------------------------------------------------------------------------
+// Model
+// ---------------------------------------------------------------------------
+
+/// Easing applied to the segment-local parameter: Linear (constant speed) or Smooth
+/// (smoothstep u*u*(3 - 2u), ease-in-out: zero velocity at every key).
+@derive(Eq, Show, Copy)
+pub enum PathEase {
+    Linear,
+    Smooth,
+}
+
+pub fn PathEase.label(e: PathEase) -> str {
+    if e is .Linear { return "Linear" }
+    "Smooth"
+}
+
+/// Next easing in the Studio cycle: Linear -> Smooth -> Linear.
+pub fn PathEase.next(e: PathEase) -> PathEase {
+    if e is .Linear { .Smooth } else { .Linear }
+}
+
+pub fn PathEase.prev(e: PathEase) -> PathEase {
+    if e is .Linear { .Smooth } else { .Linear }
+}
+
+/// Parses `--path-ease`: linear | smooth (case-insensitive; "lin" / "smoothstep" aliases).
+pub fn resolve_path_ease_arg(s: str) -> Option<PathEase> {
+    let low: str = std.text.lower(s)
+    if low == "linear" || low == "lin" { return .Some(PathEase.Linear) }
+    if low == "smooth" || low == "smoothstep" || low == "ease" { return .Some(PathEase.Smooth) }
+    .None
+}
+
+/// One camera keyframe: eye, look-at target and vertical FOV at `time_s` seconds.
+@derive(Eq, Show, Copy)
+pub struct CameraKey {
+    pub time_s: f32,
+    pub eye: [f32; 3],
+    pub target: [f32; 3],
+    pub fov_deg: f32,
+}
+
+/// Sampled camera pose at a point on the path.
+@derive(Eq, Show, Copy)
+pub struct CameraPose {
+    pub eye: [f32; 3],
+    pub target: [f32; 3],
+    pub fov_deg: f32,
+}
+
+/// Full camera path: keys sorted by `time_s`, total duration and easing.
+pub struct CameraPath {
+    pub keys: Vec<CameraKey>,
+    pub duration_s: f32,
+    pub easing: PathEase,
+}
+
+pub fn CameraPath.new() -> CameraPath {
+    CameraPath {
+        keys: Vec.new<CameraKey>(),
+        duration_s: PATH_DURATION_DEFAULT,
+        easing: PathEase.Smooth,
+    }
+}
+
+pub fn CameraKey.pose(k: CameraKey) -> CameraPose {
+    CameraPose { eye: k.eye, target: k.target, fov_deg: k.fov_deg }
+}
+
+// ---------------------------------------------------------------------------
+// Pure math helpers
+// ---------------------------------------------------------------------------
+
+pub fn tl_abs(v: f32) -> f32 {
+    if v < 0.0f32 { -v } else { v }
+}
+
+pub fn tl_clamp(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { return lo }
+    if v > hi { return hi }
+    v
+}
+
+pub fn tl_lerp(a: f32, b: f32, u: f32) -> f32 {
+    a + (b - a) * u
+}
+
+pub fn tl_lerp3(a: [f32; 3], b: [f32; 3], u: f32) -> [f32; 3] {
+    [tl_lerp(a[0u64], b[0u64], u), tl_lerp(a[1u64], b[1u64], u), tl_lerp(a[2u64], b[2u64], u)]
+}
+
+/// Clamp for path duration (UI range 2..120 s).
+pub fn path_clamp_duration(d: f32) -> f32 {
+    tl_clamp(d, PATH_DURATION_MIN, PATH_DURATION_MAX)
+}
+
+/// Clamp for CLI duration (0.05..3600 s).
+pub fn path_clamp_cli_duration(d: f32) -> f32 {
+    tl_clamp(d, PATH_CLI_DURATION_MIN, PATH_CLI_DURATION_MAX)
+}
+
+/// Eased segment-local parameter: Linear = u; Smooth = smoothstep u*u*(3 - 2u). u is clamped 0..1.
+pub fn ease_param(easing: PathEase, u: f32) -> f32 {
+    let x: f32 = tl_clamp(u, 0.0f32, 1.0f32)
+    if easing is .Linear { return x }
+    x * x * (3.0f32 - 2.0f32 * x)
+}
+
+/// Uniform Catmull-Rom on one scalar channel: p1 at t=0, p2 at t=1.
+pub fn catmull_rom(p0: f32, p1: f32, p2: f32, p3: f32, t: f32) -> f32 {
+    let t2: f32 = t * t
+    let t3: f32 = t2 * t
+    let a: f32 = 2.0f32 * p1
+    let b: f32 = p2 - p0
+    let c: f32 = 2.0f32 * p0 - 5.0f32 * p1 + 4.0f32 * p2 - p3
+    let d: f32 = -p0 + 3.0f32 * p1 - 3.0f32 * p2 + p3
+    0.5f32 * (a + b * t + c * t2 + d * t3)
+}
+
+/// Uniform Catmull-Rom on a 3-vector (endpoints are clamped by duplicating first/last keys at the
+/// call site, which makes the curve pass exactly through every key).
+pub fn catmull_rom3(p0: [f32; 3], p1: [f32; 3], p2: [f32; 3], p3: [f32; 3], t: f32) -> [f32; 3] {
+    [
+        catmull_rom(p0[0u64], p1[0u64], p2[0u64], p3[0u64], t),
+        catmull_rom(p0[1u64], p1[1u64], p2[1u64], p3[1u64], t),
+        catmull_rom(p0[2u64], p1[2u64], p2[2u64], p3[2u64], t),
+    ]
+}
+
+// ---------------------------------------------------------------------------
+// Sampling
+// ---------------------------------------------------------------------------
+
+/// Samples a camera pose from an arbitrary key slice at time `t_s`:
+/// - 0 keys: neutral pose looking at the origin from the default orbit direction (never used by
+///   the camera path preview, which requires >= 1 key);
+/// - 1 key: constant pose;
+/// - 2 keys: linear / eased lerp of eye, target and fov;
+/// - 3+ keys: uniform Catmull-Rom on eye and target separately (first/last keys duplicated as
+///   phantom neighbours), fov lerped between the two segment keys. The segment-local parameter is
+///   run through `ease_param` first (Smooth = smoothstep -> zero velocity at every key, so there
+///   are no jumps at key times regardless of segment lengths; Linear is position-continuous).
+/// `t_s` is clamped to [0, duration_s]; the keys are assumed sorted by time. Times outside the
+/// first/last key hold the first/last pose.
+pub fn sample_keys(keys: [CameraKey], duration_s: f32, easing: PathEase, t_s: f32) -> CameraPose {
+    let n: u64 = keys.len()
+    if n == 0u64 {
+        return CameraPose {
+            eye: [28.0f32, 26.0f32, 28.0f32],
+            target: [0.0f32, 0.0f32, 0.0f32],
+            fov_deg: PATH_KEY_FOV_DEFAULT,
+        }
+    }
+    let dur: f32 = if duration_s > 0.0f32 { duration_s } else { 0.0f32 }
+    let t: f32 = tl_clamp(t_s, 0.0f32, dur)
+    let k0: CameraKey = keys[0u64]
+    if n == 1u64 { return k0.pose() }
+    let klast: CameraKey = keys[n - 1u64]
+    if t <= k0.time_s { return k0.pose() }
+    if t >= klast.time_s { return klast.pose() }
+    // Find the segment i with keys[i].time_s <= t < keys[i+1].time_s.
+    let i: u64 = 0u64
+    while i + 2u64 < n && t >= keys[i + 1u64].time_s {
+        i += 1u64
+    }
+    let k1: CameraKey = keys[i]
+    let k2: CameraKey = keys[i + 1u64]
+    let dt: f32 = k2.time_s - k1.time_s
+    let u_raw: f32 = if dt > 1.0e-6f32 { (t - k1.time_s) / dt } else { 1.0f32 }
+    let u: f32 = ease_param(easing, u_raw)
+    if n == 2u64 {
+        return CameraPose {
+            eye: tl_lerp3(k1.eye, k2.eye, u),
+            target: tl_lerp3(k1.target, k2.target, u),
+            fov_deg: tl_lerp(k1.fov_deg, k2.fov_deg, u),
+        }
+    }
+    let km: CameraKey = keys[if i == 0u64 { 0u64 } else { i - 1u64 }]
+    let kp: CameraKey = keys[if i + 2u64 >= n { n - 1u64 } else { i + 2u64 }]
+    CameraPose {
+        eye: catmull_rom3(km.eye, k1.eye, k2.eye, kp.eye, u),
+        target: catmull_rom3(km.target, k1.target, k2.target, kp.target, u),
+        fov_deg: tl_lerp(k1.fov_deg, k2.fov_deg, u),
+    }
+}
+
+/// Samples a `CameraPath` at `t_s` (clamped to [0, duration_s]); see `sample_keys`.
+pub fn sample_path(path: CameraPath, t_s: f32) -> CameraPose {
+    sample_keys(path.keys.view_of(), path.duration_s, path.easing, t_s)
+}
+
+/// Distance from the pose eye to its target (DOF focus distance while a path drives the camera).
+pub fn path_pose_focus_dist(pose: CameraPose) -> f32 {
+    let dx: f32 = pose.eye[0u64] - pose.target[0u64]
+    let dy: f32 = pose.eye[1u64] - pose.target[1u64]
+    let dz: f32 = pose.eye[2u64] - pose.target[2u64]
+    let d: f32 = std.f32.sqrt(dx * dx + dy * dy + dz * dz)
+    if d < 1.0f32 { 1.0f32 } else { d }
+}
+
+/// Live view-projection for a sampled pose (same parameterization as `orbit_view_proj_fov`:
+/// look-at + vertical-FOV perspective, near 0.1, far 500).
+pub fn path_view_proj(pose: CameraPose, aspect: f32) -> [f32; 16] {
+    let view = mat4_look_at(pose.eye, pose.target, [0.0f32, 1.0f32, 0.0f32])
+    let proj = mat4_perspective(fov_rad_from_deg(pose.fov_deg), aspect, CAM_NEAR, CAM_FAR)
+    mat4_mul(proj, view)
+}
+
+/// Still view-projection for a sampled pose at `w` x `h` (vertical FOV preserved; aspect = W/H).
+pub fn path_still_view_proj(pose: CameraPose, w: u32, h: u32) -> [f32; 16] {
+    still_view_proj(pose.eye, pose.target, fov_rad_from_deg(pose.fov_deg), CAM_NEAR, CAM_FAR, w, h)
+}
+
+// ---------------------------------------------------------------------------
+// Capturing the live camera as a key + QuickState path helpers
+// ---------------------------------------------------------------------------
+
+/// Clamped path duration on QuickState (CLI range so tiny test clips like 0.34 s work; the UI
+/// Duration slider clamps to 2..120 s through `path_set_duration`).
+pub fn QuickState.path_duration(q: QuickState) -> f32 {
+    path_clamp_cli_duration(q.path.duration_s)
+}
+
+/// Clamped playhead time on QuickState (0..duration).
+pub fn QuickState.path_time(q: QuickState) -> f32 {
+    tl_clamp(q.path_playhead_s, 0.0f32, q.path_duration())
+}
+
+/// True when the sampled path pose currently drives the live camera / stills.
+pub fn QuickState.path_camera_on(q: QuickState) -> bool {
+    q.path_preview && q.path.keys.len() > 0u64
+}
+
+/// Sampled pose when the path drives the camera, `.None` while the camera is fully interactive.
+pub fn QuickState.path_pose_if_active(q: QuickState) -> Option<CameraPose> {
+    if q.path_preview && q.path.keys.len() > 0u64 {
+        return .Some(sample_path(q.path, q.path_time()))
+    }
+    .None
+}
+
+/// Effective DOF focus distance: path eye-target distance while the path drives the camera,
+/// otherwise the mode default (`camera_focus_dist`).
+pub fn QuickState.effective_focus_dist(q: QuickState) -> f32 {
+    match q.path_pose_if_active() {
+        .Some(p) => path_pose_focus_dist(p),
+        .None => q.focus_dist(),
+    }
+}
+
+/// Captures the current live camera as a `CameraKey` at the playhead time (clamped 0..duration):
+/// - Orbit: eye = orbit_eye(pivot, azimuth, elevation_deg, distance), target = pivot;
+/// - Fly: eye = fly_pos, target = fly_pos + fly_forward(yaw, pitch) * 24;
+/// - Iso: eye = orbit_eye(pivot, azimuth, elevation_deg, distance) (the shader eye at `distance`),
+///   target = pivot;
+/// fov = fov_deg in every mode.
+pub fn capture_key(q: QuickState) -> CameraKey {
+    let eye: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
+    let target: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
+    if q.camera_mode is .Fly {
+        let f = fly_forward(q.fly_yaw, q.fly_pitch)
+        eye = q.fly_pos
+        target = [
+            q.fly_pos[0u64] + f[0u64] * PATH_FLY_TARGET_DIST,
+            q.fly_pos[1u64] + f[1u64] * PATH_FLY_TARGET_DIST,
+            q.fly_pos[2u64] + f[2u64] * PATH_FLY_TARGET_DIST,
+        ]
+    } else {
+        eye = orbit_eye(q.pivot, q.azimuth, q.elevation_deg, q.distance)
+        target = q.pivot
+    }
+    CameraKey {
+        time_s: q.path_time(),
+        eye: eye,
+        target: target,
+        fov_deg: tl_clamp(q.fov_deg, FOV_MIN_DEG, FOV_MAX_DEG),
+    }
+}
+
+/// Formats a time in seconds with one decimal ("3.2"); whole-number safe via integer tenths.
+pub fn fmt_tenths(v: f32) -> str {
+    let t10: u64 = (tl_abs(v) * 10.0f32 + 0.5f32).to_u64()
+    "${t10 / 10u64}.${t10 % 10u64}"
+}
+
+/// Rebuilds the cached HUD chip text ("Path 3.2s / 12.0s") and "N keys" label when the rounded
+/// playhead/duration/key count changed. Slot-cached: zero allocations on idle frames.
+pub fn QuickState.path_refresh_cache(mut q: QuickState) {
+    let n: u64 = q.path.keys.len()
+    if q.path_keys_n != n || q.path_keys_txt.len() == 0u64 {
+        q.path_keys_n = n
+        q.path_keys_txt = if n == 1u64 { "1 key" } else { "${n} keys" }
+    }
+    let t: f32 = round_dec(q.path_time(), 1u8)
+    let d: f32 = round_dec(q.path_duration(), 1u8)
+    if q.path_chip_t == t && q.path_chip_d == d && q.path_chip_txt.len() > 0u64 { return }
+    q.path_chip_t = t
+    q.path_chip_d = d
+    q.path_chip_txt = "Path ${fmt_tenths(t)}s / ${fmt_tenths(d)}s"
+}
+
+/// Replaces the key at the same time (within PATH_KEY_EPS) or inserts a new one, keeping the
+/// list sorted by time. Returns false when the path is full (PATH_MAX_KEYS) and the time is new.
+pub fn QuickState.path_upsert_key(mut q: QuickState, key: CameraKey) -> bool {
+    let dur: f32 = q.path_duration()
+    let k: CameraKey = CameraKey {
+        time_s: tl_clamp(key.time_s, 0.0f32, dur),
+        eye: key.eye,
+        target: key.target,
+        fov_deg: tl_clamp(key.fov_deg, 1.0f32, 179.0f32),
+    }
+    let n: u64 = q.path.keys.len()
+    let out: Vec<CameraKey> = Vec.with_capacity<CameraKey>(if n < PATH_MAX_KEYS { n + 1u64 } else { n })
+    let replaced: bool = false
+    let i: u64 = 0u64
+    while i < n {
+        let cur: CameraKey = q.path.keys.view_of()[i]
+        if tl_abs(cur.time_s - k.time_s) < PATH_KEY_EPS {
+            out.push(k)
+            replaced = true
+        } else {
+            out.push(cur)
+        }
+        i += 1u64
+    }
+    if !replaced {
+        if n >= PATH_MAX_KEYS { return false }
+        out.push(k)
+    }
+    out.sort_by(|a: CameraKey, b: CameraKey| -> Ordering {
+        if a.time_s < b.time_s { Ordering.Less } else if a.time_s > b.time_s { Ordering.Greater } else { Ordering.Equal }
+    })
+    q.path.keys = out
+    q.path_refresh_cache()
+    true
+}
+
+/// Captures the live camera at the playhead and adds/replaces that key in the path.
+pub fn QuickState.path_add_key_here(mut q: QuickState) {
+    let k: CameraKey = capture_key(q)
+    let _ = q.path_upsert_key(k)
+}
+
+/// Removes the last key (latest time). Clears playback/preview when no keys remain.
+pub fn QuickState.path_remove_last(mut q: QuickState) {
+    let n: u64 = q.path.keys.len()
+    if n == 0u64 { return }
+    let out: Vec<CameraKey> = Vec.with_capacity<CameraKey>(n - 1u64)
+    let i: u64 = 0u64
+    while i + 1u64 < n {
+        out.push(q.path.keys.view_of()[i])
+        i += 1u64
+    }
+    q.path.keys = out
+    if n == 1u64 {
+        q.path_playing = false
+        q.path_preview = false
+    }
+    q.path_refresh_cache()
+}
+
+/// Removes every key and stops playback / preview; playhead returns to 0.
+pub fn QuickState.path_clear(mut q: QuickState) {
+    q.path.keys.clear()
+    q.path_playing = false
+    q.path_preview = false
+    q.path_playhead_s = 0.0f32
+    q.path_refresh_cache()
+}
+
+/// Sets the path duration (clamped 2..120 s) and clamps the playhead into the new range.
+pub fn QuickState.path_set_duration(mut q: QuickState, d: f32) {
+    q.path.duration_s = path_clamp_duration(d)
+    if q.path_playhead_s > q.path.duration_s { q.path_playhead_s = q.path.duration_s }
+    if q.path_playhead_s < 0.0f32 { q.path_playhead_s = 0.0f32 }
+    q.path_refresh_cache()
+}
+
+/// Scrubs the playhead: pauses playback and (when keys exist) turns Preview on so the live
+/// camera follows the sampled pose at the scrubbed time.
+pub fn QuickState.path_scrub(mut q: QuickState, t: f32) {
+    q.path_playing = false
+    q.path_playhead_s = tl_clamp(t, 0.0f32, q.path_duration())
+    if q.path.keys.len() > 0u64 { q.path_preview = true }
+    q.path_refresh_cache()
+}
+
+/// Play / Pause: starts looping playback from the playhead (Preview on); pausing stops playback
+/// and turns Preview off so the camera returns to the user's interactive orbit/fly/iso state.
+/// No-op when the path has no keys.
+pub fn QuickState.path_play_toggle(mut q: QuickState) {
+    if q.path_playing {
+        q.path_playing = false
+        q.path_preview = false
+        q.path_refresh_cache()
+        return
+    }
+    if q.path.keys.len() == 0u64 { return }
+    q.path_playing = true
+    q.path_preview = true
+    if q.path_playhead_s >= q.path_duration() { q.path_playhead_s = 0.0f32 }
+    q.path_refresh_cache()
+}
+
+/// Preview toggle: while on (and at least one key exists) the sampled pose at the playhead drives
+/// the live camera and stills even when paused. Turning Preview off also stops playback.
+pub fn QuickState.path_preview_toggle(mut q: QuickState) {
+    if q.path_preview {
+        q.path_preview = false
+        q.path_playing = false
+        q.path_refresh_cache()
+        return
+    }
+    if q.path.keys.len() == 0u64 { return }
+    q.path_preview = true
+    q.path_refresh_cache()
+}
+
+/// Advances the playhead by `dt_s` while playing, wrapping at the path duration (loop). Turns
+/// on Preview while playing. No-op while paused or without keys.
+pub fn QuickState.path_tick(mut q: QuickState, dt_s: f32) {
+    if !q.path_playing || q.path.keys.len() == 0u64 { return }
+    let dur: f32 = q.path_duration()
+    if dur <= 0.0f32 { return }
+    let dt: f32 = tl_clamp(dt_s, 0.0f32, dur)
+    let t: f32 = q.path_playhead_s + dt
+    while t >= dur {
+        t = t - dur
+    }
+    q.path_playhead_s = t
+    q.path_preview = true
+    q.path_refresh_cache()
+}
+
+// ---------------------------------------------------------------------------
+// CLI path keys parser: "t|ex,ey,ez|tx,ty,tz|fov;t|ex,ey,ez|tx,ty,tz;..."
+// ---------------------------------------------------------------------------
+
+/// Parses an optional signed decimal number ("-12", "24.5", "+0.5") into f32; None on garbage.
+pub fn tl_parse_f32(s: str) -> Option<f32> {
+    let t: str = std.text.trim(s)
+    let b: [u8] = t
+    if b.len == 0u64 || b.len > 20u64 { return .None }
+    let i: u64 = 0u64
+    let neg: bool = false
+    if b[0u64] == 45u8 {
+        neg = true
+        i = 1u64
+    } else if b[0u64] == 43u8 {
+        i = 1u64
+    }
+    if i >= b.len { return .None }
+    let v: f32 = 0.0f32
+    let scale: f32 = 0.1f32
+    let dot: bool = false
+    let digits: u64 = 0u64
+    while i < b.len {
+        let c: u8 = b[i]
+        if c == 46u8 && !dot {
+            dot = true
+            i += 1u64
+            continue
+        }
+        if c < 48u8 || c > 57u8 { return .None }
+        let d: f32 = (c - 48u8).to_f32()
+        if dot {
+            v = v + d * scale
+            scale = scale * 0.1f32
+        } else {
+            v = v * 10.0f32 + d
+        }
+        digits += 1u64
+        i += 1u64
+    }
+    if digits == 0u64 { return .None }
+    if neg { v = -v }
+    .Some(v)
+}
+
+/// Parses "x,y,z" into a 3-vector; None on wrong arity / garbage / absurd values (> 1e6).
+pub fn tl_parse_vec3(s: str) -> Option<[f32; 3]> {
+    let parts = std.text.split(s, ",")
+    if parts.len() != 3u64 { return .None }
+    let .Some(x) = tl_parse_f32(parts[0u64]) else { return .None }
+    let .Some(y) = tl_parse_f32(parts[1u64]) else { return .None }
+    let .Some(z) = tl_parse_f32(parts[2u64]) else { return .None }
+    if tl_abs(x) > 1_000_000.0f32 || tl_abs(y) > 1_000_000.0f32 || tl_abs(z) > 1_000_000.0f32 { return .None }
+    .Some([x, y, z])
+}
+
+/// Parses `--path-keys "t|ex,ey,ez|tx,ty,tz[|fov];..."` into keys sorted by time (fov optional,
+/// default 45, range 1..179; t in 0..3600 s). Empty segments (trailing ';') are ignored; duplicate
+/// key times, too many keys (> PATH_MAX_KEYS) or bad syntax return a clear error message.
+pub fn parse_path_keys_arg(spec: str) -> Result<Vec<CameraKey>, str> {
+    let segs = std.text.split(spec, ";")
+    let keys: Vec<CameraKey> = Vec.with_capacity<CameraKey>(segs.len())
+    let si: u64 = 0u64
+    while si < segs.len() {
+        let seg: str = std.text.trim(segs[si])
+        si += 1u64
+        if seg.len() == 0u64 { continue }
+        let fields = std.text.split(seg, "|")
+        if fields.len() != 3u64 && fields.len() != 4u64 {
+            return .Err("path keys: segment '${brief_text(seg, 28u64)}' must be t|ex,ey,ez|tx,ty,tz[|fov]")
+        }
+        let .Some(t) = tl_parse_f32(fields[0u64]) else {
+            return .Err("path keys: key ${keys.len() + 1u64}: bad time '${brief_text(fields[0u64], 16u64)}'")
+        }
+        if t < 0.0f32 || t > PATH_CLI_DURATION_MAX {
+            return .Err("path keys: key ${keys.len() + 1u64}: time must be in 0..${PATH_CLI_DURATION_MAX.to_i32()} s")
+        }
+        let .Some(eye) = tl_parse_vec3(fields[1u64]) else {
+            return .Err("path keys: key ${keys.len() + 1u64}: bad eye '${brief_text(fields[1u64], 20u64)}' (want x,y,z)")
+        }
+        let .Some(target) = tl_parse_vec3(fields[2u64]) else {
+            return .Err("path keys: key ${keys.len() + 1u64}: bad target '${brief_text(fields[2u64], 20u64)}' (want x,y,z)")
+        }
+        let fov: f32 = PATH_KEY_FOV_DEFAULT
+        if fields.len() == 4u64 {
+            let .Some(fv) = tl_parse_f32(fields[3u64]) else {
+                return .Err("path keys: key ${keys.len() + 1u64}: bad fov '${brief_text(fields[3u64], 12u64)}'")
+            }
+            if fv < 1.0f32 || fv > 179.0f32 {
+                return .Err("path keys: key ${keys.len() + 1u64}: fov must be in 1..179")
+            }
+            fov = fv
+        }
+        if keys.len() >= PATH_MAX_KEYS {
+            return .Err("path keys: too many keys (max ${PATH_MAX_KEYS})")
+        }
+        keys.push(CameraKey { time_s: t, eye: eye, target: target, fov_deg: fov })
+    }
+    if keys.len() == 0u64 {
+        return .Err("path keys: empty path (want t|ex,ey,ez|tx,ty,tz[|fov];...)")
+    }
+    keys.sort_by(|a: CameraKey, b: CameraKey| -> Ordering {
+        if a.time_s < b.time_s { Ordering.Less } else if a.time_s > b.time_s { Ordering.Greater } else { Ordering.Equal }
+    })
+    let di: u64 = 1u64
+    while di < keys.len() {
+        if tl_abs(keys.view_of()[di].time_s - keys.view_of()[di - 1u64].time_s) < 1.0e-4f32 {
+            return .Err("path keys: duplicate key time ${fmt_tenths(keys.view_of()[di].time_s)} s (keys must have distinct times)")
+        }
+        di += 1u64
+    }
+    .Ok(keys)
+}
+
+/// Rescales CLI key times so the last key lands exactly at `duration_s` (when the last key is at
+/// t > 0); a single key at t = 0 keeps its time. Used by `--path-duration` / `--seconds`.
+pub fn scale_path_keys_to_duration(keys: Vec<CameraKey>, duration_s: f32) -> Vec<CameraKey> {
+    let n: u64 = keys.len()
+    let out: Vec<CameraKey> = Vec.with_capacity<CameraKey>(n)
+    if n == 0u64 { return out }
+    let last: f32 = keys.view_of()[n - 1u64].time_s
+    let factor: f32 = if last > 1.0e-5f32 { duration_s / last } else { 1.0f32 }
+    let i: u64 = 0u64
+    while i < n {
+        let k: CameraKey = keys.view_of()[i]
+        out.push(CameraKey { time_s: k.time_s * factor, eye: k.eye, target: k.target, fov_deg: k.fov_deg })
+        i += 1u64
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Animation export plan: frame count / naming / ffmpeg
+// ---------------------------------------------------------------------------
+
+/// Frame count for an animation of `duration_s` at `fps`: max(1, round(duration * fps)).
+pub fn anim_frame_count(duration_s: f32, fps: u32) -> u64 {
+    if fps == 0u32 || duration_s <= 0.0f32 { return 1u64 }
+    let n: f32 = duration_s * fps.to_f32() + 0.5f32
+    let c: u64 = n.to_u64()
+    if c < 1u64 { 1u64 } else { c }
+}
+
+/// Sample time of 0-based frame `index`: index / fps, clamped to the path duration (frame 0 is at
+/// t = 0; a 3 s path @ 12 fps yields 36 frames at t = 0 .. 35/12 s).
+pub fn anim_frame_time(index: u64, fps: u32, duration_s: f32) -> f32 {
+    if fps == 0u32 { return 0.0f32 }
+    tl_clamp(index.to_f32() / fps.to_f32(), 0.0f32, duration_s)
+}
+
+/// 1-based zero-padded frame base name: index 0 -> "frame-0001".
+pub fn anim_frame_base(index0: u64) -> str {
+    let n: u64 = index0 + 1u64
+    let s: str = "frame-"
+    if n < 10u64 { s.push("000") }
+    else if n < 100u64 { s.push("00") }
+    else if n < 1000u64 { s.push("0") }
+    s.push_u64(n)
+    s
+}
+
+/// Frame file name: "frame-0001.png" (extension from the still format).
+pub fn anim_frame_name(index0: u64, format: StillFormat) -> str {
+    "${anim_frame_base(index0)}.${format_name(format)}"
+}
+
+/// Full path of frame `index0` inside `dir`.
+pub fn anim_frame_path(dir: str, index0: u64, format: StillFormat) -> str {
+    std.path.join(dir, anim_frame_name(index0, format))
+}
+
+/// ffmpeg image-sequence input pattern inside `dir`: "<dir>/frame-%04d.<ext>".
+pub fn anim_input_pattern(dir: str, format: StillFormat) -> str {
+    std.path.join(dir, "frame-%04d.${format_name(format)}")
+}
+
+/// Output directory and MP4 path for an in-app animation with timestamp `stamp`.
+pub fn anim_output_paths(out_dir: str, stamp: str) -> (str, str) {
+    (std.path.join(out_dir, "anim-${stamp}"), std.path.join(out_dir, "anim-${stamp}.mp4"))
+}
+
+/// ffmpeg argument vector (without argv[0]) encoding an image sequence into an H.264 MP4 that
+/// plays everywhere (`-framerate <fps> -i <dir>/frame-%04d.<ext> -c:v libx264 -pix_fmt yuv420p
+/// -crf 18 -movflags +faststart <out>`).
+pub fn ffmpeg_encode_args(input_pattern: str, fps: u32, out_path: str) -> Vec<str> {
+    let a: Vec<str> = Vec.with_capacity<str>(17u64)
+    a.push("-y")
+    a.push("-hide_banner")
+    a.push("-loglevel")
+    a.push("error")
+    a.push("-framerate")
+    a.push("${fps}")
+    a.push("-i")
+    a.push(input_pattern.clone())
+    a.push("-c:v")
+    a.push("libx264")
+    a.push("-pix_fmt")
+    a.push("yuv420p")
+    a.push("-crf")
+    a.push("18")
+    a.push("-movflags")
+    a.push("+faststart")
+    a.push(out_path.clone())
+    a
+}
+
+/// FPS cycle for the Studio animation section (12 -> 24 -> 30 -> 60 -> 12, reverse for prev);
+/// a value outside the table snaps to the nearest choice.
+pub fn anim_fps_step(cur: u32, prev: bool) -> u32 {
+    let at: u64 = 0u64
+    let best: u64 = 0u64
+    let best_d: u32 = 999u32
+    let i: u64 = 0u64
+    while i < 4u64 {
+        let c: u32 = ANIM_FPS_CHOICES[i]
+        let d: u32 = if c > cur { c - cur } else { cur - c }
+        if d < best_d {
+            best_d = d
+            best = i
+        }
+        if c == cur { at = i }
+        i += 1u64
+    }
+    let next: u64 = if best_d == 0u32 {
+        if prev { (at + 3u64) % 4u64 } else { (at + 1u64) % 4u64 }
+    } else {
+        best
+    }
+    ANIM_FPS_CHOICES[next]
+}
+
+/// Locates ffmpeg: `VOXEL_FFMPEG` (explicit exe path) first, else `ffmpeg` on PATH.
+pub fn find_ffmpeg() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    match std.sys.Env.var("VOXEL_FFMPEG") {
+        .Some(p) => {
+            if p.len() > 0u64 {
+                let ok: bool = std.sys.Fs.exists(p) catch {
+                    std.sys.IoError { .. } => false,
+                }
+                if ok { return .Some(p) }
+            }
+        },
+        .None => {},
+    }
+    std.sys.which("ffmpeg", std.sys.WhichMode.BinaryOnly)
+}
+
+/// Runs `program` with `args` (argv, no shell) and waits for it to exit. Returns (ok, detail)
+/// where detail is the failure text (ffmpeg stderr tail / spawn error) on failure.
+pub fn run_process_argv(program: str, args: Vec<str>) -> (bool, str) needs { std.sys.Process } {
+    let cmd: std.sys.Command = std.sys.command(program)
+    let i: u64 = 0u64
+    while i < args.len() {
+        std.sys.arg(mut cmd, args.view_of()[i])
+        i += 1u64
+    }
+    try {
+        let _out = std.sys.Process.run(cmd)?
+        (true, "")
+    } catch {
+        std.sys.Nonzero { .. } => (false, "non-zero exit"),
+        std.sys.IoError { .. } => (false, "could not start ${program}"),
+    }
+}

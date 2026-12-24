@@ -5305,3 +5305,509 @@ test "clip scans: emissive, water/metal, state counts and Find-a-shot ignore cli
     scan_shots_into(set2, coords2, reg2, mut out3, empty_clip)
     assert out3.len() == 0u64
 }
+
+// ---------------------------------------------------------------------------
+// M18: camera paths / timeline + animation export
+// ---------------------------------------------------------------------------
+
+priv fn tl_v3_near(a: [f32; 3], b: [f32; 3], tol: f32) -> bool {
+    near_tol(a[0u64], b[0u64], tol) && near_tol(a[1u64], b[1u64], tol) && near_tol(a[2u64], b[2u64], tol)
+}
+
+priv fn tl_pose_near(a: CameraPose, b: CameraPose, tol: f32) -> bool {
+    tl_v3_near(a.eye, b.eye, tol) && tl_v3_near(a.target, b.target, tol) && near_tol(a.fov_deg, b.fov_deg, tol)
+}
+
+test "timeline: sample_path 1/2/3-key interpolation, Catmull-Rom continuity, easing and clamping" {
+    // Defaults.
+    let empty = CameraPath.new()
+    assert empty.keys.len() == 0u64
+    assert near(empty.duration_s, 12.0f32)
+    assert empty.easing is .Smooth
+    assert !(empty.easing is .Linear)
+    assert (resolve_path_ease_arg("linear") ?? PathEase.Smooth) is .Linear
+    assert (resolve_path_ease_arg("SMOOTH") ?? PathEase.Linear) is .Smooth
+    assert resolve_path_ease_arg("wobble").is_none()
+    assert PathEase.Linear.label() == "Linear" && PathEase.Smooth.label() == "Smooth"
+    assert PathEase.Linear.next() is .Smooth && PathEase.Smooth.next() is .Linear
+
+    // 1 key: constant pose at every time (including clamped outside [0, duration]).
+    let p1 = CameraPath.new()
+    p1.keys.push(CameraKey { time_s: 0.0f32, eye: [10.0f32, 2.0f32, -3.0f32], target: [1.0f32, 2.0f32, 3.0f32], fov_deg: 52.0f32 })
+    let a0 = sample_path(p1, 0.0f32)
+    let a1 = sample_path(p1, 6.0f32)
+    let a2 = sample_path(p1, 999.0f32)
+    assert tl_pose_near(a0, a1, 0.0001f32) && tl_pose_near(a1, a2, 0.0001f32)
+    assert near(a0.eye[0u64], 10.0f32) && near(a0.fov_deg, 52.0f32)
+
+    // 2 keys: exact endpoints, linear lerp of eye/target/fov, clamp outside [0, duration].
+    let p2 = CameraPath.new()
+    p2.duration_s = 10.0f32
+    p2.easing = PathEase.Linear
+    let k0 = CameraKey { time_s: 0.0f32, eye: [0.0f32, 0.0f32, 0.0f32], target: [0.0f32, 0.0f32, 0.0f32], fov_deg: 40.0f32 }
+    let k1 = CameraKey { time_s: 10.0f32, eye: [10.0f32, 20.0f32, -30.0f32], target: [5.0f32, 0.0f32, 5.0f32], fov_deg: 60.0f32 }
+    p2.keys.push(k0)
+    p2.keys.push(k1)
+    assert tl_pose_near(sample_path(p2, 0.0f32), k0.pose(), 0.0001f32)
+    assert tl_pose_near(sample_path(p2, 10.0f32), k1.pose(), 0.0001f32)
+    assert tl_pose_near(sample_path(p2, -5.0f32), k0.pose(), 0.0001f32)
+    assert tl_pose_near(sample_path(p2, 50.0f32), k1.pose(), 0.0001f32)
+    let mid = sample_path(p2, 5.0f32)
+    assert near(mid.eye[0u64], 5.0f32) && near(mid.eye[1u64], 10.0f32) && near(mid.eye[2u64], -15.0f32)
+    assert near(mid.target[0u64], 2.5f32) && near(mid.target[2u64], 2.5f32) && near(mid.fov_deg, 50.0f32)
+
+    // Smooth easing: smoothstep(0.25) = 0.15625 vs linear 0.25 (2-key lerp at t = 2.5).
+    assert near(ease_param(PathEase.Linear, 0.25f32), 0.25f32)
+    assert near(ease_param(PathEase.Smooth, 0.25f32), 0.15625f32)
+    assert near(ease_param(PathEase.Smooth, 0.5f32), 0.5f32)
+    assert near(ease_param(PathEase.Smooth, 1.5f32), 1.0f32) && near(ease_param(PathEase.Smooth, -1.0f32), 0.0f32)
+    p2.easing = PathEase.Smooth
+    let e2 = sample_path(p2, 2.5f32)
+    assert near(e2.eye[0u64], 10.0f32 * 0.15625f32) && near(e2.fov_deg, 40.0f32 + 20.0f32 * 0.15625f32)
+    p2.easing = PathEase.Linear
+    let lin2 = sample_path(p2, 2.5f32)
+    assert near(lin2.eye[0u64], 2.5f32) && tl_abs(lin2.eye[0u64] - e2.eye[0u64]) > 0.3f32
+
+    // 3 keys: Catmull-Rom through every key (endpoints exact), overshoot on the first segment,
+    // fov lerped, clamped at both ends.
+    let p3 = CameraPath.new()
+    p3.duration_s = 10.0f32
+    p3.easing = PathEase.Linear
+    let c0 = CameraKey { time_s: 0.0f32, eye: [0.0f32, 0.0f32, 0.0f32], target: [0.0f32, 0.0f32, 0.0f32], fov_deg: 30.0f32 }
+    let c1 = CameraKey { time_s: 5.0f32, eye: [10.0f32, 0.0f32, 0.0f32], target: [5.0f32, 0.0f32, 0.0f32], fov_deg: 50.0f32 }
+    let c2 = CameraKey { time_s: 10.0f32, eye: [10.0f32, 10.0f32, 0.0f32], target: [5.0f32, 5.0f32, 0.0f32], fov_deg: 70.0f32 }
+    p3.keys.push(c0)
+    p3.keys.push(c1)
+    p3.keys.push(c2)
+    assert tl_pose_near(sample_path(p3, 0.0f32), c0.pose(), 0.0001f32)
+    assert tl_pose_near(sample_path(p3, 5.0f32), c1.pose(), 0.0001f32)
+    assert tl_pose_near(sample_path(p3, 10.0f32), c2.pose(), 0.0001f32)
+    assert tl_pose_near(sample_path(p3, -3.0f32), c0.pose(), 0.0001f32)
+    assert tl_pose_near(sample_path(p3, 40.0f32), c2.pose(), 0.0001f32)
+    // First segment midpoint: phantom p0 = c0, p3 = c2 -> eye = (5, -0.625, 0), target = (2.5, -0.3125, 0).
+    let m0 = sample_path(p3, 2.5f32)
+    assert near(m0.eye[0u64], 5.0f32) && near(m0.eye[1u64], -0.625f32) && near(m0.eye[2u64], 0.0f32)
+    assert near(m0.target[1u64], -0.3125f32) && near(m0.fov_deg, 40.0f32)
+    assert tl_abs(m0.eye[1u64]) > 0.5f32 // visibly curved, not a straight lerp
+    // Second segment midpoint: eye = (10.625, 5, 0), target = (5.3125, 2.5, 0), fov = 60.
+    let m1 = sample_path(p3, 7.5f32)
+    assert near(m1.eye[0u64], 10.625f32) && near(m1.eye[1u64], 5.0f32) && near(m1.target[0u64], 5.3125f32)
+    assert near(m1.target[1u64], 2.5f32) && near(m1.fov_deg, 60.0f32)
+    // Helper matches direct Catmull-Rom math.
+    assert near(catmull_rom(0.0f32, 10.0f32, 10.0f32, 10.0f32, 0.5f32), 10.625f32)
+    // Continuity across keys (no jumps): dense sweep around each key is close on both sides.
+    let eps: f32 = 0.001f32
+    let near5l = sample_path(p3, 5.0f32 - eps)
+    let near5r = sample_path(p3, 5.0f32 + eps)
+    assert tl_pose_near(near5l, c1.pose(), 0.02f32) && tl_pose_near(near5r, c1.pose(), 0.02f32)
+    let near10l = sample_path(p3, 10.0f32 - eps)
+    assert tl_pose_near(near10l, c2.pose(), 0.02f32)
+    // Smooth easing zeroes velocity at keys: samples just around key 5 hug the key pose.
+    p3.easing = PathEase.Smooth
+    let sm_l = sample_path(p3, 4.95f32)
+    let sm_r = sample_path(p3, 5.05f32)
+    // (Linear would be ~0.25 blocks away at the same distance from the key; Smooth hugs it.)
+    assert tl_pose_near(sm_l, c1.pose(), 0.01f32) && tl_pose_near(sm_r, c1.pose(), 0.01f32)
+    p3.easing = PathEase.Linear
+    let lin_l = sample_path(p3, 4.95f32)
+    assert tl_abs(lin_l.eye[0u64] - c1.eye[0u64]) > 0.03f32
+    p3.easing = PathEase.Smooth
+    // Smooth midpoint of a segment still passes through the CR midpoint (ease(0.5) = 0.5): fov 60.
+    assert near(sample_path(p3, 7.5f32).fov_deg, 60.0f32)
+    // Smooth differs from Linear away from the midpoint.
+    p3.easing = PathEase.Linear
+    let lq = sample_path(p3, 6.25f32)
+    p3.easing = PathEase.Smooth
+    let sq = sample_path(p3, 6.25f32)
+    assert tl_abs(lq.eye[0u64] - sq.eye[0u64]) > 0.01f32 || tl_abs(lq.eye[1u64] - sq.eye[1u64]) > 0.01f32
+
+    // Keys that start after 0 hold the first pose; keys ending before duration hold the last.
+    let p4 = CameraPath.new()
+    p4.duration_s = 20.0f32
+    p4.easing = PathEase.Linear
+    let d0 = CameraKey { time_s: 4.0f32, eye: [1.0f32, 1.0f32, 1.0f32], target: [0.0f32, 0.0f32, 0.0f32], fov_deg: 45.0f32 }
+    let d1 = CameraKey { time_s: 8.0f32, eye: [9.0f32, 1.0f32, 1.0f32], target: [0.0f32, 0.0f32, 0.0f32], fov_deg: 45.0f32 }
+    p4.keys.push(d0)
+    p4.keys.push(d1)
+    assert tl_pose_near(sample_path(p4, 1.0f32), d0.pose(), 0.0001f32)
+    assert near(sample_path(p4, 6.0f32).eye[0u64], 5.0f32)
+    assert tl_pose_near(sample_path(p4, 19.0f32), d1.pose(), 0.0001f32)
+
+    // View projections: live and still agree at 16:9; pose distance feeds DOF focus.
+    let vp = path_view_proj(c1.pose(), 16.0f32 / 9.0f32)
+    let vps = path_still_view_proj(c1.pose(), 1600u32, 900u32)
+    let vi: u64 = 0u64
+    while vi < 16u64 {
+        assert near_tol(vp[vi], vps[vi], 0.0005f32)
+        vi += 1u64
+    }
+    assert near(path_pose_focus_dist(c1.pose()), 5.0f32)
+}
+
+test "timeline: capture_key per camera mode and QuickState path editing / playback" {
+    let q = QuickState.new()
+    assert q.path.keys.len() == 0u64 && q.path_keys_txt == "0 keys"
+    assert near(q.path_duration(), 12.0f32) && q.path.easing is .Smooth
+    assert q.path_playing == false && q.path_preview == false && q.path_camera_on() == false
+    assert q.path_pose_if_active().is_none()
+
+    // Orbit capture: eye = orbit_eye(pivot, azimuth, elevation, distance), target = pivot.
+    q.pivot = [100.0f32, 64.0f32, 200.0f32]
+    q.azimuth = 0.72f32
+    q.elevation_deg = 38.0f32
+    q.distance = 40.0f32
+    q.fov_deg = 45.0f32
+    let ko = capture_key(q)
+    let oeye = orbit_eye(q.pivot, q.azimuth, q.elevation_deg, q.distance)
+    assert tl_v3_near(ko.eye, oeye, 0.0001f32) && tl_v3_near(ko.target, q.pivot, 0.0001f32)
+    assert near(ko.fov_deg, 45.0f32) && near(ko.time_s, 0.0f32)
+
+    // Fly capture: eye = fly_pos, target = fly_pos + forward(yaw, pitch) * 24.
+    q.camera_mode = CameraMode.Fly
+    q.fly_pos = [1.0f32, 2.0f32, 3.0f32]
+    q.fly_yaw = 0.5f32
+    q.fly_pitch = 0.2f32
+    q.fov_deg = 60.0f32
+    let kf = capture_key(q)
+    let f = fly_forward(q.fly_yaw, q.fly_pitch)
+    assert tl_v3_near(kf.eye, [1.0f32, 2.0f32, 3.0f32], 0.0001f32)
+    assert tl_v3_near(kf.target, [1.0f32 + f[0u64] * 24.0f32, 2.0f32 + f[1u64] * 24.0f32, 3.0f32 + f[2u64] * 24.0f32], 0.001f32)
+    assert near(kf.fov_deg, 60.0f32)
+
+    // Iso capture: orbit eye at `distance`, target = pivot (ortho projection itself is fov-free).
+    q.camera_mode = CameraMode.Iso
+    q.iso_size = 60.0f32
+    q.distance = 50.0f32
+    let ki = capture_key(q)
+    assert tl_v3_near(ki.eye, orbit_eye(q.pivot, q.azimuth, q.elevation_deg, 50.0f32), 0.0001f32)
+    assert tl_v3_near(ki.target, q.pivot, 0.0001f32) && near(ki.fov_deg, 60.0f32)
+
+    // Editing on a fresh state: Orbit keys at 0 and 6 s, then a replacement and an out-of-order key.
+    let w = QuickState.new()
+    w.pivot = [10.0f32, 20.0f32, 30.0f32]
+    w.camera_mode = CameraMode.Orbit
+    w.fov_deg = 45.0f32
+    w.path_play_toggle() // no keys -> no-op
+    assert w.path_playing == false && w.path_preview == false
+    w.path_add_key_here()
+    assert w.path.keys.len() == 1u64 && w.path_keys_txt == "1 key"
+    assert near(w.path.keys.view_of()[0u64].time_s, 0.0f32)
+    w.path_playhead_s = 6.0f32
+    w.azimuth = 1.5f32
+    w.path_add_key_here()
+    assert w.path.keys.len() == 2u64 && w.path_keys_txt == "2 keys"
+    assert near(w.path.keys.view_of()[0u64].time_s, 0.0f32) && near(w.path.keys.view_of()[1u64].time_s, 6.0f32)
+    let eye_at_6 = w.path.keys.view_of()[1u64].eye
+    // Replace at the same time (6 s) instead of duplicating.
+    w.azimuth = -0.4f32
+    w.path_add_key_here()
+    assert w.path.keys.len() == 2u64
+    assert tl_v3_near(w.path.keys.view_of()[1u64].eye, capture_key(w).eye, 0.0001f32)
+    assert !tl_v3_near(eye_at_6, w.path.keys.view_of()[1u64].eye, 0.01f32)
+    // Insert out of order (playhead 3 s) -> kept sorted by time: 0, 3, 6.
+    w.path_scrub(3.0f32)
+    assert w.path_preview == true && w.path_playing == false && near(w.path_time(), 3.0f32)
+    w.azimuth = 1.0f32
+    w.path_add_key_here()
+    assert w.path.keys.len() == 3u64
+    assert near(w.path.keys.view_of()[0u64].time_s, 0.0f32) && near(w.path.keys.view_of()[1u64].time_s, 3.0f32)
+    assert near(w.path.keys.view_of()[2u64].time_s, 6.0f32)
+    // Scrubbing made Preview drive the camera; q's interactive fields are untouched.
+    assert w.path_camera_on() == true
+    let saved_az = w.azimuth
+    match w.path_pose_if_active() {
+        .Some(p) => {
+            let sp = sample_keys(w.path.keys.view_of(), w.path_duration(), w.path.easing, w.path_time())
+            assert tl_pose_near(p, sp, 0.0001f32)
+            assert near(w.effective_focus_dist(), path_pose_focus_dist(p))
+        },
+        .None => { assert false },
+    }
+    assert near(w.azimuth, saved_az) && w.camera_mode is .Orbit
+    // Chip text cache: "Path 3.0s / 12.0s".
+    assert w.path_chip_txt == "Path 3.0s / 12.0s"
+
+    // Playback: play advances by dt and wraps at the duration; pause returns to interactive.
+    w.path_scrub(11.5f32)
+    w.path_play_toggle()
+    assert w.path_playing == true && w.path_preview == true
+    w.path_tick(0.25f32)
+    assert near(w.path_time(), 11.75f32)
+    w.path_tick(0.5f32) // 12.25 -> wraps to 0.25
+    assert near(w.path_time(), 0.25f32) && w.path_playing == true
+    assert w.path_chip_txt == "Path 0.2s / 12.0s" || w.path_chip_txt == "Path 0.3s / 12.0s"
+    w.path_tick(100.0f32) // clamped dt <= duration; still in [0, duration)
+    assert w.path_time() >= 0.0f32 && w.path_time() < w.path_duration()
+    w.path_play_toggle() // pause: stops and releases the camera
+    assert w.path_playing == false && w.path_preview == false && w.path_pose_if_active().is_none()
+    assert near(w.effective_focus_dist(), camera_focus_dist(w.camera_mode, w.distance))
+    // Preview toggle while paused (keys exist) and without keys.
+    w.path_preview_toggle()
+    assert w.path_preview == true && w.path_camera_on() == true
+    w.path_preview_toggle()
+    assert w.path_preview == false && w.path_camera_on() == false
+
+    // Duration clamp (UI 2..120 s) and playhead clamp.
+    w.path_scrub(11.0f32)
+    w.path_set_duration(5.0f32)
+    assert near(w.path_duration(), 5.0f32) && near(w.path_time(), 5.0f32)
+    w.path_set_duration(999.0f32)
+    assert near(w.path_duration(), 120.0f32)
+    w.path_set_duration(0.1f32)
+    assert near(w.path_duration(), 2.0f32)
+    w.path_set_duration(12.0f32)
+    // Upsert clamps a key time into [0, duration].
+    let late = CameraKey { time_s: 99.0f32, eye: [1.0f32, 2.0f32, 3.0f32], target: [0.0f32, 0.0f32, 0.0f32], fov_deg: 45.0f32 }
+    assert w.path_upsert_key(late) == true
+    assert near(w.path.keys.view_of()[w.path.keys.len() - 1u64].time_s, 12.0f32)
+    // Remove last / clear.
+    let n_before = w.path.keys.len()
+    w.path_remove_last()
+    assert w.path.keys.len() == n_before - 1u64
+    w.path_remove_last()
+    w.path_remove_last()
+    w.path_remove_last()
+    assert w.path.keys.len() == 0u64
+    assert w.path_keys_txt == "0 keys"
+    w.path_add_key_here()
+    w.path_scrub(2.0f32)
+    assert w.path_preview == true
+    w.path_clear()
+    assert w.path.keys.len() == 0u64 && w.path_preview == false && w.path_playing == false && near(w.path_time(), 0.0f32)
+    // Cap: fill to PATH_MAX_KEYS; extra keys at new times are refused without replacing.
+    w.path_set_duration(120.0f32)
+    let fi: u64 = 0u64
+    while fi < PATH_MAX_KEYS {
+        let kk = CameraKey { time_s: fi.to_f32(), eye: [fi.to_f32(), 0.0f32, 0.0f32], target: [0.0f32, 0.0f32, 0.0f32], fov_deg: 45.0f32 }
+        assert w.path_upsert_key(kk) == true
+        fi += 1u64
+    }
+    assert w.path.keys.len() == PATH_MAX_KEYS
+    let over = CameraKey { time_s: 50.0f32, eye: [0.0f32, 0.0f32, 0.0f32], target: [0.0f32, 0.0f32, 0.0f32], fov_deg: 45.0f32 }
+    assert w.path_upsert_key(over) == false
+    assert w.path.keys.len() == PATH_MAX_KEYS
+}
+
+test "timeline: path-keys parser, duration rescale, animation frame plan and ffmpeg args" {
+    // Valid spec: out-of-order keys are sorted, optional fov defaults to 45.
+    let parsed = parse_path_keys_arg("0|0,10,20|0,0,0|50;3|30,10,20|0,0,0;1.5|-15,12.5,20|0,1,0|40")
+    match parsed {
+        .Ok(ks) => {
+            assert ks.len() == 3u64
+            assert near(ks.view_of()[0u64].time_s, 0.0f32) && near(ks.view_of()[0u64].fov_deg, 50.0f32)
+            assert near(ks.view_of()[1u64].time_s, 1.5f32) && near(ks.view_of()[1u64].fov_deg, 40.0f32)
+            assert tl_v3_near(ks.view_of()[1u64].eye, [-15.0f32, 12.5f32, 20.0f32], 0.0001f32)
+            assert tl_v3_near(ks.view_of()[1u64].target, [0.0f32, 1.0f32, 0.0f32], 0.0001f32)
+            assert near(ks.view_of()[2u64].time_s, 3.0f32) && near(ks.view_of()[2u64].fov_deg, 45.0f32)
+            // Trailing ';' / whitespace are tolerated.
+            assert parse_path_keys_arg(" 1 | 2,3,4 | 5,6,7 | 45 ; ").is_ok()
+            // Rescaling key times so the last key lands at the new duration.
+            let scaled = scale_path_keys_to_duration(ks, 6.0f32)
+            assert scaled.len() == 3u64
+            assert near(scaled.view_of()[0u64].time_s, 0.0f32) && near(scaled.view_of()[1u64].time_s, 3.0f32)
+            assert near(scaled.view_of()[2u64].time_s, 6.0f32)
+            assert near(scaled.view_of()[2u64].eye[0u64], 30.0f32)
+            let same = scale_path_keys_to_duration(ks, 3.0f32)
+            assert near(same.view_of()[1u64].time_s, 1.5f32) && near(same.view_of()[2u64].time_s, 3.0f32)
+        },
+        .Err(_) => { assert false },
+    }
+    // Invalid specs are rejected with an error.
+    assert parse_path_keys_arg("").is_err()
+    assert parse_path_keys_arg(";;").is_err()
+    assert parse_path_keys_arg("1|2,3|0,0,0").is_err() // eye needs 3 numbers
+    assert parse_path_keys_arg("1|a,b,c|0,0,0").is_err()
+    assert parse_path_keys_arg("1|0,0,0|0,0").is_err() // target needs 3 numbers
+    assert parse_path_keys_arg("1|0,0,0|0,0,0|999").is_err() // fov range
+    assert parse_path_keys_arg("1|0,0,0|0,0,0|abc").is_err()
+    assert parse_path_keys_arg("-1|0,0,0|0,0,0").is_err()
+    assert parse_path_keys_arg("1|0,0,0|0,0,0;1|1,1,1|0,0,0").is_err() // duplicate time
+    assert parse_path_keys_arg("1|0,0,0|0,0,0|45|extra").is_err()
+    assert near(tl_parse_f32("+3.25") ?? 0.0f32, 3.25f32)
+    assert near(tl_parse_f32("-12.5") ?? 0.0f32, -12.5f32)
+    assert tl_parse_f32("1.2.3").is_none() && tl_parse_f32("").is_none()
+    // Too many keys (> PATH_MAX_KEYS) is rejected.
+    let big: str = ""
+    let bi: u64 = 0u64
+    while bi <= PATH_MAX_KEYS {
+        big.push("${bi}|0,0,0|0,0,0;")
+        bi += 1u64
+    }
+    assert parse_path_keys_arg(big).is_err()
+
+    // Animation frame plan.
+    assert anim_frame_count(3.0f32, 12u32) == 36u64
+    assert anim_frame_count(12.0f32, 24u32) == 288u64
+    assert anim_frame_count(0.34f32, 12u32) == 4u64 // 4.08 -> 4
+    assert anim_frame_count(0.34f32, 24u32) == 8u64 // 8.16 -> 8
+    assert anim_frame_count(0.0f32, 24u32) == 1u64
+    assert anim_frame_count(5.0f32, 0u32) == 1u64
+    assert near(anim_frame_time(0u64, 12u32, 3.0f32), 0.0f32)
+    assert near(anim_frame_time(12u64, 12u32, 3.0f32), 1.0f32)
+    assert near(anim_frame_time(35u64, 12u32, 3.0f32), 35.0f32 / 12.0f32)
+    assert near(anim_frame_time(100u64, 12u32, 3.0f32), 3.0f32) // clamped to duration
+    assert near(anim_frame_time(5u64, 0u32, 3.0f32), 0.0f32)
+    assert anim_frame_name(0u64, StillFormat.Png) == "frame-0001.png"
+    assert anim_frame_name(9u64, StillFormat.Jpg) == "frame-0010.jpg"
+    assert anim_frame_name(35u64, StillFormat.Png) == "frame-0036.png"
+    assert anim_frame_name(999u64, StillFormat.Webp) == "frame-1000.webp"
+    assert anim_frame_path("C:\\out\\anim-1", 0u64, StillFormat.Png) == std.path.join("C:\\out\\anim-1", "frame-0001.png")
+    let pat = anim_input_pattern("C:\\out\\anim-1", StillFormat.Png)
+    assert pat == std.path.join("C:\\out\\anim-1", "frame-%04d.png")
+    let patj = anim_input_pattern("C:\\out\\anim-1", StillFormat.Jpg)
+    assert patj.ends_with("frame-%04d.jpg")
+    let (odir, ovideo) = anim_output_paths("C:\\out", "20261223-120000")
+    assert odir == std.path.join("C:\\out", "anim-20261223-120000")
+    assert ovideo == std.path.join("C:\\out", "anim-20261223-120000.mp4")
+
+    // ffmpeg argument vector.
+    let fa = ffmpeg_encode_args(pat, 24u32, "C:\\out\\clip.mp4")
+    assert fa.len() == 17u64
+    assert fa.view_of()[0u64] == "-y" && fa.view_of()[1u64] == "-hide_banner"
+    assert fa.view_of()[2u64] == "-loglevel" && fa.view_of()[3u64] == "error"
+    assert fa.view_of()[4u64] == "-framerate" && fa.view_of()[5u64] == "24"
+    assert fa.view_of()[6u64] == "-i" && fa.view_of()[7u64] == pat
+    assert fa.view_of()[8u64] == "-c:v" && fa.view_of()[9u64] == "libx264"
+    assert fa.view_of()[10u64] == "-pix_fmt" && fa.view_of()[11u64] == "yuv420p"
+    assert fa.view_of()[12u64] == "-crf" && fa.view_of()[13u64] == "18"
+    assert fa.view_of()[14u64] == "-movflags" && fa.view_of()[15u64] == "+faststart"
+    assert fa.view_of()[16u64] == "C:\\out\\clip.mp4"
+
+    // FPS cycle (12 -> 24 -> 30 -> 60 -> 12).
+    assert ANIM_FPS_CHOICES[0u64] == 12u32 && ANIM_FPS_CHOICES[3u64] == 60u32
+    assert anim_fps_step(12u32, false) == 24u32
+    assert anim_fps_step(24u32, false) == 30u32
+    assert anim_fps_step(30u32, false) == 60u32
+    assert anim_fps_step(60u32, false) == 12u32
+    assert anim_fps_step(12u32, true) == 60u32
+    assert anim_fps_step(24u32, true) == 12u32
+    assert anim_fps_step(20u32, false) == 24u32 // snaps to the nearest choice
+
+    // Formatting / clamp helpers.
+    assert fmt_tenths(3.24f32) == "3.2" && fmt_tenths(12.0f32) == "12.0" && fmt_tenths(0.0f32) == "0.0"
+    assert near(path_clamp_duration(0.5f32), 2.0f32) && near(path_clamp_duration(500.0f32), 120.0f32)
+    assert near(path_clamp_cli_duration(0.34f32), 0.34f32) && near(path_clamp_cli_duration(9999.0f32), 3600.0f32)
+}
+
+test "timeline: Studio camera-path controls, rows and button/cycle/slider wiring" {
+    let presets = scene.builtin_presets()
+    let q = QuickState.new()
+    q.set_studio_tab(2u64)
+    q.studio_scroll = 0.0f32
+    let panel = Rect.new(48.0f32, 48.0f32, 320.0f32, 600.0f32)
+    let view = Rect.new(48.0f32, 88.0f32, 320.0f32, 520.0f32)
+    let rows = studio_build_rows(q, panel, view)
+    // Locate the path section + its controls in the Camera tab row list.
+    let found_sec: bool = false
+    let found_add: bool = false
+    let found_remove: bool = false
+    let found_clear: bool = false
+    let found_play: bool = false
+    let found_anim: bool = false
+    let found_fps: bool = false
+    let found_ease: bool = false
+    let found_dur: bool = false
+    let found_head: bool = false
+    let found_prev: bool = false
+    let found_keys: bool = false
+    let found_dir: bool = false
+    let found_last: bool = false
+    let ri: u64 = 0u64
+    while ri < rows.n {
+        let r = rows.items[ri]
+        if r.kind == RK_SECTION && r.id == SEC_CAM_PATH { found_sec = true }
+        if r.id == CID_B_PATH_ADD && r.kind == RK_BUTTON { found_add = true }
+        if r.id == CID_B_PATH_REMOVE && r.kind == RK_BUTTON { found_remove = true }
+        if r.id == CID_B_PATH_CLEAR && r.kind == RK_BUTTON { found_clear = true }
+        if r.id == CID_B_PATH_PLAY && r.kind == RK_BUTTON { found_play = true }
+        if r.id == CID_B_ANIM_RENDER && r.kind == RK_PRIMARY { found_anim = true }
+        if r.id == CID_C_ANIM_FPS && r.kind == RK_CYCLE { found_fps = true }
+        if r.id == CID_C_PATH_EASE && r.kind == RK_CYCLE { found_ease = true }
+        if r.id == CID_T_PATH_DURATION && r.kind == RK_SLIDER { found_dur = true }
+        if r.id == CID_T_PATH_PLAYHEAD && r.kind == RK_SLIDER { found_head = true }
+        if r.id == CID_G_PATH_PREVIEW && r.kind == RK_TOGGLE { found_prev = true }
+        if r.id == I_PATH_KEYS && r.kind == RK_INFO { found_keys = true }
+        if r.id == I_ANIM_DIR && r.kind == RK_INFO2 { found_dir = true }
+        if r.id == I_ANIM_LAST && r.kind == RK_INFO2 { found_last = true }
+        ri += 1u64
+    }
+    assert found_sec && found_add && found_remove && found_clear && found_play && found_anim
+    assert found_fps && found_ease && found_dur && found_head && found_prev && found_keys && found_dir && found_last
+    assert studio_section_label(SEC_CAM_PATH) == "Camera path & animation"
+    assert studio_button_label(CID_B_PATH_ADD, 0u32) == "Add key here"
+    assert studio_button_label(CID_B_BATCH, 0u32) == "Render batch" // existing labels untouched
+    assert studio_slider_label(CID_T_PATH_DURATION) == "Duration" && studio_slider_label(CID_T_PATH_PLAYHEAD) == "Playhead"
+    assert near(studio_slider_min(CID_T_PATH_DURATION), 2.0f32) && near(studio_slider_max(CID_T_PATH_DURATION), 120.0f32)
+    assert studio_slider_dec(CID_T_PATH_DURATION) == 0u8 && studio_slider_dec(CID_T_PATH_PLAYHEAD) == 1u8
+    assert studio_cycle_label(CID_C_PATH_EASE) == "Easing" && studio_cycle_label(CID_C_ANIM_FPS) == "FPS"
+    assert studio_toggle_label(CID_G_PATH_PREVIEW) == "Preview path"
+
+    // Button: Add key here captures the current camera at the playhead.
+    studio_control_click(mut q, CID_B_PATH_ADD, 0u32, false, presets.view_of())
+    assert q.path.keys.len() == 1u64 && q.path_keys_n == 1u64
+    assert studio_info_value(q, StudioInfo.new(), I_PATH_KEYS) == "1 key"
+    // Duration slider: snaps to whole seconds, 2..120.
+    let track = Rect.new(108.0f32, 0.0f32, 150.0f32, 30.0f32)
+    let dv = studio_slider_value_from_x(CID_T_PATH_DURATION, 108.0f32 + 75.0f32, track)
+    studio_slider_set(mut q, CID_T_PATH_DURATION, dv)
+    assert near(q.path_duration(), 61.0f32)
+    studio_slider_set(mut q, CID_T_PATH_DURATION, 10.0f32)
+    assert near(q.path_duration(), 10.0f32)
+    // Playhead slider maps the track fraction onto 0..duration, pauses and turns Preview on.
+    let pv = studio_slider_value_from_x_q(q, CID_T_PATH_PLAYHEAD, 108.0f32 + 75.0f32, track)
+    assert near(pv, 5.0f32)
+    studio_slider_set(mut q, CID_T_PATH_PLAYHEAD, pv)
+    assert near(q.path_time(), 5.0f32) && q.path_preview == true && q.path_playing == false
+    assert near(studio_slider_t(q, CID_T_PATH_PLAYHEAD), 0.5f32)
+    assert studio_slider_text(mut q, CID_T_PATH_PLAYHEAD) == "5.0 s"
+    assert studio_slider_text(mut q, CID_T_PATH_DURATION) == "10 s"
+    // Double-click resets: playhead -> 0, duration -> 12 s.
+    studio_slider_reset(mut q, CID_T_PATH_PLAYHEAD)
+    assert near(q.path_time(), 0.0f32)
+    studio_slider_reset(mut q, CID_T_PATH_DURATION)
+    assert near(q.path_duration(), 12.0f32)
+
+    // Easing cycle: Smooth (default, inactive) -> Linear (active) -> Smooth.
+    assert studio_cycle_value(q, CID_C_PATH_EASE) == "Smooth" && studio_cycle_active(q, CID_C_PATH_EASE) == false
+    studio_control_click(mut q, CID_C_PATH_EASE, 0u32, false, presets.view_of())
+    assert q.path.easing is .Linear && studio_cycle_value(q, CID_C_PATH_EASE) == "Linear"
+    assert studio_cycle_active(q, CID_C_PATH_EASE) == true
+    studio_control_click(mut q, CID_C_PATH_EASE, 0u32, false, presets.view_of())
+    assert q.path.easing is .Smooth
+    // FPS cycle: 24 (default) -> 30 -> 60 -> 30 (prev); active when not default.
+    assert studio_cycle_value(q, CID_C_ANIM_FPS) == "24" && studio_cycle_active(q, CID_C_ANIM_FPS) == false
+    studio_control_click(mut q, CID_C_ANIM_FPS, 0u32, false, presets.view_of())
+    assert q.anim_fps == 30u32 && studio_cycle_value(q, CID_C_ANIM_FPS) == "30" && studio_cycle_active(q, CID_C_ANIM_FPS) == true
+    studio_control_click(mut q, CID_C_ANIM_FPS, 0u32, false, presets.view_of())
+    assert q.anim_fps == 60u32
+    studio_control_click(mut q, CID_C_ANIM_FPS, 0u32, true, presets.view_of()) // left arrow: prev
+    assert q.anim_fps == 30u32
+
+    // Preview toggle + Play/Pause wiring.
+    studio_control_click(mut q, CID_G_PATH_PREVIEW, 0u32, false, presets.view_of())
+    assert q.path_preview == false // was on from scrubbing -> off
+    studio_control_click(mut q, CID_G_PATH_PREVIEW, 0u32, false, presets.view_of())
+    assert q.path_preview == true && q.path_camera_on() == true
+    studio_control_click(mut q, CID_B_PATH_PLAY, 0u32, false, presets.view_of())
+    assert q.path_playing == true && studio_button_active(q, CID_B_PATH_PLAY, 0u32) == true
+    studio_control_click(mut q, CID_B_PATH_PLAY, 0u32, false, presets.view_of())
+    assert q.path_playing == false && q.path_preview == false
+    // Render animation button only raises anim_requested (the app loop plans + runs the queue).
+    studio_control_click(mut q, CID_B_ANIM_RENDER, 0u32, false, presets.view_of())
+    assert q.anim_requested == true && q.anim_active == false
+    // Remove last / Clear path: add a key at a new time (3 s), then remove it again.
+    q.path_scrub(3.0f32)
+    studio_control_click(mut q, CID_B_PATH_ADD, 0u32, false, presets.view_of())
+    assert q.path.keys.len() == 2u64
+    studio_control_click(mut q, CID_B_PATH_REMOVE, 0u32, false, presets.view_of())
+    assert q.path.keys.len() == 1u64
+    studio_control_click(mut q, CID_B_PATH_CLEAR, 0u32, false, presets.view_of())
+    assert q.path.keys.len() == 0u64 && q.path_preview == false
+    assert studio_info_value(q, StudioInfo.new(), I_PATH_KEYS) == "0 keys"
+    assert studio_info_value(q, StudioInfo.new(), I_ANIM_DIR) == "—"
+    assert studio_info_value(q, StudioInfo.new(), I_ANIM_LAST) == "—"
+    q.anim_dir_show = "C:\\out\\anim-1"
+    q.anim_last_show = "anim-1.mp4 (36f @ 24 fps)"
+    assert studio_info_value(q, StudioInfo.new(), I_ANIM_DIR) == "C:\\out\\anim-1"
+    assert studio_info_value(q, StudioInfo.new(), I_ANIM_LAST) == "anim-1.mp4 (36f @ 24 fps)"
+}

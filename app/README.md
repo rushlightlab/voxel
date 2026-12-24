@@ -22,6 +22,7 @@ the render loop, and from M5 the **Quick mode** UI shell over the live world. `m
 | `quick_mode.blood` | Quick mode state, layout, interaction and drawing, plus the shared QuickState used by Studio: light rigs (`time_rig`, `look_rig` with 8 preset rigs, static `look_id_at`, `time_in_rig`, `rig_to_params` incl. `emissive_gain`, `leaf_translucency`, `godray_intensity`, `godray_decay`, `micro_pbr`, water mood fields, cloud slab `cloud_altitude`/`cloud_thickness`/`cloud_cover`/`cloud_speed`, particle `particle_kind`/`particle_amount`/`particle_size`/`particle_speed`/`particle_bokeh` and finishing FX `lens_flare`/`leak`/`leak_phase`/`star_filter` fields), preset/filter/FX cycles, `FrameAspect` (6 presets: `Wide16x9`, `Square1x1`, `Portrait4x5`, `Landscape3x2`, `Tall9x16`, `Cinema239`; `next`/`prev`/`toggled`/`label`/`ratio`, `resolve_aspect_arg`, `aspect_is_full`, `frame_rect` center crop/pad guide), recipes (`RECIPE_LABELS`, `RECIPE_IDS`, `RecipeSpec`, `recipe_spec`, `resolve_recipe_arg`, `recipe_active`, `QuickState.apply_recipe`/`next_recipe_apply`), Find-a-shot state (`QuickState.set_shots`/`apply_shot`/`next_shot`, cached `shot_chip_txt`, `refresh_shot_chip`, fixed 5-slot candidate arrays), FX-layer helpers (`fx_layer_count`, `fx_layer_label`, `next_fx_layer`, `fx_layer_has_flare`/`_leak`/`_star`, `resolve_fx_arg`, `apply_fx` with the chip floors flare ≥0.75 / leak ≥0.6 / star ≥0.7), orbit camera helpers (`orbit_eye`, `orbit_drag`, `zoom_distance`), `QuickState` (looks/time/filter/fx_layer/aspect, recipe_idx/recipe_applied, shot candidates, camera mode + pivot + fly pose + `iso_size`/`fly_speed`, held keys, Home targets, `ui_hidden`, `render_requested` + toast, `current_rig` = base rig + Light time + Studio `LookTweaks` + filter + FX layer; Studio tab/scroll/collapse/drag/press state, appearance, `tweaks`, `fov_deg`, still size/template/out_dir overrides, `last_saved_path`/`last_saved_name`, settings revision, reload request, 64-slot format cache), `QuickState.set_camera_mode`/`cycle_camera`/`cycle_fx`/`home_jump`/`step_time`/`set_studio`/`request_render`/`toggle_aspect`, `QuickLayout.compute` (also returns `studio`/`rail`/`panel`/`panel_view`; top bar unchanged; camera chip moves right of the panel in Studio), `QuickState.on_event` (mouse, Studio panel routing, wheel-over-panel scroll, Ctrl+1/Ctrl+2 Quick/Studio, Tab/C, Ctrl+Shift+F next shot, Home, `[`/`]`, H), `QuickState.tick`, `draw_frame_guide` (all non-16:9 aspects)/`draw_topbar`/`draw_canvas_chips`/`draw_statusbar` (shared with `draw_studio`), `draw_quick`. |
 | `shots.blood` | Find-a-shot auto scout: `block_path`, `block_is_interesting` / `shot_block_weight` (0 natural/uninteresting, 1 interesting build block, 2 glassy/emissive bonus; concrete/glass/quartz/bricks/wood building blocks/lanterns/copper/prismarine/wool/terracotta/purpur/… vs natural terrain), `pretty_block_name`, `ShotCandidate` (`center`, `count`, `dominant`, `label`, chunk), `ShotStat`, `shot_suppress_radius` (24-block base, `2*sqrt(count)` for hubs), `select_shot_indices` (score ranking + horizontal NMS), `shot_distance` (`24+sqrt(count)` clamped 26..55), `shot_eye`, `scan_shots_into` (per-chunk count/score/center/dominant top-list accumulation, top 16 ranked, candidates whose orbit eye cell or first 40 % of the sight line is blocked are skipped, up to 5 kept; reusable output buffer). |
 | `still.blood` | Still composition/export: `StillTemplate` (clean / gallery / cinema, `next_template`, `template_name`, `template_title`), `still_template_for` (1:1 → Gallery, 2.39:1 → Cinema, others → Clean), `default_still_size` / `still_target_size` for all six aspects (16:9 3840×2160, 1:1 2048×2048, 4:5 2160×2700, 3:2 3240×2160, 9:16 2160×3840, 2.39:1 3840×1608) + `--size` parsing, pure `still_layout` (full-frame gallery card border inset 3 % per axis at any aspect, credits/logo inside the border, cinema 2.39:1 bars — no bars when the output is already ~2.39:1, letterbox for narrower aspects, pillarbox for wider; clean full-bleed; text scale from the 760 px live reference), `still_view_proj` (vertical-FOV-preserving reprojection for any W/H aspect; Fly/Iso stills use `camera_still_view_proj` with the active camera mode), output naming (`StillName`, `still_file_name_fmt`, `still_output_path_fmt`, `unique_output_path_fmt`, `batch_file_name` / `batch_output_path`, `sanitize_slug`, `path_dir`), formats (`StillFormat` Png/Jpg/Webp, `next_format` / `prev_format`, `format_name` / `format_ext` / `format_title`, `resolve_format_arg`, `format_for_path`), still option parsing/clamping (`parse_samples_arg` / `clamp_samples` 1..32, `parse_quality_arg` / `clamp_quality` 1..100 default 92, `batch_preview_size`), accumulation (`halton`, `sample_jitter` Halton(2,3) in [-0.5, 0.5) px, `jitter_view_proj` clip-space row0/row1 jitter, exact sRGB helpers `srgb_u8_to_linear` / `linear_to_srgb_u8` / `srgb_linear_lut`, `accumulate_sample` / `resolve_accumulated` linear-light averaging with coverage alpha), `LogoImage` + `load_logo` (pkg/image decode + Lanczos cap), `build_still_overlay` (overlay-only UI batches: guide/border/credits/mark + logo image quads, multi-copy soft shadow so credits read on white backdrops), `render_still_encoded` (single-sample direct GPU RGBA8 path, or N jittered `App.still_render` calls accumulated in linear light → PNG / JPG / WebP encode; transparent matte sets `BACKDROP_TRANSPARENT` and keeps alpha, JPG flattens over white). |
+| `timeline.blood` | Camera paths & timeline + animation export (M18, pure/tested): `PathEase` (Linear / Smooth), `CameraKey` (`time_s`, `eye`, `target`, `fov_deg`), `CameraPose`, `CameraPath` (keys sorted by time, `duration_s` 2..120 s default 12, easing), `ease_param` (smoothstep), `catmull_rom`/`catmull_rom3`, `sample_path`/`sample_keys` (1 key constant, 2 keys eased lerp, 3+ keys uniform Catmull-Rom with clamped endpoints, fov lerp, time clamp), `path_view_proj`/`path_still_view_proj`, `capture_key` (Orbit/Fly/Iso), `QuickState` path helpers on the `path: CameraPath` field (`path_duration`, `path_time`, `path_camera_on`, `path_pose_if_active`, `effective_focus_dist`, `path_upsert_key`, `path_add_key_here`, `path_remove_last`, `path_clear`, `path_set_duration`, `path_scrub`, `path_play_toggle`, `path_preview_toggle`, `path_tick`, cached `path_chip_txt`/`path_keys_txt`), CLI parser `parse_path_keys_arg`, `scale_path_keys_to_duration`, animation plan (`anim_frame_count`, `anim_frame_time`, `anim_frame_base`/`anim_frame_name`/`anim_frame_path`, `anim_input_pattern`, `anim_output_paths`, `ffmpeg_encode_args`, `anim_fps_step`), `find_ffmpeg`/`run_process_argv`. |
 | `app_tests.blood` | Pure-logic tests (tokens, hit testing, time→sun arc, time/preset rigs incl. HDR post/cloud/moon/star values, 8 preset rigs / backdrop / mist / DOF / tilt-shift expectations, 10-filter table + `apply_filter` merge + `--filter` parsing, `SceneParams` mapping, clock formatting, slider mapping, aspect + frame-guide geometry, orbit drag / zoom clamps, recipe/filter cycles, `QuickState` transitions incl. filter reset + custom time keeping rig defaults; still target sizes + `--size`/template parsing, gallery/clean/cinema layout geometry, output naming + paths, 1:1 vertical-FOV projection, render request + toast; M9: camera mode cycle/hints/`--camera` parsing, orbit/iso pan math + distance scaling + Y clamp, iso zoom and fly speed steps, Fly look/pitch clamp/move vector/boost/slow, orbit↔fly view-direction preservation, iso ortho projection finite/centered/aspect-aware + still view-proj per mode, Home spawn/player alternation, re-center threshold inside/outside + chunk guard, `[`/`]` time step wrap + Custom chip, held-key bitset helpers; finishing FX: rig `lens_flare`/`leak`/`leak_phase`/`star_filter` values per look, `rig_to_params`/`time_in_rig`/`apply_filter`/`apply_world_params` passthrough, FX layer labels/cycle/`--fx` parsing, chip floor merge + preset reset + still params, `+ Effect` / `FX: …` QuickState cycle). |
 
 ## Flags
@@ -42,6 +43,9 @@ voxel [--world <folder>] [--jar <path>] [--radius N] [--demo mesh|gradient]
       [--batch <outdir>] [--batch-recipes a,b,c] [--batch-size WxH] [--headless] [--clock S]
       [--clip cylinder,R|box,HW,HD] [--clip-y BOT,TOP] [--clip-center X,Z] [--no-clip]
       [--mat RULE ...]
+      [--path-keys "t|ex,ey,ez|tx,ty,tz[|fov];..."] [--path-ease linear|smooth]
+      [--path-duration S] [--seconds S] [--anim DIR] [--anim-frames DIR]
+      [--video OUT.mp4] [--fps N]
 ```
 
 - `--world DIR` — render a Minecraft Java world around the player/spawn (the only mode with the
@@ -59,6 +63,36 @@ voxel [--world <folder>] [--jar <path>] [--radius N] [--demo mesh|gradient]
   follow the orbit pivot). The Y base still comes from the pivot. Studio "Center on pivot"
   returns to pivot-following.
 - `--no-clip` — force the clip off (overrides settings.json and `--recipe diorama_card`).
+- `--path-keys "SPEC"` — camera path keyframes (world mode; see "Camera paths & timeline (M18)"):
+  `t|ex,ey,ez|tx,ty,tz[|fov];...` — `t` seconds (0..3600), eye and look-at target in world blocks,
+  optional vertical fov (default 45, 1..179); `;`-separated keys are sorted by time, duplicate
+  times / bad numbers / > 32 keys exit 2 with a message. Sets the in-app path (duration defaults
+  to the last key time, or 12 s if that is 0) without moving the interactive camera.
+- `--path-ease linear|smooth` — per-segment easing for the path (default `smooth` = smoothstep
+  ease-in-out; `linear` = constant speed along each segment).
+- `--path-duration S` (alias `--seconds S`) — path duration in seconds (0.05..3600); rescales all
+  key times so the last key lands at `S` (e.g. keys at 0/1.5/3 with `--seconds 0.34` → 0/0.17/0.34
+  for a 4-frame clip at 12 fps). In-app the Duration slider (2..120 s) does not rescale keys; time
+  past the last key holds its pose.
+- `--anim DIR` (alias `--anim-frames DIR`) — CLI animation export (world mode, requires
+  `--path-keys`): renders `max(1, round(duration × fps))` frames with the still pipeline at the
+  current output settings (`--size`, `--format`, `--renderer raster|pathtrace`, `--pt-samples`,
+  `--samples`, `--template`, `--credits/--logo/--mark`, `--transparent`, `--aspect`) into
+  `DIR/frame-0001.<ext>`... (frame `i` is sampled at `t = i / fps`, clamped to the duration; the
+  animation clock is still clock + frame time so clouds/water drift along the clip). Prints
+  `anim: N frames (F fps, S s, WxH, fmt) -> DIR`, `anim: frame i/N -> path (M ms)` per frame and
+  `anim frames saved: DIR (N frames, X ms)`; exits 0 (5 on any frame failure). Template, size and
+  format defaults are exactly the still defaults (Clean / aspect default size / PNG). Cannot be
+  combined with `--render` or `--batch`.
+- `--video OUT.mp4` — after the frames are written, encode them via ffmpeg (argv spawn, no shell)
+  to H.264 MP4 (`-framerate FPS -i <dir>/frame-%04d.<ext> -c:v libx264 -pix_fmt yuv420p -crf 18
+  -movflags +faststart`). With `--anim DIR` writes `OUT.mp4`; alone uses
+  `<out>/anim-cli-<stamp>/` for frames and writes `OUT.mp4`; ffmpeg is `VOXEL_FFMPEG` when set to
+  an existing file, else `ffmpeg.exe` found on PATH (`std.sys.which`). Prints
+  `video: wrote OUT (N frames @ F fps, X ms)`; missing ffmpeg or a non-zero ffmpeg exit prints
+  `error: video: ...; frames kept in DIR` and exits 5 (frames stay on disk). Cannot be combined
+  with `--render` or `--batch`.
+- `--fps N` — animation frame rate 1..120 (default 24; the Studio FPS cycle offers 12/24/30/60).
 - `--studio` — start in Studio mode (48 px rail + 320 px panel over the world) instead of Quick.
 - `--no-settings` — skip loading and saving `%LOCALAPPDATA%\Voxel\settings.json` and
   `%LOCALAPPDATA%\Voxel\materials.json` (deterministic captures/smoke runs). Without it the app
@@ -269,6 +303,12 @@ Layout follows `docs/ui-drafts.md` "Draft 1 — Quick mode", scaled to the live 
     streams in around it on the next frame.
   - **`[` / `]`** — time −/+ 1 hour (Shift: 10 min), wrapped 0..24; calls the same custom-time
     path as the Light slider so the look chip flips to `Custom ▾`.
+  - **`K`** — capture the current camera as a path key at the playhead (`Shift+K` removes the last
+    key); **`L`** — play / pause the camera path preview (loops at the Duration). Keys do not
+    conflict with Fly movement (WASD/QE) or modifier shortcuts. While playing / previewing, a
+    `Path 3.2s / 12.0s` chip (accent hairline + dot when live) sits below the camera chip and a
+    timeline pill (track, key ticks, playhead) sits bottom-center of the viewport; both hide when
+    the path is empty.
   - **`H`** — toggle hiding the UI/overlays (world only, no frame guide or chips; window
     title and fps keep updating). **Esc** clears held keys, drags and mouse capture (never
     quits); focus loss also clears held keys and releases capture.
@@ -518,7 +558,12 @@ F9, wheel zoom over the viewport, RMB orbit/pan). Stills and `--frames` work unc
 - **Camera:** section `Camera` — Orbit / Fly / Iso buttons (`set_camera_mode`, state-preserving),
   Field of view `25..80°` (applies to live `fov_y` and stills; default 45), Elevation `−5..85°`
   and Azimuth `−180..180°` (Orbit/Iso; drives the orbit camera), Iso size `20..200 b` (Iso),
-  Fly speed `2..120 b/s` + Fly yaw `-180..180°` + Fly pitch `-89..89°` (Fly). Section `Clip
+  Fly speed `2..120 b/s` + Fly yaw `-180..180°` + Fly pitch `-89..89°` (Fly). Section `Camera
+  path & animation` (M18) - `Keys` info (`3 keys`), `Add key here` | `Remove last`, `Clear path`
+  | `Play / Pause`, `Easing` cycle (Smooth / Linear), `Duration` `2..120 s` (whole seconds),
+  `Playhead` `0..duration` (scrubbing pauses and turns Preview on), `Preview path` toggle, `FPS`
+  cycle (12 / 24 / 30 / 60), `Render animation` primary button, `Output` (frames folder) and
+  `Last animation` (`anim-….mp4 (36f @ 12 fps)`) two-line info rows. Section `Clip
   region` (M17) - `Clip region` toggle, `Shape` cycle (Cylinder/Box), `Radius` `8..120 b`
   (cylinder) or `Half width` + `Half depth` `8..120 b` (box), `Bottom offset` `-80..0 b`, `Top
   offset` `0..120 b`, `Center on pivot` button and a `Clip` info row (`Off` or e.g. `cylinder
@@ -1781,3 +1826,168 @@ base; rules refine them per block).
 - Light candidate selection is unchanged (nearest 64 of 512 uploaded per frame): a world-scope
   rule that makes hundreds of blocks emissive near the camera can push distant lanterns out of
   the 64 uploaded lights.
+
+## Camera paths & timeline + animation export (M18)
+
+Keyframed camera paths with spline interpolation, easing, live preview playback, a Studio
+timeline section, and image-sequence / MP4 (ffmpeg) export — in-app and headless from the CLI.
+
+### Model (`app/timeline.blood`, pure, tested)
+
+- `CameraKey { time_s, eye, target, fov_deg }` (`Copy`), `CameraPose { eye, target, fov_deg }`,
+  `CameraPath { keys: Vec<CameraKey>, duration_s, easing: PathEase }`; `PathEase { Linear, Smooth }`
+  (default `Smooth`). Keys are kept sorted by time (upsert replaces a key within 1 ms, new keys are
+  inserted in order; cap `PATH_MAX_KEYS = 32`). Duration slider 2..120 s, default 12 s. 1 key = a
+  static pose; 2+ keys = motion.
+- **Sampling** (`sample_path(path, t)` / `sample_keys(keys, duration, easing, t)`): `t` is clamped
+  to `[0, duration]`; times before the first key / after the last key hold the first / last pose.
+  1 key: constant. 2 keys: linear lerp of eye/target/fov. 3+ keys: **uniform Catmull-Rom** on
+  eye and target separately with the first/last keys duplicated as phantom neighbours (so the
+  curve passes exactly through every key; fov is lerped between the two segment keys). Each
+  segment's local parameter `u` is run through `ease_param`: Linear = `u`, Smooth = smoothstep
+  `u*u*(3 - 2u)` (zero velocity at every key, so there are no jumps at key times regardless of
+  segment lengths; Linear is position-continuous and velocity-continuous when adjacent segments
+  have equal duration). The dense sweeps and midpoint values are pinned in `app_tests.blood`.
+- **Pose -> projection**: `path_view_proj(pose, aspect)` = `mat4_look_at(eye, target, up)` ×
+  `mat4_perspective(fov_rad_from_deg(pose.fov_deg), aspect, 0.1, 500)` (same parameterization as
+  `orbit_view_proj_fov`); `path_still_view_proj(pose, w, h)` uses `still_view_proj` (vertical FOV
+  preserved, aspect W/H). Up is always +Y (no roll).
+- **Capture** (`capture_key(q)`): Orbit → eye = `orbit_eye(pivot, azimuth, elevation_deg,
+  distance)`, target = pivot; Fly → eye = `fly_pos`, target = `fly_pos + fly_forward(yaw, pitch)
+  * 24`; Iso → eye = `orbit_eye(...)` (the shader eye at `distance`), target = pivot; `fov =
+  q.fov_deg`; `time_s = playhead` (clamped).
+- **Playback / preview on QuickState** (`q.path`, `path_playing`, `path_playhead_s`,
+  `path_preview`, cached `path_keys_txt` / `path_chip_txt`): `playhead` advances by `dt_s` while
+  playing and **loops** (wraps at duration). `Play` sets `path_playing + path_preview`; pausing
+  stops playback and turns Preview off so the camera returns to the user's interactive
+  orbit/fly/iso state; `Preview path` keeps the sampled pose driving the camera while paused so
+  scrubbing the Playhead slider previews the shot (scrubbing pauses + turns Preview on). **q's
+  orbit/fly/iso/fov fields are never overwritten** — sampling only feeds `path_pose_if_active()`,
+  which `app.blood` uses for the live `view_proj`/eye/DOF focus and `render_current_still` uses
+  for stills while active; `light_vp`, shadow anchor and region streaming stay pivot-based.
+  Path state is **in-memory only** (not written to settings.json; path keys are rebuilt via
+  Studio / `--path-keys` on a fresh launch — no `path.json` yet).
+- **HUD**: while the path has keys, `draw_path_overlay` adds a `Path 3.2s / 12.0s` chip below the
+  camera chip (accent hairline + dot while live) and a bottom-center timeline pill (track, accent
+  fill to the playhead, key ticks, playhead knob). Text is slot-cached (`path_refresh_cache`,
+  rebuilt only when the rounded playhead/duration/key count changes), so idle/playback frames
+  stay allocation-free.
+
+### Studio UI — Camera tab → `Camera path & animation`
+
+Placed right below the `Camera` section (fully visible at 1264×721 without scrolling):
+
+| Row | Control |
+|---|---|
+| `Keys` | info: `0 keys` / `1 key` / `3 keys` (cached) |
+| `Add key here` \| `Remove last` | buttons: capture the live camera at the playhead (add/replace, sorted); remove the latest key (stops playback/preview when empty) |
+| `Clear path` \| `Play / Pause` | clear all keys + reset playhead; toggle looping playback (accent hairline while playing) |
+| `Easing` | cycle `Smooth` (default) ↔ `Linear` (accent hairline on Linear) |
+| `Duration` | slider 2..120 s, whole seconds (default 12); shrinking clamps the playhead |
+| `Playhead` | slider 0..duration (track fraction × duration); dragging pauses playback and turns Preview on |
+| `Preview path` | toggle: sampled pose at the playhead drives the live camera / stills while paused (turning it off also stops playback) |
+| `FPS` | cycle 12 / 24 / 30 / 60 (default 24; accent hairline when not 24) |
+| `Render animation` | primary button: queues `round(duration × fps)` frames through the still pipeline into `<out>/anim-<stamp>/frame-0001.<ext>…`, then encodes `<out>/anim-<stamp>.mp4` via ffmpeg |
+| `Output` | two-line info: frames folder of the current/last animation |
+| `Last animation` | two-line info: e.g. `anim-20261223-201240.mp4 (36f @ 12 fps)` (or `N frames, no video`) |
+
+- **Workflow**: set the playhead (or scrub) → toggle `Preview path` off → move the camera (any
+  mode: drag, wheel, sliders, Home, Fly) → `Add key here` / `K` at the new playhead → repeat →
+  `Play / Pause` / `L` to preview, or press Play before `Render animation`.
+- **In-app animation queue** (`QuickState.anim_*`, drained by the app loop): one frame per UI
+  frame after present through `anim_render_next` (shared with the CLI): the path pose at `t =
+  frame / fps` is staged as the camera (saved/restored around the render, interactive state and
+  playhead untouched), the nearest-64 emissive lights are picked for the pose eye, the frame is
+  rendered with the current output size (`--size` / aspect default), format (PNG/JPG/WebP),
+  renderer (raster or DXR path tracing with PT samples/bounces), accumulation samples, template,
+  credits/logo/transparent settings, and saved as `frame-NNNN.<ext>`. Toast shows `Rendering
+  12/144`; when the last frame is written the frames summary is printed, ffmpeg is run
+  synchronously (window blocked ~0.8–1.6 s for short clips; progress pill shows the last
+  `Rendering` count meanwhile), then toast `Saved anim-….mp4` and the `Output` / `Last animation`
+  rows update. With no keys the button shows `Add a key first`.
+- **Keyboard**: `K` add key at playhead, `Shift+K` remove last key, `L` play/pause preview
+  (non-modifier, ignored with Ctrl; no text fields exist). Documented in `--help` + README.
+- **`--anim`/`--video`** share the same `anim_render_next`; the CLI plans the queue after the
+  3-frame warm-up, prints `anim: N frames (F fps, S s, WxH, fmt) -> DIR` + per-frame
+  `anim: frame i/N -> path (M ms)` + `anim frames saved: DIR (N frames, X ms)` + `video: wrote
+  OUT (N frames @ F fps, X ms)`. Frame `i` (0-based) samples `t = i / fps` clamped to duration;
+  animation clock = still clock + `t` (clouds/water/particles drift over the clip; with `--clock`
+  deterministic). Exit codes: 2 bad/missing args, 5 frame or encode failure (frames kept), 0 ok.
+- **ffmpeg**: located via `VOXEL_FFMPEG` (existing file) else `std.sys.which("ffmpeg",
+  .BinaryOnly)` on PATH; run with `std.sys.Process` (`std.sys.SystemProcess` layer provided in
+  `main`, argv array — no shell quoting) using `-y -hide_banner -loglevel error -framerate FPS -i
+  <dir>/frame-%04d.<ext> -c:v libx264 -pix_fmt yuv420p -crf 18 -movflags +faststart <out>`.
+  ffmpeg stays an external dependency (not bundled; Media Foundation encode not implemented).
+
+### Verification (CardyCraft — "Christmas Island" 1.20.1, radius 4, RTX 3060 Laptop)
+
+- **Tests:** `blood test` **202 passed, 0 failed** (was 198; +4 timeline tests: sampling
+  1/2/3-key values + Catmull-Rom midpoint math + continuity + easing variants + clamping + fov;
+  `capture_key` Orbit/Fly/Iso + editing/upsert/replace/sort/cap/play/loop-wrap/pause/preview/
+  scrub/duration clamp; path-keys parser valid/invalid + rescale + frame count/time/naming/
+  ffmpeg args/fps cycle; Studio rows + controls/slider/cycle/toggle/button wiring). `blood check
+  gpu app` ok, `blood lint gpu app` 0 findings.
+- **Smoke:** `--frames 60 --headless` world exit 0 (60 frames, 0.46 s); `--demo mesh` /
+  `--demo gradient` exit 0; `VX_D3D12_DEBUG=1` 4-frame CLI animation exit 0 with zero D3D12 error
+  lines; bad `--path-keys` (`1|0,0|0,0,0`) → `error: path keys: key 1: bad eye '0,0' (want x,y,z)`
+  exit 2; `--anim` without `--path-keys` exit 2; `--path-ease wobbly` exit 2; `--video` to an
+  unwritable path → `error: video: ffmpeg failed (non-zero exit); frames kept in …` + exit 5 with
+  the 2 frames kept; `--video` alone → frames in `<out>/anim-cli-<stamp>/` + mp4, exit 0.
+- **Raster animation (CLI):** 3-key orbit arc around the compound (`0s | 522.98,93.01,920.56 |
+  499.28,68.38,899.78 | 45`, `1.5s | 493.87,86.38,930.48 | … | 42`, `3s | 464.94,84.65,912.28 |
+  … | 48`; pivot = player spawn), `--anim target\m18-anim\frames --video captures\m18-anim.mp4
+  --fps 12 --size 640x360 --renderer raster --headless`: 36 frames in 1050 ms (24–27 ms/frame),
+  ffmpeg encode 1338 ms → `captures\m18-anim.mp4` 926,020 bytes (ffprobe: h264, 640×360,
+  yuv420p, 12/1 fps, 36 frames, 3.000 s); total wall 3.49 s; exit 0.
+- **PT + JPG animation (CLI):** `--renderer pathtrace --pt-samples 8 --format jpg --fps 12
+  --seconds 0.34 --size 320x180` → 4 frames `frame-0001.jpg … frame-0004.jpg` in 467 ms
+  (102–133 ms/frame), ffmpeg 138 ms → `target\m18-pt\anim-pt.mp4` (h264, 320×180, 4 frames,
+  0.333 s), exit 0 (verify frame extension `--format jpg` and PT path).
+- **Scripted Studio test** (`target\m18-ui-test.ps1`, `PostMessage`, `--no-settings --studio
+  --radius 4`, window at (80,60), 1280×760 outer / 1264×721 client): Camera tab → `K` key 1 at
+  0 s → scrub playhead 3 s → Preview off → Azimuth/Elevation slider clicks → `K` key 2 → scrub
+  6 s → Preview off → sliders → `K` key 3 → `Play / Pause` (live HUD `Path 7.5s / 12.0s`, Play
+  button active, Preview on, timeline playhead moving) → capture `m18-ui-preview.png` → pause
+  (interactive camera returns, `Path` chip idle) → capture `m18-ui-camera-path.png` → `F9` →
+  `still saved: …voxel-christmas-island-golden-hour-…png (1280x720, samples 1, 50 ms)` →
+  Duration slider (→ 3 s), FPS prev (24 → 12), `Render animation` → 36 frames in 1990 ms
+  (49–53 ms/frame at 1280×720), ffmpeg 756 ms → `anim-….mp4` (2.9 MB; ffprobe h264 1280×720
+  yuv420p 12/1 fps 36 frames 3.000 s), toast `Saved anim-….mp4`, `Last animation: anim-….mp4
+  (36f @ 12 fps)` → `WM_CLOSE` **exit 0**; no leftover `voxel`/`ffmpeg` processes.
+- **Memory:** 20 s idle in Studio Camera tab open (no keys): private bytes 412.3 → 412.2 MB
+  every 2 s (spread 0.1 MB). 20 s with 1 key playing in a loop (L): 410.1 MB flat every 2 s.
+  48-frame CLI animation (4 s @ 12 fps, 640×360): exit 0, 48 frames in 1404 ms (~29 ms/frame);
+  private bytes 410.1 MB at frame 12, 410.1 at frame 24, 383.1 at frame 48 (peak 643.8 MB is the
+  region-load transient, settles lower; last 347 MB) — bounded, no per-frame growth.
+- **Captures (`captures\`):** `m18-anim-sheet.png` — 2×2 contact sheet of frames 1 / 12 / 24 / 36
+  of the 640×360 arc (camera visibly orbits the snowy compound: front-quarter → side → backlit
+  low angle). `m18-anim.mp4` — the encoded 3 s clip. `m18-ui-camera-path.png` — live Studio
+  Camera tab with the `Camera path & animation` section (`Keys 3 keys`, `Duration 12 s`,
+  `Playhead 8.2 s`, `Preview path Off`, `FPS 24`, `Render animation`, `Output`, `Last animation`),
+  the idle `Path 8.2s / 12.0s` chip and timeline pill with 3 key ticks in the viewport.
+  `m18-ui-preview.png` — mid-playback: `Path 7.5s / 12.0s` chip with accent border + dot,
+  `Play / Pause` active, `Preview path On`, timeline accent fill. `m18-ui-anim.png` — after the
+  in-app render: FPS 12, `Output` frames folder, `Last animation: anim-….mp4 (36f @ 12 fps)`,
+  status-bar toast `Saved anim-….mp4`. `m18-anim-pt.mp4` — the 4-frame 320×180 8 spp JPG
+  path-traced test clip from `--seconds 0.34 --format jpg --renderer pathtrace --pt-samples 8`.
+  (`captures\m18-out\` keeps the in-app still + the in-app mp4; its 36 PNG frames were removed
+  after verification, re-run `target\m18-ui-test.ps1` to regenerate them.)
+
+### Known gaps
+
+- No per-key easing or tangent handles (one path-wide Linear/Smooth easing; uniform Catmull-Rom,
+  no centripetal/time-aware variant), no camera roll, no fov curve beyond per-key fov lerp, no
+  keyframe drag/selection/delete-one editor in the timeline strip (buttons + playhead scrub only;
+  remove is LIFO, replace by re-adding at the same time), no timeline strip clicking to scrub.
+- Time-lapse of time-of-day is not per-key: the clip shares the current look/time-of-day; only
+  the animation clock (clouds/water/particles) advances with frame time.
+- Path is in-memory only (no `path.json` / settings persistence, no `--path-file` JSON import
+  yet); `--path-duration` / `--seconds` rescales key times rather than holding the tail.
+- In-app MP4 encode is a synchronous ffmpeg spawn+wait (the window freezes ~0.8–1.6 s at the end
+  of a clip; no progress bar during encode); ffmpeg is an external dependency (no bundled
+  binary, no Media Foundation fallback); no audio, no GIF/WebM/EXR output, no 16-bit/layered
+  sequences; animation frames are not kept for the clipboard; JPG sequences are 4:4:4 at
+  `--quality` and then encoded yuv420p by ffmpeg.
+- Light selection / shadow frustum / region streaming stay anchored to the orbit pivot, so a
+  path that travels far from the pivot may lose lights or streamed terrain at the extremes;
+  PT frames keep PT's existing gaps (no mist/DOF parity, grain at low spp).

@@ -60,6 +60,7 @@ pub const SEC_CAM_CAMERA: u32 = 10u32;
 pub const SEC_CAM_DOF: u32 = 11u32;
 pub const SEC_CAM_NAV: u32 = 12u32;
 pub const SEC_CAM_CLIP: u32 = 13u32;
+pub const SEC_CAM_PATH: u32 = 14u32;
 pub const SEC_WORLD_INFO: u32 = 20u32;
 pub const SEC_WORLD_ACTIONS: u32 = 21u32;
 pub const SEC_WORLD_SHOTS: u32 = 22u32;
@@ -132,6 +133,10 @@ pub const CID_T_CLIP_HALF_W: u32 = 201u32;
 pub const CID_T_CLIP_HALF_D: u32 = 202u32;
 pub const CID_T_CLIP_BOTTOM: u32 = 203u32;
 pub const CID_T_CLIP_TOP: u32 = 204u32;
+// Camera path & animation sliders (Camera tab -> Camera path & animation): path duration 2..120 s
+// and the playhead 0..duration.
+pub const CID_T_PATH_DURATION: u32 = 210u32;
+pub const CID_T_PATH_PLAYHEAD: u32 = 211u32;
 // Cycles.
 pub const CID_C_FILTER: u32 = 41u32;
 pub const CID_C_PARTICLES: u32 = 42u32;
@@ -148,6 +153,9 @@ pub const CID_C_MAT_COLOR: u32 = 53u32;
 pub const CID_C_RENDERER: u32 = 54u32;
 pub const CID_C_PT_SAMPLES: u32 = 55u32;
 pub const CID_C_PT_BOUNCES: u32 = 56u32;
+// Camera path easing (Linear / Smooth) and animation FPS (12 / 24 / 30 / 60).
+pub const CID_C_PATH_EASE: u32 = 57u32;
+pub const CID_C_ANIM_FPS: u32 = 58u32;
 // Clip region shape cycle (Cylinder <-> Box).
 pub const CID_C_CLIP_SHAPE: u32 = 205u32;
 // Toggles.
@@ -155,6 +163,7 @@ pub const CID_G_DOF: u32 = 50u32;
 pub const CID_G_TRANSPARENT: u32 = 51u32;
 pub const CID_G_MAT_EMISSIVE: u32 = 52u32;
 pub const CID_G_CLIP: u32 = 206u32;
+pub const CID_G_PATH_PREVIEW: u32 = 208u32;
 // Buttons. Preset / FX / size buttons encode the index in both id + arg.
 pub const CID_B_PRESET0: u32 = 60u32; // +0..7
 pub const CID_B_RESET_TWEAKS: u32 = 68u32;
@@ -189,6 +198,11 @@ pub const CID_B_MAT_CLEAR: u32 = 143u32;
 pub const CID_B_MAT_SCOPE0: u32 = 144u32;
 // Clip region button: re-center the clip XZ center + Y base on the current orbit pivot.
 pub const CID_B_CLIP_CENTER: u32 = 207u32;
+pub const CID_B_PATH_ADD: u32 = 215u32;
+pub const CID_B_PATH_REMOVE: u32 = 216u32;
+pub const CID_B_PATH_CLEAR: u32 = 217u32;
+pub const CID_B_PATH_PLAY: u32 = 218u32;
+pub const CID_B_ANIM_RENDER: u32 = 219u32;
 
 // Info row ids (RK_INFO / RK_INFO2).
 pub const I_WORLD_TITLE: u32 = 1u32;
@@ -223,6 +237,9 @@ pub const I_MAT_SCOPE: u32 = 32u32;
 pub const I_MAT_PICK: u32 = 33u32;
 pub const I_MAT_RULES: u32 = 34u32;
 pub const I_CLIP: u32 = 35u32;
+pub const I_PATH_KEYS: u32 = 36u32;
+pub const I_ANIM_DIR: u32 = 37u32;
+pub const I_ANIM_LAST: u32 = 38u32;
 // Rig-info row ids (Finishing → Active effects; RK_RIGINFO).
 pub const R_FILTER: u32 = 1u32;
 pub const R_FX: u32 = 2u32;
@@ -683,6 +700,8 @@ pub fn studio_slider_label(id: u32) -> str {
     if id == CID_T_CLIP_HALF_D { return "Half depth" }
     if id == CID_T_CLIP_BOTTOM { return "Bottom offset" }
     if id == CID_T_CLIP_TOP { return "Top offset" }
+    if id == CID_T_PATH_DURATION { return "Duration" }
+    if id == CID_T_PATH_PLAYHEAD { return "Playhead" }
     "Value"
 }
 
@@ -744,6 +763,8 @@ pub fn studio_slider_min(id: u32) -> f32 {
     if id == CID_T_CLIP_RADIUS || id == CID_T_CLIP_HALF_W || id == CID_T_CLIP_HALF_D { return CLIP_RADIUS_MIN }
     if id == CID_T_CLIP_BOTTOM { return CLIP_BOTTOM_MIN.to_f32() }
     if id == CID_T_CLIP_TOP { return CLIP_TOP_MIN.to_f32() }
+    if id == CID_T_PATH_DURATION { return PATH_DURATION_MIN }
+    if id == CID_T_PATH_PLAYHEAD { return 0.0f32 }
     0.0f32
 }
 
@@ -789,6 +810,8 @@ pub fn studio_slider_max(id: u32) -> f32 {
     if id == CID_T_CLIP_RADIUS || id == CID_T_CLIP_HALF_W || id == CID_T_CLIP_HALF_D { return CLIP_RADIUS_MAX }
     if id == CID_T_CLIP_BOTTOM { return CLIP_BOTTOM_MAX.to_f32() }
     if id == CID_T_CLIP_TOP { return CLIP_TOP_MAX.to_f32() }
+    if id == CID_T_PATH_DURATION { return PATH_DURATION_MAX }
+    if id == CID_T_PATH_PLAYHEAD { return PATH_DURATION_MAX }
     1.0f32
 }
 
@@ -796,9 +819,10 @@ pub fn studio_slider_dec(id: u32) -> u8 {
     if id == CID_T_LIGHT { return 0u8 }
     if id == CID_T_FOV || id == CID_T_ELEV || id == CID_T_AZIMUTH || id == CID_T_ISO_SIZE || id == CID_T_FLY_SPEED
         || id == CID_T_FLY_YAW || id == CID_T_FLY_PITCH || id == CID_T_DOF_FOCUS || id == CID_T_DOF_MAX_BLUR
-        || id == CID_T_CLOUD_ALT || id == CID_T_CLOUD_THICK || clip_slider_id(id) {
+        || id == CID_T_CLOUD_ALT || id == CID_T_CLOUD_THICK || clip_slider_id(id) || id == CID_T_PATH_DURATION {
         return 0u8
     }
+    if id == CID_T_PATH_PLAYHEAD { return 1u8 }
     2u8
 }
 
@@ -817,6 +841,7 @@ pub fn studio_slider_suffix(id: u32) -> str {
     }
     if id == CID_T_MAT_RADIUS { return " b" }
     if clip_slider_id(id) { return " b" }
+    if id == CID_T_PATH_DURATION || id == CID_T_PATH_PLAYHEAD { return " s" }
     ""
 }
 
@@ -840,6 +865,8 @@ pub fn studio_slider_value(q: QuickState, id: u32) -> f32 {
     if id == CID_T_CLIP_HALF_D { return q.clip_half_d }
     if id == CID_T_CLIP_BOTTOM { return q.clip_bottom_off.to_f32() }
     if id == CID_T_CLIP_TOP { return q.clip_top_off.to_f32() }
+    if id == CID_T_PATH_DURATION { return q.path_duration() }
+    if id == CID_T_PATH_PLAYHEAD { return q.path_time() }
     if id == CID_T_DOF_FOCUS {
         if q.tweaks.has_dof_focus { return clamp_f(q.tweaks.dof_focus, studio_slider_min(id), studio_slider_max(id)) }
         return clamp_f(camera_focus_dist(q.camera_mode, q.distance), studio_slider_min(id), studio_slider_max(id))
@@ -880,6 +907,8 @@ pub fn studio_slider_t(q: QuickState, id: u32) -> f32 {
     let lo: f32 = studio_slider_min(id)
     let hi: f32 = studio_slider_max(id)
     if hi <= lo { return 0.0f32 }
+    // Playhead spans 0..duration (its max follows the Duration slider, not the 120 s cap).
+    if id == CID_T_PATH_PLAYHEAD { return clamp01(q.path_time() / q.path_duration()) }
     clamp01((studio_slider_value(q, id) - lo) / (hi - lo))
 }
 
@@ -890,6 +919,17 @@ pub fn studio_slider_value_from_x(id: u32, mx: f32, track: Rect) -> f32 {
     let hi: f32 = studio_slider_max(id)
     let t: f32 = if track.w > 0.0f32 { clamp01((mx - track.x) / track.w) } else { 0.0f32 }
     clamp_f(lo + (hi - lo) * t, lo, hi)
+}
+
+/// Mouse-x value for Studio slider `id` with the live `QuickState`: the Playhead slider maps the
+/// track fraction onto 0..path duration (its range follows Duration); every other slider uses the
+/// static range of `studio_slider_value_from_x`.
+pub fn studio_slider_value_from_x_q(q: QuickState, id: u32, mx: f32, track: Rect) -> f32 {
+    if id == CID_T_PATH_PLAYHEAD {
+        let t: f32 = if track.w > 0.0f32 { clamp01((mx - track.x) / track.w) } else { 0.0f32 }
+        return q.path_duration() * t
+    }
+    studio_slider_value_from_x(id, mx, track)
 }
 
 /// Sets Studio slider `id` to `v` (clamped), flipping the matching override flag.
@@ -919,6 +959,10 @@ pub fn studio_slider_set(mut q: QuickState, id: u32, v: f32) {
     if id == CID_T_CLIP_HALF_D { q.clip_half_d = round_dec(val, 0u8); return }
     if id == CID_T_CLIP_BOTTOM { q.clip_bottom_off = round_dec(val, 0u8).to_i32(); return }
     if id == CID_T_CLIP_TOP { q.clip_top_off = round_dec(val, 0u8).to_i32(); return }
+    // Path duration snaps to whole seconds (2..120); scrubbing the playhead pauses playback and
+    // turns Preview on so the live camera follows the scrubbed pose.
+    if id == CID_T_PATH_DURATION { q.path_set_duration(round_dec(val, 0u8)); return }
+    if id == CID_T_PATH_PLAYHEAD { q.path_scrub(val); return }
     let t = q.tweaks.clone()
     if id == CID_T_EXPOSURE { t.has_exposure = true; t.exposure_mul = val }
     else if id == CID_T_BLOOM { t.has_bloom = true; t.bloom = val }
@@ -972,6 +1016,14 @@ pub fn studio_slider_reset(mut q: QuickState, id: u32) {
     if id == CID_T_MAT_TINT_R || id == CID_T_MAT_TINT_G || id == CID_T_MAT_TINT_B || id == CID_T_MAT_LIGHT
         || id == CID_T_MAT_RADIUS {
         mat_slider_reset(mut q, id)
+        return
+    }
+    if id == CID_T_PATH_DURATION {
+        q.path_set_duration(PATH_DURATION_DEFAULT)
+        return
+    }
+    if id == CID_T_PATH_PLAYHEAD {
+        q.path_scrub(0.0f32)
         return
     }
     if clip_slider_id(id) {
@@ -1096,6 +1148,8 @@ pub fn studio_cycle_label(id: u32) -> str {
     if id == CID_C_MAT_TEX { return "Texture" }
     if id == CID_C_MAT_COLOR { return "Light colour" }
     if id == CID_C_CLIP_SHAPE { return "Shape" }
+    if id == CID_C_PATH_EASE { return "Easing" }
+    if id == CID_C_ANIM_FPS { return "FPS" }
     "Cycle"
 }
 
@@ -1130,6 +1184,8 @@ pub fn studio_cycle_value(q: QuickState, id: u32) -> str {
         }
     }
     if id == CID_C_CLIP_SHAPE { return clip_shape_title(q.clip_shape) }
+    if id == CID_C_PATH_EASE { return q.path.easing.label() }
+    if id == CID_C_ANIM_FPS { return "${q.anim_fps}" }
     ""
 }
 
@@ -1166,6 +1222,9 @@ pub fn studio_cycle_active(q: QuickState, id: u32) -> bool {
         }
     }
     if id == CID_C_CLIP_SHAPE { return q.clip_shape == CLIP_SHAPE_BOX }
+    // Easing default is Smooth; the accent hairline marks the non-default Linear override.
+    if id == CID_C_PATH_EASE { return q.path.easing is .Linear }
+    if id == CID_C_ANIM_FPS { return q.anim_fps != ANIM_FPS_DEFAULT }
     false
 }
 
@@ -1219,6 +1278,10 @@ pub fn studio_cycle_step(mut q: QuickState, id: u32, prev: bool) {
         q.clip_dirty = true
         q.refresh_clip_label()
         q.settings_rev += 1u64
+    } else if id == CID_C_PATH_EASE {
+        q.path.easing = if prev { q.path.easing.prev() } else { q.path.easing.next() }
+    } else if id == CID_C_ANIM_FPS {
+        q.anim_fps = anim_fps_step(q.anim_fps, prev)
     }
 }
 
@@ -1256,6 +1319,11 @@ pub fn studio_button_label(id: u32, arg: u32) -> str {
     if id == CID_B_MAT_SCOPE0 + 2u32 { return "Connected" }
     if id == CID_B_MAT_SCOPE0 + 3u32 { return "Box" }
     if id == CID_B_CLIP_CENTER { return "Center on pivot" }
+    if id == CID_B_PATH_ADD { return "Add key here" }
+    if id == CID_B_PATH_REMOVE { return "Remove last" }
+    if id == CID_B_PATH_CLEAR { return "Clear path" }
+    if id == CID_B_PATH_PLAY { return "Play / Pause" }
+    if id == CID_B_ANIM_RENDER { return "Render animation" }
     "Button"
 }
 
@@ -1277,6 +1345,8 @@ pub fn studio_button_active(q: QuickState, id: u32, arg: u32) -> bool {
     if id >= CID_B_MAT_SCOPE0 && id < CID_B_MAT_SCOPE0 + 4u32 {
         return mat_scope_button_active(q, id - CID_B_MAT_SCOPE0)
     }
+    if id == CID_B_PATH_PLAY { return q.path_playing }
+    if id == CID_B_ANIM_RENDER { return q.anim_active }
     false
 }
 
@@ -1358,6 +1428,12 @@ pub fn studio_control_click(
     if id == CID_B_MAT_PICK_BLOCK { mat_arm_pick(mut q, MAT_PICK_BLOCK); return }
     if id == CID_B_MAT_CLEAR { mat_clear_rules(mut q); return }
     if id == CID_B_CLIP_CENTER { q.clip_center_pivot(); return }
+    if id == CID_B_PATH_ADD { q.path_add_key_here(); return }
+    if id == CID_B_PATH_REMOVE { q.path_remove_last(); return }
+    if id == CID_B_PATH_CLEAR { q.path_clear(); return }
+    if id == CID_B_PATH_PLAY { q.path_play_toggle(); return }
+    if id == CID_B_ANIM_RENDER { q.anim_requested = true; return }
+    if id == CID_G_PATH_PREVIEW { q.path_preview_toggle(); return }
     if id == CID_G_CLIP {
         q.clip_enabled = !q.clip_enabled
         q.clip_dirty = true
@@ -1376,7 +1452,7 @@ pub fn studio_control_click(
     if id == CID_C_FILTER || id == CID_C_PARTICLES || id == CID_C_FX || id == CID_C_ASPECT || id == CID_C_TEMPLATE
         || id == CID_C_FORMAT || id == CID_C_SAMPLES || id == CID_C_RENDERER || id == CID_C_PT_SAMPLES
         || id == CID_C_PT_BOUNCES || id == CID_C_MAT_CLASS || id == CID_C_MAT_TEX || id == CID_C_MAT_COLOR
-        || id == CID_C_CLIP_SHAPE {
+        || id == CID_C_CLIP_SHAPE || id == CID_C_PATH_EASE || id == CID_C_ANIM_FPS {
         studio_cycle_step(mut q, id, prev)
     }
 }
@@ -1593,6 +1669,9 @@ pub fn studio_info_label(id: u32) -> str {
     if id == I_MAT_PICK { return "Pick" }
     if id == I_MAT_RULES { return "Rules" }
     if id == I_CLIP { return "Clip" }
+    if id == I_PATH_KEYS { return "Keys" }
+    if id == I_ANIM_DIR { return "Output" }
+    if id == I_ANIM_LAST { return "Last animation" }
     "Info"
 }
 
@@ -1630,6 +1709,9 @@ pub fn studio_info_value(q: QuickState, info: StudioInfo, id: u32) -> str {
     if id == I_MAT_PICK { return mat_pick_hint(q.mat_pick_mode) }
     if id == I_MAT_RULES { return non_empty(q.mat_rules_label) }
     if id == I_CLIP { return non_empty(q.clip_label) }
+    if id == I_PATH_KEYS { return non_empty(q.path_keys_txt) }
+    if id == I_ANIM_DIR { return non_empty(q.anim_dir_show) }
+    if id == I_ANIM_LAST { return non_empty(q.anim_last_show) }
     "—"
 }
 
@@ -1734,6 +1816,7 @@ pub fn studio_section_label(sec: u32) -> str {
     if sec == SEC_CAM_DOF { return "Depth of field" }
     if sec == SEC_CAM_NAV { return "Navigation" }
     if sec == SEC_CAM_CLIP { return "Clip region" }
+    if sec == SEC_CAM_PATH { return "Camera path & animation" }
     if sec == SEC_WORLD_INFO { return "World info" }
     if sec == SEC_WORLD_ACTIONS { return "Actions" }
     if sec == SEC_WORLD_SHOTS { return "Find a shot" }
@@ -1759,6 +1842,7 @@ pub fn studio_toggle_label(id: u32) -> str {
     if id == CID_G_TRANSPARENT { return "Transparent bg" }
     if id == CID_G_MAT_EMISSIVE { return "Makes emissive" }
     if id == CID_G_CLIP { return "Clip region" }
+    if id == CID_G_PATH_PREVIEW { return "Preview path" }
     "Toggle"
 }
 
@@ -1907,6 +1991,27 @@ pub fn studio_build_rows(q: QuickState, panel: Rect, view: Rect) -> StudioRows {
                     rb_row(mut rb, RK_SLIDER, CID_T_FOV, 0u32, STUDIO_ROW_H)
                 }
             }
+            rb.y += 6.0f32
+        }
+        // Camera path & animation (M18): key capture, duration/easing/playhead/Preview, and the
+        // in-app animation export queue (FPS cycle + Render animation).
+        rb_section(mut rb, SEC_CAM_PATH)
+        if section_open(q, SEC_CAM_PATH) {
+            rb_row(mut rb, RK_INFO, I_PATH_KEYS, 0u32, STUDIO_INFO_H)
+            rb_grid(mut rb, RK_BUTTON, CID_B_PATH_ADD, 0u32, 2u64, 2u64, 26.0f32, 6.0f32)
+            rb.y += 6.0f32
+            rb_grid(mut rb, RK_BUTTON, CID_B_PATH_CLEAR, 0u32, 2u64, 2u64, 26.0f32, 6.0f32)
+            rb.y += 8.0f32
+            rb_row(mut rb, RK_CYCLE, CID_C_PATH_EASE, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_SLIDER, CID_T_PATH_DURATION, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_SLIDER, CID_T_PATH_PLAYHEAD, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_TOGGLE, CID_G_PATH_PREVIEW, 0u32, STUDIO_ROW_H)
+            rb.y += 4.0f32
+            rb_row(mut rb, RK_CYCLE, CID_C_ANIM_FPS, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_PRIMARY, CID_B_ANIM_RENDER, 0u32, STUDIO_PRIMARY_H + 4.0f32)
+            rb.y += 8.0f32
+            rb_row(mut rb, RK_INFO2, I_ANIM_DIR, 0u32, STUDIO_INFO2_H)
+            rb_row(mut rb, RK_INFO2, I_ANIM_LAST, 0u32, STUDIO_INFO2_H)
             rb.y += 6.0f32
         }
         rb_section(mut rb, SEC_CAM_CLIP)
@@ -2328,6 +2433,7 @@ priv fn draw_studio_row(
             else if r.id == CID_G_TRANSPARENT { q.transparent }
             else if r.id == CID_G_MAT_EMISSIVE { mat_emissive_on(q) }
             else if r.id == CID_G_CLIP { q.clip_enabled }
+            else if r.id == CID_G_PATH_PREVIEW { q.path_preview }
             else { false }
         panel_toggle(app, th, mut b, r.rect, studio_toggle_label(r.id), on, hov)
     } else if r.kind == RK_CYCLE {
@@ -2347,7 +2453,7 @@ priv fn draw_studio_row(
             studio_button_active(q, r.id, r.arg),
         )
     } else if r.kind == RK_PRIMARY {
-        let pressed: bool = q.render_flash > 0.0f32
+        let pressed: bool = q.render_flash > 0.0f32 || (q.press_flash > 0.0f32 && q.press_id == r.id)
         panel_button(app, th, mut b, r.rect, studio_button_label(r.id, r.arg), true, hov, pressed, true)
     } else if r.kind == RK_RIGINFO {
         let rig = q.current_rig()
@@ -2490,7 +2596,7 @@ pub fn studio_on_mouse_down(
             } else {
                 q.studio_drag_id = id
                 q.studio_drag_track = track
-                let v: f32 = studio_slider_value_from_x(id, mx, track)
+                let v: f32 = studio_slider_value_from_x_q(q, id, mx, track)
                 studio_slider_set(mut q, id, v)
             }
             q.last_click_id = id
@@ -2532,7 +2638,7 @@ pub fn studio_on_mouse_down(
 pub fn studio_on_mouse_drag(mut q: QuickState, mx: f32) {
     let id: u32 = q.studio_drag_id
     if id == 0u32 { return }
-    let v: f32 = studio_slider_value_from_x(id, mx, q.studio_drag_track)
+    let v: f32 = studio_slider_value_from_x_q(q, id, mx, q.studio_drag_track)
     studio_slider_set(mut q, id, v)
 }
 

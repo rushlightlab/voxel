@@ -289,7 +289,39 @@ is left uncommitted:
       occlusion in PT, live PT viewport, 4K transient accumulation (133 MB).
 - [ ] Stylised effect cards (cel/outline, pixelate, posterize, halftone, dither, CRT, RGB split, watercolour).
 - [ ] Custom `.vxshader` HLSL post-effect cards.
-- [ ] Camera paths/timeline + image sequence / MP4 export.
+- [x] **Camera paths & timeline + image-sequence / MP4 export** (2026-12-23, M18): `app/timeline.blood`
+      (pure/tested) — `PathEase { Linear, Smooth }` (smoothstep), `CameraKey { time_s, eye, target,
+      fov_deg }`, `CameraPose`, `CameraPath { keys, duration_s (2..120 s UI, default 12), easing }`
+      on `QuickState.path`, `sample_path`/`sample_keys` (1 key static, 2 keys eased lerp, 3+ keys
+      uniform Catmull-Rom with duplicated endpoints on eye/target, fov lerp, clamp to [0, duration],
+      first/last pose holds), `path_view_proj`/`path_still_view_proj` (look-at + vertical-FOV
+      perspective / still reprojection), `capture_key` (Orbit/Fly/Iso; Fly target = pos + forward*24),
+      QuickState playback (`path_playing`, `path_playhead_s`, `path_preview`; Play/Pause loops at
+      duration; scrubbing pauses + turns Preview on; pausing returns the interactive camera; q's
+      orbit/fly/iso fields never overwritten), key editing (upsert-replace within 1 ms, sorted,
+      cap 32, remove last, clear), cached HUD text (`Path 3.2s / 12.0s`) + viewport chip + timeline
+      pill (key ticks + playhead). Studio Camera tab `Camera path & animation` section (Keys info,
+      Add key here | Remove last, Clear path | Play / Pause, Easing cycle, Duration slider 2..120 s,
+      Playhead slider 0..duration, Preview path toggle, FPS cycle 12/24/30/60, Render animation
+      primary, Output + Last animation info rows); keys `K` add at playhead, `Shift+K` remove last,
+      `L` play/pause. In-app animation queue (`anim_render_next`, one frame per UI frame through the
+      still pipeline at current size/format/renderer (raster or DXR PT)/samples/template/credits/
+      logo; frames `<out>/anim-<stamp>/frame-0001.<ext>…`, then ffmpeg → `<out>/anim-<stamp>.mp4`,
+      toasts `Rendering i/N` → `Saved anim-….mp4`). CLI `--path-keys "t|ex,ey,ez|tx,ty,tz[|fov];…"`,
+      `--path-ease linear|smooth`, `--path-duration S` / `--seconds S` (rescales key times),
+      `--anim DIR` / `--anim-frames DIR`, `--video OUT.mp4`, `--fps N` (1..120, default 24); ffmpeg
+      located via `VOXEL_FFMPEG` or `std.sys.which` (PATH), spawned through `std.sys.Process`
+      (`std.sys.SystemProcess` layer in `main`, argv array, no shell); exit 5 on frame/encode
+      failure with frames kept, exit 2 on bad args. 202 workspace tests (+4), check ok, lint 0,
+      `--frames 60` / demos exit 0, debug layer clean; raster 3 s @ 12 fps 640×360 36 frames
+      24–27 ms/frame + mp4 926 KB (1338 ms encode); PT 4 frames 320×180 8 spp JPG 102–133 ms/frame
+      + mp4; scripted Studio test (K×3, Play preview, pause, F9 still, in-app Render animation 36
+      frames 1280×720 50 ms/frame + mp4 2.9 MB) exit 0; 20 s idle flat 412.3→412.2 MB, 20 s playing
+      flat 410.1 MB, 48-frame CLI run 410→383 MB bounded. Captures `m18-anim-sheet.png`,
+      `m18-anim.mp4`, `m18-ui-camera-path.png`, `m18-ui-preview.png`, `m18-ui-anim.png`. Still open:
+      no per-key easing/tangents/roll, no timeline keyframe drag/delete-one, no path persistence or
+      `--path-file` JSON, time-of-day not per-key, synchronous ffmpeg encode (brief UI freeze), ffmpeg
+      external, no audio/GIF/WebM/EXR.
 - [ ] EXR/HDR 16-bit output; layered exports.
 - [x] Legacy version decoders (2026-12-23): 1.13–1.17 `Palette`/`BlockStates` (spanning <1.16, non-spanning
       1.16+, legacy biomes) and 1.8–1.12.2 `Blocks`/`Data`/`Add` + flattening table (`anvil/flatten.blood`, all

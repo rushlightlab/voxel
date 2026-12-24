@@ -66,6 +66,9 @@ pub const KEY_D: i32 = 68i32
 pub const KEY_E: i32 = 69i32
 pub const KEY_F: i32 = 70i32
 pub const KEY_H: i32 = 72i32
+/// `K` = add camera-path key at the playhead (Shift+K = remove last key), `L` = play/pause preview.
+pub const KEY_K: i32 = 75i32
+pub const KEY_L: i32 = 76i32
 pub const KEY_Q: i32 = 81i32
 pub const KEY_S: i32 = 83i32
 pub const KEY_W: i32 = 87i32

@@ -310,9 +310,22 @@ priv fn usage() -> str {
     s.push("  --no-clip     force the clip off (overrides settings and --recipe diorama_card)\n")
     s.push("  --studio      start in Studio mode (48 px rail + 320 px panel over the world)\n")
     s.push("  --no-settings skip loading/saving %LOCALAPPDATA%\\Voxel\\settings.json and materials.json\n")
+    s.push("  --path-keys SPEC  camera path keyframes (world mode):\n")
+    s.push("                \"t|ex,ey,ez|tx,ty,tz[|fov];...\" (t seconds, fov optional default 45)\n")
+    s.push("  --path-ease linear|smooth  per-segment easing (default smooth = ease-in-out)\n")
+    s.push("  --path-duration S  path duration in seconds (aliases --seconds; rescales key times\n")
+    s.push("                so the last key lands at S; default: last key time, else 12 s)\n")
+    s.push("  --anim DIR    CLI animation export (alias --anim-frames): render the path as\n")
+    s.push("                frame-0001.<ext>... in DIR (round(duration*fps) frames, template/size/\n")
+    s.push("                format/renderer from the still flags), one still per frame\n")
+    s.push("  --video OUT.mp4  encode frames to H.264 MP4 via ffmpeg (found on PATH or VOXEL_FFMPEG);\n")
+    s.push("                with --anim DIR writes OUT.mp4; alone uses <out>/anim-cli-<stamp>/\n")
+    s.push("                exit 5 if encoding or any frame fails (frames are kept)\n")
+    s.push("  --fps N       animation frame rate 1..120 (default 24; Studio cycle 12/24/30/60)\n")
     s.push("  controls: Ctrl+1/Ctrl+2 Quick/Studio, Tab/C camera mode, RMB orbit/look,\n")
     s.push("            Shift+RMB/MMB pan, wheel zoom, Fly WASD + Q/E (+Shift x4, Ctrl x0.25),\n")
     s.push("            Home spawn/player focus, [ / ] time -/+ 1 h, H hide UI, F9 render still,\n")
+    s.push("            K add camera-path key at playhead, Shift+K remove last key, L play/pause path,\n")
     s.push("            Ctrl+Shift+F cycle Find-a-shot candidates, Find a shot chip click = next shot,\n")
     s.push("            Esc release mouse / cancel a Materials pick; Studio: wheel over the panel scrolls,\n")
     s.push("            double-click a slider resets; Studio -> Materials (M) edits material rules live\n")
@@ -2104,13 +2117,20 @@ priv fn render_current_still(
     mark: str, has_logo: bool, logo_w: u32, logo_h: u32, logo_rgba: [u8],
     has_water: bool, water_level_y: f32, fxaa_on: bool, particle_mode: i32, dxr_ok: bool,
 ) -> Result<Vec<u8>, str> needs { std.mem.Arena, gpu.Vx } {
-    let eye: [f32; 3] = camera_shade_eye(
-        q.camera_mode, q.pivot, q.azimuth, q.elevation_deg, q.distance, q.fly_pos,
-    )
-    let view_proj = camera_still_view_proj_fov(
-        q.camera_mode, q.pivot, q.azimuth, q.elevation_deg, q.distance, q.fly_pos, q.fly_yaw,
-        q.fly_pitch, q.iso_size, q.fov_deg, width, height,
-    )
+    // Camera: while the camera path drives the view (Preview / Play, or the animation frame pose
+    // staged by `anim_render_next`), the sampled eye/target/fov build the projection; otherwise
+    // the interactive Orbit / Fly / Iso camera state does, exactly as before.
+    let eye: [f32; 3] = match q.path_pose_if_active() {
+        .Some(pose) => pose.eye,
+        .None => camera_shade_eye(q.camera_mode, q.pivot, q.azimuth, q.elevation_deg, q.distance, q.fly_pos),
+    }
+    let view_proj: [f32; 16] = match q.path_pose_if_active() {
+        .Some(pose) => path_still_view_proj(pose, width, height),
+        .None => camera_still_view_proj_fov(
+            q.camera_mode, q.pivot, q.azimuth, q.elevation_deg, q.distance, q.fly_pos, q.fly_yaw,
+            q.fly_pitch, q.iso_size, q.fov_deg, width, height,
+        ),
+    }
     let rig = q.current_rig()
     let rad_f: f32 = radius.to_f32()
     let rad_blocks: f32 = if rad_f > 0.0f32 { rad_f * 16.0f32 } else { 32.0f32 }
@@ -2121,7 +2141,7 @@ priv fn render_current_still(
         apply_world_params(
             rig_to_params(
                 rig, view_proj, eye, light_vp, rad_blocks, elapsed_s, world_pivot[1u64],
-                q.focus_dist(),
+                q.effective_focus_dist(),
             ),
             has_water, water_level_y, fxaa_on,
         ),
@@ -2158,7 +2178,145 @@ priv fn render_current_still(
     )
 }
 
-priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.mem.Arena, std.tasks.Tasks, gpu.Vx } {
+/// Renders one frame of the active animation queue (M18 — shared by the in-app Studio → Camera
+/// "Render animation" button and the CLI `--anim` / `--video` path): samples the camera path at
+/// frame / fps, renders a still through the shared still pipeline (current output size, format,
+/// renderer, template, credits/logo, accumulation/PT settings, clock = still clock + frame time)
+/// into `<anim_dir>/frame-NNNN.<ext>`, prints `anim: frame i/N -> path (M ms)` and advances the
+/// queue. On the last frame it prints `anim frames saved: DIR (N frames, X ms)`, encodes the MP4
+/// via ffmpeg (argv spawn, no shell; skipped when `anim_video` is empty) and updates the in-app
+/// info rows + toast. Returns 0 while frames remain, 1 when the animation finished (result in
+/// q.anim_failed / q.anim_video_ok).
+priv fn anim_render_next(
+    app: gpu.App, mut q: QuickState, rs: RegionState, world_pivot: [f32; 3], radius: i64,
+    still_clock: f32, lights_on: bool, mut light_picks: Vec<LightPick>, mut frame_lights: Vec<gpu.Light>,
+    credits_arg: str, mark_arg: str, has_logo: bool, logo: LogoImage, fxaa_on: bool,
+    particle_mode: i32, dxr_ok: bool,
+) -> u32 needs { std.mem.Arena, gpu.Vx, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let total: u64 = q.anim_frames_total
+    let idx: u64 = q.anim_frame
+    if idx >= total {
+        q.anim_active = false
+        return 1u32
+    }
+    let fps: u32 = q.anim_fps
+    let t_frame: f32 = anim_frame_time(idx, fps, q.path.duration_s)
+    let (aw, ah) = still_target_size(q.aspect, q.still_w > 0u32 && q.still_h > 0u32, q.still_w, q.still_h)
+    // Stage the sampled pose as the camera for this frame (saved / restored around the render so
+    // the user's interactive camera and playhead are untouched).
+    let saved_preview: bool = q.path_preview
+    let saved_playing: bool = q.path_playing
+    let saved_playhead: f32 = q.path_playhead_s
+    q.path_preview = q.path.keys.len() > 0u64
+    q.path_playing = false
+    q.path_playhead_s = tl_clamp(t_frame, 0.0f32, q.path_duration())
+    // Emissive light list for the frame camera (same nearest-64 rule as the live loop).
+    if lights_on {
+        frame_lights.clear()
+        match q.path_pose_if_active() {
+            .Some(pose) => select_lights_into(rs.light_cands, pose.eye, mut light_picks, mut frame_lights),
+            .None => {},
+        }
+    } else {
+        frame_lights.clear()
+    }
+    let _ = app.set_lights(frame_lights)
+    let t0 = std.sys.Clock.now()
+    let res = render_current_still(
+        app, rs.tex_id, aw, ah, q, world_pivot, radius, still_clock + t_frame, lights_on,
+        rs.mesh_ids.view_of(), rs.mesh_origins.view_of(), rs.trans_mesh_ids.view_of(),
+        rs.trans_origins.view_of(), q.effective_template(), credits_arg, mark_arg, has_logo,
+        logo.w, logo.h, logo.rgba.view_of(), rs.has_water, rs.water_level_y, fxaa_on,
+        particle_mode, dxr_ok,
+    )
+    let fms: u64 = (std.sys.Clock.now() - t0) / 1_000_000u64
+    q.path_preview = saved_preview
+    q.path_playing = saved_playing
+    q.path_playhead_s = saved_playhead
+    let dst: str = anim_frame_path(q.anim_dir, idx, q.still_format)
+    match res {
+        .Ok(bytes) => {
+            match save_still_bytes(dst, bytes) {
+                .Ok(path) => {
+                    let line: str = "anim: frame ${idx + 1u64}/${total} -> ${path} (${fms} ms)\n"
+                    let _ = write_out(line)
+                },
+                .Err(m) => {
+                    q.anim_failed += 1u64
+                    let msg: str = "error: anim: frame ${idx + 1u64}: ${m}\n"
+                    let _ = write_out(msg)
+                },
+            }
+        },
+        .Err(m) => {
+            q.anim_failed += 1u64
+            let msg: str = "error: anim: frame ${idx + 1u64}: ${m}\n"
+            let _ = write_out(msg)
+        },
+    }
+    q.anim_frame = idx + 1u64
+    if q.anim_frame < total {
+        q.show_toast("Rendering ${q.anim_frame}/${total}", true, 3.0f32)
+        return 0u32
+    }
+    // --- Last frame: summary + optional MP4 encode (ffmpeg argv, no shell) ---
+    let failed_n: u64 = q.anim_failed
+    let frames_ok: u64 = if total > failed_n { total - failed_n } else { 0u64 }
+    let total_ms: u64 = (std.sys.Clock.now() - q.anim_time0) / 1_000_000u64
+    let dir_line: str = "anim frames saved: ${q.anim_dir} (${frames_ok} frames, ${total_ms} ms)\n"
+    let _ = write_out(dir_line)
+    let video_ok: bool = false
+    if q.anim_video.len() > 0u64 {
+        if failed_n > 0u64 {
+            let msg: str = "error: video: skipped (${failed_n} frame(s) failed); frames kept in ${q.anim_dir}\n"
+            let _ = write_out(msg)
+        } else {
+            match find_ffmpeg() {
+                .Some(ff) => {
+                    let pattern: str = anim_input_pattern(q.anim_dir, q.still_format)
+                    let fargs = ffmpeg_encode_args(pattern, fps, q.anim_video)
+                    let tv0 = std.sys.Clock.now()
+                    let (ok, detail) = run_process_argv(ff, fargs)
+                    let vms: u64 = (std.sys.Clock.now() - tv0) / 1_000_000u64
+                    if ok {
+                        video_ok = true
+                        let line: str = "video: wrote ${q.anim_video} (${frames_ok} frames @ ${fps} fps, ${vms} ms)\n"
+                        let _ = write_out(line)
+                    } else {
+                        let msg: str = "error: video: ffmpeg failed (${detail}); frames kept in ${q.anim_dir}\n"
+                        let _ = write_out(msg)
+                    }
+                },
+                .None => {
+                    let msg: str = "error: video: ffmpeg not found on PATH (install ffmpeg or set VOXEL_FFMPEG); frames kept in ${q.anim_dir}\n"
+                    let _ = write_out(msg)
+                },
+            }
+        }
+    }
+    q.anim_video_ok = video_ok
+    q.anim_active = false
+    q.anim_dir_show = brief_text(q.anim_dir, 46u64)
+    if video_ok {
+        let vname: str = path_basename(q.anim_video)
+        q.anim_last_show = "${brief_text(vname, 30u64)} (${frames_ok}f @ ${fps} fps)"
+        q.anim_last_path = q.anim_video.clone()
+    } else {
+        q.anim_last_show = "${frames_ok} frames, no video"
+        q.anim_last_path = q.anim_dir.clone()
+    }
+    if failed_n == 0u64 && video_ok {
+        let tmsg: str = "Saved ${brief_text(path_basename(q.anim_video), 26u64)}"
+        q.show_toast(tmsg, true, 3.5f32)
+    } else if failed_n == 0u64 {
+        q.show_toast("Saved ${frames_ok} frames", true, 3.5f32)
+    } else {
+        q.show_toast("Animation: ${failed_n} frame(s) failed", false, 3.5f32)
+    }
+    1u32
+}
+
+priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.mem.Arena, std.tasks.Tasks, gpu.Vx, std.sys.Process } {
     let args = std.os.args()
     let demo: str = "mesh"
     let world_arg: str = ""
@@ -2259,6 +2417,20 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     let clip_cz_arg: f32 = 0.0f32
     let has_clip_center_arg: bool = false
     let no_clip_arg: bool = false
+    // Camera path & animation export (M18): --path-keys / --path-ease / --path-duration /
+    // --seconds / --anim DIR / --video OUT / --fps N.
+    let path_keys_arg: Vec<CameraKey> = Vec.new<CameraKey>()
+    let has_path_keys_arg: bool = false
+    let path_ease_arg: PathEase = PathEase.Smooth
+    let has_path_ease_arg: bool = false
+    let path_duration_arg: f32 = PATH_DURATION_DEFAULT
+    let has_path_duration_arg: bool = false
+    let anim_dir_arg: str = ""
+    let has_anim_arg: bool = false
+    let video_arg: str = ""
+    let has_video_arg: bool = false
+    let anim_fps_arg: u32 = ANIM_FPS_DEFAULT
+    let has_anim_fps_arg: bool = false
     let ai: u64 = 0u64
     while ai < args.len() {
         let a: str = args[ai]
@@ -2741,6 +2913,65 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             ai += 1u64
         } else if a == "--no-clip" {
             no_clip_arg = true
+        } else if a == "--path-keys" && ai + 1u64 < args.len() {
+            match parse_path_keys_arg(args[ai + 1u64]) {
+                .Ok(ks) => {
+                    path_keys_arg = ks
+                    has_path_keys_arg = true
+                },
+                .Err(m) => {
+                    let msg: str = "error: ${m}\n"
+                    let _ = write_out(msg)
+                    return 2u8
+                },
+            }
+            ai += 1u64
+        } else if a == "--path-ease" && ai + 1u64 < args.len() {
+            match resolve_path_ease_arg(args[ai + 1u64]) {
+                .Some(e) => {
+                    path_ease_arg = e
+                    has_path_ease_arg = true
+                },
+                .None => {
+                    let _ = write_out("error: --path-ease expects 'linear' or 'smooth'\n")
+                    return 2u8
+                },
+            }
+            ai += 1u64
+        } else if (a == "--path-duration" || a == "--seconds") && ai + 1u64 < args.len() {
+            match tl_parse_f32(args[ai + 1u64]) {
+                .Some(dv) => {
+                    if dv < PATH_CLI_DURATION_MIN || dv > PATH_CLI_DURATION_MAX {
+                        let _ = write_out("error: --path-duration/--seconds expects seconds in 0.05..3600\n")
+                        return 2u8
+                    }
+                    path_duration_arg = dv
+                    has_path_duration_arg = true
+                },
+                .None => {
+                    let _ = write_out("error: --path-duration/--seconds expects a number of seconds\n")
+                    return 2u8
+                },
+            }
+            ai += 1u64
+        } else if (a == "--anim" || a == "--anim-frames") && ai + 1u64 < args.len() {
+            anim_dir_arg = args[ai + 1u64].clone()
+            has_anim_arg = true
+            ai += 1u64
+        } else if a == "--video" && ai + 1u64 < args.len() {
+            video_arg = args[ai + 1u64].clone()
+            has_video_arg = true
+            ai += 1u64
+        } else if a == "--fps" && ai + 1u64 < args.len() {
+            let v = parse_i64(args[ai + 1u64]) ?? -1i64
+            if v >= 1i64 && v <= 120i64 {
+                anim_fps_arg = v.to_u32()
+                has_anim_fps_arg = true
+            } else {
+                let _ = write_out("error: --fps expects an integer in 1..120\n")
+                return 2u8
+            }
+            ai += 1u64
         } else if a == "--studio" {
             studio_flag = true
         } else if a == "--no-settings" {
@@ -2787,6 +3018,34 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     }
     if has_batch_arg && has_render_arg {
         let _ = write_out("error: --render and --batch cannot be combined\n")
+        return 2u8
+    }
+    if has_path_keys_arg && !world_mode {
+        let _ = write_out("error: --path-keys requires --world <folder>\n")
+        return 2u8
+    }
+    if (has_anim_arg || has_video_arg) && !world_mode {
+        let _ = write_out("error: --anim/--video require --world <folder>\n")
+        return 2u8
+    }
+    if (has_anim_arg || has_video_arg) && !has_path_keys_arg {
+        let _ = write_out("error: --anim/--video require --path-keys \"t|ex,ey,ez|tx,ty,tz[|fov];...\"\n")
+        return 2u8
+    }
+    if has_anim_arg && has_render_arg {
+        let _ = write_out("error: --render and --anim cannot be combined\n")
+        return 2u8
+    }
+    if has_anim_arg && has_batch_arg {
+        let _ = write_out("error: --batch and --anim cannot be combined\n")
+        return 2u8
+    }
+    if has_video_arg && has_batch_arg {
+        let _ = write_out("error: --batch and --video cannot be combined\n")
+        return 2u8
+    }
+    if has_video_arg && has_render_arg {
+        let _ = write_out("error: --render and --video cannot be combined\n")
         return 2u8
     }
     // Still watermark/logo inputs: decode the logo once (PNG etc. via pkg/image).
@@ -3051,6 +3310,37 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     }
     q.clip_dirty = false
     q.refresh_clip_label()
+    // Camera path (M18): --path-keys defines the keyframes (sorted by time); --path-duration /
+    // --seconds sets the duration and rescales key times so the last key lands at it; --path-ease
+    // selects Linear / Smooth (default Smooth). Preview stays off so the interactive camera is
+    // untouched; the CLI --anim/--video queue sets the sampled pose per frame.
+    if has_path_keys_arg {
+        let last_t: f32 = if path_keys_arg.len() > 0u64 {
+            path_keys_arg.view_of()[path_keys_arg.len() - 1u64].time_s
+        } else {
+            0.0f32
+        }
+        q.path.duration_s = if has_path_duration_arg {
+            path_clamp_cli_duration(path_duration_arg)
+        } else if last_t > 0.05f32 {
+            path_clamp_cli_duration(last_t)
+        } else {
+            PATH_DURATION_DEFAULT
+        }
+        q.path.easing = if has_path_ease_arg { path_ease_arg } else { PathEase.Smooth }
+        q.path.keys = if has_path_duration_arg {
+            scale_path_keys_to_duration(path_keys_arg, q.path.duration_s)
+        } else {
+            path_keys_arg.clone()
+        }
+        q.path_playhead_s = 0.0f32
+        q.path_playing = false
+        q.path_preview = false
+        q.path_refresh_cache()
+    }
+    if has_anim_fps_arg {
+        q.anim_fps = anim_fps_arg
+    }
     if has_elev_arg {
         q.elevation_deg = elev_deg
     }
@@ -3457,6 +3747,11 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     // In-app batch queue state (one recipe per frame; restored when the last one finishes).
     let batch_snap: BatchState = batch_capture(q)
     let batch_snap_valid: bool = false
+    // Camera path animation export (M18): CLI --anim / --video share the in-app queue
+    // (`q.anim_active`) and `anim_render_next`; one frame per UI loop iteration so the window
+    // stays responsive. `anim_cli_started` flips once the CLI queue has been planned.
+    let anim_mode: bool = world_mode && (has_anim_arg || has_video_arg)
+    let anim_cli_started: bool = false
     let last_png_bytes: Vec<u8> = Vec.new<u8>()
 
     // Reusable per-frame buffers: hoisted out of the loop so the UI batch, translucent sort list
@@ -3640,14 +3935,20 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         if world_mode {
             // Camera driven by QuickState: Orbit/Iso orbit the pivot (RMB/Shift pan/wheel),
             // Fly moves the 6-DOF camera (RMB look, WASD/QE, wheel speed).
-            let eye: [f32; 3] = camera_shade_eye(
-                q.camera_mode, q.pivot, q.azimuth, q.elevation_deg, q.distance, q.fly_pos,
-            )
+            // While the camera path is playing / previewing, the sampled pose drives the live
+            // camera; otherwise the interactive Orbit / Fly / Iso state does.
             let aspect: f32 = if cur_h > 0u32 { cur_w.to_f32() / cur_h.to_f32() } else { 1.0f32 }
-            let view_proj = camera_view_proj_fov(
-                q.camera_mode, q.pivot, q.azimuth, q.elevation_deg, q.distance, q.fly_pos,
-                q.fly_yaw, q.fly_pitch, q.iso_size, q.fov_deg, aspect,
-            )
+            let eye: [f32; 3] = match q.path_pose_if_active() {
+                .Some(pose) => pose.eye,
+                .None => camera_shade_eye(q.camera_mode, q.pivot, q.azimuth, q.elevation_deg, q.distance, q.fly_pos),
+            }
+            let view_proj: [f32; 16] = match q.path_pose_if_active() {
+                .Some(pose) => path_view_proj(pose, aspect),
+                .None => camera_view_proj_fov(
+                    q.camera_mode, q.pivot, q.azimuth, q.elevation_deg, q.distance, q.fly_pos,
+                    q.fly_yaw, q.fly_pitch, q.iso_size, q.fov_deg, aspect,
+                ),
+            }
 
             // Look rig (preset or Light-slider time) + orthographic shadow frustum around the
             // loaded region center: sideways half-extent 1.25x the loaded chunk radius.
@@ -3701,7 +4002,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 apply_world_params(
                     rig_to_params(
                         rig, view_proj, eye, light_vp, rad_blocks, elapsed_s, world_pivot[1u64],
-                        q.focus_dist(),
+                        q.effective_focus_dist(),
                     ),
                     rs.has_water, rs.water_level_y, fxaa_on,
                 ),
@@ -4170,6 +4471,69 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             }
         }
 
+        // --- Camera path animation export (M18): the in-app Studio → Camera "Render animation"
+        //     button sets `anim_requested`; the app loop plans the frames folder + MP4 path and
+        //     queues one frame per UI frame through `anim_render_next` (shared with CLI --anim).
+        if world_mode && q.anim_requested {
+            q.anim_requested = false
+            if q.anim_active {
+                q.show_toast("Animation already running", false, 2.5f32)
+            } else if q.path.keys.len() == 0u64 {
+                q.show_toast("Add a key first", false, 2.5f32)
+            } else {
+                let out_dir_eff: str = if q.out_dir.len() > 0u64 { q.out_dir.clone() } else { default_out_dir() }
+                let stamp: str = wall_stamp()
+                let (adir, avideo) = anim_output_paths(out_dir_eff, stamp)
+                q.anim_dir = adir
+                q.anim_video = avideo
+                q.anim_frame = 0u64
+                q.anim_frames_total = anim_frame_count(q.path.duration_s, q.anim_fps)
+                q.anim_failed = 0u64
+                q.anim_time0 = std.sys.Clock.now()
+                q.anim_video_ok = false
+                q.anim_dir_show = brief_text(q.anim_dir, 46u64)
+                q.anim_active = true
+                q.show_toast("Rendering 0/${q.anim_frames_total}", true, 3.0f32)
+                studio_info_dirty = true
+            }
+        }
+        if anim_mode && !anim_cli_started && frames_done >= warmup_frames {
+            anim_cli_started = true
+            let out_dir_eff: str = if q.out_dir.len() > 0u64 { q.out_dir.clone() } else { default_out_dir() }
+            let stamp: str = wall_stamp()
+            let (auto_dir, auto_video) = anim_output_paths(out_dir_eff, "cli-${stamp}")
+            q.anim_dir = if has_anim_arg { anim_dir_arg.clone() } else { auto_dir }
+            q.anim_video = if has_video_arg { video_arg.clone() } else { "" }
+            q.anim_frame = 0u64
+            q.anim_frames_total = anim_frame_count(q.path.duration_s, q.anim_fps)
+            q.anim_failed = 0u64
+            q.anim_time0 = std.sys.Clock.now()
+            q.anim_video_ok = false
+            q.anim_active = true
+            let (aw_i, ah_i) = still_target_size(q.aspect, q.still_w > 0u32 && q.still_h > 0u32, q.still_w, q.still_h)
+            let hdr: str = "anim: ${q.anim_frames_total} frames (${q.anim_fps} fps, ${fmt_tenths(q.path.duration_s)} s, ${aw_i}x${ah_i}, ${format_name(q.still_format)}) -> ${q.anim_dir}\n"
+            let _ = write_out(hdr)
+        }
+        if world_mode && q.anim_active {
+            let step_done: u32 = anim_render_next(
+                app, mut q, rs, world_pivot, radius, still_clock, lights_on, mut light_picks,
+                mut frame_lights, credits_arg, mark_arg, has_logo, logo, fxaa_on, particle_mode, dxr_ok,
+            )
+            if step_done != 0u32 {
+                studio_info_dirty = true
+                if anim_mode {
+                    let video_req_failed: bool = has_video_arg && !q.anim_video_ok
+                    if q.anim_failed > 0u64 || video_req_failed {
+                        fail_msg = "animation export failed"
+                        exit_code = 5u8
+                    } else {
+                        exit_code = 0u8
+                    }
+                    running = false
+                }
+            }
+        }
+
         // Refresh the title bar about twice a second.
         let now2 = std.sys.Clock.now()
         if now2 - last_title_ns >= 500_000_000u64 {
@@ -4320,6 +4684,7 @@ fn main() -> u8 {
         std.sys.Clock.Live,
         std.mem.Arena,
         std.tasks.PoolTasks,
+        std.sys.SystemProcess,
         gpu.Vx,
     } {
         run()
