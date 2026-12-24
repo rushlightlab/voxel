@@ -432,6 +432,17 @@ pub struct SceneParams {
     pub pt_samples: f32,
     /// Path-trace bounces 1..4 (default 2; used when pt_samples >= 1).
     pub pt_bounces: f32,
+    /// Stylised effect card: 0 none, 1 cel/toon, 2 pixelate, 3 posterize, 4 halftone, 5 dither,
+    /// 6 CRT, 7 RGB split, 8 sketch/crosshatch (rounded + clamped 0..8; 0 skips the style pass).
+    pub style_kind: f32,
+    /// Effect card strength 0..1 (0 disables the style pass).
+    pub style_amount: f32,
+    /// Effect card parameter 0..1, mapped per card in post.hlsl style_ps (see STYLE_* docs).
+    pub style_param: f32,
+    /// Effect card secondary parameter 0..1 (reserved for custom .vxshader cards).
+    pub style_param2: f32,
+    /// Effect card outline/tint ink colour in display sRGB 0..1 (default black).
+    pub style_rgb: [f32; 3],
 }
 
 /// `SceneParams.particle_kind` values.
@@ -455,6 +466,17 @@ pub const STUDIO_WHITE_RGB: [f32; 3] = [2.05f32, 2.05f32, 2.10f32]
 
 /// Default light-leak phase (`SceneParams.leak_phase`, 0..1).
 pub const LEAK_PHASE_DEFAULT: f32 = 0.37f32
+
+/// `SceneParams.style_kind` values for the built-in stylised effect cards.
+pub const STYLE_NONE: f32 = 0.0f32
+pub const STYLE_CEL: f32 = 1.0f32
+pub const STYLE_PIXELATE: f32 = 2.0f32
+pub const STYLE_POSTERIZE: f32 = 3.0f32
+pub const STYLE_HALFTONE: f32 = 4.0f32
+pub const STYLE_DITHER: f32 = 5.0f32
+pub const STYLE_CRT: f32 = 6.0f32
+pub const STYLE_RGB_SPLIT: f32 = 7.0f32
+pub const STYLE_SKETCH: f32 = 8.0f32
 
 /// Unit sun direction for the Golden Hour preset: elevation ~28 deg, azimuth front-right
 /// (+X, -Z). Lit faces are the sun-facing side; shadows fall toward -X / +Z.
@@ -542,6 +564,11 @@ pub fn SceneParams.golden_hour(
         star_filter: 0.15f32,
         pt_samples: 0.0f32,
         pt_bounces: 2.0f32,
+        style_kind: STYLE_NONE,
+        style_amount: 0.8f32,
+        style_param: 0.5f32,
+        style_param2: 0.5f32,
+        style_rgb: [0.0f32, 0.0f32, 0.0f32],
     }
 }
 
@@ -619,6 +646,11 @@ pub fn SceneParams.noon(
         star_filter: 0.10f32,
         pt_samples: 0.0f32,
         pt_bounces: 2.0f32,
+        style_kind: STYLE_NONE,
+        style_amount: 0.8f32,
+        style_param: 0.5f32,
+        style_param2: 0.5f32,
+        style_rgb: [0.0f32, 0.0f32, 0.0f32],
     }
 }
 
@@ -697,6 +729,11 @@ pub fn SceneParams.overcast(
         star_filter: 0.12f32,
         pt_samples: 0.0f32,
         pt_bounces: 2.0f32,
+        style_kind: STYLE_NONE,
+        style_amount: 0.8f32,
+        style_param: 0.5f32,
+        style_param2: 0.5f32,
+        style_rgb: [0.0f32, 0.0f32, 0.0f32],
     }
 }
 
@@ -774,6 +811,11 @@ pub fn scene_params_variant(p: view SceneParams, vp: [f32; 16], backdrop: u32) -
         star_filter: p.star_filter,
         pt_samples: p.pt_samples,
         pt_bounces: p.pt_bounces,
+        style_kind: p.style_kind,
+        style_amount: p.style_amount,
+        style_param: p.style_param,
+        style_param2: p.style_param2,
+        style_rgb: p.style_rgb,
     }
 }
 
@@ -853,6 +895,12 @@ priv fn scene_params_raw(p: SceneParams) -> SceneParamsRaw {
         star_filter: p.star_filter,
         pt_samples: p.pt_samples,
         pt_bounces: p.pt_bounces,
+        style_kind: p.style_kind,
+        style_amount: p.style_amount,
+        style_param: p.style_param,
+        style_param2: p.style_param2,
+        style_rgb: p.style_rgb,
+        pad5: [0.0f32, 0.0f32, 0.0f32],
     }
 }
 

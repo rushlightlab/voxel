@@ -291,6 +291,11 @@ priv fn usage() -> str {
     s.push("  --weather M   alias of --particles (none/clear, snow, dust, embers)\n")
     s.push("  --fx MODE     finishing FX layer override after preset/filter: off (default), flare, leak,\n")
     s.push("                star or all (same strength floors as the Quick '+ Effect' chip)\n")
+    s.push("  --style SPEC  stylised effect card (works on any look; stills + live): KIND[,AMOUNT[,PARAM]]\n")
+    s.push("                with KIND off|none, cel|toon, pixelate, posterize, halftone, dither, crt,\n")
+    s.push("                rgb_split, sketch; AMOUNT/PARAM 0..1 (default 0.8 / per-card default)\n")
+    s.push("  --style-color R,G,B  effect-card outline/tint ink colour (display sRGB 0..1 floats or\n")
+    s.push("                0..255 bytes; default black) for Cel / Sketch (also ink for Halftone/Sketch)\n")
     s.push("  --mat RULE    per-block/per-zone material override (repeatable, world mode); syntax:\n")
     s.push("                SELECTOR:key=value,... e.g. \"blue_stained_glass:class=water,scope=connected,at=500,70,900\"\n")
     s.push("                or \"lantern:intensity=4,radius=24,scope=single,at=10,64,20\"\n")
@@ -1497,6 +1502,12 @@ priv struct BatchState {
     preset_time_hours: f32,
     filter_idx: u64,
     fx_layer: u64,
+    style_kind: u64,
+    style_amount: f32,
+    style_param: f32,
+    style_param2: f32,
+    style_outline: u64,
+    style_rgb: [f32; 3],
     aspect: FrameAspect,
     still_template: StillTemplate,
     has_template_pick: bool,
@@ -1531,6 +1542,12 @@ priv fn batch_capture(q: QuickState) -> BatchState {
         preset_time_hours: q.preset_time_hours,
         filter_idx: q.filter_idx,
         fx_layer: q.fx_layer,
+        style_kind: q.style_kind,
+        style_amount: q.style_amount,
+        style_param: q.style_param,
+        style_param2: q.style_param2,
+        style_outline: q.style_outline,
+        style_rgb: q.style_rgb,
         aspect: q.aspect,
         still_template: q.still_template,
         has_template_pick: q.has_template_pick,
@@ -1565,6 +1582,12 @@ priv fn batch_restore(mut q: QuickState, s: view BatchState) {
     q.preset_time_hours = s.preset_time_hours
     q.filter_idx = s.filter_idx
     q.fx_layer = s.fx_layer
+    q.style_kind = s.style_kind
+    q.style_amount = s.style_amount
+    q.style_param = s.style_param
+    q.style_param2 = s.style_param2
+    q.style_outline = s.style_outline
+    q.style_rgb = s.style_rgb
     q.aspect = s.aspect
     q.still_template = s.still_template
     q.has_template_pick = s.has_template_pick
@@ -2402,6 +2425,11 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     let particle_mode: i32 = 4i32
     let fx_layer_arg: u64 = 0u64
     let has_fx_arg: bool = false
+    // Stylised effect card (M19): --style KIND[,AMOUNT[,PARAM]] and --style-color R,G,B.
+    let style_arg: StyleArg = StyleArg { kind: 0u64, amount: 0.8f32, param: 0.5f32, has_amount: false, has_param: false }
+    let has_style_arg: bool = false
+    let style_color_arg: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
+    let has_style_color_arg: bool = false
     let cli_mat_rules: Vec<MaterialRule> = Vec.new<MaterialRule>()
     let has_mat_arg: bool = false
     // Diorama clip region flags (world mode): --clip, --clip-y, --clip-center, --no-clip.
@@ -2861,6 +2889,30 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 }
             }
             ai += 1u64
+        } else if a == "--style" && ai + 1u64 < args.len() {
+            match parse_style_arg(args[ai + 1u64]) {
+                .Some(sa) => {
+                    style_arg = sa
+                    has_style_arg = true
+                },
+                .None => {
+                    let _ = write_out("error: --style expects KIND[,AMOUNT[,PARAM]] with KIND off|none|cel|toon|pixelate|posterize|halftone|dither|crt|rgb_split|sketch and AMOUNT/PARAM 0..1\n")
+                    return 2u8
+                },
+            }
+            ai += 1u64
+        } else if a == "--style-color" && ai + 1u64 < args.len() {
+            match parse_style_color_arg(args[ai + 1u64]) {
+                .Some(c) => {
+                    style_color_arg = c
+                    has_style_color_arg = true
+                },
+                .None => {
+                    let _ = write_out("error: --style-color expects R,G,B (0..1 floats or 0..255 bytes)\n")
+                    return 2u8
+                },
+            }
+            ai += 1u64
         } else if a == "--mat" && ai + 1u64 < args.len() {
             match parse_material_rule_arg(args[ai + 1u64]) {
                 .Ok(r) => {
@@ -3174,6 +3226,27 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         q.fx_layer = fx_layer_arg
     } else if !no_settings && !has_recipe_arg && loaded_settings.fx_layer <= 4u32 {
         q.fx_layer = loaded_settings.fx_layer.to_u64()
+    }
+    // Stylised effect card: precedence --style > recipe (always resets to None) > settings > None.
+    if has_style_arg {
+        q.style_set_kind(style_arg.kind)
+        if style_arg.has_amount {
+            q.style_amount = style_arg.amount
+        } else if q.style_kind != 0u64 {
+            q.style_amount = style_default_amount()
+        }
+        if style_arg.has_param { q.style_param = style_arg.param }
+        if q.style_kind == 0u64 { q.style_amount = 0.0f32 }
+        q.settings_rev += 1u64
+    } else if !no_settings && !has_recipe_arg {
+        q.style_kind = loaded_settings.style_kind.to_u64() % style_kind_count()
+        q.style_amount = style_clamp01(loaded_settings.style_amount)
+        q.style_param = style_clamp01(loaded_settings.style_param)
+        q.style_outline = loaded_settings.style_outline.to_u64() % style_outline_count()
+        q.style_rgb = style_outline_rgb(q.style_outline)
+    }
+    if has_style_color_arg {
+        q.style_rgb = style_color_arg
     }
     if has_aspect_arg {
         q.aspect = aspect_arg

@@ -29,6 +29,10 @@ namespace app
 ///   clip_half_w / clip_half_d  box half extents 1..512 blocks (defaults 28 / 22)
 ///   clip_bottom_off / clip_top_off  Y range offsets relative to the pivot block Y (-200..200,
 ///                 bottom <= top; defaults -14 / 34)
+///   style_kind    stylised effect card 0 None .. 8 Sketch (default 0 = None)
+///   style_amount  effect card strength 0..1 (default 0.8)
+///   style_param   effect card param 0..1 (default 0.5)
+///   style_outline Cel/Sketch outline colour 0 Black / 1 Ink navy / 2 Neon amber / 3 White
 @derive(std.Json, std.Eq, std.Show)
 pub struct AppSettings {
     pub theme: str = "system",
@@ -55,6 +59,10 @@ pub struct AppSettings {
     pub clip_half_d: f32 = 22.0f32,
     pub clip_bottom_off: i32 = -14i32,
     pub clip_top_off: i32 = 34i32,
+    pub style_kind: u32 = 0u32,
+    pub style_amount: f32 = 0.8f32,
+    pub style_param: f32 = 0.5f32,
+    pub style_outline: u32 = 0u32,
 }
 
 /// Normalized appearance mode: "system", "dark" or "light" (anything else -> "system").
@@ -108,6 +116,10 @@ pub fn normalize_settings(s: AppSettings) -> AppSettings {
         clip_half_d: s.clip_half_d,
         clip_bottom_off: s.clip_bottom_off,
         clip_top_off: s.clip_top_off,
+        style_kind: s.style_kind,
+        style_amount: s.style_amount,
+        style_param: s.style_param,
+        style_outline: s.style_outline,
     }
     out.theme = normalize_appearance(s.theme).clone()
     match resolve_look_arg(s.look) {
@@ -171,6 +183,11 @@ pub fn normalize_settings(s: AppSettings) -> AppSettings {
         out.clip_bottom_off = CLIP_DEFAULT_BOTTOM_OFF
         out.clip_top_off = CLIP_DEFAULT_TOP_OFF
     }
+    // Effect card: wrap kind to 0..8, clamp strength/param to 0..1, wrap outline colour to 0..3.
+    out.style_kind = s.style_kind % style_kind_count().to_u32()
+    out.style_amount = style_clamp01(s.style_amount)
+    out.style_param = style_clamp01(s.style_param)
+    out.style_outline = s.style_outline % style_outline_count().to_u32()
     out
 }
 

@@ -259,6 +259,11 @@ pub fn apply_filter(rig: LightRig, spec: FilterSpec) -> LightRig {
         leak: rig.leak,
         leak_phase: rig.leak_phase,
         star_filter: rig.star_filter,
+        style_kind: rig.style_kind,
+        style_amount: rig.style_amount,
+        style_param: rig.style_param,
+        style_param2: rig.style_param2,
+        style_rgb: rig.style_rgb,
         filter_id: rig.filter_id.clone(),
     }
 }

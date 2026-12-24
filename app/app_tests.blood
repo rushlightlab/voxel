@@ -5811,3 +5811,296 @@ test "timeline: Studio camera-path controls, rows and button/cycle/slider wiring
     assert studio_info_value(q, StudioInfo.new(), I_ANIM_DIR) == "C:\\out\\anim-1"
     assert studio_info_value(q, StudioInfo.new(), I_ANIM_LAST) == "anim-1.mp4 (36f @ 24 fps)"
 }
+
+test "style cards: ids, labels, param mapping helpers, outline colours and summaries" {
+    assert style_kind_count() == 9u64
+    assert next_style_kind(0u64) == 1u64 && next_style_kind(8u64) == 0u64
+    assert prev_style_kind(0u64) == 8u64 && prev_style_kind(1u64) == 0u64
+    assert style_kind_id(0u64) == "off" && style_kind_id(1u64) == "cel" && style_kind_id(2u64) == "pixelate"
+    assert style_kind_id(3u64) == "posterize" && style_kind_id(4u64) == "halftone" && style_kind_id(5u64) == "dither"
+    assert style_kind_id(6u64) == "crt" && style_kind_id(7u64) == "rgb_split" && style_kind_id(8u64) == "sketch"
+    assert style_kind_id(10u64) == "cel"
+    let titles: [str; 9] = ["None", "Cel / Toon", "Pixelate", "Posterize", "Halftone", "Dither", "CRT", "RGB Split", "Sketch"]
+    let shorts: [str; 9] = ["None", "Cel", "Pixelate", "Posterize", "Halftone", "Dither", "CRT", "RGB Split", "Sketch"]
+    let i: u64 = 0u64
+    while i < 9u64 {
+        assert style_kind_title(i) == titles[i] && style_kind_short(i) == shorts[i]
+        i += 1u64
+    }
+    // Resolution: canonical ids, labels and aliases are case-insensitive.
+    assert resolve_style_kind("off") == .Some(0u64) && resolve_style_kind("NONE") == .Some(0u64)
+    assert resolve_style_kind("cel") == .Some(1u64) && resolve_style_kind("Toon") == .Some(1u64)
+    assert resolve_style_kind("pixel") == .Some(2u64) && resolve_style_kind("MOSAIC") == .Some(2u64)
+    assert resolve_style_kind("posterize") == .Some(3u64) && resolve_style_kind("halftone") == .Some(4u64)
+    assert resolve_style_kind("dither") == .Some(5u64) && resolve_style_kind("CRT") == .Some(6u64)
+    assert resolve_style_kind("rgb split") == .Some(7u64)
+    assert resolve_style_kind("rgb_split") == .Some(7u64) && resolve_style_kind("rgb") == .Some(7u64)
+    assert resolve_style_kind("Cel / Toon") == .Some(1u64)
+    assert resolve_style_kind("sketch") == .Some(8u64) && resolve_style_kind("crosshatch") == .Some(8u64)
+    assert resolve_style_kind("watercolour") == .None && resolve_style_kind("") == .None
+    // Defaults: 0.8 strength; per-card param (pixelate 0.20, halftone 0.35, rgb_split 0.30, rest 0.5).
+    assert near(style_default_amount(), 0.8f32)
+    assert near(style_default_param(1u64), 0.5f32) && near(style_default_param(2u64), 0.20f32)
+    assert near(style_default_param(4u64), 0.35f32) && near(style_default_param(7u64), 0.30f32)
+    assert near(style_default_param(0u64), 0.5f32) && near(style_default_param(8u64), 0.5f32)
+    // Param mapping helpers (mirror post.hlsl style_ps), clamped to 0..1.
+    assert near(style_cel_bands(0.0f32), 3.0f32) && near(style_cel_bands(0.5f32), 4.0f32)
+    assert near(style_cel_bands(0.99f32), 5.0f32) && near(style_cel_bands(1.0f32), 6.0f32)
+    assert near(style_cel_bands(-5.0f32), 3.0f32)
+    assert near(style_cel_edge_thr(0.0f32), 0.20f32) && near(style_cel_edge_thr(1.0f32), 0.07f32)
+    assert near(style_cel_edge_thr(0.5f32), 0.135f32)
+    assert near(style_pixelate_px(0.0f32), 4.0f32) && near(style_pixelate_px(1.0f32), 48.0f32)
+    assert near(style_pixelate_px(0.20f32), 12.8f32) && near(style_pixelate_px(9.0f32), 48.0f32)
+    assert near(style_posterize_levels(0.0f32), 2.0f32) && near(style_posterize_levels(1.0f32), 16.0f32)
+    assert near(style_halftone_cell(0.0f32), 4.0f32) && near(style_halftone_cell(1.0f32), 24.0f32)
+    assert near(style_dither_levels(0.0f32), 2.0f32) && near(style_dither_levels(1.0f32), 8.0f32)
+    assert near(style_crt_curvature(0.0f32), 0.0f32) && near(style_crt_curvature(1.0f32), 0.22f32)
+    assert near(style_rgb_split_px(0.0f32), 2.0f32) && near(style_rgb_split_px(1.0f32), 16.0f32)
+    assert near(style_sketch_cell(0.0f32), 6.0f32) && near(style_sketch_cell(1.0f32), 14.0f32)
+    // Outline colour cycle: 4 presets, only Cel / Sketch use it.
+    assert style_outline_count() == 4u64
+    assert next_style_outline(3u64) == 0u64 && prev_style_outline(0u64) == 3u64
+    assert style_outline_title(0u64) == "Black" && style_outline_title(1u64) == "Ink navy"
+    assert style_outline_title(2u64) == "Neon amber" && style_outline_title(3u64) == "White"
+    assert style_outline_rgb(0u64) == [0.0f32, 0.0f32, 0.0f32]
+    assert style_outline_rgb(1u64) == [0.06f32, 0.09f32, 0.20f32]
+    assert style_outline_rgb(2u64) == [1.0f32, 0.62f32, 0.10f32]
+    assert style_outline_rgb(3u64) == [0.97f32, 0.97f32, 0.95f32]
+    assert style_has_outline(1u64) && style_has_outline(8u64) && !style_has_outline(0u64) && !style_has_outline(6u64)
+    // Summaries + param hints/details for every card.
+    assert style_summary(0u64, 0.8f32, 0u64) == "None"
+    assert style_summary(1u64, 0.9f32, 1u64) == "Cel / Toon · 0.90 · Ink navy"
+    assert style_summary(2u64, 0.8f32, 2u64) == "Pixelate · 0.80"
+    assert style_summary(8u64, 1.0f32, 3u64) == "Sketch · 1.00 · White"
+    let k: u64 = 0u64
+    while k < 9u64 {
+        let hint: str = style_param_hint(k)
+        let det: str = style_param_detail(k, style_default_param(k))
+        assert hint.len() > 0u64 && det.len() > 0u64
+        k += 1u64
+    }
+    assert std.text.contains(style_param_hint(2u64), "Block")
+    assert std.text.contains(style_param_hint(4u64), "cell")
+    assert std.text.contains(style_param_detail(1u64, 0.5f32), "bands")
+    assert std.text.contains(style_param_detail(2u64, 0.2f32), "px")
+    assert std.text.contains(style_param_detail(3u64, 0.5f32), "levels")
+    assert std.text.contains(style_param_detail(6u64, 0.5f32), "k ")
+    assert std.text.contains(style_param_detail(7u64, 0.3f32), "px")
+    assert std.text.contains(style_param_detail(8u64, 0.5f32), "px")
+}
+
+test "style args: --style KIND[,AMOUNT[,PARAM]] and --style-color parsing, clamping and bad input" {
+    let a = parse_style_arg("cel") ?? StyleArg { kind: 99u64, amount: 0.0f32, param: 0.0f32, has_amount: false, has_param: false }
+    assert a.kind == 1u64 && near(a.amount, 0.8f32) && near(a.param, 0.5f32) && !a.has_amount && !a.has_param
+    let b = parse_style_arg("pixelate,0.9,0.25") ?? a
+    assert b.kind == 2u64 && near(b.amount, 0.9f32) && near(b.param, 0.25f32) && b.has_amount && b.has_param
+    // Per-card default param when PARAM is omitted; missing AMOUNT falls back to 0.8.
+    let c = parse_style_arg("halftone") ?? a
+    assert c.kind == 4u64 && near(c.param, 0.35f32) && near(c.amount, 0.8f32)
+    let d = parse_style_arg("toon,0.4") ?? a
+    assert d.kind == 1u64 && near(d.amount, 0.4f32) && near(d.param, 0.5f32) && d.has_amount && !d.has_param
+    // Clamping: amount/param out of range clamp to 0..1; whitespace tolerated.
+    let e = parse_style_arg(" PIXEL , 2 , -1 ") ?? a
+    assert e.kind == 2u64 && near(e.amount, 1.0f32) && near(e.param, 0.0f32)
+    let f = parse_style_arg("crt,0") ?? a
+    assert f.kind == 6u64 && near(f.amount, 0.0f32)
+    let g = parse_style_arg("rgb_split,0.7,0.9") ?? a
+    assert g.kind == 7u64 && near(g.amount, 0.7f32) && near(g.param, 0.9f32)
+    let o = parse_style_arg("off") ?? a
+    assert o.kind == 0u64 && near(o.amount, 0.0f32)
+    let n = parse_style_arg("None,0.5") ?? a
+    assert n.kind == 0u64 && n.has_amount
+    // Bad input -> None (CLI exits 2).
+    assert parse_style_arg("bogus") == .None
+    assert parse_style_arg("") == .None
+    assert parse_style_arg("cel,abc") == .None
+    assert parse_style_arg("cel,") == .None
+    assert parse_style_arg("cel,0.5,") == .None
+    assert parse_style_arg("cel,0.5,0.2,1") == .None
+    assert parse_style_arg("cel,x,0.2") == .None
+    // --style-color: 0..1 floats directly, 0..255 bytes scaled, garbage rejected.
+    let c1 = parse_style_color_arg("1,0.5,0") ?? [9.0f32, 9.0f32, 9.0f32]
+    assert near(c1[0u64], 1.0f32) && near(c1[1u64], 0.5f32) && near(c1[2u64], 0.0f32)
+    let c2 = parse_style_color_arg("255, 128, 0") ?? [9.0f32, 9.0f32, 9.0f32]
+    assert near(c2[0u64], 1.0f32) && near(c2[1u64], 128.0f32 / 255.0f32) && near(c2[2u64], 0.0f32)
+    let c3 = parse_style_color_arg("0,0,0") ?? [9.0f32, 9.0f32, 9.0f32]
+    assert near(c3[0u64], 0.0f32) && near(c3[1u64], 0.0f32) && near(c3[2u64], 0.0f32)
+    assert parse_style_color_arg("1,2") == .None
+    assert parse_style_color_arg("a,b,c") == .None
+    assert parse_style_color_arg("-1,0,0") == .None
+    assert parse_style_color_arg("300,0,0") == .None
+    assert parse_style_color_arg("1,2,3,4") == .None
+}
+
+test "style state: studio controls, rows, filter pass-through, recipes, settings round-trip" {
+    let presets = scene.builtin_presets()
+    let q = QuickState.new()
+    assert q.style_kind == 0u64 && near(q.style_amount, 0.8f32) && near(q.style_param, 0.5f32)
+    assert q.style_outline == 0u64 && q.style_rgb == [0.0f32, 0.0f32, 0.0f32]
+    assert near(q.style_param2, 0.5f32)
+    // Finishing tab: Effect card section at the top with the Card cycle + summary row (no
+    // strength/param/outline rows while None).
+    q.set_studio_tab(3u64)
+    let panel = Rect.new(48.0f32, 48.0f32, 320.0f32, 660.0f32)
+    let view = Rect.new(49.0f32, 88.0f32, 318.0f32, 600.0f32)
+    let rows = studio_build_rows(q, panel, view)
+    let has_style_sec: bool = false
+    let has_card: bool = false
+    let has_amount: bool = false
+    let has_param: bool = false
+    let has_outline: bool = false
+    let has_summary: bool = false
+    let first_sec: u32 = if rows.n > 0u64 { rows.items[0u64].id } else { 0u32 }
+    let ri: u64 = 0u64
+    while ri < rows.n {
+        let r = rows.items[ri]
+        if r.kind == RK_SECTION && r.id == SEC_FIN_STYLE { has_style_sec = true && studio_section_label(SEC_FIN_STYLE) == "Effect card" }
+        if r.kind == RK_CYCLE && r.id == CID_C_STYLE_CARD { has_card = true && studio_cycle_label(CID_C_STYLE_CARD) == "Card" && studio_cycle_value(q, CID_C_STYLE_CARD) == "None" && !studio_cycle_active(q, CID_C_STYLE_CARD) }
+        if r.kind == RK_SLIDER && r.id == CID_T_STYLE_AMOUNT { has_amount = true }
+        if r.kind == RK_SLIDER && r.id == CID_T_STYLE_PARAM { has_param = true }
+        if r.kind == RK_CYCLE && r.id == CID_C_STYLE_OUTLINE { has_outline = true }
+        if r.kind == RK_INFO && r.id == I_STYLE_SUMMARY { has_summary = true && studio_info_value(q, StudioInfo.new(), I_STYLE_SUMMARY) == "None" }
+        ri += 1u64
+    }
+    assert first_sec == SEC_FIN_STYLE && has_style_sec && has_card && has_summary
+    assert !has_amount && !has_param && !has_outline
+    assert studio_cycle_label(CID_C_STYLE_OUTLINE) == "Outline"
+    assert studio_info_label(I_STYLE_HINT) == "Param hint" && studio_info_label(I_STYLE_SUMMARY) == "Active"
+    assert studio_slider_label(CID_T_STYLE_AMOUNT) == "Strength" && studio_slider_label(CID_T_STYLE_PARAM) == "Param"
+    assert near(studio_slider_min(CID_T_STYLE_AMOUNT), 0.0f32) && near(studio_slider_max(CID_T_STYLE_AMOUNT), 1.0f32)
+    assert near(studio_slider_min(CID_T_STYLE_PARAM), 0.0f32) && near(studio_slider_max(CID_T_STYLE_PARAM), 1.0f32)
+
+    // Cycle None -> Cel / Toon: strength keeps 0.8, param takes the card default (0.5); rows gain
+    // strength, param, hint info and the outline colour cycle for Cel.
+    let rev0: u64 = q.settings_rev
+    studio_control_click(mut q, CID_C_STYLE_CARD, 0u32, false, presets.view_of())
+    assert q.style_kind == 1u64 && near(q.style_amount, 0.8f32) && near(q.style_param, 0.5f32)
+    assert q.settings_rev > rev0 && studio_cycle_value(q, CID_C_STYLE_CARD) == "Cel / Toon"
+    assert studio_cycle_active(q, CID_C_STYLE_CARD) && !studio_cycle_active(q, CID_C_STYLE_OUTLINE)
+    let rows1 = studio_build_rows(q, panel, view)
+    let has_hint: bool = false
+    let a1: bool = false
+    let p1: bool = false
+    let o1: bool = false
+    let rj: u64 = 0u64
+    while rj < rows1.n {
+        let r = rows1.items[rj]
+        if r.kind == RK_SLIDER && r.id == CID_T_STYLE_AMOUNT { a1 = true && near(studio_slider_value(q, CID_T_STYLE_AMOUNT), 0.8f32) && studio_slider_text(mut q, CID_T_STYLE_AMOUNT) == "0.80" }
+        if r.kind == RK_SLIDER && r.id == CID_T_STYLE_PARAM { p1 = true && near(studio_slider_value(q, CID_T_STYLE_PARAM), 0.5f32) }
+        if r.kind == RK_INFO2 && r.id == I_STYLE_HINT {
+            let hv: str = studio_info_value(q, StudioInfo.new(), I_STYLE_HINT)
+            has_hint = true && std.text.contains(hv, "Bands") && std.text.contains(hv, "4 bands")
+        }
+        if r.kind == RK_CYCLE && r.id == CID_C_STYLE_OUTLINE { o1 = true && studio_cycle_value(q, CID_C_STYLE_OUTLINE) == "Black" }
+        rj += 1u64
+    }
+    assert a1 && p1 && has_hint && o1
+    assert studio_info_value(q, StudioInfo.new(), I_STYLE_SUMMARY) == "Cel / Toon · 0.80 · Black"
+
+    // Sliders clamp to 0..1 and mark settings dirty.
+    studio_slider_set(mut q, CID_T_STYLE_AMOUNT, 2.5f32)
+    assert near(q.style_amount, 1.0f32) && near(studio_slider_t(q, CID_T_STYLE_AMOUNT), 1.0f32)
+    studio_slider_set(mut q, CID_T_STYLE_AMOUNT, 0.9f32)
+    studio_slider_set(mut q, CID_T_STYLE_PARAM, -3.0f32)
+    assert near(q.style_param, 0.0f32)
+    studio_slider_set(mut q, CID_T_STYLE_PARAM, 0.75f32)
+    assert near(q.style_param, 0.75f32) && near(studio_slider_value(q, CID_T_STYLE_PARAM), 0.75f32)
+    // Double-click resets: strength -> 0.8, param -> card default (0.5 for Cel).
+    studio_slider_reset(mut q, CID_T_STYLE_AMOUNT)
+    studio_slider_reset(mut q, CID_T_STYLE_PARAM)
+    assert near(q.style_amount, 0.8f32) && near(q.style_param, 0.5f32)
+    // Outline colour cycle: Black -> Ink navy -> Neon amber -> White -> Black; rgb resolved.
+    studio_control_click(mut q, CID_C_STYLE_OUTLINE, 0u32, false, presets.view_of())
+    assert q.style_outline == 1u64 && q.style_rgb == [0.06f32, 0.09f32, 0.20f32]
+    assert studio_cycle_value(q, CID_C_STYLE_OUTLINE) == "Ink navy" && studio_cycle_active(q, CID_C_STYLE_OUTLINE)
+    studio_control_click(mut q, CID_C_STYLE_OUTLINE, 0u32, false, presets.view_of())
+    assert q.style_outline == 2u64 && studio_cycle_value(q, CID_C_STYLE_OUTLINE) == "Neon amber"
+    studio_control_click(mut q, CID_C_STYLE_OUTLINE, 0u32, true, presets.view_of())
+    assert q.style_outline == 1u64
+
+    // Pixelate: param resets to 0.20, outline row hidden (only Cel / Sketch), summary omits colour.
+    studio_control_click(mut q, CID_C_STYLE_CARD, 0u32, false, presets.view_of())
+    assert q.style_kind == 2u64 && near(q.style_param, 0.20f32)
+    let rows2 = studio_build_rows(q, panel, view)
+    let o2: bool = false
+    let hint2: bool = false
+    let rs: u64 = 0u64
+    while rs < rows2.n {
+        let r = rows2.items[rs]
+        if r.kind == RK_CYCLE && r.id == CID_C_STYLE_OUTLINE { o2 = true }
+        if r.kind == RK_INFO2 && r.id == I_STYLE_HINT {
+            let hv: str = studio_info_value(q, StudioInfo.new(), I_STYLE_HINT)
+            hint2 = std.text.contains(hv, "Block")
+        }
+        rs += 1u64
+    }
+    assert !o2 && hint2
+    assert studio_info_value(q, StudioInfo.new(), I_STYLE_SUMMARY) == "Pixelate · 0.80"
+    // Previous card wraps back to Cel; cycling to None keeps strength and hides sliders again.
+    studio_control_click(mut q, CID_C_STYLE_CARD, 0u32, true, presets.view_of())
+    assert q.style_kind == 1u64
+    q.style_set_kind(0u64)
+    assert q.style_kind == 0u64 && near(q.style_amount, 0.8f32)
+
+    // Active effects rig-info row shows the card summary.
+    assert studio_riginfo_label(R_STYLE) == "Effect card"
+    studio_control_click(mut q, CID_C_STYLE_CARD, 0u32, false, presets.view_of())
+    q.style_outline = 0u64
+    q.style_rgb = style_outline_rgb(0u64)
+    studio_control_click(mut q, CID_C_STYLE_OUTLINE, 0u32, false, presets.view_of()) // Ink navy
+    studio_slider_set(mut q, CID_T_STYLE_AMOUNT, 0.9f32)
+    studio_slider_set(mut q, CID_T_STYLE_PARAM, 0.25f32)
+    let rig0 = q.current_rig()
+    assert rig0.style_kind == 1u32 && near(rig0.style_amount, 0.9f32) && near(rig0.style_param, 0.25f32)
+    assert rig0.style_rgb == [0.06f32, 0.09f32, 0.20f32]
+    assert studio_rig_text(mut q, R_STYLE, rig0) == "Cel / Toon · 0.90 · Ink navy"
+    // Camera filter does NOT scale/touch the card; time merge and FX layer pass it through.
+    let filtered = apply_filter(rig0, filter_at(4u64)) // Vivid
+    assert filtered.style_kind == 1u32 && near(filtered.style_amount, 0.9f32) && near(filtered.style_param, 0.25f32)
+    assert filtered.style_rgb == rig0.style_rgb && filtered.saturation != rig0.saturation
+    let timed = time_in_rig(rig0, 12.0f32)
+    assert timed.style_kind == 1u32 && near(timed.style_amount, 0.9f32) && near(timed.style_param, 0.25f32)
+    let fxed = apply_fx(rig0, 4u64)
+    assert fxed.style_kind == 1u32 && near(fxed.style_amount, 0.9f32)
+    // rig_to_params carries the style fields into SceneParams unchanged.
+    let identity: [f32; 16] = [1.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32]
+    let sp = rig_to_params(filtered, identity, [0.0f32, 0.0f32, 0.0f32], identity, 64.0f32, 1.0f32, 0.0f32, 40.0f32)
+    assert near(sp.style_kind, gpu.STYLE_CEL) && near(sp.style_amount, 0.9f32) && near(sp.style_param, 0.25f32)
+    assert sp.style_rgb == rig0.style_rgb
+    // A look change keeps the card (independent modifier like the FX layer).
+    q.set_look("noir", presets.view_of())
+    assert q.style_kind == 1u64 && near(q.style_amount, 0.9f32) && near(q.style_param, 0.25f32)
+    let rig_noir = q.current_rig()
+    assert rig_noir.style_kind == 1u32 && near(rig_noir.style_amount, 0.9f32)
+    // Recipes reset the card to None; reset-all does too.
+    q.apply_recipe(1u64, presets.view_of())
+    assert q.style_kind == 0u64 && near(q.style_amount, 0.8f32) && q.style_rgb == [0.0f32, 0.0f32, 0.0f32]
+    studio_control_click(mut q, CID_C_STYLE_CARD, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_C_STYLE_CARD, 0u32, false, presets.view_of())
+    assert q.style_kind == 2u64
+    q.reset_all_settings(presets.view_of())
+    assert q.style_kind == 0u64 && q.style_outline == 0u64 && q.style_rgb == [0.0f32, 0.0f32, 0.0f32]
+
+    // Settings round-trip + normalization: kind/amount/param/outline clamped/wrapped.
+    let ds = AppSettings {}
+    assert ds.style_kind == 0u32 && near(ds.style_amount, 0.8f32) && near(ds.style_param, 0.5f32) && ds.style_outline == 0u32
+    q.style_kind = 4u64
+    q.style_amount = 0.65f32
+    q.style_param = 0.35f32
+    q.style_outline = 2u64
+    q.style_rgb = style_outline_rgb(2u64)
+    let snap: AppSettings = q.to_settings()
+    assert snap.style_kind == 4u32 && near(snap.style_amount, 0.65f32) && near(snap.style_param, 0.35f32) && snap.style_outline == 2u32
+    let rt = decode_app_settings(encode_app_settings(snap))
+    assert rt == snap && rt.style_kind == 4u32 && near(rt.style_amount, 0.65f32) && near(rt.style_param, 0.35f32) && rt.style_outline == 2u32
+    // Older settings files without style keys keep the defaults (None).
+    let old = decode_app_settings("{\"theme\":\"light\",\"style_kind\":3}")
+    assert old.theme == "light" && old.style_kind == 3u32 && near(old.style_amount, 0.8f32) && near(old.style_param, 0.5f32)
+    let bad = decode_app_settings("{\"style_kind\":44,\"style_amount\":5.0,\"style_param\":-2.0,\"style_outline\":9}")
+    assert bad.style_kind == 8u32 && near(bad.style_amount, 1.0f32) && near(bad.style_param, 0.0f32) && bad.style_outline == 1u32
+    // cold round-trip of QuickState style snapshot (look resets don't drop persisted card)
+    q.style_kind = 6u64
+    q.style_amount = 0.7f32
+    q.style_param = 0.4f32
+    assert q.to_settings().style_kind == 6u32
+}

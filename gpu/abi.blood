@@ -60,7 +60,7 @@ pub struct WorldVertex {
     pub tint: u32
 }
 
-/// `VxSceneParams`: 520 bytes, align 4 (no padding), mirroring `VxSceneParams` in `vx_gpu.h`.
+/// `VxSceneParams`: 560 bytes, align 4, mirroring `VxSceneParams` in `vx_gpu.h`.
 /// Linear HDR RGB colors (pre-exposure / pre-tonemap); column-major 4x4 matrices. The tail after
 /// `light_view_proj` carries the animation clock, HDR post/Bloom + grade controls, cloud deck
 /// settings and the moon/stars sky parameters, followed by the backdrop + mist band fields,
@@ -142,10 +142,18 @@ pub struct SceneParamsRaw {
     leak: f32
     leak_phase: f32
     star_filter: f32
-    // DXR path-traced still tail (520 B total): pt_samples 0 = raster, 1..512 = DXR path traced;
+    // DXR path-traced still tail: pt_samples 0 = raster, 1..512 = DXR path traced;
     // pt_bounces 1..4 (default 2).
     pt_samples: f32
     pt_bounces: f32
+    // Stylised effect-card tail (560 B total): kind 0 none, 1 cel .. 8 sketch; amount 0..1;
+    // param 0..1 (per-card meaning); param2 0..1 (custom cards); style_rgb = ink colour (sRGB 0..1).
+    style_kind: f32
+    style_amount: f32
+    style_param: f32
+    style_param2: f32
+    style_rgb: [f32; 3]
+    pad5: [f32; 3]
 }
 
 /// `VxLight`: 32 bytes, align 4 — one world-space coloured point light for `vx_set_lights`.

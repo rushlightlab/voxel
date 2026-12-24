@@ -95,6 +95,9 @@ cbuffer PostScene : register(b1) {
     float4 g_particles; // x particle_size, y particle_speed, z particle_bokeh, w reserved
     float4 g_lens_sun; // x sun_uv.x, y sun_uv.y, z sun_visible (above horizon/in front/in frame), w aspect
     float4 g_fx;       // x lens_flare, y leak, z leak_phase, w star_filter
+    float4 g_pt;       // x pt_samples, y pt_bounces, z path_traced flag, w reserved (layout spacer; post ignores it)
+    float4 g_style;    // x style_kind (0 none, 1 cel .. 8 sketch), y amount 0..1, z param 0..1, w param2 0..1
+    float4 g_style_rgb; // rgb outline/tint colour (display sRGB 0..1), w custom flag
 };
 
 Texture2D<float4> t_src : register(t0);
@@ -870,4 +873,175 @@ float4 fxaa_ps(PostVSOut i) : SV_Target {
     float3 rgb = lerp(rgbA, rgbB, pickB);
     float fa = lerp(aA, aB, pickB);
     return float4(srgb_to_linear(saturate(rgb)), saturate(fa));
+}
+
+// 6. Stylised effect cards (style_ps): reads the graded LDR intermediate (t_src is the UNORM
+// SRV view of the B8G8R8A8_UNORM resource -> raw sRGB-encoded bytes 0..1) and applies one card
+// in encoded/perceptual space with neighbour Load() taps, then decodes back to linear so the
+// sRGB RTV encodes once (same convention as fxaa_ps). Driven by g_style = (kind, amount,
+// param, param2) and g_style_rgb.rgb (outline/tint ink colour, display sRGB 0..1). kind:
+//   0 none (pass-through; the pass is skipped entirely in C), 1 cel/toon, 2 pixelate,
+//   3 posterize, 4 halftone, 5 dither, 6 CRT, 7 RGB split, 8 sketch/crosshatch.
+// Param is a normalised 0..1 value mapped per card to a real domain value below.
+static const int STYLE_BAYER4[16] = {
+    0, 8, 2, 10,
+    12, 4, 14, 6,
+    3, 11, 1, 9,
+    15, 7, 13, 5
+};
+
+float style_luma(float3 c) {
+    return dot(c, float3(0.2126, 0.7152, 0.0722));
+}
+
+float4 style_load(float2 p, float2 res) {
+    int2 ip = int2(clamp(p, float2(0.0, 0.0), res - float2(1.0, 1.0)));
+    return t_src.Load(int3(ip, 0));
+}
+
+float style_luma_at(float2 p, float2 res) {
+    return style_luma(style_load(p, res).rgb);
+}
+
+// 3x3 Sobel gradient magnitude on encoded luma, taps `step_px` apart; normalised so a full
+// black/white step is ~1.0 (max 4 * 0.25).
+float style_sobel(float2 p, float2 res, float step_px) {
+    float2 s = float2(step_px, step_px);
+    float tl = style_luma_at(p + float2(-s.x, -s.y), res);
+    float tc = style_luma_at(p + float2(0.0, -s.y), res);
+    float tr = style_luma_at(p + float2(s.x, -s.y), res);
+    float ml = style_luma_at(p + float2(-s.x, 0.0), res);
+    float mr = style_luma_at(p + float2(s.x, 0.0), res);
+    float bl = style_luma_at(p + float2(-s.x, s.y), res);
+    float bc = style_luma_at(p + float2(0.0, s.y), res);
+    float br = style_luma_at(p + float2(s.x, s.y), res);
+    float gx = (tr + 2.0 * mr + br) - (tl + 2.0 * ml + bl);
+    float gy = (bl + 2.0 * bc + br) - (tl + 2.0 * tc + tr);
+    return sqrt(gx * gx + gy * gy) * 0.25;
+}
+
+float4 style_ps(PostVSOut i) : SV_Target {
+    float2 res = max(float2(g_sky_extra.z, g_sky_extra.w), float2(1.0, 1.0));
+    float2 pix = i.uv * res;
+    int2 ip = int2(clamp(floor(pix), float2(0.0, 0.0), res - float2(1.0, 1.0)));
+    float4 orig = t_src.Load(int3(ip, 0));
+    orig = saturate(orig);
+    float kind = floor(g_style.x + 0.5);
+    float amount = saturate(g_style.y);
+    float param = saturate(g_style.z);
+    float3 ink = saturate(g_style_rgb.rgb);
+    // Pixel scale relative to 720p so line/block sizes read the same at every output size.
+    float pxs = max(1.0, floor(res.y / 720.0 + 0.5));
+    float3 outc = orig.rgb;
+    float outa = orig.a;
+
+    if (kind < 0.5) {
+        // 0. None: pass-through (C skips the pass entirely when kind < 1; kept for safety).
+        outc = orig.rgb;
+    } else if (kind < 1.5) {
+        // 1. Cel / Toon: luminance bands (param -> 3..6 bands) preserving hue, plus a 3x3
+        //    Sobel luma edge inked in g_style_rgb (param also tightens the edge threshold).
+        float bands = 3.0 + floor(param * 3.0);
+        float l = style_luma(orig.rgb);
+        float ql = min(floor(l * bands), bands - 1.0) / max(bands - 1.0, 1.0);
+        float3 cel = saturate((orig.rgb / max(l, 1e-3)) * ql);
+        cel = lerp(cel, float3(ql, ql, ql), 0.08);
+        float mag = style_sobel(floor(pix), res, pxs);
+        float thr = lerp(0.20, 0.07, param);
+        float e = smoothstep(thr, thr * 2.2, mag);
+        outc = lerp(lerp(orig.rgb, cel, amount), ink, e * amount);
+    } else if (kind < 2.5) {
+        // 2. Pixelate / Mosaic: snap to square blocks of 4..48 px (param) at 720p scale and
+        //    take the block-centre colour; amount crossfades with the original.
+        float bs = max(2.0, floor(lerp(4.0, 48.0, param) * pxs + 0.5));
+        float2 cellp = floor(pix / bs);
+        float4 s = style_load(cellp * bs + floor(bs * 0.5), res);
+        outc = lerp(orig.rgb, s.rgb, amount);
+        outa = lerp(orig.a, s.a, amount);
+    } else if (kind < 3.5) {
+        // 3. Posterize: per-channel quantisation to 2..16 levels (param).
+        float levels = max(2.0, floor(2.0 + param * 14.0 + 0.5));
+        float3 q = floor(orig.rgb * (levels - 1.0) + 0.5) / (levels - 1.0);
+        outc = lerp(orig.rgb, saturate(q), amount);
+    } else if (kind < 4.5) {
+        // 4. Halftone: 45-degree rotated round dots, cell 4..24 px (param), ink dot radius
+        //    following local darkness (1 - luma); paper white + ink (g_style_rgb).
+        float cell = max(4.0, floor(lerp(4.0, 24.0, param) * pxs + 0.5));
+        float2 rp = float2(pix.x + pix.y, pix.x - pix.y) * 0.70710678;
+        float2 f = frac(rp / cell) - 0.5;
+        float d = length(f);
+        float l = style_luma(orig.rgb);
+        float r = sqrt(saturate(1.0 - l)) * 0.72;
+        float aa = 1.5 / cell;
+        float m = 1.0 - smoothstep(r - aa, r + aa, d);
+        float3 two = lerp(float3(1.0, 1.0, 1.0), ink, m);
+        outc = lerp(orig.rgb, two, amount);
+    } else if (kind < 5.5) {
+        // 5. Dither: 4x4 ordered Bayer thresholding to 2..8 levels per channel (param).
+        float levels = max(2.0, floor(2.0 + param * 6.0 + 0.5));
+        int bx = ip.x & 3;
+        int by = ip.y & 3;
+        float bayer = ((float)STYLE_BAYER4[by * 4 + bx] + 0.5) / 16.0;
+        float3 q = floor(orig.rgb * (levels - 1.0) + bayer) / (levels - 1.0);
+        outc = lerp(orig.rgb, saturate(q), amount);
+    } else if (kind < 6.5) {
+        // 6. CRT: barrel curvature (param 0..1 -> 0..0.22 k), black outside the tube, 3 px
+        //    (720p-scaled) scanlines, tri-phosphor mask, 0.6 px phosphor shift and tube vignette.
+        float2 cc = i.uv * 2.0 - 1.0;
+        float k = param * 0.22;
+        float2 suv = (cc * (1.0 + k * dot(cc, cc))) * 0.5 + 0.5;
+        float inside = step(0.0, suv.x) * step(suv.x, 1.0) * step(0.0, suv.y) * step(suv.y, 1.0);
+        float3 crt = float3(0.0, 0.0, 0.0);
+        float crta = 0.0;
+        if (inside > 0.5) {
+            float4 s = t_src.SampleLevel(s_linear, suv, 0);
+            float2 poff = float2(0.6 / res.x, 0.0);
+            float sr = t_src.SampleLevel(s_linear, suv + poff, 0).r;
+            float sb = t_src.SampleLevel(s_linear, suv - poff, 0).b;
+            crt = float3(sr, s.g, sb);
+            float scan = 0.5 + 0.5 * cos(pix.y * (6.2831853 / (3.0 * pxs)));
+            crt *= 1.0 - 0.34 * scan;
+            float ph = pix.x * (6.2831853 / (3.0 * pxs));
+            float3 trio = float3(
+                0.5 + 0.5 * cos(ph),
+                0.5 + 0.5 * cos(ph - 2.0943951),
+                0.5 + 0.5 * cos(ph - 4.1887902)
+            );
+            crt *= lerp(float3(1.0, 1.0, 1.0), 0.80 + 0.40 * trio, 0.55);
+            crt *= 1.0 - 0.30 * saturate(dot(cc, cc) * 0.5);
+            crta = s.a;
+        }
+        outc = lerp(orig.rgb, crt, amount);
+        outa = lerp(orig.a, crta, amount);
+    } else if (kind < 7.5) {
+        // 7. RGB split: radial chromatic aberration, channel offset 2..16 px (param, 720p
+        //    scale) scaled by amount; G stays put, R/B shift along the centre-out vector.
+        float2 cc = (i.uv - 0.5) * float2(res.x / max(res.y, 1.0), 1.0);
+        float2 dir = length(cc) > 1e-4 ? normalize(cc) : float2(1.0, 0.0);
+        float split_px = lerp(2.0, 16.0, param) * pxs * amount;
+        float2 off = dir * split_px / res;
+        float sr = t_src.SampleLevel(s_linear, clamp(i.uv + off, 0.0, 1.0), 0).r;
+        float sb = t_src.SampleLevel(s_linear, clamp(i.uv - off, 0.0, 1.0), 0).b;
+        outc = float3(sr, orig.g, sb);
+    } else {
+        // 8. Sketch / crosshatch: pencil Sobel edges + paper tone + 45-degree hatching that
+        //    widens in shadows with a second crosshatch pass in the darkest areas; hatch cell
+        //    6..14 px (param 720p scale).
+        float cell = max(4.0, lerp(6.0, 14.0, param) * pxs);
+        float mag = style_sobel(floor(pix), res, pxs);
+        float e = smoothstep(0.08, 0.22, mag);
+        float l = style_luma(orig.rgb);
+        float dark = saturate(1.0 - l);
+        float h1 = abs(frac((pix.x + pix.y) / cell) - 0.5) * 2.0;
+        float w = 0.16 + 0.30 * dark;
+        float m1 = 1.0 - smoothstep(w - 0.12, w + 0.12, h1);
+        float h2 = abs(frac((pix.x - pix.y) / cell) - 0.5) * 2.0;
+        float m2 = (1.0 - smoothstep(w - 0.12, w + 0.12, h2)) * smoothstep(0.35, 0.65, dark);
+        float pencil = saturate(max(max(e, m1 * 0.85), m2 * 0.70) + dark * 0.10);
+        float3 paper = lerp(float3(0.94, 0.92, 0.87), float3(0.99, 0.98, 0.95), 1.0 - dark);
+        float3 sk = lerp(paper, ink, pencil);
+        outc = lerp(orig.rgb, sk, amount);
+    }
+
+    return float4(srgb_to_linear(saturate(outc)), saturate(outa));
 }

@@ -287,8 +287,37 @@ is left uncommitted:
       stills (rebuilt per still), DOF/tilt-shift parity, volumetric clouds/mist band parity, micro-PBR
       derived normals, foliage translucency, caustics/water absorption/refraction bending, lens-flare
       occlusion in PT, live PT viewport, 4K transient accumulation (133 MB).
-- [ ] Stylised effect cards (cel/outline, pixelate, posterize, halftone, dither, CRT, RGB split, watercolour).
-- [ ] Custom `.vxshader` HLSL post-effect cards.
+- [x] **Stylised effect cards** (2026-12-23, M19): display-space style pass (`style_ps` in
+      `post.hlsl` / `post_dxil.inc`) on the LDR intermediate between composite and FXAA/swapchain
+      (`ldr_styled` RTV 11 / SRV 76, SRV heap 77, RTV heap 12; `post_style_pso` on the existing
+      post root signature; kind 0 or amount 0 skips the draw, no-style still byte-identical to
+      pre-M19). `VxSceneParams` 520 -> 560 B (`style_kind` @520, `style_amount` @524,
+      `style_param` @528, `style_param2` @532, `style_rgb[3]` @536), `VxSceneGpu` 592 -> 624 B
+      (`style` @592, `style_rgb` @608). Cards: 1 cel/toon (3-6 luma bands + 3x3 Sobel ink
+      outline), 2 pixelate (4-48 px), 3 posterize (2-16 levels), 4 halftone (45 deg dots,
+      4-24 px cell, ink+paper), 5 dither (Bayer 4x4, 2-8 levels), 6 CRT (barrel curvature +
+      black border, scanlines, phosphor mask, vignette), 7 RGB split (radial 2-16 px), 8
+      sketch/crosshatch (Sobel edges + paper + hatching); ink colour `style_rgb` for
+      cel/halftone/sketch. `app/style.blood` (pure helpers, param mapping, outline cycle
+      Black/Ink navy/Neon amber/White, `--style` / `--style-color` parsers), `LightRig`/
+      `QuickState` style fields (stamped in `current_rig` after filter/FX so filters never
+      scale it; `set_look` keeps it; recipes + reset-all reset to None; batch snapshot restores
+      it), Studio Finishing "Effect card" section (Card cycle, Strength, Param + dynamic hint,
+      Outline for Cel/Sketch, Active summary) + Active effects row, settings `style_kind`/
+      `style_amount`/`style_param`/`style_outline`; CLI `--style KIND[,AMOUNT[,PARAM]]`
+      (off|cel|toon|pixelate|posterize|halftone|dither|crt|rgb_split|sketch; bad -> exit 2),
+      `--style-color R,G,B`. Verified: 205 tests (+3), check ok, lint 0, build, `--frames 60
+      --style cel` / demos debug-layer clean, no-style MD5 identical to pre-M19, raster/PT/
+      FXAA-off/transparent/JPG/anim stills, settings e2e byte-identical, scripted Studio test
+      exit 0, 20 s idle flat (415.1 MB world, 415.4 MB Studio), captures `m19-style-sheet.png`
+      2x3 + cel/pixelate/halftone/crt/rgb-split/dither/posterize/sketch, `m19-ui-style.png`
+      (+ none/ink). Still open: single card only (no reorderable stack/masks), no watercolour
+      card, no outline-thickness slider, custom colours not persisted, no Quick chip.
+- [ ] Custom `.vxshader` HLSL post-effect cards (NOT implemented - documented gap: no drop-in
+      shaders folder / runtime dxc compile / custom PSO cache / Studio cycle / `--style
+      hlsl:<name>`; contract hooks reserved: `style_param2` -> `g_style.w`, `g_style_rgb.w`
+      flag, styled LDR target RTV 11 / SRV 76, existing post root signature for a user `ps_6_0`
+      PSO; see `gpu/README.md` "Stylised effect cards" and `app/README.md` M19 gaps).
 - [x] **Camera paths & timeline + image-sequence / MP4 export** (2026-12-23, M18): `app/timeline.blood`
       (pure/tested) — `PathEase { Linear, Smooth }` (smoothstep), `CameraKey { time_s, eye, target,
       fov_deg }`, `CameraPose`, `CameraPath { keys, duration_s (2..120 s UI, default 12), easing }`

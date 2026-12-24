@@ -41,7 +41,7 @@
 #define VX_SWAPCHAIN_BUFFERS 3u
 #define VX_NAME_CAP 128u
 #define VX_ERROR_CAP 512u
-#define VX_SRV_HEAP_CAP 76u        // 0 shadow, 1..64 tex arrays, 65 UI, 66..72 HDR/post, 73 still image, 74 god rays, 75 LDR (FXAA src)
+#define VX_SRV_HEAP_CAP 77u        // 0 shadow, 1..64 tex arrays, 65 UI, 66..72 HDR/post, 73 still image, 74 god rays, 75 LDR (FXAA/style src), 76 styled LDR (FXAA src)
 #define VX_SRV_SHADOW_SLOT 0u      // fixed SRV slot of the sun shadow map
 #define VX_SRV_TEXARRAY_BASE 1u    // texture array table slot i -> SRV slot 1 + i
 #define VX_SRV_UI_SLOT 65u         // fixed SRV slot of the 2D UI glyph/fill atlas
@@ -54,11 +54,13 @@
 #define VX_SRV_BLOOM_QUARTER_B_SLOT 72u
 #define VX_SRV_UI_IMAGE_SLOT 73u   // still logo image bound to the UI PSO while drawing image quads
 #define VX_SRV_GODRAY_SLOT 74u     // quarter-res RGBA16F god-ray target (post composite t4)
-#define VX_SRV_LDR_COLOR_SLOT 75u  // B8G8R8A8_UNORM LDR intermediate (sRGB bytes, FXAA t0)
+#define VX_SRV_LDR_COLOR_SLOT 75u  // B8G8R8A8_UNORM LDR intermediate (sRGB bytes, FXAA/style t0)
+#define VX_SRV_LDR_STYLED_SLOT 76u // B8G8R8A8_UNORM post-style LDR target (sRGB bytes, FXAA t0 when styled)
 // RTV heap: slots 0..2 = swapchain back buffers, 3 = HDR scene, 4..7 = bloom ping-pong targets,
 // 8 = temporary offscreen still output target (B8G8R8A8_UNORM_SRGB, used while still_active),
-// 9 = quarter-res god-ray target (RGBA16F), 10 = LDR intermediate for FXAA (B8G8R8A8_UNORM_SRGB
-// view of the B8G8R8A8_UNORM resource; composite writes it, fxaa_ps reads slot 75).
+// 9 = quarter-res god-ray target (RGBA16F), 10 = LDR intermediate (B8G8R8A8_UNORM_SRGB view of
+// the B8G8R8A8_UNORM resource; composite writes it, style_ps/fxaa_ps read slot 75), 11 = styled
+// LDR target (same format; style_ps writes it, fxaa_ps reads slot 76 when a style card is active).
 #define VX_RTV_HDR_SLOT 3u
 #define VX_RTV_BLOOM_HALF_A_SLOT 4u
 #define VX_RTV_BLOOM_HALF_B_SLOT 5u
@@ -67,6 +69,7 @@
 #define VX_RTV_STILL_SLOT 8u
 #define VX_RTV_GODRAY_SLOT 9u
 #define VX_RTV_LDR_SLOT 10u
+#define VX_RTV_LDR_STYLED_SLOT 11u
 #define VX_UI_ATLAS_BYTES ((size_t)VX_UI_ATLAS_DIM * (size_t)VX_UI_ATLAS_DIM * 4u)
 #define VX_UI_VERTEX_BYTES 20u     // sizeof(VxUiVertex), asserted in vx_gpu.c
 #define VX_WORLD_CAMERA_DWORDS 20u // view_proj[16] + camera xyz + reserve
@@ -74,7 +77,7 @@
 #define VX_SHADOW_LIGHT_DWORDS 16u // light_view_proj[16]
 #define VX_SHADOW_MODEL_DWORDS 16u // model[16]
 #define VX_POST_CONST_DWORDS 12u   // p0 (threshold/intensity/sat/contrast), p1 (warm/vig/aspect/exp), p2 (dir, texel)
-#define VX_SCENE_CB_BYTES 768u     // per-frame SceneConstants slot (one per back buffer, 256-aligned; struct is 592 B)
+#define VX_SCENE_CB_BYTES 768u     // per-frame SceneConstants slot (one per back buffer, 256-aligned; struct is 624 B)
 #define VX_SCENE_CB_SLOTS VX_SWAPCHAIN_BUFFERS
 #define VX_LIGHT_CB_BYTES 2048u    // per-frame local light buffer: 64 x VxLight (32 B each)
 #define VX_LIGHT_CB_SLOTS VX_SWAPCHAIN_BUFFERS
@@ -102,7 +105,7 @@ typedef struct VxMesh {
 
 // Per-frame scene constants uploaded to the mapped constant-buffer slot for the current back
 // buffer; read as WorldScene (b2) by world.hlsl / WaterScene (b2) by water.hlsl, SkyScene (b0)
-// by sky.hlsl and PostScene (b1) by post.hlsl. Exactly 576 bytes, every field float4-aligned
+// by sky.hlsl and PostScene (b1) by post.hlsl. Exactly 624 bytes, every field float4-aligned
 // (must match the HLSL cbuffer layouts byte-for-byte; VX_SCENE_CB_BYTES = 768 pads each slot to
 // a 256-byte multiple for root CBVs).
 typedef struct VxSceneGpu {
@@ -137,7 +140,9 @@ typedef struct VxSceneGpu {
     float lens_sun[4];         // 544  x sun_uv.x, y sun_uv.y, z sun_visible, w screen_aspect (flare)
     float fx[4];               // 560  x lens_flare (0..1.5), y leak (0..1.5), z leak_phase (0..1), w star_filter (0..1.5)
     float pt[4];               // 576  x pt_samples, y pt_bounces, z path_traced flag (1 = DXR ran), w reserved
-} VxSceneGpu;                  // 592 bytes (fits the 768-byte CB slot)
+    float style[4];            // 592  x style_kind (0..8), y style_amount (0..1), z style_param (0..1), w style_param2 (0..1)
+    float style_rgb[4];        // 608  rgb = outline/tint ink colour (display sRGB 0..1), w custom-shader flag
+} VxSceneGpu;                  // 624 bytes (fits the 768-byte CB slot)
 
 // Path-tracer per-sample constants (352 bytes, every field 16-byte aligned). Mirrors cbuffer
 // PtScene in gpu/shaders/pathtrace.hlsl byte-for-byte. A fresh sample_index slot is written for
@@ -239,7 +244,8 @@ typedef struct VxApp {
     ID3D12Resource *scene_depth;
     ID3D12Resource *hdr_scene;   // linear HDR scene color (SRV slot 68), PSR after post
     ID3D12Resource *scene_copy;  // opaque scene copy for refraction (SRV slot 66)
-    ID3D12Resource *ldr_color;   // B8G8R8A8_UNORM LDR intermediate: composite RTV 10, FXAA SRV 75
+    ID3D12Resource *ldr_color;   // B8G8R8A8_UNORM LDR intermediate: composite RTV 10, FXAA/style SRV 75
+    ID3D12Resource *ldr_styled;  // B8G8R8A8_UNORM post-style LDR target: style RTV 11, FXAA SRV 76
     ID3D12Resource *bloom_half[2];
     ID3D12Resource *bloom_quarter[2];
     ID3D12Resource *godray_target; // quarter-res RGBA16F god-ray target (RTV 9, SRV 74)
@@ -275,6 +281,7 @@ typedef struct VxApp {
     ID3D12PipelineState *post_godray_pso;    // quarter-res RGBA16F god-ray target
     ID3D12PipelineState *post_composite_pso; // LDR intermediate (or sRGB target when FXAA off)
     ID3D12PipelineState *post_fxaa_pso;      // LDR intermediate SRV -> sRGB target (swapchain/still)
+    ID3D12PipelineState *post_style_pso;     // stylised effect card: LDR intermediate SRV -> sRGB target
     bool has_post;
     bool has_bloom;
 
@@ -370,6 +377,7 @@ typedef struct VxApp {
     float scene_grade[4]; // post p1: warmth, vignette, aspect, exposure
     float scene_godray[4]; // godray_ps p2: sun_uv.x, sun_uv.y, sun_visible, screen_aspect
     bool scene_fxaa;       // this scene's params.fxaa > 0.5: composite -> ldr_color, then fxaa_ps
+    bool scene_style;      // this scene's params.style_kind >= 1 and style_amount > 0.0005: style pass runs
     bool device_removed;
     uint32_t device_removed_count;
     LARGE_INTEGER frame_ts;

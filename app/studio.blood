@@ -64,6 +64,7 @@ pub const SEC_CAM_PATH: u32 = 14u32;
 pub const SEC_WORLD_INFO: u32 = 20u32;
 pub const SEC_WORLD_ACTIONS: u32 = 21u32;
 pub const SEC_WORLD_SHOTS: u32 = 22u32;
+pub const SEC_FIN_STYLE: u32 = 32u32;
 pub const SEC_FIN_FILTER: u32 = 30u32;
 pub const SEC_FIN_ACTIVE: u32 = 31u32;
 pub const SEC_OV_FRAME: u32 = 40u32;
@@ -137,6 +138,10 @@ pub const CID_T_CLIP_TOP: u32 = 204u32;
 // and the playhead 0..duration.
 pub const CID_T_PATH_DURATION: u32 = 210u32;
 pub const CID_T_PATH_PLAYHEAD: u32 = 211u32;
+// Stylised effect-card sliders (Finishing tab -> Effect card): strength 0..1 and param 0..1.
+// IDs 242/243 map to free fmt-cache slots 50/51 (id % 64).
+pub const CID_T_STYLE_AMOUNT: u32 = 242u32;
+pub const CID_T_STYLE_PARAM: u32 = 243u32;
 // Cycles.
 pub const CID_C_FILTER: u32 = 41u32;
 pub const CID_C_PARTICLES: u32 = 42u32;
@@ -158,6 +163,9 @@ pub const CID_C_PATH_EASE: u32 = 57u32;
 pub const CID_C_ANIM_FPS: u32 = 58u32;
 // Clip region shape cycle (Cylinder <-> Box).
 pub const CID_C_CLIP_SHAPE: u32 = 205u32;
+// Effect-card cycles (Finishing tab -> Effect card): card kind and ink/outline colour.
+pub const CID_C_STYLE_CARD: u32 = 260u32;
+pub const CID_C_STYLE_OUTLINE: u32 = 261u32;
 // Toggles.
 pub const CID_G_DOF: u32 = 50u32;
 pub const CID_G_TRANSPARENT: u32 = 51u32;
@@ -240,7 +248,10 @@ pub const I_CLIP: u32 = 35u32;
 pub const I_PATH_KEYS: u32 = 36u32;
 pub const I_ANIM_DIR: u32 = 37u32;
 pub const I_ANIM_LAST: u32 = 38u32;
+pub const I_STYLE_HINT: u32 = 39u32;
+pub const I_STYLE_SUMMARY: u32 = 40u32;
 // Rig-info row ids (Finishing → Active effects; RK_RIGINFO).
+pub const R_STYLE: u32 = 10u32;
 pub const R_FILTER: u32 = 1u32;
 pub const R_FX: u32 = 2u32;
 pub const R_GODRAY: u32 = 3u32;
@@ -608,6 +619,7 @@ pub fn QuickState.reset_all_settings(mut q: QuickState, presets: [scene.LookPres
     q.pt_samples = PT_SAMPLES_DEFAULT
     q.pt_bounces = PT_BOUNCES_DEFAULT
     q.clip_reset_defaults()
+    q.style_reset()
     q.settings_rev += 1u64
 }
 
@@ -640,6 +652,10 @@ pub fn QuickState.to_settings(q: QuickState) -> AppSettings {
         clip_half_d: q.clip_half_d,
         clip_bottom_off: q.clip_bottom_off,
         clip_top_off: q.clip_top_off,
+        style_kind: q.style_kind.to_u32(),
+        style_amount: q.style_amount,
+        style_param: q.style_param,
+        style_outline: q.style_outline.to_u32(),
     }
 }
 
@@ -702,6 +718,8 @@ pub fn studio_slider_label(id: u32) -> str {
     if id == CID_T_CLIP_TOP { return "Top offset" }
     if id == CID_T_PATH_DURATION { return "Duration" }
     if id == CID_T_PATH_PLAYHEAD { return "Playhead" }
+    if id == CID_T_STYLE_AMOUNT { return "Strength" }
+    if id == CID_T_STYLE_PARAM { return "Param" }
     "Value"
 }
 
@@ -765,6 +783,7 @@ pub fn studio_slider_min(id: u32) -> f32 {
     if id == CID_T_CLIP_TOP { return CLIP_TOP_MIN.to_f32() }
     if id == CID_T_PATH_DURATION { return PATH_DURATION_MIN }
     if id == CID_T_PATH_PLAYHEAD { return 0.0f32 }
+    if id == CID_T_STYLE_AMOUNT || id == CID_T_STYLE_PARAM { return 0.0f32 }
     0.0f32
 }
 
@@ -812,6 +831,7 @@ pub fn studio_slider_max(id: u32) -> f32 {
     if id == CID_T_CLIP_TOP { return CLIP_TOP_MAX.to_f32() }
     if id == CID_T_PATH_DURATION { return PATH_DURATION_MAX }
     if id == CID_T_PATH_PLAYHEAD { return PATH_DURATION_MAX }
+    if id == CID_T_STYLE_AMOUNT || id == CID_T_STYLE_PARAM { return 1.0f32 }
     1.0f32
 }
 
@@ -867,6 +887,8 @@ pub fn studio_slider_value(q: QuickState, id: u32) -> f32 {
     if id == CID_T_CLIP_TOP { return q.clip_top_off.to_f32() }
     if id == CID_T_PATH_DURATION { return q.path_duration() }
     if id == CID_T_PATH_PLAYHEAD { return q.path_time() }
+    if id == CID_T_STYLE_AMOUNT { return style_clamp01(q.style_amount) }
+    if id == CID_T_STYLE_PARAM { return style_clamp01(q.style_param) }
     if id == CID_T_DOF_FOCUS {
         if q.tweaks.has_dof_focus { return clamp_f(q.tweaks.dof_focus, studio_slider_min(id), studio_slider_max(id)) }
         return clamp_f(camera_focus_dist(q.camera_mode, q.distance), studio_slider_min(id), studio_slider_max(id))
@@ -963,6 +985,16 @@ pub fn studio_slider_set(mut q: QuickState, id: u32, v: f32) {
     // turns Preview on so the live camera follows the scrubbed pose.
     if id == CID_T_PATH_DURATION { q.path_set_duration(round_dec(val, 0u8)); return }
     if id == CID_T_PATH_PLAYHEAD { q.path_scrub(val); return }
+    if id == CID_T_STYLE_AMOUNT {
+        q.style_amount = val
+        q.settings_rev += 1u64
+        return
+    }
+    if id == CID_T_STYLE_PARAM {
+        q.style_param = val
+        q.settings_rev += 1u64
+        return
+    }
     let t = q.tweaks.clone()
     if id == CID_T_EXPOSURE { t.has_exposure = true; t.exposure_mul = val }
     else if id == CID_T_BLOOM { t.has_bloom = true; t.bloom = val }
@@ -1024,6 +1056,16 @@ pub fn studio_slider_reset(mut q: QuickState, id: u32) {
     }
     if id == CID_T_PATH_PLAYHEAD {
         q.path_scrub(0.0f32)
+        return
+    }
+    if id == CID_T_STYLE_AMOUNT {
+        q.style_amount = style_default_amount()
+        q.settings_rev += 1u64
+        return
+    }
+    if id == CID_T_STYLE_PARAM {
+        q.style_param = style_default_param(q.style_kind)
+        q.settings_rev += 1u64
         return
     }
     if clip_slider_id(id) {
@@ -1150,6 +1192,8 @@ pub fn studio_cycle_label(id: u32) -> str {
     if id == CID_C_CLIP_SHAPE { return "Shape" }
     if id == CID_C_PATH_EASE { return "Easing" }
     if id == CID_C_ANIM_FPS { return "FPS" }
+    if id == CID_C_STYLE_CARD { return "Card" }
+    if id == CID_C_STYLE_OUTLINE { return "Outline" }
     "Cycle"
 }
 
@@ -1186,6 +1230,8 @@ pub fn studio_cycle_value(q: QuickState, id: u32) -> str {
     if id == CID_C_CLIP_SHAPE { return clip_shape_title(q.clip_shape) }
     if id == CID_C_PATH_EASE { return q.path.easing.label() }
     if id == CID_C_ANIM_FPS { return "${q.anim_fps}" }
+    if id == CID_C_STYLE_CARD { return style_kind_title(q.style_kind) }
+    if id == CID_C_STYLE_OUTLINE { return style_outline_title(q.style_outline) }
     ""
 }
 
@@ -1225,6 +1271,8 @@ pub fn studio_cycle_active(q: QuickState, id: u32) -> bool {
     // Easing default is Smooth; the accent hairline marks the non-default Linear override.
     if id == CID_C_PATH_EASE { return q.path.easing is .Linear }
     if id == CID_C_ANIM_FPS { return q.anim_fps != ANIM_FPS_DEFAULT }
+    if id == CID_C_STYLE_CARD { return q.style_kind != 0u64 }
+    if id == CID_C_STYLE_OUTLINE { return q.style_outline != 0u64 }
     false
 }
 
@@ -1282,6 +1330,10 @@ pub fn studio_cycle_step(mut q: QuickState, id: u32, prev: bool) {
         q.path.easing = if prev { q.path.easing.prev() } else { q.path.easing.next() }
     } else if id == CID_C_ANIM_FPS {
         q.anim_fps = anim_fps_step(q.anim_fps, prev)
+    } else if id == CID_C_STYLE_CARD {
+        q.cycle_style_card(prev)
+    } else if id == CID_C_STYLE_OUTLINE {
+        q.cycle_style_outline(prev)
     }
 }
 
@@ -1452,7 +1504,8 @@ pub fn studio_control_click(
     if id == CID_C_FILTER || id == CID_C_PARTICLES || id == CID_C_FX || id == CID_C_ASPECT || id == CID_C_TEMPLATE
         || id == CID_C_FORMAT || id == CID_C_SAMPLES || id == CID_C_RENDERER || id == CID_C_PT_SAMPLES
         || id == CID_C_PT_BOUNCES || id == CID_C_MAT_CLASS || id == CID_C_MAT_TEX || id == CID_C_MAT_COLOR
-        || id == CID_C_CLIP_SHAPE || id == CID_C_PATH_EASE || id == CID_C_ANIM_FPS {
+        || id == CID_C_CLIP_SHAPE || id == CID_C_PATH_EASE || id == CID_C_ANIM_FPS
+        || id == CID_C_STYLE_CARD || id == CID_C_STYLE_OUTLINE {
         studio_cycle_step(mut q, id, prev)
     }
 }
@@ -1507,6 +1560,7 @@ pub fn studio_slider_text(mut q: QuickState, id: u32) -> str {
 
 /// Finishing → Active effects value for row `id` from the effective rig (slot-cached numbers).
 pub fn studio_rig_text(mut q: QuickState, id: u32, rig: LightRig) -> str {
+    if id == R_STYLE { return style_summary(rig.style_kind.to_u64(), rig.style_amount, q.style_outline) }
     if id == R_FILTER { return filter_name(q.filter_idx) }
     if id == R_FX { return fx_layer_short(q.fx_layer) }
     if id == R_GODRAY { return fmt_cached(mut q, 43u32, rig.godray_intensity, 2u8, "") }
@@ -1672,6 +1726,8 @@ pub fn studio_info_label(id: u32) -> str {
     if id == I_PATH_KEYS { return "Keys" }
     if id == I_ANIM_DIR { return "Output" }
     if id == I_ANIM_LAST { return "Last animation" }
+    if id == I_STYLE_HINT { return "Param hint" }
+    if id == I_STYLE_SUMMARY { return "Active" }
     "Info"
 }
 
@@ -1712,6 +1768,14 @@ pub fn studio_info_value(q: QuickState, info: StudioInfo, id: u32) -> str {
     if id == I_PATH_KEYS { return non_empty(q.path_keys_txt) }
     if id == I_ANIM_DIR { return non_empty(q.anim_dir_show) }
     if id == I_ANIM_LAST { return non_empty(q.anim_last_show) }
+    if id == I_STYLE_HINT {
+        let k: u64 = q.style_kind
+        if k == 0u64 { return "No active card" }
+        let h: str = style_param_hint(k)
+        let d: str = style_param_detail(k, q.style_param)
+        return "${h} · ${d}"
+    }
+    if id == I_STYLE_SUMMARY { return style_summary(q.style_kind, q.style_amount, q.style_outline) }
     "—"
 }
 
@@ -1820,6 +1884,7 @@ pub fn studio_section_label(sec: u32) -> str {
     if sec == SEC_WORLD_INFO { return "World info" }
     if sec == SEC_WORLD_ACTIONS { return "Actions" }
     if sec == SEC_WORLD_SHOTS { return "Find a shot" }
+    if sec == SEC_FIN_STYLE { return "Effect card" }
     if sec == SEC_FIN_FILTER { return "Camera filter & FX" }
     if sec == SEC_FIN_ACTIVE { return "Active effects" }
     if sec == SEC_OV_FRAME { return "Frame" }
@@ -1847,6 +1912,7 @@ pub fn studio_toggle_label(id: u32) -> str {
 }
 
 pub fn studio_riginfo_label(id: u32) -> str {
+    if id == R_STYLE { return "Effect card" }
     if id == R_FILTER { return "Camera filter" }
     if id == R_FX { return "FX layer" }
     if id == R_GODRAY { return "God rays" }
@@ -2053,6 +2119,22 @@ pub fn studio_build_rows(q: QuickState, panel: Rect, view: Rect) -> StudioRows {
         }
     } else if tab == 3u64 {
         // ---- Finishing ---------------------------------------------------
+        // Stylised effect card (M19): one active card; strength/param/outline rows appear when a
+        // card is selected (outline only for Cel / Toon and Sketch).
+        rb_section(mut rb, SEC_FIN_STYLE)
+        if section_open(q, SEC_FIN_STYLE) {
+            rb_row(mut rb, RK_CYCLE, CID_C_STYLE_CARD, 0u32, STUDIO_ROW_H)
+            if q.style_kind != 0u64 {
+                rb_row(mut rb, RK_SLIDER, CID_T_STYLE_AMOUNT, 0u32, STUDIO_ROW_H)
+                rb_row(mut rb, RK_SLIDER, CID_T_STYLE_PARAM, 0u32, STUDIO_ROW_H)
+                rb_row(mut rb, RK_INFO2, I_STYLE_HINT, 0u32, STUDIO_INFO2_H)
+                if style_has_outline(q.style_kind) {
+                    rb_row(mut rb, RK_CYCLE, CID_C_STYLE_OUTLINE, 0u32, STUDIO_ROW_H)
+                }
+            }
+            rb_row(mut rb, RK_INFO, I_STYLE_SUMMARY, 0u32, STUDIO_INFO_H)
+            rb.y += 6.0f32
+        }
         rb_section(mut rb, SEC_FIN_FILTER)
         if section_open(q, SEC_FIN_FILTER) {
             rb_row(mut rb, RK_CYCLE, CID_C_FILTER, 0u32, STUDIO_ROW_H)
@@ -2067,6 +2149,7 @@ pub fn studio_build_rows(q: QuickState, panel: Rect, view: Rect) -> StudioRows {
         }
         rb_section(mut rb, SEC_FIN_ACTIVE)
         if section_open(q, SEC_FIN_ACTIVE) {
+            rb_row(mut rb, RK_RIGINFO, R_STYLE, 0u32, STUDIO_INFO_H)
             rb_row(mut rb, RK_RIGINFO, R_FILTER, 0u32, STUDIO_INFO_H)
             rb_row(mut rb, RK_RIGINFO, R_FX, 0u32, STUDIO_INFO_H)
             rb_row(mut rb, RK_RIGINFO, R_GODRAY, 0u32, STUDIO_INFO_H)

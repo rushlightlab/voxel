@@ -222,6 +222,13 @@ typedef struct VxWorldVertex {
 //                      default; 1..512 = DXR 1.1 path traced with accumulation). Ignored by the
 //                      live viewport (always raster). Falls back to raster when DXR is unavailable.
 //   pt_bounces         path-trace bounces 1..4 (default 2; used when pt_samples >= 1)
+// Stylised effect-card tail (appended after the path-trace tail -> 560 bytes):
+//   style_kind         0 none/off, 1 cel/toon, 2 pixelate, 3 posterize, 4 halftone, 5 dither,
+//                      6 CRT, 7 RGB split, 8 sketch/crosshatch (rounded + clamped 0..8)
+//   style_amount       card strength 0..1 (0 disables the style pass; clamped)
+//   style_param        card parameter 0..1, mapped per card in post.hlsl style_ps (clamped)
+//   style_param2       secondary parameter 0..1 (reserved for custom .vxshader cards; clamped)
+//   style_rgb[3]       outline / tint ink colour in display sRGB 0..1 (default black; clamped)
 typedef struct VxSceneParams {
     float view_proj[16];
     float camera_pos[3];
@@ -296,7 +303,13 @@ typedef struct VxSceneParams {
     float star_filter;       // 508
     float pt_samples;        // 512 path-traced samples per pixel (0 = raster; 1..512 = DXR)
     float pt_bounces;        // 516 path-trace bounces (1..4; used when pt_samples >= 1)
-} VxSceneParams;             // 520 bytes total
+    float style_kind;        // 520 stylised effect card id (0 none, 1 cel .. 8 sketch)
+    float style_amount;      // 524 card strength 0..1
+    float style_param;       // 528 card parameter 0..1 (per-card meaning in the shader)
+    float style_param2;      // 532 secondary parameter 0..1 (custom .vxshader cards)
+    float style_rgb[3];      // 536..547 outline/tint ink colour (display sRGB 0..1)
+    float pad5[3];           // 548..559 pad to 560 bytes (16-byte multiple)
+} VxSceneParams;             // 560 bytes total
 
 // World-space coloured local light for vx_set_lights (32 bytes, align 4). `pos` is the world
 // position (block centers), `radius` the influence radius in blocks, `color` linear RGB and

@@ -19,6 +19,7 @@ the render loop, and from M5 the **Quick mode** UI shell over the live world. `m
 | `theme.blood` | Design tokens from `docs/ui-drafts.md` ("Colors — dark and light themes"): `Theme.dark()` / `Theme.light()` / `theme_for(name)`, RGBA8 packing helpers (`rgba`, `rgb`, `with_alpha`), `clamp01`, `lerpf`. |
 | `ui.blood` | 2D primitives over `gpu.UiBatch` (rects, rounded rects via CPU triangle fans, circles, panels, outlines, text helpers) and the Voxel widgets: `chip`, `primary_button`, `plain_text_toggle`, `slider`, plus `Rect` + `hit(rect, x, y)`. |
 | `filters.blood` | Camera-filter table (10 film-style filters: `FilterSpec`, `filters()`, `filter_at`, static allocation-free `filter_label`/`filter_name`/`filter_id_at`, `next_filter`/`prev_filter`, `filter_index_of`, `resolve_filter_arg`) and the pure `apply_filter(rig, spec)` merge over a `LightRig` (multiplicative bloom/sat/contrast/exposure/tint/gamma, additive lift/vignette/warmth/halation/grain, mono max; FX fields pass through). |
+| `style.blood` | Stylised effect cards (M19, pure/tested): `style_kind_count` 9, `next_style_kind`/`prev_style_kind`, `style_kind_id`/`style_kind_title`/`style_kind_short` (None, Cel / Toon, Pixelate, Posterize, Halftone, Dither, CRT, RGB Split, Sketch), `resolve_style_kind` (ids + aliases), `style_default_amount` 0.8, `style_default_param` (pixelate 0.20, halftone 0.35, rgb_split 0.30, else 0.5), shader-mirroring param mapping helpers (`style_cel_bands`, `style_cel_edge_thr`, `style_pixelate_px`, `style_posterize_levels`, `style_halftone_cell`, `style_dither_levels`, `style_crt_curvature`, `style_rgb_split_px`, `style_sketch_cell`), `style_param_hint`/`style_param_detail` (Studio hint rows), outline colour cycle (`style_outline_count` 4, `style_outline_title`, `style_outline_rgb` display sRGB, `style_has_outline` only Cel/Sketch, `next`/`prev_style_outline`), `style_summary`, CLI `StyleArg` + `parse_style_arg` (`--style KIND[,AMOUNT[,PARAM]]`) and `parse_style_color_arg` (`--style-color R,G,B`, 0..1 floats or 0..255 bytes). |
 | `quick_mode.blood` | Quick mode state, layout, interaction and drawing, plus the shared QuickState used by Studio: light rigs (`time_rig`, `look_rig` with 8 preset rigs, static `look_id_at`, `time_in_rig`, `rig_to_params` incl. `emissive_gain`, `leaf_translucency`, `godray_intensity`, `godray_decay`, `micro_pbr`, water mood fields, cloud slab `cloud_altitude`/`cloud_thickness`/`cloud_cover`/`cloud_speed`, particle `particle_kind`/`particle_amount`/`particle_size`/`particle_speed`/`particle_bokeh` and finishing FX `lens_flare`/`leak`/`leak_phase`/`star_filter` fields), preset/filter/FX cycles, `FrameAspect` (6 presets: `Wide16x9`, `Square1x1`, `Portrait4x5`, `Landscape3x2`, `Tall9x16`, `Cinema239`; `next`/`prev`/`toggled`/`label`/`ratio`, `resolve_aspect_arg`, `aspect_is_full`, `frame_rect` center crop/pad guide), recipes (`RECIPE_LABELS`, `RECIPE_IDS`, `RecipeSpec`, `recipe_spec`, `resolve_recipe_arg`, `recipe_active`, `QuickState.apply_recipe`/`next_recipe_apply`), Find-a-shot state (`QuickState.set_shots`/`apply_shot`/`next_shot`, cached `shot_chip_txt`, `refresh_shot_chip`, fixed 5-slot candidate arrays), FX-layer helpers (`fx_layer_count`, `fx_layer_label`, `next_fx_layer`, `fx_layer_has_flare`/`_leak`/`_star`, `resolve_fx_arg`, `apply_fx` with the chip floors flare ≥0.75 / leak ≥0.6 / star ≥0.7), orbit camera helpers (`orbit_eye`, `orbit_drag`, `zoom_distance`), `QuickState` (looks/time/filter/fx_layer/aspect, recipe_idx/recipe_applied, shot candidates, camera mode + pivot + fly pose + `iso_size`/`fly_speed`, held keys, Home targets, `ui_hidden`, `render_requested` + toast, `current_rig` = base rig + Light time + Studio `LookTweaks` + filter + FX layer; Studio tab/scroll/collapse/drag/press state, appearance, `tweaks`, `fov_deg`, still size/template/out_dir overrides, `last_saved_path`/`last_saved_name`, settings revision, reload request, 64-slot format cache), `QuickState.set_camera_mode`/`cycle_camera`/`cycle_fx`/`home_jump`/`step_time`/`set_studio`/`request_render`/`toggle_aspect`, `QuickLayout.compute` (also returns `studio`/`rail`/`panel`/`panel_view`; top bar unchanged; camera chip moves right of the panel in Studio), `QuickState.on_event` (mouse, Studio panel routing, wheel-over-panel scroll, Ctrl+1/Ctrl+2 Quick/Studio, Tab/C, Ctrl+Shift+F next shot, Home, `[`/`]`, H), `QuickState.tick`, `draw_frame_guide` (all non-16:9 aspects)/`draw_topbar`/`draw_canvas_chips`/`draw_statusbar` (shared with `draw_studio`), `draw_quick`. |
 | `shots.blood` | Find-a-shot auto scout: `block_path`, `block_is_interesting` / `shot_block_weight` (0 natural/uninteresting, 1 interesting build block, 2 glassy/emissive bonus; concrete/glass/quartz/bricks/wood building blocks/lanterns/copper/prismarine/wool/terracotta/purpur/… vs natural terrain), `pretty_block_name`, `ShotCandidate` (`center`, `count`, `dominant`, `label`, chunk), `ShotStat`, `shot_suppress_radius` (24-block base, `2*sqrt(count)` for hubs), `select_shot_indices` (score ranking + horizontal NMS), `shot_distance` (`24+sqrt(count)` clamped 26..55), `shot_eye`, `scan_shots_into` (per-chunk count/score/center/dominant top-list accumulation, top 16 ranked, candidates whose orbit eye cell or first 40 % of the sight line is blocked are skipped, up to 5 kept; reusable output buffer). |
 | `still.blood` | Still composition/export: `StillTemplate` (clean / gallery / cinema, `next_template`, `template_name`, `template_title`), `still_template_for` (1:1 → Gallery, 2.39:1 → Cinema, others → Clean), `default_still_size` / `still_target_size` for all six aspects (16:9 3840×2160, 1:1 2048×2048, 4:5 2160×2700, 3:2 3240×2160, 9:16 2160×3840, 2.39:1 3840×1608) + `--size` parsing, pure `still_layout` (full-frame gallery card border inset 3 % per axis at any aspect, credits/logo inside the border, cinema 2.39:1 bars — no bars when the output is already ~2.39:1, letterbox for narrower aspects, pillarbox for wider; clean full-bleed; text scale from the 760 px live reference), `still_view_proj` (vertical-FOV-preserving reprojection for any W/H aspect; Fly/Iso stills use `camera_still_view_proj` with the active camera mode), output naming (`StillName`, `still_file_name_fmt`, `still_output_path_fmt`, `unique_output_path_fmt`, `batch_file_name` / `batch_output_path`, `sanitize_slug`, `path_dir`), formats (`StillFormat` Png/Jpg/Webp, `next_format` / `prev_format`, `format_name` / `format_ext` / `format_title`, `resolve_format_arg`, `format_for_path`), still option parsing/clamping (`parse_samples_arg` / `clamp_samples` 1..32, `parse_quality_arg` / `clamp_quality` 1..100 default 92, `batch_preview_size`), accumulation (`halton`, `sample_jitter` Halton(2,3) in [-0.5, 0.5) px, `jitter_view_proj` clip-space row0/row1 jitter, exact sRGB helpers `srgb_u8_to_linear` / `linear_to_srgb_u8` / `srgb_linear_lut`, `accumulate_sample` / `resolve_accumulated` linear-light averaging with coverage alpha), `LogoImage` + `load_logo` (pkg/image decode + Lanczos cap), `build_still_overlay` (overlay-only UI batches: guide/border/credits/mark + logo image quads, multi-copy soft shadow so credits read on white backdrops), `render_still_encoded` (single-sample direct GPU RGBA8 path, or N jittered `App.still_render` calls accumulated in linear light → PNG / JPG / WebP encode; transparent matte sets `BACKDROP_TRANSPARENT` and keeps alpha, JPG flattens over white). |
@@ -35,7 +36,8 @@ voxel [--world <folder>] [--jar <path>] [--radius N] [--demo mesh|gradient]
       [--azimuth DEG] [--camera orbit|fly|iso] [--center X Z] [--center-chunk CX CZ]
       [--fly X Y Z] [--time H] [--lights on|off] [--fxaa on|off]
       [--particles on|off|snow|dust|embers] [--weather none|snow|dust|embers]
-      [--fx off|flare|leak|star|all] [--studio] [--no-settings]
+      [--fx off|flare|leak|star|all] [--style KIND[,AMOUNT[,PARAM]]] [--style-color R,G,B]
+      [--studio] [--no-settings]
       [--render <out.png>] [--size WxH] [--template clean|gallery|cinema]
       [--credits "TITLE | BY AUTHOR"] [--logo <path.png>] [--mark "text"] [--out <dir>]
       [--samples N] [--format png|jpg|webp] [--quality Q] [--transparent]
@@ -169,7 +171,18 @@ voxel [--world <folder>] [--jar <path>] [--radius N] [--demo mesh|gradient]
   stay), `flare`, `leak`, `star` or `all` (flare + leak + star). Switching a layer on raises its
   param to a floor (flare `max(base, 0.75)`, leak `max(base, 0.6)`, star `max(base, 0.7)`);
   applies live and to stills (`resolve_fx_arg` / `apply_fx` in `app/quick_mode.blood`).
-- `--render PATH` — **CLI render mode** (world mode only): after the load report and 3 warm-up
+- `--style SPEC` - stylised effect-card override (see "Stylised effect cards (M19)"):
+  `KIND[,AMOUNT[,PARAM]]` with `KIND` `off`/`none`, `cel`/`toon`, `pixelate`, `posterize`,
+  `halftone`, `dither`, `crt`, `rgb_split`, `sketch` (case-insensitive, ids or aliases);
+  `AMOUNT`/`PARAM` are 0..1 and clamp (omitted: 0.8 / per-card default), e.g. `--style cel`,
+  `--style pixelate,0.9,0.25`, `--style off`, `--style rgb_split,1.0,0.55`. Bad kind / garbage
+  numbers / too many parts print an error and exit 2. Works live and in stills (raster + PT),
+  recipes reset the card to None unless `--style` is given (CLI > recipe > settings).
+- `--style-color R,G,B` - ink/outline colour for the active card (Cel outlines, Halftone dots,
+  Sketch strokes), display sRGB either as 0..1 floats (`1,0.62,0.1`) or 0..255 bytes
+  (`255,158,26`); default black; bad values exit 2. Resolved per-card outline presets live in
+  Studio (`style_outline` is persisted; a custom `--style-color` is session-only).
+- `--render PATH` - **CLI render mode** (world mode only): after the load report and 3 warm-up
   frames (or `--frames N` when smaller), renders one offscreen still of the current
   camera/look/time, writes the encoded image (PNG / JPG / WebP — see `--format`) to PATH, prints
   `still saved: <path> (WxH, samples N, N ms)`, prints the normal summary and exits 0 (exit 2
@@ -1991,3 +2004,185 @@ Placed right below the `Camera` section (fully visible at 1264×721 without scro
 - Light selection / shadow frustum / region streaming stay anchored to the orbit pivot, so a
   path that travels far from the pivot may lose lights or streamed terrain at the extremes;
   PT frames keep PT's existing gaps (no mist/DOF parity, grain at low spp).
+
+## Stylised effect cards (M19)
+
+One stylised post-effect card on top of any look (raster + DXR path-traced stills + live):
+Cel / Toon, Pixelate, Posterize, Halftone, Dither, CRT, RGB Split and Sketch / crosshatch. The
+card is a display-space pass on the graded LDR intermediate (`gpu/README.md` § "Stylised effect
+cards (`style_ps`, M19)"), so it works regardless of preset, camera filter or FX layer and
+leaves the UI overlay unaffected.
+
+### Model (`app/style.blood`, pure, tested)
+
+- Card ids 0..8: `off|none`, `cel|toon`, `pixelate`, `posterize`, `halftone`, `dither`, `crt`,
+  `rgb_split`, `sketch`; titles `None`, `Cel / Toon`, `Pixelate`, `Posterize`, `Halftone`,
+  `Dither`, `CRT`, `RGB Split`, `Sketch` (`style_kind_count`, `next_style_kind`,
+  `prev_style_kind`, `style_kind_id`/`_title`/`_short`, `resolve_style_kind`).
+- Per card: strength `style_amount` 0..1 (first switched on: 0.8), normalised `style_param`
+  0..1 with a per-card default (`style_default_param`: pixelate 0.20 ≈ 13 px, halftone 0.35 ≈
+  11 px, rgb_split 0.30 ≈ 6 px, others 0.5), `style_param2` 0..1 (reserved for custom cards)
+  and an ink/outline colour `style_rgb` (display sRGB 0..1, default black).
+- Param mapping helpers mirror the shader (`style_cel_bands` 3..6, `style_cel_edge_thr`
+  0.20..0.07, `style_pixelate_px` 4..48 px, `style_posterize_levels` 2..16,
+  `style_halftone_cell` 4..24 px, `style_dither_levels` 2..8, `style_crt_curvature` 0..0.22,
+  `style_rgb_split_px` 2..16 px, `style_sketch_cell` 6..14 px; all at 720p scale, multiplied
+  by `max(1, round(h/720))` in the shader). `style_param_hint(kind)` is the static hint
+  ("Bands (3-6) and edge threshold", "Block size (4-48 px)", …), `style_param_detail(kind,
+  param)` the current value ("4 bands, edge 0.14", "13 px", …), `style_summary(kind, amount,
+  outline)` the one-line summary ("Cel / Toon · 0.90 · Ink navy" / "None").
+- Outline colour cycle (`style_has_outline` = Cel / Sketch only): 0 Black `(0,0,0)`, 1 Ink navy
+  `(0.06,0.09,0.20)`, 2 Neon amber `(1.0,0.62,0.10)`, 3 White `(0.97,0.97,0.95)`; ink also
+  colours Halftone dots and Sketch strokes.
+- CLI parsers: `parse_style_arg` → `StyleArg` (clamps amount/param to 0..1, omitted values use
+  the defaults, rejects unknown kinds/garbage/too many parts), `parse_style_color_arg`
+  (3 non-negative floats; 0..1 directly, otherwise 0..255 bytes / 255).
+- **State flow:** `QuickState` holds `style_kind` (u64), `style_amount`, `style_param`,
+  `style_param2`, `style_outline` (u64), `style_rgb` (`[f32; 3]`) with helpers
+  `style_set_kind`, `cycle_style_card`, `cycle_style_outline`, `style_reset`. `LightRig` carries
+  `style_kind` (u32), `style_amount`, `style_param`, `style_param2`, `style_rgb`; `time_rig` /
+  `rig_neutral` start with None, `time_in_rig` / `apply_filter` / `apply_fx` / `apply_tweaks`
+  copy them **untouched**, and `QuickState.current_rig` stamps them from QuickState *after*
+  time, tweaks, filter and FX layer, so a camera filter never scales the card. `rig_to_params`
+  copies them to `gpu.SceneParams.style_kind` (as f32) / `style_amount` / `style_param` /
+  `style_param2` / `style_rgb`. The live loop, stills, accumulation, PT stills and animation
+  frames all go through `current_rig` → `rig_to_params`.
+- **Independence:** `set_look` keeps the active card (like a modifier), `apply_recipe` resets it
+  to None (no recipe bundles one), `reset_all_settings` resets it to None, and the in-app batch
+  snapshot (`BatchState`) captures/restores all style fields so "Render batch" leaves the
+  user's card untouched. `--style` overrides recipe/settings precedence: CLI > recipe (None) >
+  `settings.json` > None.
+
+### Studio UI (Finishing tab → `Effect card`)
+
+- New top section `SEC_FIN_STYLE` "Effect card" (`studio_build_rows` tab 3): row `Card` cycle
+  (`CID_C_STYLE_CARD`: None → Cel / Toon → Pixelate → Posterize → Halftone → Dither → CRT →
+  RGB Split → Sketch → None; switching on lifts a zero strength to 0.8 and sets the card's
+  default param), `Strength` slider (`CID_T_STYLE_AMOUNT`, 0..1), `Param` slider
+  (`CID_T_STYLE_PARAM`, 0..1), a two-line `Param hint` row (`I_STYLE_HINT`: static hint + ·
+  + live value), `Outline` colour cycle (`CID_C_STYLE_OUTLINE`) shown only for Cel / Sketch,
+  and an `Active` summary row (`I_STYLE_SUMMARY`). Strength/Param/hint/Outline rows appear
+  only while a card is selected; `Active` always shows ("None"). Slider values are 2-decimal
+  slot-cached (`studio_slider_text`); double-click resets Strength to 0.8 and Param to the
+  current card's default. All controls bump `settings_rev` on change.
+- Finishing → `Active effects` (`RK_RIGINFO`) gains an `Effect card` row (`R_STYLE`) showing
+  `studio_rig_text` = the same summary from the effective rig (`style_summary(rig.style_kind,
+  rig.style_amount, q.style_outline)`).
+
+### Settings (`app/settings.blood`)
+
+- `AppSettings` adds `style_kind` (default 0), `style_amount` (0.8), `style_param` (0.5),
+  `style_outline` (0); `normalize_settings` wraps `style_kind % 9` and `style_outline % 4`,
+  clamps amount/param to 0..1; old files without the keys keep the defaults (None).
+  `to_settings` writes the QuickState fields; `--no-settings` skips load/save as usual.
+  `style_rgb` resolves from `style_outline` on load (a `--style-color` override is session-only).
+
+### CLI
+
+`--style KIND[,AMOUNT[,PARAM]]` (`cel`, `toon`, `pixelate`, `posterize`, `halftone`, `dither`,
+`crt`, `rgb_split`, `sketch`, `off`/`none`; amount/param clamp; bad input exits 2) and
+`--style-color R,G,B` (0..1 floats or 0..255 bytes; display sRGB). `--style` works in demo mesh
++raster/PT stills/animation frames; `--style off` reproduces the no-style still byte-for-byte.
+The still `still saved:` log line is unchanged (no extra style line).
+
+### Verification (CardyCraft "Christmas Island" 1.20.1, RTX 3060 Laptop, radius 5 unless noted)
+
+- **Tests/lint/build:** 205 workspace tests (+3: `style cards: ids, labels, param mapping
+  helpers, outline colours and summaries`; `style args: --style KIND[,AMOUNT[,PARAM]] and
+  --style-color parsing, clamping and bad input`; `style state: studio controls, rows, filter
+  pass-through, recipes, settings round-trip`) all green; `blood check gpu app` ok; `blood lint
+  gpu app` 0 findings; `blood build app.main -o target\voxel.exe` ok.
+- **Smoke/debug:** `--frames 60 --style cel` (demo mesh) exit 0; world radius 4 `--frames 60
+  --style cel,0.9` exit 0 (60 frames in 0.46 s, 129 fps); `--demo gradient --frames 20` and
+  `--demo mesh --frames 20 --style halftone` exit 0; `VX_D3D12_DEBUG=1 --frames 20 --style
+  cel` and `--style crt,1.0,0.5` exit 0 with no D3D12 debug-layer messages (2,205-byte log).
+  Bad args (`--style bogus`, `--style cel,abc`, `--style cel,0.5,0.2,9`, `--style-color 1,2`,
+  `--style-color 300,0,0`) exit 2 with an error line.
+- **No-style unchanged:** pre-M19 `target\voxel-pre-m19.exe` vs new exe with identical args
+  (`--preset golden_hour --radius 5 --size 1280x720 --clock 2.0 --format png --render`) produce
+  byte-identical PNGs (MD5 `7176C33D344A84CD19BCD18DDAB9DD29`); `--style off` reproduces the
+  same file. The style draw is skipped entirely when kind 0 or amount 0 (`scene_style`).
+- **Stills (1280×720, radius 5, `--no-settings --clock 2.0`, clean template, PNG):**
+  - `--preset golden_hour --style cel,0.9` → 65 ms (4 bands, ink outlines + flat snow/water);
+  - `--preset clean_daylight --style pixelate,1.0,0.18` → 45 ms (12 px mosaic blocks);
+  - `--preset golden_hour --style crt,1.0,0.5` → 66 ms (k 0.11 curvature, black border,
+    3 px scanlines, phosphor mask/vignette);
+  - `--preset clean_daylight --style halftone,1.0,0.3` → 63 ms (10 px cell, mono dots);
+  - `--preset clean_daylight --style rgb_split,1.0,0.55` → 67 ms (≈10 px radial shift);
+  - `--preset golden_hour --style dither,1.0,0.35` → 64 ms (4 levels/channel Bayer 4×4);
+  - `--preset golden_hour --style posterize,0.95,0.2` → 53 ms (5 levels/channel);
+  - `--preset clean_daylight --style sketch,0.95,0.5` → 65 ms (10 px hatch + crosshatch).
+- **Other paths:** FXAA off + `--style cel,0.9` → exit 0, distinct hash from FXAA-on (direct
+  style → still target, 64 ms); DXR pathtrace 16 spp + `--style pixelate,1.0,0.18` → exit 0,
+  `still saved: ... (1280x720, pathtrace 16 spp, 464 ms)` (same post tail); transparent PNG +
+  `--style cel,0.9` → exit 0, alpha sampled: 324 zero / 57,222 opaque / 54 partial pixels
+  (coverage carried through); `--format jpg --quality 90 --style halftone,1.0,0.3` → exit 0
+  (504,137-byte JPG); `--style cel,0.9 --style-color 255,170,30` → amber ink outlines;
+  `--anim target\m19-anim --fps 2 --path-keys ... --style pixelate,1.0,0.18` → 4 frames
+  640×360 in 115 ms (23–26 ms/frame), exit 0.
+- **Settings e2e (temp LOCALAPPDATA):** `--frames 5 --style dither,0.65,0.4` writes
+  `"style_kind":5,"style_amount":0.65000004,"style_param":0.4,"style_outline":0`; a reload run
+  without `--style` renders a still byte-identical (MD5 `C847D2E5…`) to an explicit
+  `--style dither,0.65,0.4` run at 640×360.
+- **Scripted Studio test** (`target\m19-ui-test.ps1`, `PostMessage`, `--no-settings --studio
+  --preset golden_hour --radius 4`, window at (80,60), 1280×760 outer / 1264×721 client):
+  Finishing tab → capture `m19-ui-style-none.png` → Card cycle next → `Cel / Toon`
+  (Strength 0.80, Param 0.50, hint "Bands (3-6) and edge threshold · 4 bands, edge 0.14",
+  Outline Black, Active "Cel / Toon · 0.80 · Black") → capture `m19-ui-style.png` → Outline
+  next → `Ink navy`, Strength slider → 0.92, Param slider → 0.40 (hint "… · 4 bands, edge
+  0.15", Active "Cel / Toon · 0.92 · Ink navy") → capture `m19-ui-style-ink.png` → F9 still
+  `still saved: …\m19-out\voxel-christmas-island-golden-hour-20261223-204410.png (1280x720,
+  samples 1, 57 ms)` → `WM_CLOSE` **exit 0**, no leftover `voxel` processes.
+- **Memory (20 s idle, 2 s samples, private bytes):** world mode `--style cel,0.9` (radius 4):
+  415.2 → 415.1 MB flat (spread 0.1 MB, exit 0); Studio Finishing tab open with Cel active:
+  415.5 → 415.4 MB flat (spread 0.1 MB, exit 0). `target\m19-mem-test.ps1` reproduces both.
+
+### Captures (`captures\`)
+
+- `m19-style-sheet.png` — 2×3 contact sheet (1280×1080) of the six required cards: Cel / Toon,
+  Pixelate, Halftone, CRT, RGB Split, Sketch / Crosshatch.
+- `m19-style-cel.png` — golden_hour `--style cel,0.9`: flat 4-band shading in snow/water,
+  dark ink outlines on terrain, buildings and trees.
+- `m19-style-pixelate.png` — clean_daylight `--style pixelate,1.0,0.18`: 12 px square mosaic
+  blocks over the whole frame.
+- `m19-style-halftone.png` — clean_daylight `--style halftone,1.0,0.3`: black-and-white 45°
+  halftone dots, paper white sky/snow with dense ink dots in trees/water.
+- `m19-style-crt.png` — golden_hour `--style crt,1.0,0.5`: curved CRT tube with black bezel
+  border, scanlines and subtle phosphor mask.
+- `m19-style-rgb-split.png` — clean_daylight `--style rgb_split,1.0,0.55`: red/blue radial
+  fringes on every edge, strongest toward the corners.
+- `m19-style-sketch.png` — clean_daylight `--style sketch,0.95,0.5`: pencil outlines, paper
+  tone, diagonal hatching and dark crosshatch in shadows/trees.
+- `m19-style-dither.png` (golden_hour `dither,1.0,0.35`: Bayer 4×4 banding in sky/water),
+  `m19-style-posterize.png` (golden_hour `posterize,0.95,0.2`: flat 5-level colour bands).
+- `m19-ui-style.png` — live Studio Finishing tab: `Effect card` section at the top (Card
+  `Cel / Toon`, Strength 0.80, Param 0.50, Param hint, Outline `Black`, Active `Cel / Toon ·
+  0.80 · Black`), world rendered live with cel shading/ink outlines, `Active effects` →
+  `Effect card: Cel / Toon · 0.80 · Black`.
+- `m19-ui-style-none.png` (before selecting a card: only Card `None` + Active `None`),
+  `m19-ui-style-ink.png` (bonus: after outline cycle → `Ink navy`, Strength 0.92, Param 0.40),
+  `m19-out\voxel-christmas-island-golden-hour-20261223-204410.png` — the F9 still saved with
+  the live styled card (`Cel / Toon · 0.80 · Black`, 1280×720).
+
+### Known gaps
+
+- **Custom `.vxshader` HLSL cards (P3) are NOT implemented** — no `%LOCALAPPDATA%\Voxel\shaders`
+  drop-in folder, no header `@name`/`@param` parsing, no runtime `dxc` compile via `CreateProcess`,
+  no custom PSO cache/error surfacing, no Studio "Custom card" cycle or `--style hlsl:<name>`,
+  no sample shader folder. Reserved contract hooks (documented in `gpu/README.md`):
+  `SceneParams.style_param2` @532 → `VxSceneGpu.style.w`, `g_style_rgb.w` custom flag, styled
+  LDR target RTV 11 / SRV 76, and the existing post root signature (`b0` 12 dwords, `b1` scene
+  CBV, `t0` SRV, `s0` static sampler) for a user `ps_6_0` PSO.
+- Single active card only: not a reorderable/stacked effect chain, no per-card masks/blend
+  modes, no card keyframes in the camera-path timeline, no per-card intensity curve.
+- From the PLAN card list, there is no watercolour/paper card (Sketch covers pencil +
+  crosshatch; Posterize/Dither cover quantisation); no per-card outline-thickness slider
+  (fixed 1 px @720p 3×3 Sobel), Cel's param folds band count + edge threshold together, CRT
+  is a hard black tube border (no bezel softness/phosphor bloom), RGB split is radial only,
+  Halftone/Sketch have no paper-colour control.
+- Card is Studio Finishing + CLI only (no Quick dock chip, no visual thumbnails/presets).
+- `style_rgb` custom `--style-color` is not persisted (only the outline preset index is);
+  a recipe always resets the card to None (no recipe bundles one).
+- The pass works in encoded sRGB after ACES/bloom, so it does not feed bloom or interact with
+  exposure; accumulation stills apply the card per jittered sub-frame before linear averaging
+  (sub-pixel jitter slightly perturbs Sobel/dither/halftone patterns).

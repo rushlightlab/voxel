@@ -92,6 +92,15 @@ pub struct LightRig {
     pub leak: f32,
     pub leak_phase: f32,
     pub star_filter: f32,
+    /// Stylised effect card (app/style.blood): kind 0 none, 1 cel .. 8 sketch; strength 0..1;
+    /// param 0..1 (mapped per card in post.hlsl style_ps); param2 0..1 (custom cards); ink /
+    /// outline colour (display sRGB 0..1). Independent of the look/filter: copied untouched by
+    /// time_in_rig/apply_filter/apply_fx and stamped onto the rig from QuickState in current_rig.
+    pub style_kind: u32,
+    pub style_amount: f32,
+    pub style_param: f32,
+    pub style_param2: f32,
+    pub style_rgb: [f32; 3],
     /// Default camera filter id for this rig (reset when the preset is selected).
     pub filter_id: str,
 }
@@ -247,6 +256,11 @@ pub fn time_rig(t: f32) -> LightRig {
         leak: 0.12f32,
         leak_phase: gpu.LEAK_PHASE_DEFAULT,
         star_filter: 0.15f32,
+        style_kind: 0u32,
+        style_amount: 0.8f32,
+        style_param: 0.5f32,
+        style_param2: 0.5f32,
+        style_rgb: [0.0f32, 0.0f32, 0.0f32],
         filter_id: "natural",
     }
 }
@@ -429,6 +443,11 @@ priv fn rig_neutral() -> LightRig {
         leak: 0.0f32,
         leak_phase: gpu.LEAK_PHASE_DEFAULT,
         star_filter: 0.0f32,
+        style_kind: 0u32,
+        style_amount: 0.8f32,
+        style_param: 0.5f32,
+        style_param2: 0.5f32,
+        style_rgb: [0.0f32, 0.0f32, 0.0f32],
         filter_id: "natural",
     }
 }
@@ -915,6 +934,11 @@ pub fn time_in_rig(base: LightRig, t: f32) -> LightRig {
         leak: base.leak,
         leak_phase: base.leak_phase,
         star_filter: base.star_filter,
+        style_kind: base.style_kind,
+        style_amount: base.style_amount,
+        style_param: base.style_param,
+        style_param2: base.style_param2,
+        style_rgb: base.style_rgb,
         filter_id: base.filter_id.clone(),
     }
 }
@@ -997,6 +1021,11 @@ pub fn rig_to_params(
         star_filter: rig.star_filter,
         pt_samples: 0.0f32,
         pt_bounces: PT_BOUNCES_DEFAULT.to_f32(),
+        style_kind: rig.style_kind.to_f32(),
+        style_amount: rig.style_amount,
+        style_param: rig.style_param,
+        style_param2: rig.style_param2,
+        style_rgb: rig.style_rgb,
     }
 }
 
@@ -1415,6 +1444,8 @@ pub fn QuickState.apply_recipe(mut q: QuickState, idx: u64, presets: [scene.Look
     q.recipe_idx = i
     q.recipe_applied = true
     q.set_look(r.look_id, presets)
+    // Recipes reset the stylised effect card to None (none bundle a card).
+    q.style_reset()
     q.filter_idx = filter_index_of(r.filter_id)
     q.fx_layer = r.fx_layer
     q.aspect = r.aspect
@@ -1691,6 +1722,45 @@ pub fn resolve_fx_arg(arg: str) -> Option<u64> {
     .None
 }
 
+/// QuickState effect-card helpers: cycles the active card (None -> Cel -> ... -> Sketch -> None),
+/// keeps the strength (lifting 0 to the 0.8 default when first switching on) and resets the
+/// param to the new card's default. Card changes persist across look presets; recipes reset to
+/// None (see apply_recipe).
+pub fn QuickState.style_set_kind(mut q: QuickState, kind: u64) {
+    let k: u64 = kind % style_kind_count()
+    if k != q.style_kind {
+        q.style_kind = k
+        q.style_param = style_default_param(k)
+        if k != 0u64 && q.style_amount < 0.05f32 { q.style_amount = style_default_amount() }
+        q.settings_rev += 1u64
+    }
+}
+
+/// Cycles the effect card (next when prev is false, previous when true).
+pub fn QuickState.cycle_style_card(mut q: QuickState, prev: bool) {
+    let next: u64 = if prev { prev_style_kind(q.style_kind) } else { next_style_kind(q.style_kind) }
+    q.style_set_kind(next)
+}
+
+/// Cycles the Cel/Sketch outline colour (Black -> Ink navy -> Neon amber -> White) and resolves
+/// the display-sRGB ink colour into `style_rgb`.
+pub fn QuickState.cycle_style_outline(mut q: QuickState, prev: bool) {
+    let next: u64 = if prev { prev_style_outline(q.style_outline) } else { next_style_outline(q.style_outline) }
+    q.style_outline = next
+    q.style_rgb = style_outline_rgb(next)
+    q.settings_rev += 1u64
+}
+
+/// Clears the active effect card back to None (used by recipes and reset-all).
+pub fn QuickState.style_reset(mut q: QuickState) {
+    q.style_kind = 0u64
+    q.style_amount = style_default_amount()
+    q.style_param = style_default_param(0u64)
+    q.style_param2 = 0.5f32
+    q.style_outline = 0u64
+    q.style_rgb = style_outline_rgb(0u64)
+}
+
 /// FX override floors when a layer is switched on: flare -> max(base, 0.75), leak -> max(base,
 /// 0.6), star -> max(base, 0.7). Other rig fields (incl. leak_phase) pass through unchanged.
 pub fn apply_fx(rig: LightRig, layer: u64) -> LightRig {
@@ -1719,6 +1789,15 @@ pub struct QuickState {
     pub filter_idx: u64,
     /// Finishing FX layer selection (0 Off, 1 Flare, 2 Leak, 3 Star, 4 All) for `+ Effect`.
     pub fx_layer: u64,
+    /// Stylised effect card (app/style.blood), independent of the look preset and filter:
+    /// kind 0 None .. 8 Sketch, strength 0..1, param 0..1, param2 0..1 (custom cards), outline
+    /// colour index 0..3 and the resolved display-sRGB ink colour passed to SceneParams.style_rgb.
+    pub style_kind: u64,
+    pub style_amount: f32,
+    pub style_param: f32,
+    pub style_param2: f32,
+    pub style_outline: u64,
+    pub style_rgb: [f32; 3],
     pub aspect: FrameAspect,
     // --- Find a shot (auto scout) candidates from the latest region scan (fixed-size) ---
     pub shot_n: u64,
@@ -1930,6 +2009,12 @@ pub fn QuickState.new() -> QuickState {
         recipe_applied: false,
         filter_idx: 0u64,
         fx_layer: 0u64,
+        style_kind: 0u64,
+        style_amount: 0.8f32,
+        style_param: 0.5f32,
+        style_param2: 0.5f32,
+        style_outline: 0u64,
+        style_rgb: [0.0f32, 0.0f32, 0.0f32],
         aspect: FrameAspect.Wide16x9,
         shot_n: 0u64,
         shot_idx: 0u64,
@@ -2148,7 +2233,15 @@ pub fn QuickState.base_rig(q: QuickState) -> LightRig {
 pub fn QuickState.current_rig(q: QuickState) -> LightRig {
     let merged = q.base_rig()
     let tweaked = apply_tweaks(merged, q.tweaks)
-    apply_fx(apply_filter(tweaked, filter_at(q.filter_idx)), q.fx_layer)
+    let out = apply_fx(apply_filter(tweaked, filter_at(q.filter_idx)), q.fx_layer)
+    // Effect card: stamped after filter/FX so it is never scaled by a camera filter and stays
+    // independent of the look preset.
+    out.style_kind = q.style_kind.to_u32()
+    out.style_amount = style_clamp01(q.style_amount)
+    out.style_param = style_clamp01(q.style_param)
+    out.style_param2 = style_clamp01(q.style_param2)
+    out.style_rgb = q.style_rgb
+    out
 }
 
 /// UI time readout "HH:MM".
