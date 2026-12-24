@@ -47,10 +47,17 @@ source (LLVM, Blood source checkout, IR, old install backup). Only `.toolchain/l
 . .\.toolchain\env.ps1
 blood load .                           # resolve packages into the local store (first run / after lock changes)
 blood check                            # type/borrow check every package
-blood lint gpu app                     # scoped lint (expect 0 findings)
+blood lint nbt anvil mcdata mesh scene gpu app bedrock tools/scan tools/bedscan
 blood test                             # workspace tests
-blood build app.main -o target\voxel.exe
+blood build app.main -o target\voxel.exe          # fast dev build
+
+# Optimized release build (what benchmarks/shipping use)
+blood build app.main --release --opt 3 --lto thin -o target\voxel.exe
+blood build bedscan.main --release --opt 3 --lto thin -o target\bedscan.exe
 ```
+
+`tools/bench/run_bench.ps1 -Tag after` runs the repeatable benchmark suite (Java/Bedrock stills, 60-frame
+loop, DXR path-traced still, `bedscan`) into `target\bench\<tag>\summary.json`.
 
 `blood` writes intermediate files to `target/` and `.blood/`; both are git-ignored, as is
 `captures/`.

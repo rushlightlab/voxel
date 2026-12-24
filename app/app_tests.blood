@@ -1032,15 +1032,14 @@ test "quick state: render request, toast and F9 key constant" {
 // ---------------------------------------------------------------------------
 
 test "filter table: 10 unique ids and names within documented ranges" {
-    let all = filters()
-    assert all.len() == 10u64 && filter_count() == 10u64
+    assert filter_count() == 10u64
     let want: [str; 10] = [
         "Natural", "Golden Warm", "Portrait 400", "Tungsten 800", "Vivid", "Mono Classic", "Noir",
         "Pastel Dream", "Pro-Mist", "Vintage 90s",
     ]
     let i: u64 = 0u64
-    while i < all.len() {
-        let f = all.view_of()[i]
+    while i < filter_count() {
+        let f = filter_at(i)
         assert f.name == want[i]
         assert f.id.len() > 0u64
         assert f.saturation >= 0.5f32 && f.saturation <= 1.5f32
@@ -1059,9 +1058,9 @@ test "filter table: 10 unique ids and names within documented ranges" {
         assert f.exposure_mul >= 0.8f32 && f.exposure_mul <= 1.2f32
         // ids and names are unique across the table.
         let j: u64 = i + 1u64
-        while j < all.len() {
-            assert all.view_of()[j].id != f.id
-            assert all.view_of()[j].name != f.name
+        while j < filter_count() {
+            assert filter_at(j).id != f.id
+            assert filter_at(j).name != f.name
             j += 1u64
         }
         i += 1u64
@@ -8971,4 +8970,157 @@ test "clip-aware voxel pick raycast ignores clipped-away blocks" {
     // Clip covering only y in [10..20] excludes both blocks -> None.
     let clip_high = clip_region_make(true, CLIP_SHAPE_BOX, 6.5f32, 0.5f32, 0.0f32, 10.0f32, 10.0f32, 10i32, 20i32)
     assert raycast_blocks_clip(set, registry, [0.5f32, 1.5f32, 0.5f32], [1.0f32, 0.0f32, 0.0f32], 32.0f32, clip_high).is_none()
+}
+
+test "camera frustum culling: perspective and ortho AABBs (visible, behind, off-side, far)" {
+    // Fly perspective camera at origin looking along +X (yaw = 0, pitch = 0), 45 deg FOV, 16:9.
+    let vp = fly_view_proj_fov([0.0f32, 0.0f32, 0.0f32], 0.0f32, 0.0f32, 45.0f32, 16.0f32 / 9.0f32)
+    let f = frustum_from_vp(vp)
+    // Visible chunk ahead along +X.
+    assert frustum_intersects_aabb(f, 16.0f32, -8.0f32, -8.0f32, 32.0f32, 8.0f32, 8.0f32)
+    // Chunk straddling the camera / near plane.
+    assert frustum_intersects_aabb(f, -4.0f32, -4.0f32, -4.0f32, 4.0f32, 4.0f32, 4.0f32)
+    // Behind camera (-X).
+    assert !frustum_intersects_aabb(f, -40.0f32, -8.0f32, -8.0f32, -10.0f32, 8.0f32, 8.0f32)
+    // Far off to the side (+Z and -Z) at x = 20..36 (half-width at x=36 is ~36 * tan(22.5) * 16/9 ~= 26.5).
+    assert !frustum_intersects_aabb(f, 20.0f32, -8.0f32, 50.0f32, 36.0f32, 8.0f32, 66.0f32)
+    assert !frustum_intersects_aabb(f, 20.0f32, -8.0f32, -66.0f32, 36.0f32, 8.0f32, -50.0f32)
+    // Far above / below (+Y / -Y) at x = 20..36 (half-height at x=36 is ~14.9).
+    assert !frustum_intersects_aabb(f, 20.0f32, 40.0f32, -8.0f32, 36.0f32, 56.0f32, 8.0f32)
+    assert !frustum_intersects_aabb(f, 20.0f32, -56.0f32, -8.0f32, 36.0f32, -40.0f32, 8.0f32)
+    // Beyond CAM_FAR (500 blocks).
+    assert !frustum_intersects_aabb(f, 520.0f32, -8.0f32, -8.0f32, 536.0f32, 8.0f32, 8.0f32)
+
+    // Orbit perspective camera around pivot (100, 64, 200).
+    let ovp = orbit_view_proj_fov([100.0f32, 64.0f32, 200.0f32], 0.72f32, 38.0f32, 40.0f32, 45.0f32, 16.0f32 / 9.0f32)
+    let ofr = frustum_from_vp(ovp)
+    assert frustum_intersects_aabb(ofr, 96.0f32, 48.0f32, 192.0f32, 112.0f32, 80.0f32, 208.0f32)
+    assert !frustum_intersects_aabb(ofr, 900.0f32, 48.0f32, 900.0f32, 916.0f32, 80.0f32, 916.0f32)
+
+    // Orthographic shadow frustum around center (0, 64, 0) with half_extent 64.
+    let svp = light_view_proj(gpu.noon_sun_dir(), [0.0f32, 64.0f32, 0.0f32], 64.0f32)
+    let sfr = frustum_from_vp(svp)
+    assert frustum_intersects_aabb(sfr, -16.0f32, 48.0f32, -16.0f32, 16.0f32, 80.0f32, 16.0f32)
+    assert !frustum_intersects_aabb(sfr, 200.0f32, 48.0f32, 200.0f32, 216.0f32, 80.0f32, 216.0f32)
+}
+
+test "filter_at wraps cleanly and LightTopState caps candidates accurately" {
+    let i: u64 = 0u64
+    while i < filter_count() {
+        let f = filter_at(i)
+        assert f.id == filter_id_at(i) && f.name == filter_name(i)
+        assert filter_at(i + filter_count()).id == f.id
+        i += 1u64
+    }
+    assert resolve_filter_arg("Golden Warm") == .Some("golden_warm")
+    assert resolve_filter_arg("pro_mist") == .Some("pro_mist")
+
+    // LightTopState + push_candidate_capped retains the 512 closest candidates out of 600.
+    let cands: Vec<EmissiveCandidate> = Vec.with_capacity<EmissiveCandidate>(LIGHT_CANDIDATE_CAP)
+    let top = LightTopState { max_d2: 0.0f32, max_idx: 0u64 }
+    let pivot: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
+    let k: u64 = 0u64
+    while k < 600u64 {
+        // Insert distances from 600 down to 1 so later entries evict earlier far ones.
+        let dist: f32 = (600u64 - k).to_f32()
+        let c = EmissiveCandidate {
+            pos: [dist, 0.0f32, 0.0f32], color: [1.0f32, 1.0f32, 1.0f32], radius: 10.0f32, intensity: 1.0f32,
+        }
+        push_candidate_capped(mut cands, mut top, c, pivot)
+        k += 1u64
+    }
+    assert cands.len() == LIGHT_CANDIDATE_CAP
+    // Every kept candidate must have x <= 512 (the 512 nearest of 1..600).
+    let ci: u64 = 0u64
+    while ci < cands.len() {
+        assert cands.view_of()[ci].pos[0u64] <= 512.0f32
+        ci += 1u64
+    }
+}
+
+test "chunk AABB from mesher Y bounds culls via frustum" {
+    // Chunk at origin (40, 0, 32) with opaque Y extents 60..75 and translucent 62..64.
+    let (mn, mx) = chunk_aabb_from_y([40.0f32, 0.0f32, 32.0f32], 60i32, 75i32)
+    assert mn[0u64] <= 40.0f32 && mx[0u64] >= 56.0f32
+    assert mn[1u64] <= 60.0f32 && mx[1u64] >= 76.0f32
+    assert mn[2u64] <= 32.0f32 && mx[2u64] >= 48.0f32
+    // Fly camera at (24, 68, 40) looking along +X (yaw 0): the chunk ahead is visible.
+    let vp = fly_view_proj_fov([24.0f32, 68.0f32, 40.0f32], 0.0f32, 0.0f32, 45.0f32, 16.0f32 / 9.0f32)
+    let fr = frustum_from_vp(vp)
+    assert frustum_intersects_aabb(fr, mn[0u64], mn[1u64], mn[2u64], mx[0u64], mx[1u64], mx[2u64])
+    // Chunk far behind the camera is culled.
+    let (bmn, bmx) = chunk_aabb_from_y([-200.0f32, 0.0f32, 32.0f32], 60i32, 75i32)
+    assert !frustum_intersects_aabb(fr, bmn[0u64], bmn[1u64], bmn[2u64], bmx[0u64], bmx[1u64], bmx[2u64])
+    // Same XZ chunk but entirely above the camera view cone is culled; with Y bounds lowered
+    // into the view it becomes visible (Y extents actually drive the cull).
+    let (wmn, wmx) = chunk_aabb_from_y([40.0f32, 0.0f32, 32.0f32], 200i32, 210i32)
+    assert !frustum_intersects_aabb(fr, wmn[0u64], wmn[1u64], wmn[2u64], wmx[0u64], wmx[1u64], wmx[2u64])
+    let (lmn, lmx) = chunk_aabb_from_y([40.0f32, 0.0f32, 32.0f32], 64i32, 70i32)
+    assert frustum_intersects_aabb(fr, lmn[0u64], lmn[1u64], lmn[2u64], lmx[0u64], lmx[1u64], lmx[2u64])
+    // Orthographic iso/shadow frustum: chunk outside half-extent is culled.
+    let svp = light_view_proj(gpu.noon_sun_dir(), [48.0f32, 68.0f32, 40.0f32], 40.0f32)
+    let sfr = frustum_from_vp(svp)
+    assert frustum_intersects_aabb(sfr, mn[0u64], mn[1u64], mn[2u64], mx[0u64], mx[1u64], mx[2u64])
+    let (fmn, fmx) = chunk_aabb_from_y([400.0f32, 0.0f32, 400.0f32], 60i32, 75i32)
+    assert !frustum_intersects_aabb(sfr, fmn[0u64], fmn[1u64], fmn[2u64], fmx[0u64], fmx[1u64], fmx[2u64])
+}
+
+test "remesh bake fingerprint only changes with bake-affecting rule textures" {
+    let rules: Vec<MaterialRule> = []
+    rules.push(MaterialRule { id: 1u64, selector: "*.lantern", class: .Glass })
+    let fp0 = bake_fingerprint(rules.view_of())
+    // Class/tint/light-only rule edits do not affect the baked table or texture array.
+    let rules2: Vec<MaterialRule> = []
+    rules2.push(MaterialRule { id: 1u64, selector: "*.lantern", class: .Emissive, tint_r: 0.5f32, em_power: 2.0f32 })
+    assert bake_fingerprint(rules2.view_of()) == fp0
+    // Adding a texture override changes the fingerprint (re-bake + texture re-upload needed).
+    let rules3: Vec<MaterialRule> = []
+    rules3.push(MaterialRule { id: 1u64, selector: "*.lantern", texture: "emerald_block" })
+    assert bake_fingerprint(rules3.view_of()) != fp0
+    // Same texture names in a different order can map layers differently -> distinct fingerprint.
+    let rules4: Vec<MaterialRule> = []
+    rules4.push(MaterialRule { id: 1u64, selector: "*.a", texture: "emerald_block" })
+    rules4.push(MaterialRule { id: 2u64, selector: "*.b", texture: "diamond_block" })
+    let rules5: Vec<MaterialRule> = []
+    rules5.push(MaterialRule { id: 1u64, selector: "*.a", texture: "diamond_block" })
+    rules5.push(MaterialRule { id: 2u64, selector: "*.b", texture: "emerald_block" })
+    assert bake_fingerprint(rules4.view_of()) != bake_fingerprint(rules5.view_of())
+}
+
+test "light and translucent sort cache keys invalidate on eye, revision, state changes" {
+    let e0: [f32; 3] = [1.0f32, 2.0f32, 3.0f32]
+    let e1: [f32; 3] = [1.0f32, 2.0f32, 3.5f32]
+    assert light_cache_hit(true, 4u64, true, e0, 4u64, true, e0)
+    assert !light_cache_hit(false, 4u64, true, e0, 4u64, true, e0)
+    assert !light_cache_hit(true, 4u64, true, e0, 5u64, true, e0)
+    assert !light_cache_hit(true, 4u64, true, e0, 4u64, false, e0)
+    assert !light_cache_hit(true, 4u64, true, e0, 4u64, true, e1)
+    assert trans_sort_cache_hit(true, 7u64, 64.0f32, e0, 7u64, 64.0f32, e0)
+    assert !trans_sort_cache_hit(false, 7u64, 64.0f32, e0, 7u64, 64.0f32, e0)
+    assert !trans_sort_cache_hit(true, 7u64, 64.0f32, e0, 8u64, 64.0f32, e0)
+    assert !trans_sort_cache_hit(true, 7u64, 64.0f32, e0, 7u64, 65.0f32, e0)
+    assert !trans_sort_cache_hit(true, 7u64, 64.0f32, e0, 7u64, 64.0f32, e1)
+}
+
+test "QuickLayout key reuses cached layout until size or state inputs change" {
+    let q = QuickState.new()
+    let k = layout_key_of(q, 1280.0f32, 720.0f32)
+    assert layout_key_matches(q, k, 1280.0f32, 720.0f32)
+    assert !layout_key_matches(q, k, 1920.0f32, 720.0f32)
+    assert !layout_key_matches(q, k, 1280.0f32, 1080.0f32)
+    q.filter_idx = 4u64
+    assert !layout_key_matches(q, k, 1280.0f32, 720.0f32)
+    let k2 = layout_key_of(q, 1280.0f32, 720.0f32)
+    assert layout_key_matches(q, k2, 1280.0f32, 720.0f32)
+    q.studio = true
+    assert !layout_key_matches(q, k2, 1280.0f32, 720.0f32)
+    let k3 = layout_key_of(q, 1280.0f32, 720.0f32)
+    q.camera_mode = CameraMode.Fly
+    assert !layout_key_matches(q, k3, 1280.0f32, 720.0f32)
+    let k4 = layout_key_of(q, 1280.0f32, 720.0f32)
+    q.aspect = FrameAspect.Cinema239
+    assert !layout_key_matches(q, k4, 1280.0f32, 720.0f32)
+    let k5 = layout_key_of(q, 1280.0f32, 720.0f32)
+    q.time_hours = 6.5f32
+    assert !layout_key_matches(q, k5, 1280.0f32, 720.0f32)
 }

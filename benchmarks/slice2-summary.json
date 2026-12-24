@@ -1,0 +1,82 @@
+{
+  "tag": "slice2",
+  "timestamp": "2026-12-24T04:50:16.5073536-08:00",
+  "exe_bytes": 5315072,
+  "java_r4_still": {
+    "exit_code": 0,
+    "wall_ms": 1111.9,
+    "peak_ws_mb": 430.7,
+    "geometry": "607503 quads, 2430012 vertices, 3645018 indices",
+    "load_line": "decode 39 ms, bake 4 ms, mesh 24 ms, upload 227 ms",
+    "region_line": "center chunk (31, 56), 81 chunks, 607503 quads, 4777 trans quads, 8435 water, 818 metal, 658 emissive, decode 39 ms, bake 4 ms, mesh 24 ms, upload 227 ms (332 ms)",
+    "still_saved": "1280x720, samples 1, 54 ms",
+    "summary": "3 frames in 0.08 s, avg 34.2 fps, adapter \"NVIDIA GeForce RTX 3060 Laptop GPU\", 1280x720, world \"Christmas Island\", 81 chunks, 607503 quads, 2430012 verts, 119 layers, 81 meshes, world PSO, translucent PSO, sky, shadows 2048, HDR post, bloom, UI, 37 translucent meshes, 64 lights, dxr: tier 1.2, vsync, last CPU frame 1.775 ms",
+    "gpu_still": "1280x720, 63 opaque, 11 translucent, 0 overlay verts, 0 image verts -> 3686400 bytes in 15.83 ms"
+  },
+  "java_r6_1080p": {
+    "exit_code": 0,
+    "wall_ms": 1544.3,
+    "peak_ws_mb": 631.5,
+    "geometry": "1213129 quads, 4852516 vertices, 7278774 indices",
+    "load_line": "decode 59 ms, bake 4 ms, mesh 44 ms, upload 496 ms",
+    "region_line": "center chunk (31, 56), 169 chunks, 1213129 quads, 8990 trans quads, 18276 water, 1650 metal, 1378 emissive, decode 59 ms, bake 4 ms, mesh 44 ms, upload 496 ms (649 ms)",
+    "still_saved": "1920x1080, samples 1, 108 ms",
+    "summary": "3 frames in 0.14 s, avg 20.5 fps, adapter \"NVIDIA GeForce RTX 3060 Laptop GPU\", 1280x720, world \"Christmas Island\", 169 chunks, 1213129 quads, 4852516 verts, 122 layers, 169 meshes, world PSO, translucent PSO, sky, shadows 2048, HDR post, bloom, UI, 79 translucent meshes, 64 lights, dxr: tier 1.2, vsync, last CPU frame 1.9032 ms",
+    "gpu_still": "1920x1080, 103 opaque, 16 translucent, 0 overlay verts, 0 image verts -> 8294400 bytes in 25.32 ms"
+  },
+  "java_60frames_studio": {
+    "exit_code": 0,
+    "wall_ms": 1350.4,
+    "peak_ws_mb": 429.2,
+    "geometry": "607503 quads, 2430012 vertices, 3645018 indices",
+    "load_line": "decode 34 ms, bake 4 ms, mesh 25 ms, upload 241 ms",
+    "region_line": "center chunk (31, 56), 81 chunks, 607503 quads, 4777 trans quads, 8435 water, 818 metal, 658 emissive, decode 34 ms, bake 4 ms, mesh 25 ms, upload 241 ms (333 ms)",
+    "summary": "60 frames in 0.32 s, avg 185.6 fps, adapter \"NVIDIA GeForce RTX 3060 Laptop GPU\", 1280x720, world \"Christmas Island\", 81 chunks, 607503 quads, 2430012 verts, 119 layers, 81 meshes, world PSO, translucent PSO, sky, shadows 2048, HDR post, bloom, UI, 37 translucent meshes, 64 lights, dxr: tier 1.2, tearing, last CPU frame 0.4132 ms"
+  },
+  "java_dxr_pt32": {
+    "exit_code": 0,
+    "wall_ms": 1706.6,
+    "peak_ws_mb": 430.9,
+    "geometry": "607503 quads, 2430012 vertices, 3645018 indices",
+    "load_line": "decode 33 ms, bake 4 ms, mesh 22 ms, upload 221 ms",
+    "region_line": "center chunk (31, 56), 81 chunks, 607503 quads, 4777 trans quads, 8435 water, 818 metal, 658 emissive, decode 33 ms, bake 4 ms, mesh 22 ms, upload 221 ms (305 ms)",
+    "still_saved": "1280x720, pathtrace 32 spp + denoise, 685 ms",
+    "summary": "3 frames in 0.71 s, avg 4.2 fps, adapter \"NVIDIA GeForce RTX 3060 Laptop GPU\", 1280x720, world \"Christmas Island\", 81 chunks, 607503 quads, 2430012 verts, 119 layers, 81 meshes, world PSO, translucent PSO, sky, shadows 2048, HDR post, bloom, UI, 37 translucent meshes, 64 lights, dxr: tier 1.2, vsync, last CPU frame 1.7696 ms",
+    "pt_cache": "74.7 MB vertex + 14.0 MB index (78379776 + 14707712 bytes)",
+    "gpu_still": "1280x720, pathtrace 32 spp 2 bounces + denoise (blas 0 reused, 74 built), 63 opaque -> 3686400 bytes in 642.67 ms"
+  },
+  "bedrock_cheese_r4": {
+    "exit_code": 0,
+    "wall_ms": 1001.8,
+    "peak_ws_mb": 369.2,
+    "bedrock_index": "1469 decodable chunks, 0 legacy-terrain chunks not supported, 20 ms",
+    "geometry": "406064 quads, 1624256 vertices, 2436384 indices",
+    "load_line": "decode 12 ms, bake 10 ms, mesh 14 ms, upload 189 ms",
+    "region_line": "center chunk (-34, 8), 81 chunks, 406064 quads, 10508 trans quads, 872 water, 633 metal, 17445 emissive, decode 12 ms, bake 10 ms, mesh 14 ms, upload 189 ms (242 ms)",
+    "still_saved": "1280x720, samples 1, 40 ms",
+    "summary": "3 frames in 0.07 s, avg 42.8 fps, adapter \"NVIDIA GeForce RTX 3060 Laptop GPU\", 1280x720, world \"The Great Cheese II\", 81 chunks, 406064 quads, 1624256 verts, 255 layers, 81 meshes, world PSO, translucent PSO, sky, shadows 2048, HDR post, bloom, UI, 23 translucent meshes, 64 lights, dxr: tier 1.2, vsync, last CPU frame 1.8163 ms",
+    "gpu_still": "1280x720, 48 opaque, 6 translucent, 0 overlay verts, 0 image verts -> 3686400 bytes in 13.60 ms"
+  },
+  "bedrock_zelda_r5": {
+    "exit_code": 0,
+    "wall_ms": 1828.8,
+    "peak_ws_mb": 665.3,
+    "bedrock_index": "65377 decodable chunks, 0 legacy-terrain chunks not supported, 479 ms",
+    "geometry": "1201732 quads, 4806928 vertices, 7210392 indices",
+    "load_line": "decode 15 ms, bake 8 ms, mesh 51 ms, upload 292 ms",
+    "region_line": "center chunk (13, 10), 121 chunks, 1201732 quads, 15 trans quads, 1440 water, 775 metal, 222 emissive, decode 15 ms, bake 8 ms, mesh 51 ms, upload 292 ms (380 ms)",
+    "still_saved": "1280x720, samples 1, 28 ms",
+    "summary": "3 frames in 0.07 s, avg 39.3 fps, adapter \"NVIDIA GeForce RTX 3060 Laptop GPU\", 1280x720, world \"LoZ - Ocarina of Craft\", 121 chunks, 1201732 quads, 4806928 verts, 241 layers, 121 meshes, world PSO, translucent PSO, sky, shadows 2048, HDR post, bloom, UI, 4 translucent meshes, 64 lights, dxr: tier 1.2, vsync, last CPU frame 1.8696 ms",
+    "gpu_still": "1280x720, 74 opaque, 1 translucent, 0 overlay verts, 0 image verts -> 3686400 bytes in 16.31 ms"
+  },
+  "bedscan_cheese": {
+    "exit_code": 0,
+    "wall_ms": 222.4,
+    "peak_ws_mb": 16.2
+  },
+  "bedscan_squid": {
+    "exit_code": 0,
+    "wall_ms": 661.5,
+    "peak_ws_mb": 37.6
+  }
+}

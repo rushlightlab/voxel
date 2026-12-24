@@ -248,14 +248,7 @@ priv fn read_raw_state(item: nbt.Value) -> RawState {
         },
         .Str(s) => {
             // Newer (26.x) palettes store entries as plain strings instead of {Name, Properties}.
-            let st = parse_state_string(s)
-            name = st.name.clone()
-            let pi: u64 = 0u64
-            while pi < st.props.len() {
-                let pr = st.props.view_of()[pi]
-                props.push((pr.0.clone(), pr.1.clone()))
-                pi += 1u64
-            }
+            return parse_state_string(s)
         },
         _ => {}
     }
@@ -340,19 +333,20 @@ priv fn decode_one_section(map: Map<str, nbt.Value>, y: i32) -> Option<RawSectio
 // ---------------------------------------------------------------------------
 
 priv fn copy_long_array(map: Map<str, nbt.Value>, key: str) -> Vec<i64> {
-    let out: Vec<i64> = Vec.new<i64>()
     let .Some(v) = map.get_view(key) else {
-        return out
+        return Vec.new<i64>()
     }
     if v is .LongArray(arr) {
         let n = arr.len()
+        let out: Vec<i64> = Vec.with_capacity<i64>(n)
         let i: u64 = 0u64
         while i < n {
             out.push(arr[i])
             i += 1u64
         }
+        return out
     }
-    out
+    Vec.new<i64>()
 }
 
 /// Unpacks 4096 palette indices from 64-bit words.
@@ -419,8 +413,8 @@ priv fn decode_paletted_section(
     y: i32,
     spanning: bool,
     biome_uniform: bool,
-    biome_palette: Vec<str>,
-    biome_cells: Vec<u16>,
+    move biome_palette: Vec<str>,
+    move biome_cells: Vec<u16>,
 ) -> Option<RawSection> {
     let .Some(palette_v) = map.get_view("Palette") else {
         return .None
@@ -448,7 +442,7 @@ priv fn decode_paletted_section(
     if n == 1u64 {
         return .Some(RawSection {
             y: y, uniform: true, uniform_index: 0u16, palette: palette, cells: Vec.new<u16>(),
-            biome_uniform: biome_uniform, biome_palette: biome_palette.clone(), biome_cells: biome_cells.clone(),
+            biome_uniform: biome_uniform, biome_palette: move biome_palette, biome_cells: move biome_cells,
         })
     }
     let longs = copy_long_array(map, "BlockStates")
@@ -456,7 +450,7 @@ priv fn decode_paletted_section(
     let cells = unpack_indices(longs.view_of(), bits, n, spanning)
     .Some(RawSection {
         y: y, uniform: false, uniform_index: 0u16, palette: palette, cells: cells,
-        biome_uniform: biome_uniform, biome_palette: biome_palette.clone(), biome_cells: biome_cells.clone(),
+        biome_uniform: biome_uniform, biome_palette: move biome_palette, biome_cells: move biome_cells,
     })
 }
 
@@ -649,14 +643,10 @@ priv fn copy_byte_array(map: Map<str, nbt.Value>, key: str) -> Option<Vec<u8>> {
     let .Some(v) = map.get_view(key) else {
         return .None
     }
-    let out: Vec<u8> = Vec.new<u8>()
     if v is .ByteArray(arr) {
         let n = std.num.min<u64>(arr.len(), SECTION_CELLS)
-        let i: u64 = 0u64
-        while i < n {
-            out.push(arr[i])
-            i += 1u64
-        }
+        let out: Vec<u8> = Vec.with_capacity_u8(n)
+        out.push_bytes(arr.view_of()[0u64..n])
         return .Some(out)
     }
     .None
@@ -666,28 +656,24 @@ priv fn copy_byte_array(map: Map<str, nbt.Value>, key: str) -> Option<Vec<u8>> {
 /// (cell i -> byte i/2, low nibble when i is even, high nibble when odd). Missing or wrong-type
 /// tags and short arrays yield 0 nibbles (and an empty vector when the tag is absent).
 priv fn copy_nibbles(map: Map<str, nbt.Value>, key: str) -> Vec<u8> {
-    let out: Vec<u8> = Vec.new<u8>()
     let .Some(v) = map.get_view(key) else {
-        return out
+        return Vec.new<u8>()
     }
     if v is .ByteArray(arr) {
-        let i: u64 = 0u64
-        while i < SECTION_CELLS {
-            let at = i >> 1u64
-            let nib: u8 = 0u8
-            if at < arr.len() {
-                let b = arr[at]
-                if (i & 1u64) == 0u64 {
-                    nib = b & 0x0Fu8
-                } else {
-                    nib = (b >> 4u8) & 0x0Fu8
-                }
-            }
-            out.push(nib)
-            i += 1u64
+        let out: Vec<u8> = Vec.with_capacity_u8(SECTION_CELLS)
+        let arr_v = arr.view_of()
+        let full_bytes = std.num.min<u64>(arr_v.len(), SECTION_CELLS / 2u64)
+        let bi: u64 = 0u64
+        while bi < full_bytes {
+            let b = arr_v[bi]
+            out.push(b & 0x0Fu8)
+            out.push((b >> 4u8) & 0x0Fu8)
+            bi += 1u64
         }
+        out.resize_u8(SECTION_CELLS, 0u8)
+        return out
     }
-    out
+    Vec.new<u8>()
 }
 
 priv fn state_key(name: str, props: [(str, str)]) -> str {
@@ -711,8 +697,8 @@ priv fn decode_legacy_section(
     map: Map<str, nbt.Value>,
     y: i32,
     biome_uniform: bool,
-    biome_palette: Vec<str>,
-    biome_cells: Vec<u16>,
+    move biome_palette: Vec<str>,
+    move biome_cells: Vec<u16>,
 ) -> Option<RawSection> {
     let .Some(blocks) = copy_byte_array(map, "Blocks") else {
         return .None
@@ -723,25 +709,38 @@ priv fn decode_legacy_section(
     let has_add = add_nibbles.len() > 0u64
     let palette: Vec<RawState> = []
     let palette_index: Map<str, u16> = Map.new()
+    let legacy_cache: Map<u32, u16> = Map.new()
     let cells: Vec<u16> = Vec.with_capacity<u16>(SECTION_CELLS)
+    let blocks_v = blocks.view_of()
+    let blocks_len = blocks_v.len()
+    let meta_v = meta_nibbles.view_of()
+    let add_v = add_nibbles.view_of()
     let i: u64 = 0u64
     while i < SECTION_CELLS {
-        let low: u8 = if i < blocks.len() { blocks[i] } else { 0u8 }
-        let meta: u8 = if has_meta { meta_nibbles[i] } else { 0u8 }
-        let high: u8 = if has_add { add_nibbles[i] } else { 0u8 }
+        let low: u8 = if i < blocks_len { blocks_v[i] } else { 0u8 }
+        let meta: u8 = if has_meta { meta_v[i] } else { 0u8 }
+        let high: u8 = if has_add { add_v[i] } else { 0u8 }
         let id: u16 = low.to_u16() | (high.to_u16() << 8u16)
-        let st = match flatten_legacy(id, meta) {
-            .Some(s) => s,
-            .None => LegacyState { name: legacy_fallback_name(id), props: Vec.new<(str, str)>() },
-        }
-        let key = state_key(st.name, st.props.view_of())
-        let pi: u16 = match palette_index.lookup(key) {
-            .Some(existing) => existing,
+        let cache_key: u32 = (id.to_u32() << 4u32) | (meta & 0x0Fu8).to_u32()
+        let pi: u16 = match legacy_cache.lookup(cache_key) {
+            .Some(cached) => cached,
             .None => {
-                let idx = palette.len().to_u16()
-                palette_index.insert(key, idx)
-                palette.push(RawState { name: st.name.clone(), props: st.props })
-                idx
+                let st = match flatten_legacy(id, meta) {
+                    .Some(s) => s,
+                    .None => LegacyState { name: legacy_fallback_name(id), props: Vec.new<(str, str)>() },
+                }
+                let key = state_key(st.name, st.props.view_of())
+                let resolved: u16 = match palette_index.lookup(key) {
+                    .Some(existing) => existing,
+                    .None => {
+                        let idx = palette.len().to_u16()
+                        palette_index.insert(key, idx)
+                        palette.push(RawState { name: st.name.clone(), props: st.props })
+                        idx
+                    },
+                }
+                legacy_cache.insert(cache_key, resolved)
+                resolved
             },
         }
         cells.push(pi)
@@ -750,12 +749,12 @@ priv fn decode_legacy_section(
     if palette.len() <= 1u64 {
         return .Some(RawSection {
             y: y, uniform: true, uniform_index: 0u16, palette: palette, cells: Vec.new<u16>(),
-            biome_uniform: biome_uniform, biome_palette: biome_palette.clone(), biome_cells: biome_cells.clone(),
+            biome_uniform: biome_uniform, biome_palette: move biome_palette, biome_cells: move biome_cells,
         })
     }
     .Some(RawSection {
         y: y, uniform: false, uniform_index: 0u16, palette: palette, cells: cells,
-        biome_uniform: biome_uniform, biome_palette: biome_palette.clone(), biome_cells: biome_cells.clone(),
+        biome_uniform: biome_uniform, biome_palette: move biome_palette, biome_cells: move biome_cells,
     })
 }
 
@@ -869,9 +868,9 @@ pub fn decode_pre_sections(root: nbt.Root) -> Vec<RawSection> {
             let (biome_uniform, biome_palette, biome_cells) =
                 pre_biome_section(y, biome_names.view_of(), biome_count)
             let decoded: Option<RawSection> = if kind == 1u8 {
-                decode_paletted_section(map, y, spanning, biome_uniform, biome_palette, biome_cells)
+                decode_paletted_section(map, y, spanning, biome_uniform, move biome_palette, move biome_cells)
             } else if kind == 2u8 {
-                decode_legacy_section(map, y, biome_uniform, biome_palette, biome_cells)
+                decode_legacy_section(map, y, biome_uniform, move biome_palette, move biome_cells)
             } else {
                 decode_one_section(map, y)
             }

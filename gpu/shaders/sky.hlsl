@@ -1,5 +1,6 @@
-// Voxel sky shader (gpu/shaders/sky.hlsl): fullscreen triangle drawn first in the HDR scene
-// pass (depth test/write off, so it sits behind the world). Vertical horizon -> zenith gradient
+// Voxel sky shader (gpu/shaders/sky.hlsl): fullscreen triangle drawn at z = 1.0 AFTER opaque
+// terrain in the HDR scene pass (Early-Z LESS_EQUAL, depth write off, so occluded terrain
+// pixels skip the sky & volumetric cloud raymarch completely). Vertical horizon -> zenith gradient
 // with a warm sun-side tint, soft sun halo + disc, a below-horizon blend into the fog color so
 // distant terrain edges melt into the haze, a pale moon + glow opposite the sun, a stronger
 // multi-tier hash starfield at night, and a ray-marched VOLUMETRIC cloud slab (3D value-noise
@@ -294,9 +295,9 @@ float4 sky_ps(SkyVSOut i) : SV_Target {
                 float sun_step = max(cloud_thick * 0.16, 5.0);
                 float sun_cos_c = saturate(dot(dir, sun_dir));
 
-                // Per-pixel hash jitter breaks step banding.
+                // Interleaved Gradient Noise jitter breaks step banding cleanly.
                 float2 px = floor(i.pos.xy);
-                float jitter = frac(sin(dot(px, float2(12.9898, 78.233))) * 43758.5453);
+                float jitter = frac(52.9829189 * frac(dot(px, float2(0.06711056, 0.00583715))));
                 float tcur = t0 + dt * jitter;
                 float trans = 1.0;
                 float3 acc = float3(0.0, 0.0, 0.0);

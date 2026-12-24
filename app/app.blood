@@ -678,18 +678,64 @@ priv fn resolve_world_jar(version_name: str, data_version: i32) -> Option<str> n
     newest_candidate_jar(versions_dir, "")
 }
 
-priv fn cleanup_meshes(
-    app: gpu.App, meshes: Vec<gpu.MeshId>, trans: Vec<gpu.MeshId>, tex: gpu.TexArrayId,
+/// Prebuilt per-chunk draw entry: GPU mesh id, model matrix (origin translation built once at
+/// load/remesh time, not per frame), chunk origin and conservative world-space AABB.
+priv struct ChunkDraw {
+    mesh: gpu.MeshId,
+    origin: [f32; 3],
+    model: [f32; 16],
+    min: [f32; 3],
+    max: [f32; 3],
+}
+
+/// Destroys uploaded chunk meshes (keeps the texture array unless `tex.raw != 0` and asked).
+priv fn cleanup_draws(
+    app: gpu.App, opaque: Vec<ChunkDraw>, trans: Vec<ChunkDraw>, tex: gpu.TexArrayId, destroy_tex: bool,
 ) needs { gpu.Vx } {
-    for id in meshes {
-        let _ = app.mesh_destroy(id)
+    for d in opaque {
+        let _ = app.mesh_destroy(d.mesh)
     }
-    for id in trans {
-        let _ = app.mesh_destroy(id)
+    for d in trans {
+        let _ = app.mesh_destroy(d.mesh)
     }
-    if tex.raw != 0u64 {
+    if destroy_tex && tex.raw != 0u64 {
         let _ = app.texarray_destroy(tex)
     }
+}
+
+/// Conservative world-space chunk AABB from its chunk origin `(cx*16, 0, cz*16)` and the
+/// mesher's world-space block-Y extents (`MeshBuffers.min_y..max_y` inclusive for opaque/cutout,
+/// `trans_min_y..trans_max_y` for translucent). X/Z cover the full 16x16 chunk footprint and Y
+/// maps inclusive block extents to `[min_y, max_y + 1]`, with a tiny outward pad.
+pub fn chunk_aabb_from_y(origin: [f32; 3], min_y: i32, max_y: i32) -> ([f32; 3], [f32; 3]) {
+    let pad: f32 = 0.05f32
+    let mn: [f32; 3] = [origin[0u64] - pad, min_y.to_f32() - pad, origin[2u64] - pad]
+    let mx: [f32; 3] = [
+        origin[0u64] + 16.0f32 + pad, max_y.to_f32() + 1.0f32 + pad, origin[2u64] + 16.0f32 + pad,
+    ]
+    (mn, mx)
+}
+
+/// True when two eye positions are identical (light/translucent sort cache key).
+priv fn eye_same(a: [f32; 3], b: [f32; 3]) -> bool {
+    a[0u64] == b[0u64] && a[1u64] == b[1u64] && a[2u64] == b[2u64]
+}
+
+/// Cache key predicate for nearest-64 light selection: recompute only when the region/lights
+/// revision, lights on/off state, or eye position changed.
+priv fn light_cache_hit(
+    valid: bool, cached_rev: u64, cached_on: bool, cached_eye: [f32; 3], rev: u64, on: bool, eye: [f32; 3],
+) -> bool {
+    valid && cached_rev == rev && cached_on == on && eye_same(cached_eye, eye)
+}
+
+/// Cache key predicate for the translucent back-to-front mesh order (eye + region revision +
+/// shadow/world pivot Y, which feeds the sort's Y term).
+priv fn trans_sort_cache_hit(
+    valid: bool, cached_rev: u64, cached_pivot_y: f32, cached_eye: [f32; 3], rev: u64, pivot_y: f32,
+    eye: [f32; 3],
+) -> bool {
+    valid && cached_rev == rev && cached_pivot_y == pivot_y && eye_same(cached_eye, eye)
 }
 
 /// One translucent chunk draw candidate, sorted back-to-front (descending distance squared).
@@ -744,29 +790,46 @@ priv fn make_emissive_candidate(wx: i32, wy: i32, wz: i32, sp: mcdata.EmissiveSp
     }
 }
 
+/// Running farthest-candidate tracker for `push_candidate_capped`: lets full-buffer rejections
+/// cost O(1) (a single distance compare) instead of rescanning all 512 candidates per block.
+@derive(Copy)
+pub struct LightTopState {
+    pub max_d2: f32,
+    pub max_idx: u64,
+}
+
 /// Keeps `cands` at `LIGHT_CANDIDATE_CAP` entries nearest `pivot`: when full, replaces the
 /// current farthest candidate if the new one is closer (so huge glowing sections stay bounded).
-priv fn push_candidate_capped(mut cands: Vec<EmissiveCandidate>, cand: EmissiveCandidate, pivot: [f32; 3]) {
+/// `top` caches the farthest entry; it is only rescanned when a candidate is actually replaced.
+priv fn push_candidate_capped(
+    mut cands: Vec<EmissiveCandidate>, mut top: LightTopState, cand: EmissiveCandidate, pivot: [f32; 3],
+) {
     let n = cands.len()
+    let nd: f32 = dist2_pts(cand.pos, pivot)
     if n < LIGHT_CANDIDATE_CAP {
         cands.push(cand)
+        if n == 0u64 || nd >= top.max_d2 {
+            top.max_d2 = nd
+            top.max_idx = n
+        }
         return
     }
-    let nd: f32 = dist2_pts(cand.pos, pivot)
-    let cv = cands.slice_mut(0u64, n)
-    let worst_i: u64 = 0u64
-    let worst_d: f32 = dist2_pts(cv[0u64].pos, pivot)
-    let i: u64 = 1u64
-    while i < n {
-        let d: f32 = dist2_pts(cv[i].pos, pivot)
-        if d > worst_d {
-            worst_d = d
-            worst_i = i
+    if nd < top.max_d2 {
+        let cv = cands.slice_mut(0u64, n)
+        cv[top.max_idx] = cand
+        let worst_i: u64 = 0u64
+        let worst_d: f32 = dist2_pts(cv[0u64].pos, pivot)
+        let i: u64 = 1u64
+        while i < n {
+            let d: f32 = dist2_pts(cv[i].pos, pivot)
+            if d > worst_d {
+                worst_d = d
+                worst_i = i
+            }
+            i += 1u64
         }
-        i += 1u64
-    }
-    if nd < worst_d {
-        cv[worst_i] = cand
+        top.max_d2 = worst_d
+        top.max_idx = worst_i
     }
 }
 
@@ -825,6 +888,7 @@ priv fn collect_emissive_into(
     let pview = possible.view_of()
     let tview = touched.view_of()
     cands.clear()
+    let top = LightTopState { max_d2: 0.0f32, max_idx: 0u64 }
     let total: u64 = 0u64
     let ci: u64 = 0u64
     while ci < coords.len() {
@@ -853,7 +917,7 @@ priv fn collect_emissive_into(
                                                 match material_light_for(rules, nm, wx0 + lx, wy0 + ly, wz0 + lz, base_sp) {
                                                     .Some(sp) => {
                                                         let cand = make_emissive_candidate(wx0 + lx, wy0 + ly, wz0 + lz, sp)
-                                                        push_candidate_capped(mut cands, cand, pivot)
+                                                        push_candidate_capped(mut cands, mut top, cand, pivot)
                                                         total += 1u64
                                                         let cv = counts.slice_mut(0u64, state_len)
                                                         cv[uid] = cv[uid] + 1u64
@@ -880,7 +944,7 @@ priv fn collect_emissive_into(
                                         while lx < 16i32 {
                                             if clip_contains(clip, wx0 + lx, wy0 + ly, wz0 + lz) {
                                                 let cand = make_emissive_candidate(wx0 + lx, wy0 + ly, wz0 + lz, sp)
-                                                push_candidate_capped(mut cands, cand, pivot)
+                                                push_candidate_capped(mut cands, mut top, cand, pivot)
                                                 total += 1u64
                                                 n += 1u64
                                             }
@@ -900,7 +964,7 @@ priv fn collect_emissive_into(
                                         let lx: i32 = 0i32
                                         while lx < 16i32 {
                                             let cand = make_emissive_candidate(wx0 + lx, wy0 + ly, wz0 + lz, sp)
-                                            push_candidate_capped(mut cands, cand, pivot)
+                                            push_candidate_capped(mut cands, mut top, cand, pivot)
                                             total += 1u64
                                             lx += 1i32
                                         }
@@ -927,7 +991,7 @@ priv fn collect_emissive_into(
                                         match material_light_for(rules, names.view_of()[s], wx0 + lx, wy0 + ly, wz0 + lz, base_sp) {
                                             .Some(sp) => {
                                                 let cand = make_emissive_candidate(wx0 + lx, wy0 + ly, wz0 + lz, sp)
-                                                push_candidate_capped(mut cands, cand, pivot)
+                                                push_candidate_capped(mut cands, mut top, cand, pivot)
                                                 total += 1u64
                                                 let cv = counts.slice_mut(0u64, state_len)
                                                 cv[s] = cv[s] + 1u64
@@ -936,7 +1000,7 @@ priv fn collect_emissive_into(
                                         }
                                     } else {
                                         let cand = make_emissive_candidate(wx0 + lx, wy0 + ly, wz0 + lz, sview[s])
-                                        push_candidate_capped(mut cands, cand, pivot)
+                                        push_candidate_capped(mut cands, mut top, cand, pivot)
                                         total += 1u64
                                         let cv = counts.slice_mut(0u64, state_len)
                                         cv[s] = cv[s] + 1u64
@@ -1926,10 +1990,15 @@ priv struct RegionState {
     table: mesh.MeshTable,
     chunk_coords: Vec<(i32, i32)>,
     tex_id: gpu.TexArrayId,
-    mesh_ids: Vec<gpu.MeshId>,
-    mesh_origins: Vec<[f32; 3]>,
-    trans_mesh_ids: Vec<gpu.MeshId>,
-    trans_origins: Vec<[f32; 3]>,
+    /// Prebuilt opaque / translucent chunk draw entries (matrix + AABB) for culling and sorting.
+    opaque_draws: Vec<ChunkDraw>,
+    trans_draws: Vec<ChunkDraw>,
+    /// Monotonic build revision (region load/remesh): invalidates light sort and translucent sort.
+    draw_rev: u64,
+    /// Fingerprint of the bake-affecting inputs (extra material textures); when unchanged a
+    /// remesh reuses the baked table + GPU texture array instead of re-baking/re-uploading.
+    bake_fp: u64,
+    bake_valid: bool,
     chunks_loaded: u64,
     chunks_meshed: u64,
     sections: u64,
@@ -2007,10 +2076,11 @@ priv fn RegionState.new(pack: mcdata.Pack) -> RegionState needs { std.sys.Fs } {
         table: tbl,
         chunk_coords: Vec.new<(i32, i32)>(),
         tex_id: gpu.TexArrayId { raw: 0u64 },
-        mesh_ids: Vec.new<gpu.MeshId>(),
-        mesh_origins: Vec.new<[f32; 3]>(),
-        trans_mesh_ids: Vec.new<gpu.MeshId>(),
-        trans_origins: Vec.new<[f32; 3]>(),
+        opaque_draws: Vec.new<ChunkDraw>(),
+        trans_draws: Vec.new<ChunkDraw>(),
+        draw_rev: 0u64,
+        bake_fp: 0u64,
+        bake_valid: false,
         chunks_loaded: 0u64,
         chunks_meshed: 0u64,
         sections: 0u64,
@@ -2115,12 +2185,33 @@ priv fn augment_pack_for_legacy(
     out
 }
 
+/// One region file loaded into memory for the parallel Java chunk-decode pass.
+priv struct JavaRegionRaw {
+    raw: Vec<u8>,
+    locs: Vec<anvil.ChunkLoc>,
+}
+
+/// One chunk decode task: region slot + chunk location (input order preserves determinism).
+@derive(Copy)
+priv struct JavaDecodeTask {
+    rslot: u64,
+    loc: anvil.ChunkLoc,
+}
+
+/// Result of decoding one Java chunk in a worker: failure flag, status keep flag, sections.
+priv struct JavaDecoded {
+    failed: bool,
+    keep: bool,
+    sections: Vec<anvil.RawSection>,
+}
+
 /// Loads the region of `rad` chunks around chunk `(center_cx, center_cz)` into `rs`: chunk
-/// decode via `anvil`, registry interning, emissive/water/metal scans, model+texture bake,
-/// parallel chunk meshing and GPU upload. Destroys the previous region's GPU meshes/texture
-/// and clears the reusable buffers first, so reloads never accumulate meshes or arrays.
-/// `pivot` caps the emissive light candidates near the camera focus. Returns Err(message) on
-/// upload failure (partial GPU resources are cleaned up).
+/// decode via `anvil` (parallel per-chunk decompress/NBT/section decode via `std.tasks.par_map`,
+/// deterministic input order), registry interning, emissive/water/metal scans, model+texture
+/// bake, parallel chunk meshing and batched GPU upload. Destroys the previous region's GPU
+/// meshes/texture and clears the reusable buffers first, so reloads never accumulate meshes or
+/// arrays. `pivot` caps the emissive light candidates near the camera focus. Returns
+/// Err(message) on upload failure (partial GPU resources are cleaned up).
 priv fn load_region(
     mut rs: RegionState, app: gpu.App, region_dir: str, mut pack: mcdata.Pack, tint_lookup: mesh.TintLookup,
     regions: Vec<anvil.RegionFile>, center_cx: i32, center_cz: i32, rad: i32, pivot: [f32; 3],
@@ -2144,6 +2235,10 @@ priv fn load_region(
     let max_cz = center_cz + rad
     let region_fail: u64 = 0u64
     let chunk_fail: u64 = 0u64
+    // Phase 1 (sequential): read the overlapping region files + index chunk locations in input
+    // order, building one decode task per in-range chunk.
+    let jraws: Vec<JavaRegionRaw> = Vec.new<JavaRegionRaw>()
+    let tasks: Vec<JavaDecodeTask> = Vec.new<JavaDecodeTask>()
     let ri: u64 = 0u64
     while ri < regions.len() {
         let r = regions.view_of()[ri]
@@ -2166,35 +2261,70 @@ priv fn load_region(
                 continue
             },
         }
+        let kept: Vec<anvil.ChunkLoc> = Vec.new<anvil.ChunkLoc>()
         for loc in locs {
             if loc.cx < min_cx || loc.cx > max_cx || loc.cz < min_cz || loc.cz > max_cz { continue }
-            let root = anvil.decode_chunk(raw.view_of(), loc, anvil.MAX_CHUNK_NBT_BYTES) catch {
-                anvil.Error.Io | anvil.Error.Nbt | anvil.Error.NotAWorld | anvil.Error.AmbiguousWorld | anvil.Error.RegionTooSmall | anvil.Error.BadChunkHeader | anvil.Error.BadCompression(_) | anvil.Error.ChunkTooLarge => {
-                    chunk_fail += 1u64
-                    continue
-                },
-            }
-            let keep: bool = true
-            match root.get("Status") {
-                .Some(sv) => {
-                    match sv.as_str() {
-                        .Some(s) => {
-                            if !std.text.contains(s, "full") { keep = false }
-                        },
-                        .None => {}
-                    }
-                },
-                .None => {}
-            }
-            if !keep { continue }
-            let raw_sections = anvil.decode_sections(root)
-            rs.sections += raw_sections.len()
-            let chunk = mesh.intern_chunk(mut rs.registry, loc.cx, loc.cz, raw_sections.view_of())
-            rs.set.insert(move chunk)
-            rs.chunk_coords.push((loc.cx, loc.cz))
-            rs.chunks_loaded += 1u64
+            kept.push(loc)
+        }
+        if kept.len() == 0u64 { continue }
+        let reg_idx = jraws.len()
+        let kept_n = kept.len()
+        jraws.push(JavaRegionRaw { raw: raw, locs: kept })
+        let kept_view = jraws.view_of()[reg_idx].locs.view_of()
+        let li: u64 = 0u64
+        while li < kept_n {
+            tasks.push(JavaDecodeTask { rslot: reg_idx, loc: kept_view[li] })
+            li += 1u64
         }
     }
+    // Phase 2 (parallel): decode chunk NBT + sections per task; input order is preserved by
+    // par_map, so interning below yields the same registry / chunk order as the sequential loop.
+    let raws_view: view Vec<JavaRegionRaw> = jraws
+    let decoded = std.tasks.par_map(tasks.view_of(), |task: JavaDecodeTask| -> JavaDecoded {
+        let raw = raws_view.view_of()[task.rslot].raw
+        let root = anvil.decode_chunk(raw.view_of(), task.loc, anvil.MAX_CHUNK_NBT_BYTES) catch {
+            anvil.Error.Io | anvil.Error.Nbt | anvil.Error.NotAWorld | anvil.Error.AmbiguousWorld | anvil.Error.RegionTooSmall | anvil.Error.BadChunkHeader | anvil.Error.BadCompression(_) | anvil.Error.ChunkTooLarge => {
+                return JavaDecoded { failed: true, keep: false, sections: Vec.new<anvil.RawSection>() }
+            },
+        }
+        let keep: bool = true
+        match root.get("Status") {
+            .Some(sv) => {
+                match sv.as_str() {
+                    .Some(s) => {
+                        if !std.text.contains(s, "full") { keep = false }
+                    },
+                    .None => {}
+                }
+            },
+            .None => {}
+        }
+        if !keep {
+            return JavaDecoded { failed: false, keep: false, sections: Vec.new<anvil.RawSection>() }
+        }
+        let raw_sections = anvil.decode_sections(root)
+        JavaDecoded { failed: false, keep: true, sections: raw_sections }
+    })
+    // Phase 3 (sequential): intern in deterministic task order.
+    let di: u64 = 0u64
+    while di < decoded.len() {
+        let d = decoded.view_of()[di]
+        let loc = tasks.view_of()[di].loc
+        di += 1u64
+        if d.failed {
+            chunk_fail += 1u64
+            continue
+        }
+        if !d.keep { continue }
+        rs.sections += d.sections.len()
+        let chunk = mesh.intern_chunk(mut rs.registry, loc.cx, loc.cz, d.sections.view_of())
+        rs.set.insert(move chunk)
+        rs.chunk_coords.push((loc.cx, loc.cz))
+        rs.chunks_loaded += 1u64
+    }
+    jraws.clear()
+    tasks.clear()
+    decoded.clear()
     if region_fail > 0u64 || chunk_fail > 0u64 {
         std.sys.Stdio.eprintln("warning: load_region skipped ${region_fail} unreadable region file(s) and ${chunk_fail} failed chunk(s)")
     }
@@ -2216,7 +2346,7 @@ priv fn finish_region_load(
     rules_in: [MaterialRule], clip: ClipRegion,
 ) -> Result<(), str> needs { std.sys.Fs, std.sys.Clock, std.mem.Arena, std.tasks.Tasks, gpu.Vx } {
     rs.rules = resolve_material_rules(rules_in, rs.set, rs.registry)
-    build_region_resources(mut rs, app, pack, tint_lookup, pivot, true, clip)
+    build_region_resources(mut rs, app, pack, tint_lookup, pivot, true, clip, false)
 }
 
 /// Bedrock region load: decodes every overworld chunk in the square `rad` chunks around
@@ -2245,11 +2375,18 @@ priv fn load_region_bedrock(
     let min_cz = center_cz - rad
     let max_cz = center_cz + rad
     let coords = bindex.chunks_in_rect(min_cx, max_cx, min_cz, max_cz, 0i32)
+    // Parallel per-chunk Bedrock decode (pure read of the in-memory store/index); results come
+    // back in coords order so interning and counters stay deterministic.
+    let bw_view: view bedrock.World = bworld
+    let bi_view: view bedrock.ChunkIndex = bindex
+    let decoded = std.tasks.par_map(coords.view_of(), |c: bedrock.ChunkCoord| -> bedrock.DecodedChunk {
+        bedrock.decode_chunk(bw_view, bi_view, c.x, c.z, 0i32)
+    })
     let ci: u64 = 0u64
-    while ci < coords.len() {
+    while ci < decoded.len() {
         let c = coords.view_of()[ci]
+        let dc = decoded.view_of()[ci]
         ci += 1u64
-        let dc = bedrock.decode_chunk(bworld, bindex, c.x, c.z, 0i32)
         rs.b_subchunks_ok += dc.subchunks_ok
         rs.b_subchunks_failed += dc.subchunks_failed
         rs.b_skipped_air += dc.skipped_air
@@ -2266,40 +2403,44 @@ priv fn load_region_bedrock(
         rs.chunk_coords.push((c.x, c.z))
         rs.chunks_loaded += 1u64
     }
+    decoded.clear()
     rs.decode_ms = (std.sys.Clock.now() - t_dec) / 1_000_000u64
     rs.legacy_augmented = true
     rs.legacy_line = ""
     finish_region_load(mut rs, app, pack, tint_lookup, pivot, rules_in, clip)
 }
 
-/// Destroys the region's GPU meshes/texture array and resets the per-build runtime stats and
-/// reusable buffers (keeps the decoded chunks, registry and rules). Used before every load and
-/// before every rules-driven remesh so repeated rebuilds never accumulate resources.
-priv fn reset_region_runtime(mut rs: RegionState, app: gpu.App) needs { gpu.Vx } {
-    cleanup_meshes(app, rs.mesh_ids, rs.trans_mesh_ids, rs.tex_id)
-    rs.mesh_ids.clear()
-    rs.mesh_origins.clear()
-    rs.trans_mesh_ids.clear()
-    rs.trans_origins.clear()
-    rs.tex_id = gpu.TexArrayId { raw: 0u64 }
+/// Fingerprint of the bake-affecting material rule inputs (normalized extra override texture
+/// names, in rule order). Rules that only change class/tint/light/scope or the diorama clip do
+/// not affect the baked mesh table or texture array, so their fingerprint is unchanged.
+pub fn bake_fingerprint(rules: [MaterialRule]) -> u64 {
+    let extra = extra_material_textures(rules)
+    let h: u64 = 1469598103934665603u64
+    let i: u64 = 0u64
+    while i < extra.len() {
+        let name = extra.view_of()[i]
+        let bytes: [u8] = name
+        let n = bytes.len
+        let j: u64 = 0u64
+        while j < n {
+            h = std.u64.wrapping_mul(h ^ bytes[j].to_u64(), 1099511628211u64)
+            j += 1u64
+        }
+        h = std.u64.wrapping_mul(h ^ 255u64, 1099511628211u64)
+        i += 1u64
+    }
+    h
+}
+
+/// Resets the per-mesh/scan runtime fields shared by full loads and remesh rebuilds.
+priv fn reset_region_mesh_stats(mut rs: RegionState) {
     rs.light_cands.clear()
     rs.chunks_meshed = 0u64
-    rs.nonempty = 0u64
     rs.quads = 0u64
     rs.verts = 0u64
     rs.indices = 0u64
     rs.trans_quads = 0u64
     rs.trans_verts = 0u64
-    rs.layers = 0u32
-    rs.missing_textures = 0u64
-    rs.missing_models = 0u64
-    rs.state_total = 0u64
-    rs.state_opaque = 0u64
-    rs.state_cutout = 0u64
-    rs.state_trans = 0u64
-    rs.state_water = 0u64
-    rs.state_metal = 0u64
-    rs.trans_kinds = ""
     rs.decode_ms = 0u64
     rs.bake_ms = 0u64
     rs.mesh_ms = 0u64
@@ -2316,6 +2457,30 @@ priv fn reset_region_runtime(mut rs: RegionState, app: gpu.App) needs { gpu.Vx }
     rs.surface_blocks = 0u64
     rs.surface_snow_blocks = 0u64
     rs.surface_water_blocks = 0u64
+}
+
+/// Destroys the region's GPU meshes/texture array and resets the per-build runtime stats and
+/// reusable buffers (keeps the decoded chunks, registry and rules). Used before every load and
+/// before every remesh that must re-bake / re-upload the texture array.
+priv fn reset_region_runtime(mut rs: RegionState, app: gpu.App) needs { gpu.Vx } {
+    cleanup_draws(app, rs.opaque_draws, rs.trans_draws, rs.tex_id, true)
+    rs.opaque_draws.clear()
+    rs.trans_draws.clear()
+    rs.tex_id = gpu.TexArrayId { raw: 0u64 }
+    rs.bake_valid = false
+    rs.bake_fp = 0u64
+    reset_region_mesh_stats(mut rs)
+    rs.nonempty = 0u64
+    rs.layers = 0u32
+    rs.missing_textures = 0u64
+    rs.missing_models = 0u64
+    rs.state_total = 0u64
+    rs.state_opaque = 0u64
+    rs.state_cutout = 0u64
+    rs.state_trans = 0u64
+    rs.state_water = 0u64
+    rs.state_metal = 0u64
+    rs.trans_kinds = ""
     rs.b_subchunks_ok = 0u64
     rs.b_subchunks_failed = 0u64
     rs.b_skipped_air = 0u64
@@ -2323,18 +2488,34 @@ priv fn reset_region_runtime(mut rs: RegionState, app: gpu.App) needs { gpu.Vx }
     rs.b_runtime_palettes = 0u64
 }
 
+/// Destroys only the region's chunk meshes and resets mesh/scan stats, keeping the baked mesh
+/// table + GPU texture array (used by remesh when the bake-affecting fingerprint is unchanged).
+priv fn reset_region_meshes(mut rs: RegionState, app: gpu.App) needs { gpu.Vx } {
+    cleanup_draws(app, rs.opaque_draws, rs.trans_draws, gpu.TexArrayId { raw: 0u64 }, false)
+    rs.opaque_draws.clear()
+    rs.trans_draws.clear()
+    reset_region_mesh_stats(mut rs)
+}
+
 /// Re-bakes the mesh table + compiled material overrides + clip region for the already-decoded
 /// region in `rs` with `rules` / `clip` (no chunk re-decode): rescans lights/water/metal and
 /// (with the clip) Find-a-shot/inventory stay as loaded; re-bakes (including the rules' override
-/// textures), re-meshes every chunk with `mesh_chunk_at_clip` and re-uploads. `rs.rules` is
-/// replaced with the normalized rules; old GPU resources are destroyed first.
+/// textures) only when the bake-affecting fingerprint changed, otherwise reuses the baked table
+/// and GPU texture array and just re-meshes every chunk with `mesh_chunk_at_clip` and re-uploads.
+/// `rs.rules` is replaced with the normalized rules; old GPU resources are destroyed first.
 priv fn remesh_region(
     mut rs: RegionState, app: gpu.App, pack: mcdata.Pack, tint_lookup: mesh.TintLookup, pivot: [f32; 3],
     rules: [MaterialRule], clip: ClipRegion,
 ) -> Result<(), str> needs { std.sys.Fs, std.sys.Clock, std.mem.Arena, std.tasks.Tasks, gpu.Vx } {
-    reset_region_runtime(mut rs, app)
     rs.rules = normalize_material_rules(rules)
-    build_region_resources(mut rs, app, pack, tint_lookup, pivot, false, clip)
+    let fp: u64 = bake_fingerprint(rs.rules.view_of())
+    let reuse_bake: bool = rs.bake_valid && rs.bake_fp == fp && rs.tex_id.raw != 0u64
+    if reuse_bake {
+        reset_region_meshes(mut rs, app)
+    } else {
+        reset_region_runtime(mut rs, app)
+    }
+    build_region_resources(mut rs, app, pack, tint_lookup, pivot, false, clip, reuse_bake)
 }
 
 /// One-line clip report printed at load (when a clip is active) and after every clip or
@@ -2359,12 +2540,14 @@ priv fn clip_line(rs: RegionState, ms: u64) -> str {
 /// Builds everything that depends on the decoded `rs.set` + `rs.registry` + `rs.rules` + `clip`:
 /// the emissive-light scan (with material light overrides and clip), the water/metal scan (with
 /// class overrides and clip), the Find-a-shot + state-inventory scans (`full`, initial load
-/// only, both clip-aware), the model + texture bake with the rules' extra textures, the
-/// compiled `MatOverrides`, the texture array upload, parallel chunk meshing with overrides +
-/// clip and GPU upload.
+/// only, both clip-aware), the model + texture bake with the rules' extra textures (skipped when
+/// `reuse_bake`: the baked table + GPU texture array from the previous build are kept), the
+/// compiled `MatOverrides`, parallel chunk meshing with overrides + clip and one batched GPU
+/// upload (`upload_begin` .. `upload_end`) for the texture array (when baked) and all chunk
+/// meshes. After a successful upload the CPU RGBA texture bytes are released.
 priv fn build_region_resources(
     mut rs: RegionState, app: gpu.App, pack: mcdata.Pack, tint_lookup: mesh.TintLookup, pivot: [f32; 3],
-    full: bool, clip: ClipRegion,
+    full: bool, clip: ClipRegion, reuse_bake: bool,
 ) -> Result<(), str> needs { std.sys.Fs, std.sys.Clock, std.mem.Arena, std.tasks.Tasks, gpu.Vx } {
     rs.clip = clip
     // Emissive block scan: candidates into the reusable buffer, capped at the 512 nearest the
@@ -2404,72 +2587,65 @@ priv fn build_region_resources(
         rs.state_counts = scan_state_counts_clip(rs.set, rs.chunk_coords, rs.registry, clip)
     }
 
-    let t_bake = std.sys.Clock.now()
-    let extra = extra_material_textures(rs.rules.view_of())
-    rs.table = mesh.bake_registry_with_textures(pack, rs.registry, extra.view_of())
-    rs.bake_ms = (std.sys.Clock.now() - t_bake) / 1_000_000u64
-    rs.layers = rs.table.textures.layer_count()
-    rs.missing_textures = rs.table.textures.missing.len()
-    rs.missing_models = rs.table.missing_models
-    rs.nonempty = mesh.count_nonempty_sections(rs.set, rs.table)
-    rs.state_total = mesh.MeshTable.state_count(rs.table)
-    // Materials texture-cycle list: valid bank layers ordered by layer index (layer 0 = checker).
-    if full {
-        rs.tex_names.clear()
-        let lc = rs.table.textures.layer_count()
-        if lc > 1u32 {
-            let slots: Vec<str> = []
-            let si0: u32 = 1u32
-            while si0 < lc {
-                slots.push("")
-                si0 += 1u32
-            }
-            let nslots = slots.len()
-            let sv = slots.slice_mut(0u64, nslots)
-            for key in rs.table.textures.layers.keys_view() {
-                let layer = rs.table.textures.layer_of(key.clone())
-                if layer > 0u32 && layer < lc {
-                    let idx = (layer - 1u32).to_u64()
-                    if idx < nslots { sv[idx] = key.clone() }
+    let bake_fp: u64 = bake_fingerprint(rs.rules.view_of())
+    if !reuse_bake {
+        let t_bake = std.sys.Clock.now()
+        let extra = extra_material_textures(rs.rules.view_of())
+        rs.table = mesh.bake_registry_with_textures(pack, rs.registry, extra.view_of())
+        rs.bake_ms = (std.sys.Clock.now() - t_bake) / 1_000_000u64
+        rs.layers = rs.table.textures.layer_count()
+        rs.missing_textures = rs.table.textures.missing.len()
+        rs.missing_models = rs.table.missing_models
+        rs.nonempty = mesh.count_nonempty_sections(rs.set, rs.table)
+        rs.state_total = mesh.MeshTable.state_count(rs.table)
+        // Materials texture-cycle list: valid bank layers ordered by layer index (layer 0 = checker).
+        if full {
+            rs.tex_names.clear()
+            let lc = rs.table.textures.layer_count()
+            if lc > 1u32 {
+                let slots: Vec<str> = []
+                let si0: u32 = 1u32
+                while si0 < lc {
+                    slots.push("")
+                    si0 += 1u32
+                }
+                let nslots = slots.len()
+                let sv = slots.slice_mut(0u64, nslots)
+                for key in rs.table.textures.layers.keys_view() {
+                    let layer = rs.table.textures.layer_of(key.clone())
+                    if layer > 0u32 && layer < lc {
+                        let idx = (layer - 1u32).to_u64()
+                        if idx < nslots { sv[idx] = key.clone() }
+                    }
+                }
+                let si1: u64 = 0u64
+                while si1 < nslots {
+                    if slots.view_of()[si1].len() > 0u64 { rs.tex_names.push(slots.view_of()[si1].clone()) }
+                    si1 += 1u64
                 }
             }
-            let si1: u64 = 0u64
-            while si1 < nslots {
-                if slots.view_of()[si1].len() > 0u64 { rs.tex_names.push(slots.view_of()[si1].clone()) }
-                si1 += 1u64
+        }
+        let entries = rs.table.entries.view_of()
+        let ei: u64 = 0u64
+        while ei < entries.len() {
+            let se = entries[ei]
+            if se.opaque { rs.state_opaque += 1u64 }
+            if se.cutout { rs.state_cutout += 1u64 }
+            if mesh.name_is_metal(se.name) { rs.state_metal += 1u64 }
+            if se.translucent {
+                rs.state_trans += 1u64
+                if mesh.name_is_water(se.name) { rs.state_water += 1u64 }
+                if rs.trans_kinds.len() < 80u64 {
+                    if rs.trans_kinds.len() > 0u64 { rs.trans_kinds.push(" ") }
+                    rs.trans_kinds.push(se.name)
+                }
             }
+            ei += 1u64
         }
     }
-    // Compile the material rules into the mesher's override set bound to the new table.
+    // Compile the material rules into the mesher's override set bound to the (new or reused) table.
     let table_ov: view mesh.MeshTable = rs.table
     rs.mat_ov = compile_material_overrides(rs.rules.view_of(), table_ov)
-    let entries = rs.table.entries.view_of()
-    let ei: u64 = 0u64
-    while ei < entries.len() {
-        let se = entries[ei]
-        if se.opaque { rs.state_opaque += 1u64 }
-        if se.cutout { rs.state_cutout += 1u64 }
-        if mesh.name_is_metal(se.name) { rs.state_metal += 1u64 }
-        if se.translucent {
-            rs.state_trans += 1u64
-            if mesh.name_is_water(se.name) { rs.state_water += 1u64 }
-            if rs.trans_kinds.len() < 80u64 {
-                if rs.trans_kinds.len() > 0u64 { rs.trans_kinds.push(" ") }
-                rs.trans_kinds.push(se.name)
-            }
-        }
-        ei += 1u64
-    }
-
-    let t_tex = std.sys.Clock.now()
-    match app.texarray_create(mesh.TEX_SIZE, mesh.TEX_SIZE, rs.layers, rs.table.textures.rgba.view_of()) {
-        .Ok(t) => { rs.tex_id = t },
-        .Err(e) => {
-            let detail: str = match e { .CreateFailed(m) => m, .UploadFailed(m) => m, .StillFailed(m) => m, .LightFailed(m) => m, .StyleFailed(m) => m, .FxFailed(m) => m }
-            return .Err("texture array upload failed: ${detail}")
-        },
-    }
-    rs.upload_ms += (std.sys.Clock.now() - t_tex) / 1_000_000u64
 
     // Parallel chunk meshing: ChunkSet/MeshTable/TintLookup are read-only during meshing.
     let t_mesh = std.sys.Clock.now()
@@ -2486,67 +2662,115 @@ priv fn build_region_resources(
         },
     )
     rs.mesh_ms = (std.sys.Clock.now() - t_mesh) / 1_000_000u64
-    let mi: u64 = 0u64
-    while mi < chunk_meshes.len() {
-        let (cx, cz) = rs.chunk_coords.view_of()[mi]
-        let mb = chunk_meshes.view_of()[mi]
-        let origin: [f32; 3] = [(cx * 16i32).to_f32(), 0.0f32, (cz * 16i32).to_f32()]
-        let has_opaque: bool = mb.vertices.len() > 0u64 && mb.indices.len() > 0u64
-        let has_trans: bool = mb.translucent_vertices.len() > 0u64
-            && mb.translucent_indices.len() > 0u64
-        if has_opaque || has_trans {
-            rs.chunks_meshed += 1u64
+
+    // One batched upload for the texture array (when re-baked) + every non-empty chunk mesh.
+    let need_tex: bool = !reuse_bake
+    let any_mesh: bool = try_scan_meshes(chunk_meshes.view_of())
+    let t_up = std.sys.Clock.now()
+    if need_tex || any_mesh {
+        if !app.upload_begin() {
+            let detail: str = gpu.last_error()
+            return .Err("upload batch begin failed: ${detail}")
         }
-        if has_opaque {
-            let t_up0 = std.sys.Clock.now()
-            match app.mesh_upload(mb.vertices.view_of(), mb.indices.view_of()) {
-                .Ok(id) => {
-                    rs.upload_ms += (std.sys.Clock.now() - t_up0) / 1_000_000u64
-                    rs.mesh_ids.push(id)
-                    rs.mesh_origins.push(origin)
-                    rs.quads += mb.quads
-                    rs.verts += mb.vertices.len()
-                    rs.indices += mb.indices.len()
-                },
+        if need_tex {
+            match app.texarray_create(mesh.TEX_SIZE, mesh.TEX_SIZE, rs.layers, rs.table.textures.rgba.view_of()) {
+                .Ok(t) => { rs.tex_id = t },
                 .Err(e) => {
+                    let _ = app.upload_end()
                     let detail: str = match e { .CreateFailed(m) => m, .UploadFailed(m) => m, .StillFailed(m) => m, .LightFailed(m) => m, .StyleFailed(m) => m, .FxFailed(m) => m }
-                    cleanup_meshes(app, rs.mesh_ids, rs.trans_mesh_ids, rs.tex_id)
-                    rs.mesh_ids.clear()
-                    rs.mesh_origins.clear()
-                    rs.trans_mesh_ids.clear()
-                    rs.trans_origins.clear()
-                    rs.tex_id = gpu.TexArrayId { raw: 0u64 }
-                    return .Err("chunk mesh upload failed: ${detail}")
+                    return .Err("texture array upload failed: ${detail}")
                 },
             }
         }
-        if has_trans {
-            let t_up1 = std.sys.Clock.now()
-            match app.mesh_upload(mb.translucent_vertices.view_of(), mb.translucent_indices.view_of()) {
-                .Ok(id) => {
-                    rs.upload_ms += (std.sys.Clock.now() - t_up1) / 1_000_000u64
-                    rs.trans_mesh_ids.push(id)
-                    rs.trans_origins.push(origin)
-                    rs.trans_quads += mb.translucent_quads
-                    rs.trans_verts += mb.translucent_vertices.len()
-                },
-                .Err(e) => {
-                    let detail: str = match e { .CreateFailed(m) => m, .UploadFailed(m) => m, .StillFailed(m) => m, .LightFailed(m) => m, .StyleFailed(m) => m, .FxFailed(m) => m }
-                    cleanup_meshes(app, rs.mesh_ids, rs.trans_mesh_ids, rs.tex_id)
-                    rs.mesh_ids.clear()
-                    rs.mesh_origins.clear()
-                    rs.trans_mesh_ids.clear()
-                    rs.trans_origins.clear()
-                    rs.tex_id = gpu.TexArrayId { raw: 0u64 }
-                    return .Err("chunk translucent mesh upload failed: ${detail}")
-                },
+        let mi: u64 = 0u64
+        while mi < chunk_meshes.len() {
+            let (cx, cz) = rs.chunk_coords.view_of()[mi]
+            let mb = chunk_meshes.view_of()[mi]
+            let origin: [f32; 3] = [(cx * 16i32).to_f32(), 0.0f32, (cz * 16i32).to_f32()]
+            let model: [f32; 16] = mat4_translate(origin[0u64], origin[1u64], origin[2u64])
+            let has_opaque: bool = mb.vertices.len() > 0u64 && mb.indices.len() > 0u64
+            let has_trans: bool = mb.translucent_vertices.len() > 0u64
+                && mb.translucent_indices.len() > 0u64
+            if has_opaque || has_trans {
+                rs.chunks_meshed += 1u64
             }
+            if has_opaque {
+                match app.mesh_upload(mb.vertices.view_of(), mb.indices.view_of()) {
+                    .Ok(id) => {
+                        let (mn, mx) = chunk_aabb_from_y(origin, mb.min_y, mb.max_y)
+                        rs.opaque_draws.push(ChunkDraw {
+                            mesh: id, origin: origin, model: model, min: mn, max: mx,
+                        })
+                        rs.quads += mb.quads
+                        rs.verts += mb.vertices.len()
+                        rs.indices += mb.indices.len()
+                    },
+                    .Err(e) => {
+                        let _ = app.upload_end()
+                        let detail: str = match e { .CreateFailed(m) => m, .UploadFailed(m) => m, .StillFailed(m) => m, .LightFailed(m) => m, .StyleFailed(m) => m, .FxFailed(m) => m }
+                        cleanup_draws(app, rs.opaque_draws, rs.trans_draws, rs.tex_id, need_tex)
+                        rs.opaque_draws.clear()
+                        rs.trans_draws.clear()
+                        if need_tex { rs.tex_id = gpu.TexArrayId { raw: 0u64 } }
+                        return .Err("chunk mesh upload failed: ${detail}")
+                    },
+                }
+            }
+            if has_trans {
+                match app.mesh_upload(mb.translucent_vertices.view_of(), mb.translucent_indices.view_of()) {
+                    .Ok(id) => {
+                        let (mn, mx) = chunk_aabb_from_y(origin, mb.trans_min_y, mb.trans_max_y)
+                        rs.trans_draws.push(ChunkDraw {
+                            mesh: id, origin: origin, model: model, min: mn, max: mx,
+                        })
+                        rs.trans_quads += mb.translucent_quads
+                        rs.trans_verts += mb.translucent_vertices.len()
+                    },
+                    .Err(e) => {
+                        let _ = app.upload_end()
+                        let detail: str = match e { .CreateFailed(m) => m, .UploadFailed(m) => m, .StillFailed(m) => m, .LightFailed(m) => m, .StyleFailed(m) => m, .FxFailed(m) => m }
+                        cleanup_draws(app, rs.opaque_draws, rs.trans_draws, rs.tex_id, need_tex)
+                        rs.opaque_draws.clear()
+                        rs.trans_draws.clear()
+                        if need_tex { rs.tex_id = gpu.TexArrayId { raw: 0u64 } }
+                        return .Err("chunk translucent mesh upload failed: ${detail}")
+                    },
+                }
+            }
+            mi += 1u64
         }
-        mi += 1u64
+        if !app.upload_end() {
+            let detail: str = gpu.last_error()
+            cleanup_draws(app, rs.opaque_draws, rs.trans_draws, rs.tex_id, need_tex)
+            rs.opaque_draws.clear()
+            rs.trans_draws.clear()
+            if need_tex { rs.tex_id = gpu.TexArrayId { raw: 0u64 } }
+            return .Err("upload batch end failed: ${detail}")
+        }
+        rs.upload_ms += (std.sys.Clock.now() - t_up) / 1_000_000u64
     }
+    if need_tex {
+        // CPU texture bytes are no longer needed once the texture array lives on the GPU
+        // (layer maps / counts and rs.layers stay; the next bake builds a fresh bank).
+        rs.table.textures.rgba = Vec.new<u8>()
+        rs.bake_fp = bake_fp
+        rs.bake_valid = true
+    }
+    rs.draw_rev += 1u64
     .Ok(())
 }
 
+/// True when any chunk produced a non-empty opaque or translucent mesh.
+priv fn try_scan_meshes(meshes: [mesh.MeshBuffers]) -> bool {
+    let i: u64 = 0u64
+    while i < meshes.len() {
+        let mb = meshes[i]
+        if mb.vertices.len() > 0u64 && mb.indices.len() > 0u64 { return true }
+        if mb.translucent_vertices.len() > 0u64 && mb.translucent_indices.len() > 0u64 { return true }
+        i += 1u64
+    }
+    false
+}
 /// One-line Find-a-shot report printed at load and after every reload:
 /// `shots: N candidates (top: <block> x<count> at (x, y, z))` or `shots: none`.
 priv fn shots_line(cands: Vec<ShotCandidate>) -> str {
@@ -2616,7 +2840,7 @@ priv fn studio_info_build(
     info.chunks = "${rs.chunks_loaded} loaded · ${rs.chunks_meshed} meshed"
     info.quads = "${rs.quads}"
     info.verts = "${rs.verts}"
-    info.translucent = "${rs.trans_quads} quads · ${rs.trans_mesh_ids.len()} meshes"
+    info.translucent = "${rs.trans_quads} quads · ${rs.trans_draws.len()} meshes"
     info.lights = "${rs.lights_total} candidates"
     info.metal = "${rs.metal_blocks} blocks"
     info.water = if rs.has_water { "level Y ${rs.water_level_y}" } else { "none" }
@@ -2648,9 +2872,9 @@ pub fn dxr_tier_label(dxr: bool, tier: u32) -> str {
 /// PNG file bytes.
 priv fn render_current_still(
     app: gpu.App, tex_id: gpu.TexArrayId, width: u32, height: u32, q: QuickState, world_pivot: [f32; 3],
-    radius: i64, elapsed_s: f32, lights_on: bool, mesh_ids: [gpu.MeshId], mesh_origins: [[f32; 3]],
-    trans_mesh_ids: [gpu.MeshId], trans_origins: [[f32; 3]], template: StillTemplate,
-    has_water: bool, water_level_y: f32, fxaa_on: bool, particle_mode: i32, dxr_ok: bool,
+    radius: i64, elapsed_s: f32, lights_on: bool, opaque_draws: [ChunkDraw], trans_draws: [ChunkDraw],
+    template: StillTemplate, has_water: bool, water_level_y: f32, fxaa_on: bool, particle_mode: i32,
+    dxr_ok: bool,
 ) -> Result<Vec<u8>, str> needs { std.mem.Arena, gpu.Vx } {
     // Camera: while the camera path drives the view (Preview / Play, or the animation frame pose
     // staged by `anim_render_next`), the sampled eye/target/fov build the projection; otherwise
@@ -2696,18 +2920,25 @@ priv fn render_current_still(
     }
     // Branding / display effects (overlay image + lens dirt) apply to raster and PT stills.
     params = apply_overlay_params(params, q)
-    let opaque: Vec<gpu.StillDraw> = Vec.with_capacity<gpu.StillDraw>(mesh_ids.len())
+    // Camera-frustum culling (perspective or ortho iso, path pose included): chunks fully outside
+    // the still view can neither shade nor show through the on-screen SSP/reflection/water passes.
+    let cam_f = frustum_from_vp(view_proj)
+    let opaque: Vec<gpu.StillDraw> = Vec.with_capacity<gpu.StillDraw>(opaque_draws.len())
     let i: u64 = 0u64
-    while i < mesh_ids.len() {
-        let o = mesh_origins[i]
-        opaque.push(gpu.StillDraw.new(mesh_ids[i], mat4_translate(o[0u64], o[1u64], o[2u64])))
+    while i < opaque_draws.len() {
+        let d = opaque_draws[i]
+        if frustum_intersects_aabb(cam_f, d.min[0u64], d.min[1u64], d.min[2u64], d.max[0u64], d.max[1u64], d.max[2u64]) {
+            opaque.push(gpu.StillDraw.new(d.mesh, d.model))
+        }
         i += 1u64
     }
-    let trans: Vec<gpu.StillDraw> = Vec.with_capacity<gpu.StillDraw>(trans_mesh_ids.len())
+    let trans: Vec<gpu.StillDraw> = Vec.with_capacity<gpu.StillDraw>(trans_draws.len())
     let ti: u64 = 0u64
-    while ti < trans_mesh_ids.len() {
-        let o = trans_origins[ti]
-        trans.push(gpu.StillDraw.new(trans_mesh_ids[ti], mat4_translate(o[0u64], o[1u64], o[2u64])))
+    while ti < trans_draws.len() {
+        let d = trans_draws[ti]
+        if frustum_intersects_aabb(cam_f, d.min[0u64], d.min[1u64], d.min[2u64], d.max[0u64], d.max[1u64], d.max[2u64]) {
+            trans.push(gpu.StillDraw.new(d.mesh, d.model))
+        }
         ti += 1u64
     }
     let has_logo: bool = q.logo.w > 0u32
@@ -2764,9 +2995,8 @@ priv fn anim_render_next(
     let t0 = std.sys.Clock.now()
     let res = render_current_still(
         app, rs.tex_id, aw, ah, q, world_pivot, radius, still_clock + t_frame, lights_on,
-        rs.mesh_ids.view_of(), rs.mesh_origins.view_of(), rs.trans_mesh_ids.view_of(),
-        rs.trans_origins.view_of(), q.effective_template(), rs.has_water, rs.water_level_y, fxaa_on,
-        particle_mode, dxr_ok,
+        rs.opaque_draws.view_of(), rs.trans_draws.view_of(), q.effective_template(), rs.has_water,
+        rs.water_level_y, fxaa_on, particle_mode, dxr_ok,
     )
     let fms: u64 = (std.sys.Clock.now() - t0) / 1_000_000u64
     q.path_preview = saved_preview
@@ -2887,28 +3117,43 @@ priv struct MeshDemo {
 priv fn init_mesh_demo(app: gpu.App, mut out_msg: str) -> Result<MeshDemo, str> needs { std.mem.Arena, gpu.Vx } {
     let rgba = build_texture_rgba()
     let tex_id = gpu.TexArrayId { raw: 0u64 }
+    let platform_id = gpu.MeshId { raw: 0u64 }
+    let props_id = gpu.MeshId { raw: 0u64 }
+    if !app.upload_begin() {
+        return .Err("upload batch begin failed: ${gpu.last_error()}")
+    }
     match app.texarray_create(TEX_SIZE, TEX_SIZE, TEX_LAYERS, rgba.view_of()) {
         .Ok(t) => { tex_id = t },
-        .Err(e) => { return .Err("texture array upload failed: ${gpu_err_detail(e)}") },
+        .Err(e) => {
+            let _ = app.upload_end()
+            return .Err("texture array upload failed: ${gpu_err_detail(e)}")
+        },
     }
     let plat = build_platform_mesh()
-    let platform_id = gpu.MeshId { raw: 0u64 }
     match app.mesh_upload(plat.0.view_of(), plat.1.view_of()) {
         .Ok(m) => { platform_id = m },
         .Err(e) => {
+            let _ = app.upload_end()
             let _ = app.texarray_destroy(tex_id)
             return .Err("platform mesh upload failed: ${gpu_err_detail(e)}")
         },
     }
     let props = build_props_mesh()
-    let props_id = gpu.MeshId { raw: 0u64 }
     match app.mesh_upload(props.0.view_of(), props.1.view_of()) {
         .Ok(m) => { props_id = m },
         .Err(e) => {
+            let _ = app.upload_end()
             let _ = app.mesh_destroy(platform_id)
             let _ = app.texarray_destroy(tex_id)
             return .Err("props mesh upload failed: ${gpu_err_detail(e)}")
         },
+    }
+    if !app.upload_end() {
+        let detail: str = gpu.last_error()
+        let _ = app.mesh_destroy(platform_id)
+        let _ = app.mesh_destroy(props_id)
+        let _ = app.texarray_destroy(tex_id)
+        return .Err("upload batch end failed: ${detail}")
     }
     let verts: u64 = plat.0.len() + props.0.len()
     let indices: u64 = plat.1.len() + props.1.len()
@@ -3347,7 +3592,7 @@ priv fn commit_world(
     }
     report.push("states: ${rs.state_total} (${rs.state_opaque} opaque cubes, ${rs.state_cutout} cutout, ${rs.state_trans} translucent)\n")
     report.push("geometry: ${rs.quads} quads, ${rs.verts} vertices, ${rs.indices} indices\n")
-    report.push("translucent: ${rs.trans_quads} quads, ${rs.trans_verts} vertices, ${rs.trans_mesh_ids.len()} meshes (${rs.state_water} water states: ${rs.trans_kinds})\n")
+    report.push("translucent: ${rs.trans_quads} quads, ${rs.trans_verts} vertices, ${rs.trans_draws.len()} meshes (${rs.state_water} water states: ${rs.trans_kinds})\n")
     report.push("textures: ${rs.layers} layers (${rs.missing_textures} missing), ${rs.missing_models} missing models\n")
     let lights_line: str = "lights: ${rs.lights_total} emissive blocks (${rs.light_types}), "
     if lights_on {
@@ -5701,7 +5946,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                     let rr = rs.rules.view_of()[ck].clone()
                     if rr.scope_kind is .Connected && rr.positions.len() == 0u64 {
                         let _ = err_line("--mat: connected rule for '${rr.selector}' found no block at seed (${rr.seed_x}, ${rr.seed_y}, ${rr.seed_z})")
-                        cleanup_meshes(app, rs.mesh_ids, rs.trans_mesh_ids, rs.tex_id)
+                        cleanup_draws(app, rs.opaque_draws, rs.trans_draws, rs.tex_id, true)
                         app.destroy()
                         return 2u8
                     }
@@ -5714,7 +5959,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                         q.apply_shot(want)
                     } else {
                         let _ = err_line("--shot ${shot_arg}: only ${q.shot_n} shot candidates in the loaded region")
-                        cleanup_meshes(app, rs.mesh_ids, rs.trans_mesh_ids, rs.tex_id)
+                        cleanup_draws(app, rs.opaque_draws, rs.trans_draws, rs.tex_id, true)
                         app.destroy()
                         return 2u8
                     }
@@ -5724,7 +5969,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             },
             .Err(m) => {
                 let _ = err_line("world: ${m}")
-                cleanup_meshes(app, rs.mesh_ids, rs.trans_mesh_ids, rs.tex_id)
+                cleanup_draws(app, rs.opaque_draws, rs.trans_draws, rs.tex_id, true)
                 app.destroy()
                 return 3u8
             },
@@ -5852,9 +6097,22 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     // and light selection never allocate every frame (a per-frame allocation here leaked ~8 MB/s
     // in the interactive loop and eventually tripped the arena trap on a 4K still).
     let ui_batch = gpu.UiBatch.new()
-    let draws: Vec<DrawItem> = Vec.with_capacity<DrawItem>(rs.trans_mesh_ids.len())
+    let draws: Vec<DrawItem> = Vec.with_capacity<DrawItem>(rs.trans_draws.len())
     let light_picks: Vec<LightPick> = Vec.with_capacity<LightPick>(rs.light_cands.len())
     let frame_lights: Vec<gpu.Light> = Vec.with_capacity<gpu.Light>(LIGHT_UPLOAD_MAX)
+    // Per-frame caches: nearest-64 light list and translucent sort order reuse when unchanged.
+    let light_cache_valid: bool = false
+    let light_cache_rev: u64 = 0u64
+    let light_cache_on: bool = false
+    let light_cache_eye: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
+    let trans_sort_valid: bool = false
+    let trans_sort_rev: u64 = 0u64
+    let trans_sort_pivot_y: f32 = 0.0f32
+    let trans_sort_eye: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
+    // Cached QuickLayout shared by the event hit-test pass and the draw pass (recomputed only
+    // when size or a layout-affecting state field changed).
+    let lo_cache: Option<QuickLayout> = Option.None
+    let lo_key: Option<LayoutKey> = Option.None
     // 3D FX emitters: hoisted 16-slot stack array (gpu.FxEmitter values, no heap) + whether the
     // GPU pending list currently holds emitters (cleared once when the last emitter is deleted).
     let fx_live: bool = false
@@ -5873,7 +6131,10 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         // Layout for hit-testing the events of this frame (only the world editor and the home
         // screen handle events; skipping it in demo modes also keeps those loops allocation-free).
         let lo_events: Option<QuickLayout> = if world_mode {
-            Option.Some(QuickLayout.compute(app, q, cur_w.to_f32(), cur_h.to_f32()))
+            let (lo_v, lk_v) = ensure_layout(app, q, cur_w.to_f32(), cur_h.to_f32(), lo_cache, lo_key)
+            lo_cache = Option.Some(lo_v.clone())
+            lo_key = Option.Some(lk_v)
+            Option.Some(lo_v)
         } else {
             Option.None
         }
@@ -6496,7 +6757,10 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             let light_vp = light_view_proj(sun_dir, light_center, half_ext)
 
             let draw_ok: bool = true
-            // Pass 1: depth-only shadow map (all chunk meshes cast).
+            let cam_f: Frustum = frustum_from_vp(view_proj)
+            let shadow_f: Frustum = frustum_from_vp(light_vp)
+            // Pass 1: depth-only shadow map (all chunk meshes cast; skip chunks outside the ortho
+            // shadow frustum).
             if has_shadows {
                 if !app.shadow_begin(light_vp) {
                     fail_msg = gpu.last_error()
@@ -6504,10 +6768,13 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                     break
                 }
                 let si: u64 = 0u64
-                while si < rs.mesh_ids.len() {
-                    let o = rs.mesh_origins.view_of()[si]
-                    let model = mat4_translate(o[0u64], o[1u64], o[2u64])
-                    if !app.shadow_draw_mesh(rs.mesh_ids.view_of()[si], model) {
+                while si < rs.opaque_draws.len() {
+                    let d = rs.opaque_draws.view_of()[si]
+                    if !frustum_intersects_aabb(shadow_f, d.min[0u64], d.min[1u64], d.min[2u64], d.max[0u64], d.max[1u64], d.max[2u64]) {
+                        si += 1u64
+                        continue
+                    }
+                    if !app.shadow_draw_mesh(d.mesh, d.model) {
                         fail_msg = gpu.last_error()
                         exit_code = 3u8
                         draw_ok = false
@@ -6525,13 +6792,24 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 }
             }
             // Emissive local lights: pick the nearest 64 candidates to the current camera and
-            // upload them (persists as the pending list the still renderer also uses).
-            if lights_on {
-                select_lights_into(rs.light_cands, eye, mut light_picks, mut frame_lights)
-            } else {
-                frame_lights.clear()
+            // upload them only when the region revision, lights state or eye changed (the GPU
+            // pending list persists across frames).
+            let need_lights: bool = !light_cache_hit(
+                light_cache_valid, light_cache_rev, light_cache_on, light_cache_eye, rs.draw_rev,
+                lights_on, eye,
+            )
+            if need_lights {
+                if lights_on {
+                    select_lights_into(rs.light_cands, eye, mut light_picks, mut frame_lights)
+                } else {
+                    frame_lights.clear()
+                }
+                let _ = app.set_lights(frame_lights)
+                light_cache_valid = true
+                light_cache_rev = rs.draw_rev
+                light_cache_on = lights_on
+                light_cache_eye = eye
             }
-            let _ = app.set_lights(frame_lights)
             // 3D FX emitters: upload the pending list only while emitters exist (or once to clear
             // it when the last one was deleted) — zero emitters cost no FFI/GPU work at all.
             if q.fx_emitters.len() > 0u64 {
@@ -6563,10 +6841,13 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 break
             }
             let mi: u64 = 0u64
-            while mi < rs.mesh_ids.len() {
-                let o = rs.mesh_origins.view_of()[mi]
-                let model = mat4_translate(o[0u64], o[1u64], o[2u64])
-                if !app.draw_mesh(rs.mesh_ids.view_of()[mi], model) {
+            while mi < rs.opaque_draws.len() {
+                let d = rs.opaque_draws.view_of()[mi]
+                if !frustum_intersects_aabb(cam_f, d.min[0u64], d.min[1u64], d.min[2u64], d.max[0u64], d.max[1u64], d.max[2u64]) {
+                    mi += 1u64
+                    continue
+                }
+                if !app.draw_mesh(d.mesh, d.model) {
                     fail_msg = gpu.last_error()
                     exit_code = 3u8
                     draw_ok = false
@@ -6576,31 +6857,46 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             }
             if !draw_ok { break }
             // Translucent pass: sort chunk meshes back-to-front by chunk-center distance to eye.
-            draws.clear()
-            let ti: u64 = 0u64
-            while ti < rs.trans_mesh_ids.len() {
-                let o = rs.trans_origins.view_of()[ti]
-                let dx: f32 = eye[0u64] - (o[0u64] + 8.0f32)
-                let dy: f32 = eye[1u64] - (world_pivot[1u64] + 8.0f32)
-                let dz: f32 = eye[2u64] - (o[2u64] + 8.0f32)
-                draws.push(DrawItem { dist: dx * dx + dy * dy + dz * dz, idx: ti })
-                ti += 1u64
-            }
-            draws.sort_by(|a: DrawItem, b: DrawItem| -> Ordering {
-                if a.dist > b.dist {
-                    Ordering.Less
-                } else if a.dist < b.dist {
-                    Ordering.Greater
-                } else {
-                    Ordering.Equal
+            // The order vector is cached until the eye, region revision or pivot Y changes;
+            // chunks outside the camera frustum are skipped while drawing.
+            let need_sort: bool = !trans_sort_cache_hit(
+                trans_sort_valid, trans_sort_rev, trans_sort_pivot_y, trans_sort_eye, rs.draw_rev,
+                world_pivot[1u64], eye,
+            )
+            if need_sort {
+                draws.clear()
+                let ti: u64 = 0u64
+                while ti < rs.trans_draws.len() {
+                    let o = rs.trans_draws.view_of()[ti].origin
+                    let dx: f32 = eye[0u64] - (o[0u64] + 8.0f32)
+                    let dy: f32 = eye[1u64] - (world_pivot[1u64] + 8.0f32)
+                    let dz: f32 = eye[2u64] - (o[2u64] + 8.0f32)
+                    draws.push(DrawItem { dist: dx * dx + dy * dy + dz * dz, idx: ti })
+                    ti += 1u64
                 }
-            })
+                draws.sort_by(|a: DrawItem, b: DrawItem| -> Ordering {
+                    if a.dist > b.dist {
+                        Ordering.Less
+                    } else if a.dist < b.dist {
+                        Ordering.Greater
+                    } else {
+                        Ordering.Equal
+                    }
+                })
+                trans_sort_valid = true
+                trans_sort_rev = rs.draw_rev
+                trans_sort_pivot_y = world_pivot[1u64]
+                trans_sort_eye = eye
+            }
             let di: u64 = 0u64
             while di < draws.len() {
                 let item = draws.view_of()[di]
-                let o = rs.trans_origins.view_of()[item.idx]
-                let model = mat4_translate(o[0u64], o[1u64], o[2u64])
-                if !app.draw_mesh_blend(rs.trans_mesh_ids.view_of()[item.idx], model) {
+                let d = rs.trans_draws.view_of()[item.idx]
+                if !frustum_intersects_aabb(cam_f, d.min[0u64], d.min[1u64], d.min[2u64], d.max[0u64], d.max[1u64], d.max[2u64]) {
+                    di += 1u64
+                    continue
+                }
+                if !app.draw_mesh_blend(d.mesh, d.model) {
                     fail_msg = gpu.last_error()
                     exit_code = 3u8
                     draw_ok = false
@@ -6625,7 +6921,10 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             // `H` hides the UI/overlays: world only, title/fps keep updating). Quick mode draws
             // the frame guide + dock; Studio mode draws the rail + panel shell instead.
             if !q.ui_hidden {
-                let lo = QuickLayout.compute(app, q, cur_w.to_f32(), cur_h.to_f32())
+                let (lo_v, lk_v) = ensure_layout(app, q, cur_w.to_f32(), cur_h.to_f32(), lo_cache, lo_key)
+                lo_cache = Option.Some(lo_v.clone())
+                lo_key = Option.Some(lk_v)
+                let lo = lo_v
                 ui_batch.clear()
                 let theme: Theme = theme_for(resolve_theme_name(q.appearance, q.system_light))
                 if q.studio {
@@ -6736,8 +7035,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             let t_still0 = std.sys.Clock.now()
             let enc_result = render_current_still(
                 app, rs.tex_id, sw, sh, q, world_pivot, radius, still_clock, lights_on,
-                rs.mesh_ids.view_of(), rs.mesh_origins.view_of(), rs.trans_mesh_ids.view_of(),
-                rs.trans_origins.view_of(), tpl, rs.has_water, rs.water_level_y, fxaa_on, particle_mode,
+                rs.opaque_draws.view_of(), rs.trans_draws.view_of(), tpl, rs.has_water, rs.water_level_y, fxaa_on, particle_mode,
                 dxr_ok,
             )
             let enc_bytes: Vec<u8> = match enc_result {
@@ -6895,11 +7193,11 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 frame_lights.clear()
             }
             let _ = app.set_lights(frame_lights)
+            light_cache_valid = false
             let t_b0 = std.sys.Clock.now()
             let bres = render_current_still(
                 app, rs.tex_id, bw, bh, q, world_pivot, radius, still_clock, lights_on,
-                rs.mesh_ids.view_of(), rs.mesh_origins.view_of(), rs.trans_mesh_ids.view_of(),
-                rs.trans_origins.view_of(), q.effective_template(), rs.has_water, rs.water_level_y,
+                rs.opaque_draws.view_of(), rs.trans_draws.view_of(), q.effective_template(), rs.has_water, rs.water_level_y,
                 fxaa_on, particle_mode, dxr_ok,
             )
             match bres {
@@ -6961,11 +7259,11 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 frame_lights.clear()
             }
             let _ = app.set_lights(frame_lights)
+            light_cache_valid = false
             let jt0 = std.sys.Clock.now()
             let jres = render_current_still(
                 app, rs.tex_id, jw, jh, q, world_pivot, radius, still_clock, lights_on,
-                rs.mesh_ids.view_of(), rs.mesh_origins.view_of(), rs.trans_mesh_ids.view_of(),
-                rs.trans_origins.view_of(), jtpl, rs.has_water, rs.water_level_y, fxaa_on,
+                rs.opaque_draws.view_of(), rs.trans_draws.view_of(), jtpl, rs.has_water, rs.water_level_y, fxaa_on,
                 particle_mode, dxr_ok,
             )
             let jms: u64 = (std.sys.Clock.now() - jt0) / 1_000_000u64
@@ -7072,11 +7370,11 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                     frame_lights.clear()
                 }
                 let _ = app.set_lights(frame_lights)
+                light_cache_valid = false
                 let t_b0 = std.sys.Clock.now()
                 let bres = render_current_still(
                     app, rs.tex_id, bw, bh, q, world_pivot, radius, still_clock, lights_on,
-                    rs.mesh_ids.view_of(), rs.mesh_origins.view_of(), rs.trans_mesh_ids.view_of(),
-                    rs.trans_origins.view_of(), q.effective_template(), rs.has_water, rs.water_level_y,
+                    rs.opaque_draws.view_of(), rs.trans_draws.view_of(), q.effective_template(), rs.has_water, rs.water_level_y,
                     fxaa_on, particle_mode, dxr_ok,
                 )
                 match bres {
@@ -7177,6 +7475,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 app, mut q, rs, world_pivot, radius, still_clock, lights_on, mut light_picks,
                 mut frame_lights, fxaa_on, particle_mode, dxr_ok,
             )
+            light_cache_valid = false
             if step_done != 0u32 {
                 studio_info_dirty = true
                 if anim_mode {
@@ -7272,7 +7571,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     let total_ns: u64 = if end_ns > t_start { end_ns - t_start } else { 1u64 }
     let st = app.stats()
     if world_mode {
-        cleanup_meshes(app, rs.mesh_ids, rs.trans_mesh_ids, rs.tex_id)
+        cleanup_draws(app, rs.opaque_draws, rs.trans_draws, rs.tex_id, true)
     } else if is_mesh {
         if platform_id.raw != 0u64 { let _ = app.mesh_destroy(platform_id) }
         if props_id.raw != 0u64 { let _ = app.mesh_destroy(props_id) }
@@ -7308,7 +7607,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         summary.push(" verts, ")
         summary.push_u64(rs.layers.to_u64())
         summary.push(" layers, ")
-        summary.push_u64(rs.mesh_ids.len())
+        summary.push_u64(rs.opaque_draws.len())
         summary.push(" meshes, world PSO")
         if st.world_blend { summary.push(", translucent PSO") }
         if has_sky { summary.push(", sky") }
@@ -7317,7 +7616,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         if st.bloom { summary.push(", bloom") }
         if st.ui { summary.push(", UI") }
         summary.push(", ")
-        summary.push_u64(rs.trans_mesh_ids.len())
+        summary.push_u64(rs.trans_draws.len())
         summary.push(" translucent meshes, ")
         summary.push_u64(rs.lights_uploaded)
         summary.push(" lights")

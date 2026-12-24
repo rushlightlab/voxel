@@ -5,7 +5,7 @@ Package {
     name: "mesh"
     src: "."
     caps: []
-    test_caps: [.Fs]
+    test_caps: [.Fs, .Scheduler]
     deps: [
         Dep { name: "anvil" }
         Dep { name: "mcdata" }

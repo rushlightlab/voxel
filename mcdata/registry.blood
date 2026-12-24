@@ -30,8 +30,14 @@ pub fn split_name(name: str) -> (str, str) {
 
 /// `stone` and `minecraft:stone` both canonicalize to `minecraft:stone`.
 pub fn canonical_block_name(name: str) -> str {
-    let (ns, path) = split_name(name)
-    "${ns}:${path}"
+    let idx: u64 = name.find(":") catch {
+        NotFound {} => return "minecraft:${name}",
+    }
+    if idx == 0u64 {
+        "minecraft:${name[1u64..name.len()]}"
+    } else {
+        name.clone()
+    }
 }
 
 pub fn clone_properties(properties: [Property]) -> Vec<Property> {
@@ -40,6 +46,24 @@ pub fn clone_properties(properties: [Property]) -> Vec<Property> {
         out.push(Property { key: p.key.clone(), value: p.value.clone() })
     }
     out
+}
+
+/// True when `properties` is already in the canonical order (key, then value).
+priv fn properties_are_sorted(properties: [Property]) -> bool {
+    let i: u64 = 1u64
+    while i < properties.len() {
+        let a = properties[i - 1u64]
+        let b = properties[i]
+        let c = a.key.cmp(b.key)
+        if c is .Greater {
+            return false
+        }
+        if c is .Equal && b.value.cmp(a.value) is .Less {
+            return false
+        }
+        i += 1u64
+    }
+    true
 }
 
 /// Owned copy sorted by key, then value.
@@ -54,6 +78,20 @@ pub fn sorted_properties(properties: [Property]) -> Vec<Property> {
         }
     })
     out
+}
+
+priv fn append_properties_key(mut key: str, properties: [Property]) {
+    let i: u64 = 0u64
+    while i < properties.len() {
+        if i > 0u64 {
+            key.push(",")
+        }
+        let p = properties[i]
+        key.push(p.key)
+        key.push("=")
+        key.push(p.value)
+        i += 1u64
+    }
 }
 
 /// Parses `"facing=north,type=bottom"` (or a single `"k=v"`) into sorted properties.
@@ -77,37 +115,57 @@ pub fn parse_properties(text: str) -> Vec<Property> {
             out.push(Property { key: raw_key, value: raw_val })
         }
     }
-    sorted_properties(out.view_of())
+    out.sort_by(|a: Property, b: Property| -> Ordering {
+        let c = a.key.cmp(b.key)
+        if c is .Equal {
+            a.value.cmp(b.value)
+        } else {
+            c
+        }
+    })
+    out
 }
 
 /// Canonical property string: sorted `key=value` pairs joined by commas (`""` when empty).
 pub fn properties_key(properties: [Property]) -> str {
+    // Hot path: BlockState properties are kept sorted, so avoid cloning + re-sorting them.
+    if properties_are_sorted(properties) {
+        let key: str = ""
+        append_properties_key(mut key, properties)
+        return key
+    }
     let sorted = sorted_properties(properties)
     let key: str = ""
-    let i: u64 = 0u64
-    while i < sorted.len() {
-        if i > 0u64 {
-            key.push(",")
-        }
-        let p = sorted.view_of()[i]
-        key.push(p.key)
-        key.push("=")
-        key.push(p.value)
-        i += 1u64
+    append_properties_key(mut key, sorted.view_of())
+    key
+}
+
+priv fn state_key_fields(name: str, properties: [Property]) -> str {
+    let key: str = "${name}|"
+    if properties_are_sorted(properties) {
+        append_properties_key(mut key, properties)
+    } else {
+        let sorted = sorted_properties(properties)
+        append_properties_key(mut key, sorted.view_of())
     }
     key
 }
 
 pub fn BlockState.new(name: str, properties: Vec<Property>) -> BlockState {
+    let sorted: Vec<Property> = if properties_are_sorted(properties.view_of()) {
+        clone_properties(properties.view_of())
+    } else {
+        sorted_properties(properties.view_of())
+    }
     BlockState {
         name: canonical_block_name(name),
-        properties: sorted_properties(properties.view_of()),
+        properties: sorted,
     }
 }
 
 /// Canonical lookup key joining the block name and sorted property string.
 pub fn BlockState.key(state: BlockState) -> str {
-    "${state.name}|${properties_key(state.properties.view_of())}"
+    state_key_fields(state.name, state.properties.view_of())
 }
 
 pub fn BlockState.clone_state(state: BlockState) -> BlockState {
@@ -132,13 +190,21 @@ pub fn BlockState.get_property(state: BlockState, key: str) -> Option<str> {
 }
 
 pub fn BlockState.namespace(state: BlockState) -> str {
-    let (ns, _) = split_name(state.name)
-    ns
+    let idx: u64 = state.name.find(":") catch {
+        NotFound {} => return "minecraft",
+    }
+    if idx == 0u64 {
+        "minecraft"
+    } else {
+        state.name[0u64..idx].clone()
+    }
 }
 
 pub fn BlockState.path(state: BlockState) -> str {
-    let (_, path) = split_name(state.name)
-    path
+    let idx: u64 = state.name.find(":") catch {
+        NotFound {} => return state.name.clone(),
+    }
+    state.name[idx + 1u64..state.name.len()].clone()
 }
 
 /// Dense-id registry: `(block name, sorted properties)` interns to a stable `u32` id.
@@ -168,11 +234,16 @@ pub fn BlockStateRegistry.get(registry: BlockStateRegistry, id: u32) -> Option<B
 
 pub fn BlockStateRegistry.intern(mut registry: BlockStateRegistry, name: str, properties: Vec<Property>) -> u32 {
     let state = BlockState.new(name, properties)
-    registry.intern_state(state)
+    intern_owned_state(mut registry, move state)
 }
 
 /// Interns a state (name normalized, properties sorted); duplicate states return the existing id.
 pub fn BlockStateRegistry.intern_state(mut registry: BlockStateRegistry, state: BlockState) -> u32 {
+    let copy = state.clone_state()
+    intern_owned_state(mut registry, move copy)
+}
+
+priv fn intern_owned_state(mut registry: BlockStateRegistry, move state: BlockState) -> u32 {
     let key = BlockState.key(state)
     match registry.index.lookup(key) {
         .Some(id) => return id,
@@ -180,12 +251,12 @@ pub fn BlockStateRegistry.intern_state(mut registry: BlockStateRegistry, state: 
     }
     let id: u32 = registry.states.len().to_u32()
     registry.index.insert(key, id)
-    registry.states.push(state.clone_state())
+    registry.states.push(move state)
     id
 }
 
 /// Looks up an existing id without interning.
 pub fn BlockStateRegistry.lookup(registry: BlockStateRegistry, name: str, properties: Vec<Property>) -> Option<u32> {
-    let key = BlockState.key(BlockState.new(name, properties))
+    let key = state_key_fields(canonical_block_name(name), properties.view_of())
     registry.index.lookup(key)
 }

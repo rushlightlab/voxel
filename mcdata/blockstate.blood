@@ -125,26 +125,30 @@ priv fn parse_condition(v: std.json.Value) -> Option<Condition> {
     }
 }
 
+priv fn property_matches(state: BlockState, key: str, value: str) -> bool {
+    let props = state.properties.view_of()
+    let i: u64 = 0u64
+    while i < props.len() {
+        let p = props[i]
+        if p.key == key {
+            if std.text.contains(value, "|") {
+                for alt in value.split("|") {
+                    if p.value == alt {
+                        return true
+                    }
+                }
+                return false
+            }
+            return p.value == value
+        }
+        i += 1u64
+    }
+    false
+}
+
 priv fn condition_matches(cond: Condition, state: BlockState) -> bool {
     match cond {
-        .Match { key, value } => {
-            match state.get_property(key) {
-                .Some(v) => {
-                    if std.text.contains(value, "|") {
-                        for alt in value.split("|") {
-                            if v == alt {
-                                break true
-                            }
-                        } else {
-                            false
-                        }
-                    } else {
-                        v == value
-                    }
-                },
-                .None => false,
-            }
-        },
+        .Match { key, value } => property_matches(state, key, value),
         .All { items } => {
             let i: u64 = 0u64
             let ok: bool = true
@@ -327,21 +331,48 @@ priv fn BlockstateDef.resolve_all(def: BlockstateDef, state: BlockState) -> Vec<
     out
 }
 
+priv fn ensure_blockstate_cached(
+    pack: Pack, mut cache: BakeCache, ns: str, path: str,
+) -> str needs { std.sys.Fs } {
+    let key = "${ns}:${path}"
+    match cache.blockstates.get_view(key) {
+        .Some(_) => return key,
+        .None => {}
+    }
+    let asset = "blockstates/${path}.json"
+    let parsed: Option<BlockstateDef> = match pack.read_asset(ns, asset) {
+        .Some(bytes) => parse_blockstate(bytes.view_of()),
+        .None => Option.None,
+    }
+    cache.blockstates.insert(key.clone(), parsed)
+    key
+}
+
 /// Resolves every model part for `state`. Missing blockstate JSON returns an empty list;
 /// unmatched variants fall back to `""`, then to the block-named model `block/<path>`.
 pub fn resolve_models(pack: Pack, state: BlockState) -> Vec<ModelRef> needs { std.sys.Fs } {
+    let cache = BakeCache.new()
+    resolve_models_cached(pack, state, mut cache)
+}
+
+pub fn resolve_models_cached(
+    pack: Pack, state: BlockState, mut cache: BakeCache,
+) -> Vec<ModelRef> needs { std.sys.Fs } {
     let (ns, path) = split_name(state.name)
-    let asset = "blockstates/${path}.json"
-    let bytes: Vec<u8> = match pack.read_asset(ns, asset) {
-        .Some(b) => b,
+    let key = ensure_blockstate_cached(pack, mut cache, ns, path)
+    match cache.blockstates.get_view(key) {
+        .Some(entry) => {
+            match entry {
+                .Some(def) => {
+                    let out = def.resolve_all(state)
+                    if out.len() > 0u64 {
+                        return out
+                    }
+                },
+                .None => return Vec.new<ModelRef>(),
+            }
+        },
         .None => return Vec.new<ModelRef>(),
-    }
-    let .Some(def) = parse_blockstate(bytes.view_of()) else {
-        return Vec.new<ModelRef>()
-    }
-    let out = def.resolve_all(state)
-    if out.len() > 0u64 {
-        return out
     }
     let fallback: Vec<ModelRef> = []
     fallback.push(ModelRef { ns: ns, path: "block/${path}" })
@@ -358,42 +389,88 @@ pub fn resolve_model(pack: Pack, state: BlockState) -> Option<ModelRef> needs { 
     }
 }
 
-priv fn same_model(a: ModelRef, b: ModelRef) -> bool {
-    a.ns == b.ns && a.path == b.path
+/// Cached form of `resolve_model`.
+pub fn resolve_model_cached(
+    pack: Pack, state: BlockState, mut cache: BakeCache,
+) -> Option<ModelRef> needs { std.sys.Fs } {
+    let models = resolve_models_cached(pack, state, mut cache)
+    match models.get_view(0u64) {
+        .Some(m) => .Some(clone_model(m)),
+        .None => .None,
+    }
 }
 
-priv fn append_baked(mut quads: Vec<BakedQuad>, model: BakedModel) {
-    for q in model.quads {
-        quads.push(clone_quad(q))
-    }
+priv fn same_model(a: ModelRef, b: ModelRef) -> bool {
+    a.ns == b.ns && a.path == b.path
 }
 
 /// Resolves blockstate -> model(s) -> baked quads. Multipart matches are unioned; if matched
 /// model files are missing the block-named model is tried as a last resort.
 pub fn bake_state(pack: Pack, state: BlockState) -> Option<BakedModel> needs { std.sys.Fs } {
-    let (ns, path) = split_name(state.name)
-    let asset = "blockstates/${path}.json"
-    let bytes: Vec<u8> = match pack.read_asset(ns, asset) {
-        .Some(b) => b,
-        .None => return .None,
+    let cache = BakeCache.new()
+    bake_state_cached(pack, state, mut cache)
+}
+
+/// Cached form of `bake_state`: blockstate JSON, raw models, baked models and the baked state
+/// result are reused across calls sharing `cache`.
+pub fn bake_state_cached(
+    pack: Pack, state: BlockState, mut cache: BakeCache,
+) -> Option<BakedModel> needs { std.sys.Fs } {
+    let state_key = BlockState.key(state)
+    match cache.baked_states.get_view(state_key) {
+        .Some(entry) => {
+            return match entry {
+                .Some(bm) => .Some(clone_baked_model(bm)),
+                .None => .None,
+            }
+        },
+        .None => {}
     }
-    let .Some(def) = parse_blockstate(bytes.view_of()) else {
+    let result = bake_state_compute_cached(pack, state, mut cache)
+    cache.baked_states.insert(state_key.clone(), result)
+    let key2 = state_key.clone()
+    match cache.baked_states.get_view(key2) {
+        .Some(entry) => {
+            match entry {
+                .Some(bm) => .Some(clone_baked_model(bm)),
+                .None => .None,
+            }
+        },
+        .None => .None,
+    }
+}
+
+priv fn bake_state_compute_cached(
+    pack: Pack, state: BlockState, mut cache: BakeCache,
+) -> Option<BakedModel> needs { std.sys.Fs } {
+    let (ns, path) = split_name(state.name)
+    let key = ensure_blockstate_cached(pack, mut cache, ns, path)
+    let found_def: bool = false
+    let models: Vec<ModelRef> = Vec.new<ModelRef>()
+    match cache.blockstates.get_view(key) {
+        .Some(entry) => {
+            match entry {
+                .Some(def) => {
+                    found_def = true
+                    models = def.resolve_all(state)
+                },
+                .None => {}
+            }
+        },
+        .None => {}
+    }
+    if !found_def {
         return .None
     }
     let fallback_ref = ModelRef { ns: ns, path: "block/${path}" }
-    let models = def.resolve_all(state)
     let quads: Vec<BakedQuad> = []
     let baked_any: bool = false
     let fallback_tried: bool = false
 
     if models.len() == 0u64 {
         fallback_tried = true
-        match bake_model(pack, fallback_ref) {
-            .Some(bm) => {
-                baked_any = true
-                append_baked(mut quads, bm)
-            },
-            .None => {}
+        if append_model_cached(pack, fallback_ref, mut cache, mut quads) {
+            baked_any = true
         }
     } else {
         let i: u64 = 0u64
@@ -402,23 +479,15 @@ pub fn bake_state(pack: Pack, state: BlockState) -> Option<BakedModel> needs { s
             if same_model(m, fallback_ref) {
                 fallback_tried = true
             }
-            match bake_model(pack, m) {
-                .Some(bm) => {
-                    baked_any = true
-                    append_baked(mut quads, bm)
-                },
-                .None => {}
+            if append_model_cached(pack, m, mut cache, mut quads) {
+                baked_any = true
             }
             i += 1u64
         }
     }
     if !baked_any && !fallback_tried {
-        match bake_model(pack, fallback_ref) {
-            .Some(bm) => {
-                baked_any = true
-                append_baked(mut quads, bm)
-            },
-            .None => {}
+        if append_model_cached(pack, fallback_ref, mut cache, mut quads) {
+            baked_any = true
         }
     }
     if baked_any {
@@ -426,6 +495,214 @@ pub fn bake_state(pack: Pack, state: BlockState) -> Option<BakedModel> needs { s
     } else {
         .None
     }
+}
+
+priv struct SubsetCandidate {
+    mask: u64,
+    model: ModelRef,
+}
+
+/// Maps a variant's sorted properties onto `state`'s property bitmask. Returns `.None` when a
+/// variant property is absent/different or the state has duplicate property keys.
+priv fn variant_subset_mask(state: BlockState, variant_props: [Property]) -> Option<u64> {
+    let state_props = state.properties.view_of()
+    // Duplicate state keys make bit assignment ambiguous; caller falls back to brute force.
+    let si: u64 = 1u64
+    while si < state_props.len() {
+        if state_props[si - 1u64].key == state_props[si].key {
+            return .None
+        }
+        si += 1u64
+    }
+    let mask: u64 = 0u64
+    let vi: u64 = 0u64
+    while vi < variant_props.len() {
+        let vp = variant_props[vi]
+        let found: bool = false
+        let si2: u64 = 0u64
+        while si2 < state_props.len() {
+            if state_props[si2].key == vp.key {
+                if state_props[si2].value != vp.value {
+                    return .None
+                }
+                let bit: u64 = 1u64 << si2
+                if (mask & bit) != 0u64 {
+                    return .None
+                }
+                mask = mask | bit
+                found = true
+                break
+            }
+            si2 += 1u64
+        }
+        if !found {
+            return .None
+        }
+        vi += 1u64
+    }
+    .Some(mask)
+}
+
+/// Legacy-equivalent brute force over proper property subsets in descending bitmask order.
+/// Used only for exotic states with duplicate property keys or as a safety net.
+priv fn bake_state_subset_bruteforce_cached(
+    pack: Pack, state: BlockState, mut cache: BakeCache,
+) -> Option<BakedModel> needs { std.sys.Fs } {
+    let n = state.properties.len()
+    let full: u64 = 1u64 << n
+    let mask: u64 = full - 1u64
+    while mask > 0u64 {
+        mask -= 1u64
+        let props: Vec<Property> = Vec.with_capacity<Property>(n)
+        let i: u64 = 0u64
+        while i < n {
+            if ((mask >> i) & 1u64) == 1u64 {
+                let p = state.properties.view_of()[i]
+                props.push(Property { key: p.key.clone(), value: p.value.clone() })
+            }
+            i += 1u64
+        }
+        let candidate = BlockState.new(state.name, props)
+        match bake_state_cached(pack, candidate, mut cache) {
+            .Some(bm) => return .Some(bm),
+            .None => {}
+        }
+    }
+    .None
+}
+
+/// O(1)-style replacement for enumerating all 2^n property subsets when a blockstate variant
+/// key omits extra state properties. Intended to be called after exact `bake_state_cached`
+/// returned `.None`; returns the same model the legacy descending-bitmask subset loop picked.
+/// Handles `variants` blockstates using the parsed definition + cached model availability;
+/// multipart blockstates are monotone under property dropping, so a failed exact bake implies
+/// every subset also fails.
+pub fn bake_state_subset_fallback_cached(
+    pack: Pack, state: BlockState, mut cache: BakeCache,
+) -> Option<BakedModel> needs { std.sys.Fs } {
+    let n = state.properties.len()
+    if n == 0u64 || n > 12u64 {
+        return .None
+    }
+    let (ns, path) = split_name(state.name)
+    let key = ensure_blockstate_cached(pack, mut cache, ns, path)
+    let def_present: bool = false
+    let is_multipart: bool = false
+    let candidates: Vec<SubsetCandidate> = []
+    let empty_variant: Option<ModelRef> = Option.None
+    let duplicate_state_keys: bool = false
+    match cache.blockstates.get_view(key) {
+        .Some(entry) => {
+            match entry {
+                .Some(def) => {
+                    def_present = true
+                    is_multipart = def.is_multipart
+                    let state_props = state.properties.view_of()
+                    let si: u64 = 1u64
+                    while si < state_props.len() {
+                        if state_props[si - 1u64].key == state_props[si].key {
+                            duplicate_state_keys = true
+                        }
+                        si += 1u64
+                    }
+                    if !is_multipart && !duplicate_state_keys {
+                        let seen_masks: Map<u64, bool> = Map.new()
+                        for v in def.variants.view_of() {
+                            if v.key.len() == 0u64 && empty_variant.is_none() {
+                                empty_variant = Option.Some(clone_model(v.model))
+                            }
+                            match variant_subset_mask(state, v.properties.view_of()) {
+                                .Some(m) => {
+                                    if !seen_masks.contains(m) {
+                                        seen_masks.insert(m, true)
+                                        candidates.push(SubsetCandidate {
+                                            mask: m,
+                                            model: clone_model(v.model),
+                                        })
+                                    }
+                                },
+                                .None => {}
+                            }
+                        }
+                    }
+                },
+                .None => {}
+            }
+        },
+        .None => {}
+    }
+    if !def_present {
+        return .None
+    }
+    if is_multipart {
+        return .None
+    }
+    if duplicate_state_keys {
+        return bake_state_subset_bruteforce_cached(pack, state, mut cache)
+    }
+
+    let all_mask: u64 = (1u64 << n) - 1u64
+    let max_proper: u64 = all_mask - 1u64
+    let fallback_ref = ModelRef { ns: ns, path: "block/${path}" }
+    let fallback_ok: bool = ensure_baked_model(pack, fallback_ref, mut cache)
+
+    let mask_used: Map<u64, bool> = Map.new()
+    let best_mask: i64 = -1i64
+    for c in candidates.view_of() {
+        let mask = c.mask
+        mask_used.insert(mask, true)
+        if mask == all_mask {
+            continue
+        }
+        let model_ok: bool = ensure_baked_model(pack, c.model, mut cache)
+        let same_fb: bool = same_model(c.model, fallback_ref)
+        let works: bool = model_ok || (!same_fb && fallback_ok)
+        if works && mask.to_i64() > best_mask {
+            best_mask = mask.to_i64()
+        }
+    }
+
+    let default_works: bool = fallback_ok
+    match empty_variant {
+        .Some(mv) => {
+            let model_ok: bool = ensure_baked_model(pack, mv, mut cache)
+            let same_fb: bool = same_model(mv, fallback_ref)
+            if model_ok || (!same_fb && fallback_ok) {
+                default_works = true
+            }
+        },
+        .None => {}
+    }
+    if default_works {
+        let cand: i64 = max_proper.to_i64()
+        while cand >= 0i64 && mask_used.contains(cand.to_u64()) {
+            cand -= 1i64
+        }
+        if cand >= 0i64 && cand > best_mask {
+            best_mask = cand
+        }
+    }
+
+    if best_mask >= 0i64 {
+        let bm: u64 = best_mask.to_u64()
+        let props: Vec<Property> = Vec.with_capacity<Property>(n)
+        let i: u64 = 0u64
+        while i < n {
+            if ((bm >> i) & 1u64) == 1u64 {
+                let p = state.properties.view_of()[i]
+                props.push(Property { key: p.key.clone(), value: p.value.clone() })
+            }
+            i += 1u64
+        }
+        let candidate = BlockState.new(state.name, props)
+        match bake_state_cached(pack, candidate, mut cache) {
+            .Some(result) => return .Some(result),
+            .None => {}
+        }
+    }
+    // Safety net: if model-availability prediction disagreed with the actual bake, reproduce the
+    // legacy descending-bitmask search exactly (rare; all reads are cached).
+    bake_state_subset_bruteforce_cached(pack, state, mut cache)
 }
 
 /// Texture PNG path relative to `assets/minecraft/` (`"textures/block/stone.png"`).

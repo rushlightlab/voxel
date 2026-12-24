@@ -249,6 +249,18 @@ pub fn push_i32_le(mut out: Vec<u8>, v: i32) {
     out.push(((u >> 24u32) & 0xFFu32).to_u8())
 }
 
+/// Builds the raw LevelDB key prefix shared by every record of one chunk: 8 bytes `[x][z]` for
+/// the overworld (dim 0, whose keys omit the dimension), or 12 bytes `[x][z][dim]` otherwise.
+pub fn chunk_prefix(x: i32, z: i32, dim: i32) -> Vec<u8> {
+    let out: Vec<u8> = []
+    push_i32_le(mut out, x)
+    push_i32_le(mut out, z)
+    if dim != 0i32 {
+        push_i32_le(mut out, dim)
+    }
+    out
+}
+
 /// Builds the LevelDB key for one chunk record. Overworld (`dim == 0`) omits the dimension
 /// prefix; non-overworld dimensions insert `dim: i32 LE` before the tag. `y` is appended only
 /// when `has_y` is true (SubChunkPrefix records).
@@ -366,6 +378,31 @@ priv fn block_def_from_nbt(root: LeRoot) -> BlockDef {
     BlockDef { name: name, props: props, runtime_id: -1i32, is_runtime: false }
 }
 
+@overflow(wrap)
+priv fn unpack_layer_indices(
+    src: [u8], words: u64, per: u64, bits_u: u64, mask: u32, pcount: u64, mut dst: [u32],
+) {
+    let wi: u64 = 0u64
+    let linear: u64 = 0u64
+    while wi < words {
+        let word = std.bytes.load_u32_le(src, wi * 4u64)
+        let j: u64 = 0u64
+        let sh: u32 = 0u32
+        while j < per && linear < SUBCHUNK_CELLS {
+            let raw_pi = (word >> sh) & mask
+            let pi: u32 = if raw_pi.to_u64() < pcount { raw_pi } else { 0u32 }
+            // Transpose Bedrock XZY (`x * 256 + z * 16 + y`) into Java YZX (`y * 256 + z * 16 + x`).
+            let di = ((linear & 15u64) << 8u64) | (linear & 240u64) | (linear >> 8u64)
+            dst[di] = pi
+            sh = sh + bits_u.to_u32()
+            j += 1u64
+            linear += 1u64
+        }
+        wi += 1u64
+    }
+}
+
+@overflow(wrap)
 priv fn decode_storage(v: [u8], pos_in: u64) -> (BlockLayer, u64) fails { SubChunkError } {
     if pos_in >= v.len() { fail .Truncated }
     let hdr = v[pos_in]
@@ -437,22 +474,9 @@ priv fn decode_storage(v: [u8], pos_in: u64) -> (BlockLayer, u64) fails { SubChu
         }
     }
     let mask: u32 = (1u32 << bits.to_u32()) - 1u32
-    let indices: Vec<u32> = Vec.with_capacity<u32>(SUBCHUNK_CELLS)
-    let dst: u64 = 0u64
-    while dst < SUBCHUNK_CELLS {
-        // Transpose Bedrock XZY (`x * 256 + z * 16 + y`) into Java YZX (`y * 256 + z * 16 + x`).
-        let ci = ((dst & 15u64) << 8u64) | (dst & 240u64) | (dst >> 8u64)
-        let wi = ci / per
-        let sh = ((ci % per) * bits_u).to_u32()
-        let word = read_u32_le(v, idx_start + wi * 4u64)
-        let raw_pi = (word >> sh) & mask
-        if raw_pi.to_u64() < pcount {
-            indices.push(raw_pi)
-        } else {
-            indices.push(0u32)
-        }
-        dst += 1u64
-    }
+    let indices: Vec<u32> = Vec.filled(SUBCHUNK_CELLS, 0u32)
+    let idx_slice = v[idx_start..idx_start + idx_bytes]
+    unpack_layer_indices(idx_slice, words, per, bits_u, mask, pcount, mut indices.view_of_mut())
     return (BlockLayer {
         bits: bits,
         runtime_flag: runtime_flag,
@@ -566,8 +590,21 @@ pub struct ChunkEntry {
     pub x: i32,
     pub z: i32,
     pub dim: i32,
-    pub tag_counts: Map<u8, u64>,
-    pub subchunk_ys: Vec<i32>,
+    /// Sorted `(tag, record count)` pairs; compact replacement for a per-chunk hash map.
+    pub tag_counts: Vec<(u8, u64)>,
+    /// Sorted subchunk Y indices (`i8`, matching the key's signed y byte).
+    pub subchunk_ys: Vec<i8>,
+}
+
+pub fn ChunkEntry.tag_count(e: ChunkEntry, tag: u8) -> u64 {
+    let i: u64 = 0u64
+    while i < e.tag_counts.len() {
+        if e.tag_counts.view_of()[i].0 == tag {
+            return e.tag_counts.view_of()[i].1
+        }
+        i += 1u64
+    }
+    0u64
 }
 
 pub struct ChunkIndex {
@@ -626,25 +663,44 @@ priv fn index_add(mut idx: ChunkIndex, info: KeyInfo) {
     bump_u8(mut idx.key_tags, info.tag, 1u64)
     bump_i32(mut idx.dim_records, info.dim, 1u64)
     let coord = ChunkCoord { x: info.x, z: info.z, dim: info.dim }
+    let ne = idx.entries.len()
+    // LevelDB sorts by `[x][z][...]`, so records of one chunk usually arrive contiguously:
+    // compare with the last entry before falling back to the coordinate map.
+    let matches_last = ne > 0u64 && idx.entries[ne - 1u64].x == info.x && idx.entries[ne - 1u64].z == info.z
+        && idx.entries[ne - 1u64].dim == info.dim
     let ci: u64 = 0u64
-    if idx.map.lookup(coord) is .Some(existing) {
+    if matches_last {
+        ci = ne - 1u64
+    } else if idx.map.lookup(coord) is .Some(existing) {
         ci = existing
     } else {
-        ci = idx.entries.len()
+        ci = ne
         idx.entries.push(ChunkEntry {
             x: info.x,
             z: info.z,
             dim: info.dim,
-            tag_counts: Map.new<u8, u64>(),
-            subchunk_ys: Vec.new<i32>(),
+            tag_counts: Vec.new<(u8, u64)>(),
+            subchunk_ys: Vec.new<i8>(),
         })
         idx.map.insert(coord, ci)
         bump_i32(mut idx.chunks_by_dim, info.dim, 1u64)
     }
-    let cur_tag = idx.entries[ci].tag_counts.lookup(info.tag) ?? 0u64
-    idx.entries[ci].tag_counts.insert(info.tag, cur_tag + 1u64)
+    let tc_len = idx.entries[ci].tag_counts.len()
+    let found = false
+    let ti: u64 = 0u64
+    while ti < tc_len {
+        if idx.entries[ci].tag_counts.view_of()[ti].0 == info.tag {
+            idx.entries[ci].tag_counts[ti].1 += 1u64
+            found = true
+            break
+        }
+        ti += 1u64
+    }
+    if !found {
+        idx.entries[ci].tag_counts.push((info.tag, 1u64))
+    }
     if info.tag == KEY_SUBCHUNK && info.has_y {
-        idx.entries[ci].subchunk_ys.push(info.y)
+        idx.entries[ci].subchunk_ys.push(info.y.to_i8())
     }
     if info.dim == 0i32 {
         if !idx.has_bounds {
@@ -667,7 +723,16 @@ priv fn index_finalize(mut idx: ChunkIndex) {
     idx.chunks_overworld = idx.chunks_by_dim.lookup(0i32) ?? 0u64
     let i: u64 = 0u64
     while i < idx.entries.len() {
-        idx.entries[i].subchunk_ys.sort_by(|a: i32, b: i32| -> Ordering {
+        idx.entries[i].tag_counts.sort_by(|a: (u8, u64), b: (u8, u64)| -> Ordering {
+            if a.0 < b.0 {
+                Ordering.Less
+            } else if a.0 > b.0 {
+                Ordering.Greater
+            } else {
+                Ordering.Equal
+            }
+        })
+        idx.entries[i].subchunk_ys.sort_by(|a: i8, b: i8| -> Ordering {
             if a < b {
                 Ordering.Less
             } else if a > b {
@@ -691,21 +756,11 @@ pub fn ChunkIndex.chunk_tags_of(idx: ChunkIndex, x: i32, z: i32, dim: i32) -> Ve
         return out
     }
     let tc = idx.entries[ci].tag_counts
-    let ks = tc.keys_view()
     let i: u64 = 0u64
-    while i < ks.len() {
-        out.push((ks[i], tc.lookup(ks[i]) ?? 0u64))
+    while i < tc.len() {
+        out.push(tc.view_of()[i])
         i += 1u64
     }
-    out.sort_by(|a: (u8, u64), b: (u8, u64)| -> Ordering {
-        if a.0 < b.0 {
-            Ordering.Less
-        } else if a.0 > b.0 {
-            Ordering.Greater
-        } else {
-            Ordering.Equal
-        }
-    })
     out
 }
 
@@ -717,7 +772,7 @@ pub fn ChunkIndex.chunk_ys_of(idx: ChunkIndex, x: i32, z: i32, dim: i32) -> Vec<
     let ys = idx.entries[ci].subchunk_ys
     let i: u64 = 0u64
     while i < ys.len() {
-        out.push(ys[i])
+        out.push(ys.view_of()[i].to_i32())
         i += 1u64
     }
     out
@@ -734,6 +789,28 @@ pub fn ChunkIndex.chunks_in_rect(
     dim: i32,
 ) -> Vec<ChunkCoord> {
     let out: Vec<ChunkCoord> = []
+    if min_x > max_x || min_z > max_z {
+        return out
+    }
+    let wx = (max_x.to_i64() - min_x.to_i64() + 1i64).to_u64()
+    let wz = (max_z.to_i64() - min_z.to_i64() + 1i64).to_u64()
+    // Small rectangles: probe the coordinate map directly instead of scanning every chunk.
+    if wx <= 1024u64 && wz <= 1024u64 && wx * wz <= idx.entries.len() {
+        let xv = min_x.to_i64()
+        while xv <= max_x.to_i64() {
+            let zv = min_z.to_i64()
+            while zv <= max_z.to_i64() {
+                let x = xv.to_i32()
+                let z = zv.to_i32()
+                if idx.map.contains(ChunkCoord { x: x, z: z, dim: dim }) {
+                    out.push(ChunkCoord { x: x, z: z, dim: dim })
+                }
+                zv += 1i64
+            }
+            xv += 1i64
+        }
+        return out
+    }
     let i: u64 = 0u64
     while i < idx.entries.len() {
         let e = idx.entries[i]
@@ -1091,11 +1168,9 @@ pub fn World.scan(mut world: World) -> ScanResult {
 pub fn World.build_index(mut world: World) -> ChunkIndex {
     world.store.reset_scan()
     let index = new_chunk_index()
-    while true {
-        let .Some(entry) = world.store.scan_next() else {
-            break
-        }
-        let info = parse_key(entry.key.view_of())
+    let keybuf: Vec<u8> = Vec.with_capacity_u8(32u64)
+    while world.store.scan_next_key_into(mut keybuf) {
+        let info = parse_key(keybuf.view_of())
         if !info.is_chunk {
             index.special_keys += 1u64
             continue

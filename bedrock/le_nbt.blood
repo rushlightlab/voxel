@@ -142,24 +142,57 @@ priv fn LeReader.take_u8(mut r: LeReader) -> u8 fails { LeNbtError } {
     b
 }
 
+@overflow(wrap)
 priv fn LeReader.take_u16(mut r: LeReader) -> u16 fails { LeNbtError } {
-    let lo = r.take_u8()?.to_u16()
-    let hi = r.take_u8()?.to_u16()
-    lo | (hi << 8u16)
+    let p = r.pos
+    if p > r.data.len() || r.data.len() - p < 2u64 { fail .Truncated }
+    let v = std.bytes.load_u16_le(r.data, p)
+    r.pos = p + 2u64
+    v
 }
 
+@overflow(wrap)
 priv fn LeReader.take_u32(mut r: LeReader) -> u32 fails { LeNbtError } {
-    let b0 = r.take_u8()?.to_u32()
-    let b1 = r.take_u8()?.to_u32()
-    let b2 = r.take_u8()?.to_u32()
-    let b3 = r.take_u8()?.to_u32()
-    b0 | (b1 << 8u32) | (b2 << 16u32) | (b3 << 24u32)
+    let p = r.pos
+    if p > r.data.len() || r.data.len() - p < 4u64 { fail .Truncated }
+    let v = std.bytes.load_u32_le(r.data, p)
+    r.pos = p + 4u64
+    v
 }
 
+@overflow(wrap)
 priv fn LeReader.take_u64(mut r: LeReader) -> u64 fails { LeNbtError } {
-    let lo = r.take_u32()?.to_u64()
-    let hi = r.take_u32()?.to_u64()
-    lo | (hi << 32u64)
+    let p = r.pos
+    if p > r.data.len() || r.data.len() - p < 8u64 { fail .Truncated }
+    let v = std.bytes.load_u64_le(r.data, p)
+    r.pos = p + 8u64
+    v
+}
+
+@overflow(wrap)
+priv fn read_le_i32_array(data: [u8], start: u64, n: u64) -> Vec<i32> {
+    let items: Vec<i32> = Vec.with_capacity<i32>(n)
+    let p = start
+    let i: u64 = 0u64
+    while i < n {
+        items.push(std.bytes.load_u32_le(data, p).to_i32())
+        p += 4u64
+        i += 1u64
+    }
+    items
+}
+
+@overflow(wrap)
+priv fn read_le_i64_array(data: [u8], start: u64, n: u64) -> Vec<i64> {
+    let items: Vec<i64> = Vec.with_capacity<i64>(n)
+    let p = start
+    let i: u64 = 0u64
+    while i < n {
+        items.push(std.bytes.load_u64_le(data, p).to_i64())
+        p += 8u64
+        i += 1u64
+    }
+    items
 }
 
 /// Reads an i32 LE length prefix and rejects negative, over-cap or input-longer values.
@@ -251,19 +284,15 @@ priv fn LeReader.parse_payload(mut r: LeReader, tag: u8) -> LeValue fails { LeNb
     if tag == LE_TAG_INT_ARRAY {
         let n = r.take_len(LE_MAX_ARRAY_ITEMS)?
         if n > (r.data.len() - r.pos) / 4u64 { fail .Truncated }
-        let items: Vec<i32> = Vec.with_capacity<i32>(n)
-        for _: u64 in 0u64..n {
-            items.push(r.take_u32()?.to_i32())
-        }
+        let items = read_le_i32_array(r.data, r.pos, n)
+        r.pos += n * 4u64
         return .IntArray(items)
     }
     if tag == LE_TAG_LONG_ARRAY {
         let n = r.take_len(LE_MAX_ARRAY_ITEMS)?
         if n > (r.data.len() - r.pos) / 8u64 { fail .Truncated }
-        let items: Vec<i64> = Vec.with_capacity<i64>(n)
-        for _: u64 in 0u64..n {
-            items.push(r.take_u64()?.to_i64())
-        }
+        let items = read_le_i64_array(r.data, r.pos, n)
+        r.pos += n * 8u64
         return .LongArray(items)
     }
     fail .BadTag(tag)

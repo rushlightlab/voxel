@@ -70,9 +70,10 @@ Indices `u32` triangle lists. Constants: `TINT_WHITE`, `VERTEX_AO_MASK=3`, `VERT
 ### Texture array
 
 `Texture2DArray` `R8G8B8A8_UNORM_SRGB` `w x h x layers` (1..16384 per side, 1..2048 layers,
-tightly packed RGBA8 `w*h*4*layers`), full CPU mip chain (2x2 box in stored sRGB bytes), 256 B
-row / 512 B slice upload pitch. Max 64 arrays (`VX_MAX_TEXARRAYS`); table entry `i` uses SRV
-slot `1+i`. Sampler `s0`: trilinear, WRAP UV / CLAMP W.
+tightly packed RGBA8 `w*h*4*layers`), full CPU mip chain (2x2 box in linear light with alpha
+weighting, decoded from / re-encoded to sRGB; mip 0 copied verbatim), 256 B row / 512 B slice
+upload pitch. Max 64 arrays (`VX_MAX_TEXARRAYS`); table entry `i` uses SRV slot `1+i`.
+Sampler `s0`: 8x anisotropic, WRAP UV / CLAMP W.
 
 ### Targets and slot maps
 
@@ -92,8 +93,8 @@ slot `1+i`. Sampler `s0`: trilinear, WRAP UV / CLAMP W.
   world/water; active count = min(pending, 64), capped by `SceneParams.light_count`.
 - **Scene CB:** `VxSceneGpu` 720 B zero-padded into 3 x 768 B 256-aligned mapped slots; root CBV
   `b2` world/water, `b0` sky, `b1` post. `vx_frame_begin` waits on that slot's fence.
-- **Samplers:** `s0` linear wrap/clamp; `s1` shadow comparison `LESS_EQUAL`, `BORDER`,
-  `OPAQUE_WHITE`, `COMPARISON_MIN_MAG_MIP_LINEAR`.
+- **Samplers:** world/water/PT albedo `s0` anisotropic (`MaxAnisotropy = 8`) wrap/clamp;
+  `s1` shadow comparison `LESS_EQUAL`, `BORDER`, `OPAQUE_WHITE`, `COMPARISON_MIN_MAG_MIP_LINEAR`.
 
 ### `VxSceneGpu` (720 B, all `float4`)
 
@@ -145,9 +146,15 @@ off. `vx_scene_begin` ignores `pt_samples`/`pt_denoise`; `vx_still_render` uses 
 ## Passes & pipeline
 
 ```
-frame_begin -> shadow -> scene_begin -> draw_mesh* -> [scene copy + read-only depth]
+frame_begin -> shadow -> scene_begin -> draw_mesh* -> [Early-Z sky -> scene copy + read-only depth]
 -> draw_mesh_blend* -> fx_draw -> scene_end -> ui_draw -> frame_end
 ```
+
+Sky is deferred until opaque draws finish (`ensure_sky_drawn`, called lazily by first blend/copy,
+`fx_draw` or `scene_end`); the sky PSO outputs z = 1.0 with `LESS_EQUAL` depth test and depth
+write off, bound to the writable scene DSV, so terrain/water pixels skip the sky/cloud shader.
+Redundant world/water/blend state binds are skipped via `world_bound_mode` (reset on any PSO or
+root-signature switch).
 
 Gradient-only: `frame_begin -> draw -> frame_end`; no shadow pass forces `shadow_strength = 0`;
 `vx_frame_end` auto-closes open passes; empty frames clear the overlay.
@@ -169,8 +176,10 @@ Gradient-only: `frame_begin -> draw -> frame_end`; no shadow pass forces `shadow
   RGBA16F additive ONE/ONE, depth LESS/write off; closed-form sparks/orbs; PS alpha 0; lazy PSO;
   empty = no-op; `VX_STATS_FLAG_FX = 0x400`.
 - **Post:** `b0` 12 root dwords, `t0` source, `t1/t2` half/quarter bloom, `t3` depth, `t4` god
-  rays, `t5` LUT, `t6` overlay, `b1` scene CBV. `bright_ps` -> half/quarter blur -> `godray_ps`
-  (28 taps toward sun, decay, radial mask) -> `composite_ps`: DOF + tilt-shift -> sharpen/clarity
+  rays, `t5` LUT, `t6` overlay, `b1` scene CBV. The bright/blur/down chain is skipped when
+  bloom_intensity, halation, lens_flare, star_filter and godray_intensity are all <= 0.0005;
+  `godray_ps` (28 taps toward sun, decay, radial mask) is skipped when the sun is not visible.
+  `bright_ps` -> half/quarter blur -> `godray_ps` -> `composite_ps`: DOF + tilt-shift -> sharpen/clarity
   -> `particles_at` (snow/dust/embers) -> lens flare + star filter -> bloom/halation + god rays
   -> exposure + ACES -> contrast -> lift/gamma -> sat/mono -> split toning -> warmth/tint ->
   underwater tint -> LUT -> vignette -> light leaks -> grain -> lens dirt -> overlay image
@@ -227,7 +236,7 @@ always non-NULL.
 |---|---|
 | App/window/frame | `vx_adapters`, `vx_app_create`, `vx_app_poll`, `vx_app_should_quit`, `vx_app_set_title`, `vx_app_set_title_n`, `vx_app_resize`, `vx_frame_begin`, `vx_frame_draw`, `vx_frame_end`, `vx_stats`, `vx_app_destroy`, `vx_last_error` |
 | Scene/draws | `vx_shadow_begin`, `vx_shadow_draw_mesh`, `vx_shadow_end`, `vx_scene_begin`, `vx_draw_mesh`, `vx_draw_mesh_blend`, `vx_scene_end` |
-| Meshes/textures | `vx_mesh_upload`, `vx_mesh_destroy`, `vx_texarray_create`, `vx_texarray_destroy` |
+| Meshes/textures | `vx_upload_begin`, `vx_upload_end`, `vx_mesh_upload`, `vx_mesh_destroy`, `vx_texarray_create`, `vx_texarray_destroy` |
 | Lights/FX | `vx_set_lights`, `vx_set_fx_emitters`, `vx_fx_draw` |
 | LUT/style/overlay | `vx_style_register_custom`, `vx_style_clear_custom`, `vx_set_lut`, `vx_clear_lut`, `vx_set_overlay_image`, `vx_clear_overlay_image` |
 | UI/text/mouse | `vx_ui_draw`, `vx_text_emit`, `vx_text_measure`, `vx_text_emit_n`, `vx_text_measure_n`, `vx_set_mouse_capture`, `vx_mouse_delta` |
@@ -259,7 +268,11 @@ always non-NULL.
 - **Behavior:** errors set `vx_last_error()`; device removal sets frame bit 1 +
   `device_removed_count` (no recovery); uploads/destroys rejected during a frame, destroys wait
   GPU idle; 16-bit generation ids; pipeline failure degrades (gradient clear, world/post scene
-  begin fails, water blend fallback, sky/shadow/UI missing).
+  begin fails, water blend fallback, sky/shadow/UI missing). `vx_upload_begin/end` wrap
+  `vx_mesh_upload` / `vx_texarray_create` in one upload command list (call between frames, no
+  nesting/interleaved frame): copies are recorded and staging buffers freed on the single
+  `vx_upload_end` submit+wait. Non-batched calls stay self-contained and use
+  `gpu_idle_since_submit` to skip redundant fence waits.
 
 ## Blood API (`namespace gpu`)
 
@@ -269,7 +282,7 @@ always non-NULL.
   `should_quit`, `set_title`, `resize`, `frame_begin`, `draw(time)`, `frame_end() -> FrameEnd
   { ok, device_removed, frame_count }`, `stats() -> Stats` (incl. `still, dxr, fx, dxr_tier`),
   `destroy`, `last_error()`.
-- `mesh_upload(vertices:[WorldVertex], indices:[u32]) -> Result<MeshId, GpuError>`,
+- `upload_begin` / `upload_end` (batched uploads; between frames), `mesh_upload(vertices:[WorldVertex], indices:[u32]) -> Result<MeshId, GpuError>`,
   `mesh_destroy`, `texarray_create(w,h,layers,rgba) -> Result<TexArrayId, GpuError>`,
   `texarray_destroy`, `shadow_begin/draw_mesh/end`, `begin_scene(tex,params)`, `draw_mesh`,
   `draw_mesh_blend`, `end_scene`, `set_lights([Light])`, `Light.new`,
@@ -324,10 +337,10 @@ source SHA-256 header); commit regenerated `.inc`.
   cloud-occluded); hash stars, single moon disc; linear fog; screen-space water only (no planar
   mirror/wave displacement); binary cutout; particles composite after DOF; translucent sorted
   per draw/chunk.
-- **Resources/device:** no MSAA, static trilinear sampler; CPU mips in sRGB space; synchronous
-  create-per-mesh uploads (no ring/suballocation); fixed mesh/array tables; destroy waits GPU
-  idle; no device-removed recovery; 8-bit swapchain only; vsync via DXGI without runtime toggle;
-  one app per device (`VX_MAX_APPS = 8`).
+- **Resources/device:** no MSAA, static anisotropic sampler; synchronous create-per-mesh
+  uploads (no ring/suballocation; batch API amortizes the fence wait); fixed mesh/array tables;
+  destroy waits GPU idle; no device-removed recovery; 8-bit swapchain only; vsync via DXGI
+  without runtime toggle; one app per device (`VX_MAX_APPS = 8`).
 - **UI/output:** 1024² atlas, 16384 verts/draw, no scissor/rotation/gradients, CPU rounded
   corners, no kerning/shaping/bidi, physical pixels only, `last_frame_gpu_ms` reserved; still
   targets per call, 8-bit RGBA readback, 8192 max edge. No EXR/16-bit, AgX, TAA, LabPBR/normal

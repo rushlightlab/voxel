@@ -445,6 +445,7 @@ pub fn index_region_header(header: [u8], region_x: i32, region_z: i32) -> Vec<Ch
     out
 }
 
+@overflow(wrap)
 fn read_u32_be(data: [u8], at: u64) -> u32 {
     (data[at].to_u32() << 24u32)
         | (data[at + 1u64].to_u32() << 16u32)
@@ -592,14 +593,22 @@ priv fn scan_palette(bs: nbt.Value, palette: nbt.List, mut blocks: Map<str, u64>
             let bits = palette_bits(n)
             let per = 64u64 / bits
             let mask = (1u64 << bits) - 1u64
+            let longs_v = longs.view_of()
+            let nlongs = longs_v.len()
             let idx: u64 = 0u64
-            while idx < 4096u64 {
-                let li = idx / per
-                if li >= longs.len() { break }
-                let shift = (idx % per) * bits
-                let pi = (longs[li].to_u64() >> shift) & mask
-                if pi < n { counts[pi] += 1u64 }
-                idx += 1u64
+            let li: u64 = 0u64
+            while li < nlongs && idx < 4096u64 {
+                let word = longs_v[li].to_u64()
+                let j: u64 = 0u64
+                let shift: u64 = 0u64
+                while j < per && idx < 4096u64 {
+                    let pi = (word >> shift) & mask
+                    if pi < n { counts[pi] += 1u64 }
+                    shift += bits
+                    j += 1u64
+                    idx += 1u64
+                }
+                li += 1u64
             }
         }
     }

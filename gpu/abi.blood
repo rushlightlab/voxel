@@ -255,6 +255,8 @@ pub extern service Vx {
     fn stats(handle: u64, mut out: StatsRaw) -> bool = "vx_stats"
     fn app_destroy(handle: u64) = "vx_app_destroy"
     fn last_error() -> std.ffi.CStr = "vx_last_error"
+    fn upload_begin(handle: u64) -> bool = "vx_upload_begin"
+    fn upload_end(handle: u64) -> bool = "vx_upload_end"
     fn mesh_upload(handle: u64, vertices: [WorldVertex], indices: [u32]) -> u64 = "vx_mesh_upload"
     fn mesh_destroy(handle: u64, mesh_id: u64) -> bool = "vx_mesh_destroy"
     fn texarray_create(handle: u64, width: u32, height: u32, layers: u32, rgba: [u8]) -> u64 = "vx_texarray_create"

@@ -959,3 +959,201 @@ test "local 1.20.4 jar blockstates resolve and bake" {
         validate_local_jar()
     }
 }
+
+// ---------------------------------------------------------------------------
+// BakeCache + optimized subset fallback
+// ---------------------------------------------------------------------------
+
+priv fn one_face_json(tex: str) -> str {
+    "{\"elements\":[{\"from\":[0,0,0],\"to\":[16,16,16],\"faces\":{\"north\":{\"texture\":\"${tex}\"}}}]}"
+}
+
+priv fn same_baked(a: Option<BakedModel>, b: Option<BakedModel>) -> bool {
+    if a is .None {
+        return b.is_none()
+    }
+    let .Some(am) = a else {
+        return false
+    }
+    let .Some(bm) = b else {
+        return false
+    }
+    if am.quads.len() != bm.quads.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < am.quads.len() {
+        let qa = am.quads.view_of()[i]
+        let qb = bm.quads.view_of()[i]
+        if qa.face != qb.face || qa.cullface != qb.cullface
+            || qa.tintindex != qb.tintindex || qa.uv_rotation != qb.uv_rotation
+            || qa.texture != qb.texture
+        {
+            return false
+        }
+        let j: u64 = 0u64
+        while j < 12u64 {
+            if qa.positions[j] != qb.positions[j] || qa.normal[j % 3u64] != qb.normal[j % 3u64] {
+                return false
+            }
+            j += 1u64
+        }
+        let k: u64 = 0u64
+        while k < 8u64 {
+            if qa.uv[k] != qb.uv[k] {
+                return false
+            }
+            k += 1u64
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Literal transcription of the legacy 2^n subset loop for equivalence checks.
+priv fn legacy_subset_fallback(pack: Pack, state: BlockState) -> Option<BakedModel> needs { std.sys.Fs } {
+    let n = state.properties.len()
+    if n == 0u64 || n > 12u64 {
+        return .None
+    }
+    let full: u64 = 1u64 << n
+    let mask: u64 = full - 1u64
+    while mask > 0u64 {
+        mask -= 1u64
+        let props: Vec<Property> = Vec.with_capacity<Property>(n)
+        let i: u64 = 0u64
+        while i < n {
+            if ((mask >> i) & 1u64) == 1u64 {
+                let p = state.properties.view_of()[i]
+                props.push(Property { key: p.key.clone(), value: p.value.clone() })
+            }
+            i += 1u64
+        }
+        let candidate = BlockState.new(state.name, props)
+        match bake_state(pack, candidate) {
+            .Some(bm) => return .Some(bm),
+            .None => {}
+        }
+    }
+    .None
+}
+
+test "BakeCache shares parsed JSON and baked models with identical results" {
+    provide { std.sys.SystemFs } {
+    let pack = Pack.new()
+    add_blockstate(mut pack, "stone", "{\"variants\":{\"\":\"block/stone\"}}")
+    add_blockstate(mut pack, "dirt", "{\"variants\":{\"snowy=false\":\"block/dirt\",\"snowy=true\":\"block/dirt\"}}")
+    add_model(mut pack, "block/stone", "{\"parent\":\"minecraft:block/cube_all\",\"textures\":{\"all\":\"minecraft:block/stone\"}}")
+    add_model(mut pack, "block/dirt", "{\"parent\":\"minecraft:block/cube_all\",\"textures\":{\"all\":\"minecraft:block/dirt\"}}")
+    add_model(mut pack, "block/cube_all", "{\"parent\":\"block/cube\",\"textures\":{\"particle\":\"#all\",\"down\":\"#all\",\"up\":\"#all\",\"north\":\"#all\",\"east\":\"#all\",\"south\":\"#all\",\"west\":\"#all\"}}")
+    add_model(mut pack, "block/cube", "{\"elements\":[{\"from\":[0,0,0],\"to\":[16,16,16],\"faces\":{\"down\":{\"texture\":\"#down\"},\"up\":{\"texture\":\"#up\"},\"north\":{\"texture\":\"#north\"},\"south\":{\"texture\":\"#south\"},\"west\":{\"texture\":\"#west\"},\"east\":{\"texture\":\"#east\"}}}]}")
+    let cache = BakeCache.new()
+    let s_stone = state_of("stone", "")
+    let s_dirt_f = state_of("dirt", "snowy=false")
+    let s_dirt_t = state_of("dirt", "snowy=true")
+
+    assert same_baked(bake_state(pack, s_stone), bake_state_cached(pack, s_stone, mut cache))
+    assert same_baked(bake_state(pack, s_dirt_f), bake_state_cached(pack, s_dirt_f, mut cache))
+    assert same_baked(bake_state(pack, s_dirt_t), bake_state_cached(pack, s_dirt_t, mut cache))
+    // Shared parent JSON (cube_all/cube) is parsed once, not once per model/state.
+    assert BakeCache.cached_blockstate_count(cache) == 2u64
+    assert BakeCache.cached_raw_model_count(cache) == 4u64
+    assert BakeCache.cached_model_count(cache) == 2u64
+    assert BakeCache.cached_state_count(cache) == 3u64
+
+    // Repeat hits stay identical and do not re-bake models or blockstates.
+    let raw_before = BakeCache.cached_raw_model_count(cache)
+    let models_before = BakeCache.cached_model_count(cache)
+    assert same_baked(bake_state(pack, s_stone), bake_state_cached(pack, s_stone, mut cache))
+    assert BakeCache.cached_raw_model_count(cache) == raw_before
+    assert BakeCache.cached_model_count(cache) == models_before
+
+    // Missing blockstate/model is memoized as None and equivalent to the uncached path.
+    let s_missing = state_of("mystery_block", "foo=bar")
+    assert same_baked(bake_state(pack, s_missing), bake_state_cached(pack, s_missing, mut cache))
+    assert bake_state_cached(pack, s_missing, mut cache) is .None
+    // resolve_models/resolve_model cached variants agree with the serial helpers.
+    let m_cached = resolve_model_cached(pack, s_dirt_f, mut cache)
+    let m_plain = resolve_model(pack, s_dirt_f)
+    assert m_cached == m_plain
+    }
+}
+
+test "subset fallback matches legacy descending-bitmask enumeration on tricky variants" {
+    provide { std.sys.SystemFs } {
+    let pack = Pack.new()
+    add_model(mut pack, "block/m6", one_face_json("block/m6"))
+    add_model(mut pack, "block/m5", one_face_json("block/m5"))
+    add_model(mut pack, "block/m3", one_face_json("block/m3"))
+    add_model(mut pack, "block/m2", one_face_json("block/m2"))
+    add_model(mut pack, "block/m1", one_face_json("block/m1"))
+    add_model(mut pack, "block/m0", one_face_json("block/m0"))
+    add_model(mut pack, "block/empty", "{}")
+
+    // A) All proper subsets exist and work: descending order picks mask 6 (b,c) -> m6.
+    add_blockstate(mut pack, "tricky_a",
+        "{\"variants\":{\"a=1,b=2,c=3\":\"block/broken_exact\",\"b=2,c=3\":\"block/m6\",\"a=1,c=3\":\"block/m5\",\"c=3\":\"block/m3\",\"a=1,b=2\":\"block/m3\",\"b=2\":\"block/m2\",\"a=1\":\"block/m1\",\"\":\"block/m0\"}}")
+    // B) Top subset broken -> picks mask 5 (a,c) -> m5.
+    add_blockstate(mut pack, "tricky_b",
+        "{\"variants\":{\"a=1,b=2,c=3\":\"block/broken_exact\",\"b=2,c=3\":\"block/missing_m6\",\"a=1,c=3\":\"block/m5\",\"c=3\":\"block/m3\",\"a=1,b=2\":\"block/m3\",\"b=2\":\"block/m2\",\"a=1\":\"block/m1\",\"\":\"block/m0\"}}")
+    // C) Top masks absent, "" variant works: max proper mask 6 has no exact variant -> "" -> m0.
+    add_blockstate(mut pack, "tricky_c",
+        "{\"variants\":{\"a=1,b=2,c=3\":\"block/broken_exact\",\"a=1\":\"block/m1\",\"\":\"block/m0\"}}")
+    // D) Variant whose props do not match the state are ignored; empty model exists is a success.
+    add_blockstate(mut pack, "tricky_d",
+        "{\"variants\":{\"a=1,b=2,c=3\":\"block/broken_exact\",\"a=2,b=2\":\"block/m1\",\"b=2,c=3\":\"block/empty\"}}")
+    // E) Multipart whose exact model is missing: dropping props can never enable a part -> None.
+    add_blockstate(mut pack, "tricky_multi",
+        "{\"multipart\":[{\"when\":{\"a\":\"1\"},\"apply\":\"block/missing_part\"}]}")
+    // F) Single-property state tests the empty proper subset (mask 0) / "" variant.
+    add_blockstate(mut pack, "tricky_one",
+        "{\"variants\":{\"a=9\":\"block/broken_exact\",\"\":\"block/m0\"}}")
+    // Missing blockstate must return None without iterating subsets.
+    // (no blockstate file for "absent_block")
+
+    let s_abc = state_of("tricky_a", "a=1,b=2,c=3")
+    let cache = BakeCache.new()
+    let r_a = bake_state_subset_fallback_cached(pack, s_abc, mut cache)
+    let e_a = legacy_subset_fallback(pack, s_abc)
+    assert same_baked(e_a, r_a)
+    let .Some(bm_a) = r_a else { assert false; return }
+    assert bm_a.quads.len() == 1u64 && bm_a.quads.view_of()[0u64].texture == "block/m6"
+
+    let s_b = state_of("tricky_b", "a=1,b=2,c=3")
+    let r_b = bake_state_subset_fallback_cached(pack, s_b, mut cache)
+    assert same_baked(legacy_subset_fallback(pack, s_b), r_b)
+    let .Some(bm_b) = r_b else { assert false; return }
+    assert bm_b.quads.len() == 1u64 && bm_b.quads.view_of()[0u64].texture == "block/m5"
+
+    let s_c = state_of("tricky_c", "a=1,b=2,c=3")
+    let r_c = bake_state_subset_fallback_cached(pack, s_c, mut cache)
+    assert same_baked(legacy_subset_fallback(pack, s_c), r_c)
+    let .Some(bm_c) = r_c else { assert false; return }
+    assert bm_c.quads.len() == 1u64 && bm_c.quads.view_of()[0u64].texture == "block/m0"
+
+    let s_d = state_of("tricky_d", "a=1,b=2,c=3")
+    let r_d = bake_state_subset_fallback_cached(pack, s_d, mut cache)
+    assert same_baked(legacy_subset_fallback(pack, s_d), r_d)
+    let .Some(bm_d) = r_d else { assert false; return }
+    assert bm_d.quads.len() == 0u64
+
+    let s_multi = state_of("tricky_multi", "a=1,b=2,c=3")
+    let r_multi = bake_state_subset_fallback_cached(pack, s_multi, mut cache)
+    assert same_baked(legacy_subset_fallback(pack, s_multi), r_multi)
+    assert r_multi is .None
+
+    let s_one = state_of("tricky_one", "a=1")
+    let r_one = bake_state_subset_fallback_cached(pack, s_one, mut cache)
+    assert same_baked(legacy_subset_fallback(pack, s_one), r_one)
+    let .Some(bm_one) = r_one else { assert false; return }
+    assert bm_one.quads.len() == 1u64 && bm_one.quads.view_of()[0u64].texture == "block/m0"
+
+    let s_abs = state_of("absent_block", "a=1,b=2")
+    let r_abs = bake_state_subset_fallback_cached(pack, s_abs, mut cache)
+    assert same_baked(legacy_subset_fallback(pack, s_abs), r_abs)
+    assert r_abs is .None
+
+    let s_empty = state_of("tricky_a", "")
+    assert bake_state_subset_fallback_cached(pack, s_empty, mut cache) is .None
+    }
+}

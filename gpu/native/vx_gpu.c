@@ -573,13 +573,13 @@ static bool create_world_pipeline(VxApp *a) {
 
     D3D12_STATIC_SAMPLER_DESC samplers[2];
     memset(samplers, 0, sizeof(samplers));
-    // s0: albedo trilinear sampler (wrap UV, clamp array slice).
-    samplers[0].Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+    // s0: albedo 8x anisotropic sampler (wrap UV, clamp array slice).
+    samplers[0].Filter = D3D12_FILTER_ANISOTROPIC;
     samplers[0].AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
     samplers[0].AddressV = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
     samplers[0].AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
     samplers[0].MipLODBias = 0.0f;
-    samplers[0].MaxAnisotropy = 1u;
+    samplers[0].MaxAnisotropy = 8u;
     samplers[0].ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
     samplers[0].BorderColor = D3D12_STATIC_BORDER_COLOR_TRANSPARENT_BLACK;
     samplers[0].MinLOD = 0.0f;
@@ -759,10 +759,12 @@ static bool create_water_pipeline(VxApp *a) {
 
     D3D12_STATIC_SAMPLER_DESC samplers[2];
     memset(samplers, 0, sizeof(samplers));
-    samplers[0].Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+    samplers[0].Filter = D3D12_FILTER_ANISOTROPIC;
     samplers[0].AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
     samplers[0].AddressV = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
     samplers[0].AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    samplers[0].MipLODBias = 0.0f;
+    samplers[0].MaxAnisotropy = 8u;
     samplers[0].ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
     samplers[0].BorderColor = D3D12_STATIC_BORDER_COLOR_TRANSPARENT_BLACK;
     samplers[0].MinLOD = 0.0f;
@@ -1099,8 +1101,9 @@ static bool create_post_pipeline(VxApp *a) {
     return true;
 }
 
-// Sky PSO: SV_VertexID fullscreen triangle, one root CBV (b0 = SceneConstants), depth test and
-// write disabled so it fills the cleared HDR scene behind the world.
+// Sky PSO: SV_VertexID fullscreen triangle at z = 1.0 (far plane), one root CBV (b0 =
+// SceneConstants), Early-Z LESS_EQUAL depth test with depth write off so it runs AFTER opaque
+// terrain and only shades pixels whose depth is still 1.0 (sky/clear).
 static bool create_sky_pipeline(VxApp *a) {
     D3D12_ROOT_PARAMETER param;
     memset(&param, 0, sizeof(param));
@@ -1164,9 +1167,9 @@ static bool create_sky_pipeline(VxApp *a) {
     d.RasterizerState.DepthClipEnable = FALSE;
     d.RasterizerState.MultisampleEnable = FALSE;
     d.RasterizerState.AntialiasedLineEnable = FALSE;
-    d.DepthStencilState.DepthEnable = FALSE;
+    d.DepthStencilState.DepthEnable = TRUE;
     d.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
-    d.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS;
+    d.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL;
     d.DepthStencilState.StencilEnable = FALSE;
     d.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
     d.NumRenderTargets = 1u;
@@ -2122,11 +2125,13 @@ static bool create_pt_pipeline(VxApp *a) {
     b.params[8].Descriptor.ShaderRegister = 2u;
     b.params[8].Descriptor.RegisterSpace = 0u;
     b.params[8].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-    // s0 static sampler: trilinear wrap UV / clamp W (same as the world PSO)
-    b.sampler.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+    // s0 static sampler: 8x anisotropic wrap UV / clamp W (same as the world PSO)
+    b.sampler.Filter = D3D12_FILTER_ANISOTROPIC;
     b.sampler.AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
     b.sampler.AddressV = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
     b.sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    b.sampler.MipLODBias = 0.0f;
+    b.sampler.MaxAnisotropy = 8u;
     b.sampler.ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
     b.sampler.BorderColor = D3D12_STATIC_BORDER_COLOR_TRANSPARENT_BLACK;
     b.sampler.MinLOD = 0.0f;
@@ -2784,6 +2789,7 @@ static bool init_gpu(VxApp *a, int32_t adapter_index, uint32_t flags) {
         return false;
     }
 
+    a->gpu_idle_since_submit = true;
     vx_log("adapter \"%s\" (%ux%u): vsync=%d tearing=%d gradient=%d world=%d sky=%d shadow=%d ui=%d water=%d post=%d dxr_tier=%u pt=%d", (const char *)a->adapter_name,
            a->width, a->height, (int)a->vsync, (int)a->tearing_present, (int)a->has_gradient, (int)a->has_world,
            (int)a->has_sky, (int)a->has_shadow, (int)a->has_ui, (int)a->has_water, (int)a->has_post,
@@ -2814,9 +2820,11 @@ static void wait_gpu_idle(VxApp *a) {
     if (!a || !a->device || !a->queue || !a->fence) return;
     if (a->device_removed) return;
     if (ID3D12Device_GetDeviceRemovedReason(a->device) != S_OK) return;
+    if (a->gpu_idle_since_submit) return;
     uint64_t sig = ++a->fence_next;
     if (SUCCEEDED(ID3D12CommandQueue_Signal(a->queue, a->fence, sig))) {
         wait_fence_value(a, sig);
+        a->gpu_idle_since_submit = true;
     }
 }
 
@@ -2885,6 +2893,21 @@ static void barrier_transition(ID3D12GraphicsCommandList *cmd, ID3D12Resource *r
     ID3D12GraphicsCommandList_ResourceBarrier(cmd, 1u, &b);
 }
 
+// Appends one transition barrier to a caller-owned array so several transitions can be
+// submitted in a single ResourceBarrier call (order preserved).
+static uint32_t barrier_push(D3D12_RESOURCE_BARRIER *arr, uint32_t n, ID3D12Resource *res,
+                             D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after) {
+    if (!arr || !res || before == after) return n;
+    D3D12_RESOURCE_BARRIER *b = &arr[n];
+    memset(b, 0, sizeof(*b));
+    b->Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    b->Transition.pResource = res;
+    b->Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    b->Transition.StateBefore = before;
+    b->Transition.StateAfter = after;
+    return n + 1u;
+}
+
 // ---------------------------------------------------------------------------
 // Resource ids (slot in low 16 bits, 16-bit generation in high bits; 0 invalid)
 // ---------------------------------------------------------------------------
@@ -2919,10 +2942,46 @@ static VxTexArray *texarray_from_id(VxApp *a, uint64_t id) {
 
 static uint64_t align_up_u64(uint64_t x, uint64_t a) { return (x + (a - 1u)) & ~(a - 1u); }
 
+// Encodes one linear-light component 0..1 back to an sRGB-encoded byte.
+static uint8_t srgb_encode_u8(float lin) {
+    float c = lin < 0.0f ? 0.0f : (lin > 1.0f ? 1.0f : lin);
+    float s = c <= 0.0031308f ? c * 12.92f : 1.055f * powf(c, 1.0f / 2.4f) - 0.055f;
+    int v = (int)(s * 255.0f + 0.5f);
+    if (v < 0) v = 0;
+    if (v > 255) v = 255;
+    return (uint8_t)v;
+}
+
 // ---------------------------------------------------------------------------
 // Upload path: reset the dedicated upload allocator/list, record copies, execute on the shared
 // queue, signal the shared fence and wait for it. Only valid between frames.
 // ---------------------------------------------------------------------------
+
+static void batch_temp_release_all(VxApp *a) {
+    if (!a) return;
+    for (uint32_t i = 0u; i < a->batch_temp_count; i++) {
+        COM_RELEASE(a->batch_temp_res[i]);
+    }
+    a->batch_temp_count = 0u;
+}
+
+// Ensures room for `extra` more deferred staging resources in the open upload batch. Called
+// before recording copy commands so an allocation failure never leaves a recorded command
+// referencing a freed staging buffer.
+static bool batch_temp_reserve(VxApp *a, uint32_t extra) {
+    uint32_t need = a->batch_temp_count + extra;
+    if (need <= a->batch_temp_cap) return true;
+    uint32_t cap = a->batch_temp_cap ? a->batch_temp_cap : 16u;
+    while (cap < need) cap *= 2u;
+    ID3D12Resource **grown = (ID3D12Resource **)realloc(a->batch_temp_res, (size_t)cap * sizeof(*grown));
+    if (!grown) {
+        vx_set_error("upload batch staging queue allocation failed");
+        return false;
+    }
+    a->batch_temp_res = grown;
+    a->batch_temp_cap = cap;
+    return true;
+}
 
 static bool upload_begin(VxApp *a) {
     if (!a || !a->upload_alloc || !a->upload_cmd) {
@@ -2931,6 +2990,10 @@ static bool upload_begin(VxApp *a) {
     }
     if (a->in_frame) {
         vx_set_error("GPU uploads must happen between frames");
+        return false;
+    }
+    if (a->upload_batching) {
+        vx_set_error("an upload batch is already open");
         return false;
     }
     if (a->device_removed) {
@@ -2942,7 +3005,9 @@ static bool upload_begin(VxApp *a) {
         mark_device_removed(a, reason);
         return false;
     }
-    wait_fence_value(a, a->upload_fence_value);
+    // Reset the upload allocator only once its previous submission finished (known done when
+    // the whole GPU is idle, else wait on the upload fence value).
+    if (!a->gpu_idle_since_submit) wait_fence_value(a, a->upload_fence_value);
     HRESULT hr = ID3D12CommandAllocator_Reset(a->upload_alloc);
     if (FAILED(hr)) {
         if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) mark_device_removed(a, hr);
@@ -2963,20 +3028,67 @@ static bool upload_end(VxApp *a) {
     if (FAILED(hr)) {
         if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) mark_device_removed(a, hr);
         else vx_set_error("upload GraphicsCommandList::Close failed (0x%08lX)", (unsigned long)hr);
+        batch_temp_release_all(a);
+        a->upload_batching = false;
         return false;
     }
     ID3D12CommandList *lists[1] = { (ID3D12CommandList *)a->upload_cmd };
     ID3D12CommandQueue_ExecuteCommandLists(a->queue, 1u, lists);
+    a->gpu_idle_since_submit = false;
     uint64_t sig = ++a->fence_next;
     hr = ID3D12CommandQueue_Signal(a->queue, a->fence, sig);
     if (FAILED(hr)) {
         if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) mark_device_removed(a, hr);
         else vx_set_error("upload CommandQueue::Signal failed (0x%08lX)", (unsigned long)hr);
+        batch_temp_release_all(a);
+        a->upload_batching = false;
         return false;
     }
     a->upload_fence_value = sig;
     wait_fence_value(a, sig);
+    a->gpu_idle_since_submit = true;
+    batch_temp_release_all(a);
+    a->upload_batching = false;
     return true;
+}
+
+bool vx_upload_begin(uint64_t handle) {
+    g_last_error[0] = '\0';
+    VxApp *a = app_from_handle(handle);
+    if (!a || !a->device) {
+        vx_set_error("vx_upload_begin: invalid app handle");
+        return false;
+    }
+    if (a->upload_batching) {
+        vx_set_error("vx_upload_begin: an upload batch is already open");
+        return false;
+    }
+    if (a->in_frame) {
+        vx_set_error("vx_upload_begin: uploads must happen between frames");
+        return false;
+    }
+    if (!upload_begin(a)) return false;
+    a->batch_temp_count = 0u;
+    a->upload_batching = true;
+    return true;
+}
+
+bool vx_upload_end(uint64_t handle) {
+    g_last_error[0] = '\0';
+    VxApp *a = app_from_handle(handle);
+    if (!a || !a->device) {
+        vx_set_error("vx_upload_end: invalid app handle");
+        return false;
+    }
+    if (!a->upload_batching) {
+        vx_set_error("vx_upload_end: no upload batch is open");
+        return false;
+    }
+    if (a->in_frame) {
+        vx_set_error("vx_upload_end: uploads must happen between frames");
+        return false;
+    }
+    return upload_end(a);
 }
 
 static ID3D12Resource *create_buffer_resource(ID3D12Device *dev, D3D12_HEAP_TYPE heap,
@@ -3092,7 +3204,16 @@ uint64_t vx_mesh_upload(uint64_t handle, const VxWorldVertex *vertices, size_t v
     memcpy(p, indices, (size_t)ib_bytes);
     ID3D12Resource_Unmap(ib_up, 0u, NULL);
 
-    if (!upload_begin(a)) {
+    bool batched = a->upload_batching;
+    if (batched) {
+        if (!batch_temp_reserve(a, 2u)) {
+            COM_RELEASE(vb);
+            COM_RELEASE(ib);
+            COM_RELEASE(vb_up);
+            COM_RELEASE(ib_up);
+            return 0u;
+        }
+    } else if (!upload_begin(a)) {
         COM_RELEASE(vb);
         COM_RELEASE(ib);
         COM_RELEASE(vb_up);
@@ -3117,13 +3238,19 @@ uint64_t vx_mesh_upload(uint64_t handle, const VxWorldVertex *vertices, size_t v
     barriers[1].Transition.StateAfter = D3D12_RESOURCE_STATE_INDEX_BUFFER;
     ID3D12GraphicsCommandList_ResourceBarrier(cmd, 2u, barriers);
 
-    bool ok = upload_end(a);
-    COM_RELEASE(vb_up);
-    COM_RELEASE(ib_up);
-    if (!ok) {
-        COM_RELEASE(vb);
-        COM_RELEASE(ib);
-        return 0u;
+    if (batched) {
+        // Keep the staging buffers alive until vx_upload_end flushes and waits on the fence.
+        a->batch_temp_res[a->batch_temp_count++] = vb_up;
+        a->batch_temp_res[a->batch_temp_count++] = ib_up;
+    } else {
+        bool ok = upload_end(a);
+        COM_RELEASE(vb_up);
+        COM_RELEASE(ib_up);
+        if (!ok) {
+            COM_RELEASE(vb);
+            COM_RELEASE(ib);
+            return 0u;
+        }
     }
 
     // Local-space AABB center, used to sort translucent meshes back-to-front in vx_still_render.
@@ -3264,10 +3391,24 @@ uint64_t vx_texarray_create(uint64_t handle, uint32_t width, uint32_t height, ui
         return 0u;
     }
     uint8_t *dst_base = (uint8_t *)mapped;
-    memset(dst_base, 0, (size_t)total);
+    // Staging row/slice padding bytes are never read by CopyTextureRegion, so the write-combined
+    // staging buffer is not pre-zeroed: only the real row bytes below are written.
 
-    // Box-filter each layer's mip chain on the CPU (in stored sRGB-encoded space) and scatter
-    // every subresource into the staging layout (256-byte row pitch, 512-byte slice pitch).
+    // Decode LUT for sRGB -> linear (exact sRGB EOTF) and a 4096-entry linear -> sRGB byte LUT
+    // so the inner box-filter loop performs no powf calls.
+    float srgb_dec[256];
+    for (uint32_t i = 0u; i < 256u; i++) {
+        float c = (float)i / 255.0f;
+        srgb_dec[i] = c <= 0.04045f ? c / 12.92f : powf((c + 0.055f) / 1.055f, 2.4f);
+    }
+    uint8_t srgb_enc[4096];
+    for (uint32_t i = 0u; i < 4096u; i++) {
+        srgb_enc[i] = srgb_encode_u8((float)i / 4095.0f);
+    }
+    // Box-filter each layer's mip chain on the CPU in linear light with alpha weighting
+    // (sum(rgb_linear * a) / sum(a), alpha box-averaged), then encode back to sRGB bytes and
+    // scatter every subresource into the staging layout (256-byte row pitch, 512-byte slice
+    // pitch). Mip 0 is copied verbatim from the caller's bytes.
     for (uint32_t layer = 0u; layer < layers; layer++) {
         memcpy(buf0, rgba + (size_t)layer * (size_t)slice_bytes, (size_t)slice_bytes);
         uint8_t *cur = buf0;
@@ -3288,15 +3429,33 @@ uint64_t vx_texarray_create(uint64_t handle, uint32_t width, uint32_t height, ui
                 for (uint32_t dx = 0u; dx < nlw; dx++) {
                     uint32_t sx0 = dx * 2u < lw ? dx * 2u : lw - 1u;
                     uint32_t sx1 = (dx * 2u + 1u) < lw ? dx * 2u + 1u : lw - 1u;
-                    const uint8_t *p00 = cur + ((uint64_t)sy0 * lw + sx0) * 4u;
-                    const uint8_t *p10 = cur + ((uint64_t)sy0 * lw + sx1) * 4u;
-                    const uint8_t *p01 = cur + ((uint64_t)sy1 * lw + sx0) * 4u;
-                    const uint8_t *p11 = cur + ((uint64_t)sy1 * lw + sx1) * 4u;
-                    uint8_t *q = nxt + ((uint64_t)dy * nlw + dx) * 4u;
-                    for (uint32_t c = 0u; c < 4u; c++) {
-                        uint32_t sum = (uint32_t)p00[c] + (uint32_t)p10[c] + (uint32_t)p01[c] + (uint32_t)p11[c];
-                        q[c] = (uint8_t)((sum + 2u) / 4u);
+                    const uint8_t *p[4] = {
+                        cur + ((uint64_t)sy0 * lw + sx0) * 4u,
+                        cur + ((uint64_t)sy0 * lw + sx1) * 4u,
+                        cur + ((uint64_t)sy1 * lw + sx0) * 4u,
+                        cur + ((uint64_t)sy1 * lw + sx1) * 4u,
+                    };
+                    float sr = 0.0f, sg = 0.0f, sb = 0.0f, sa = 0.0f;
+                    for (uint32_t k = 0u; k < 4u; k++) {
+                        float a = (float)p[k][3] / 255.0f;
+                        sr += srgb_dec[p[k][0]] * a;
+                        sg += srgb_dec[p[k][1]] * a;
+                        sb += srgb_dec[p[k][2]] * a;
+                        sa += a;
                     }
+                    float avga = sa * 0.25f;
+                    float r = sa > 1e-6f ? sr / sa : 0.0f;
+                    float g = sa > 1e-6f ? sg / sa : 0.0f;
+                    float b = sa > 1e-6f ? sb / sa : 0.0f;
+                    if (r < 0.0f) r = 0.0f; else if (r > 1.0f) r = 1.0f;
+                    if (g < 0.0f) g = 0.0f; else if (g > 1.0f) g = 1.0f;
+                    if (b < 0.0f) b = 0.0f; else if (b > 1.0f) b = 1.0f;
+                    float aout = avga < 0.0f ? 0.0f : (avga > 1.0f ? 1.0f : avga);
+                    uint8_t *q = nxt + ((uint64_t)dy * nlw + dx) * 4u;
+                    q[0] = srgb_enc[(uint32_t)(r * 4095.0f + 0.5f)];
+                    q[1] = srgb_enc[(uint32_t)(g * 4095.0f + 0.5f)];
+                    q[2] = srgb_enc[(uint32_t)(b * 4095.0f + 0.5f)];
+                    q[3] = (uint8_t)(aout * 255.0f + 0.5f);
                 }
             }
             uint8_t *tmp = cur;
@@ -3339,7 +3498,14 @@ uint64_t vx_texarray_create(uint64_t handle, uint32_t width, uint32_t height, ui
         return 0u;
     }
 
-    if (!upload_begin(a)) {
+    bool batched = a->upload_batching;
+    if (batched) {
+        if (!batch_temp_reserve(a, 1u)) {
+            COM_RELEASE(res);
+            COM_RELEASE(staging);
+            return 0u;
+        }
+    } else if (!upload_begin(a)) {
         COM_RELEASE(res);
         COM_RELEASE(staging);
         return 0u;
@@ -3368,11 +3534,15 @@ uint64_t vx_texarray_create(uint64_t handle, uint32_t width, uint32_t height, ui
     }
     barrier_transition(cmd, res, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 
-    bool ok = upload_end(a);
-    COM_RELEASE(staging);
-    if (!ok) {
-        COM_RELEASE(res);
-        return 0u;
+    if (batched) {
+        a->batch_temp_res[a->batch_temp_count++] = staging;
+    } else {
+        bool ok = upload_end(a);
+        COM_RELEASE(staging);
+        if (!ok) {
+            COM_RELEASE(res);
+            return 0u;
+        }
     }
     uint32_t srv_slot = VX_SRV_TEXARRAY_BASE + slot; // slot 0 is reserved for the shadow map
     if (a->srv_heap) {
@@ -3873,6 +4043,11 @@ static void release_app(VxApp *a) {
         COM_RELEASE(a->texarrays[i].res);
         a->texarrays[i].alive = false;
     }
+    for (uint32_t i = 0u; i < a->batch_temp_count; i++) COM_RELEASE(a->batch_temp_res[i]);
+    free(a->batch_temp_res);
+    a->batch_temp_res = NULL;
+    a->batch_temp_count = 0u;
+    a->batch_temp_cap = 0u;
     COM_RELEASE(a->upload_cmd);
     COM_RELEASE(a->upload_alloc);
     for (uint32_t i = 0u; i < VX_SWAPCHAIN_BUFFERS; i++) {
@@ -4174,6 +4349,8 @@ bool vx_frame_begin(uint64_t handle) {
     a->post_done = false;
     a->shadow_active = false;
     a->frame_shadow_valid = false;
+    a->world_bound_mode = 0u;
+    a->sky_drawn = false;
     a->in_frame = true;
     QueryPerformanceCounter(&a->frame_ts);
     return true;
@@ -4189,6 +4366,7 @@ bool vx_frame_begin(uint64_t handle) {
 static void close_open_shadow(VxApp *a) {
     if (!a || !a->shadow_active) return;
     a->shadow_active = false;
+    a->world_bound_mode = 0u;
     if (a->shadow_map && !a->shadow_in_psr) {
         barrier_transition(a->cmd, a->shadow_map, D3D12_RESOURCE_STATE_DEPTH_WRITE,
                            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
@@ -4248,6 +4426,26 @@ static bool begin_scene_pass(VxApp *a, bool transparent) {
     return true;
 }
 
+// Early-Z sky pass: drawn lazily AFTER opaque draws (so occluded pixels skip the sky/cloud
+// shader), BEFORE depth becomes read-only / the scene copy / FX / translucent draws. The sky VS
+// writes z = 1.0 (far plane) and the PSO tests LESS_EQUAL with depth write off against the
+// writable scene DSV.
+static bool ensure_sky_drawn(VxApp *a) {
+    if (!a || !a->scene_pass_started || !a->cmd) return true;
+    if (a->sky_drawn) return true;
+    a->sky_drawn = true;
+    if (!a->sky_pso || !a->sky_root_sig) return true;
+    ID3D12GraphicsCommandList *cmd = a->cmd;
+    ID3D12GraphicsCommandList_SetPipelineState(cmd, a->sky_pso);
+    ID3D12GraphicsCommandList_SetGraphicsRootSignature(cmd, a->sky_root_sig);
+    ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(cmd, 0u, a->scene_cb_va);
+    ID3D12GraphicsCommandList_IASetPrimitiveTopology(cmd, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ID3D12GraphicsCommandList_DrawInstanced(cmd, 3u, 1u, 0u, 0u);
+    a->world_bound_mode = 0u; // PSO/root signature switched to the sky
+    a->frame_drew = true;
+    return true;
+}
+
 // RTV slot that post/composite and the overlay pass render into: the current swapchain back
 // buffer for live frames, or the temporary still target while vx_still_render is active.
 static uint32_t overlay_rtv_slot(VxApp *a) { return a->still_active ? VX_RTV_STILL_SLOT : a->frame_buffer_index; }
@@ -4260,6 +4458,7 @@ static bool begin_overlay_pass(VxApp *a, bool clear) {
     if (!a || !a->in_frame || !a->cmd) return false;
     if (a->overlay_pass_started) return true;
     close_open_shadow(a);
+    a->world_bound_mode = 0u;
     ID3D12GraphicsCommandList *cmd = a->cmd;
     ID3D12Resource *rt = NULL;
     D3D12_CPU_DESCRIPTOR_HANDLE rtv;
@@ -4291,9 +4490,16 @@ static bool begin_overlay_pass(VxApp *a, bool clear) {
 static bool ensure_scene_copy(VxApp *a) {
     if (!a || !a->scene_pass_started || a->scene_copied) return true;
     if (!a->hdr_scene || !a->scene_copy || !a->scene_depth || !a->dsv_heap) return false;
+    // Opaque geometry is complete here: draw Early-Z sky before depth turns read-only.
+    if (!ensure_sky_drawn(a)) return false;
     ID3D12GraphicsCommandList *cmd = a->cmd;
-    barrier_transition(cmd, a->hdr_scene, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
-    barrier_transition(cmd, a->scene_copy, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+    D3D12_RESOURCE_BARRIER bars[5];
+    uint32_t nb = 0u;
+    nb = barrier_push(bars, nb, a->hdr_scene, D3D12_RESOURCE_STATE_RENDER_TARGET,
+                      D3D12_RESOURCE_STATE_COPY_SOURCE);
+    nb = barrier_push(bars, nb, a->scene_copy, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                      D3D12_RESOURCE_STATE_COPY_DEST);
+    if (nb) ID3D12GraphicsCommandList_ResourceBarrier(cmd, nb, bars);
     D3D12_TEXTURE_COPY_LOCATION src;
     memset(&src, 0, sizeof(src));
     src.pResource = a->hdr_scene;
@@ -4305,13 +4511,18 @@ static bool ensure_scene_copy(VxApp *a) {
     dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
     dst.SubresourceIndex = 0u;
     ID3D12GraphicsCommandList_CopyTextureRegion(cmd, &dst, 0u, 0u, 0u, &src, NULL);
-    barrier_transition(cmd, a->hdr_scene, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
-    barrier_transition(cmd, a->scene_copy, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-    barrier_transition(cmd, a->scene_depth, D3D12_RESOURCE_STATE_DEPTH_WRITE,
-                       D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    nb = 0u;
+    nb = barrier_push(bars, nb, a->hdr_scene, D3D12_RESOURCE_STATE_COPY_SOURCE,
+                      D3D12_RESOURCE_STATE_RENDER_TARGET);
+    nb = barrier_push(bars, nb, a->scene_copy, D3D12_RESOURCE_STATE_COPY_DEST,
+                      D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    nb = barrier_push(bars, nb, a->scene_depth, D3D12_RESOURCE_STATE_DEPTH_WRITE,
+                      D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    if (nb) ID3D12GraphicsCommandList_ResourceBarrier(cmd, nb, bars);
     D3D12_CPU_DESCRIPTOR_HANDLE rtv = rtv_handle(a, VX_RTV_HDR_SLOT);
     D3D12_CPU_DESCRIPTOR_HANDLE ro = dsv_ro_handle(a);
     ID3D12GraphicsCommandList_OMSetRenderTargets(cmd, 1u, &rtv, FALSE, &ro);
+    a->world_bound_mode = 0u; // read-only DSV / render-target rebind: next world draw rebinds
     a->scene_copied = true;
     return true;
 }
@@ -4320,6 +4531,7 @@ static void post_draw_fullscreen(VxApp *a, ID3D12PipelineState *pso, uint32_t rt
                                  const float p2[4], uint32_t t0_slot, uint32_t t1_slot, uint32_t t2_slot,
                                  uint32_t t3_slot, uint32_t t4_slot) {
     ID3D12GraphicsCommandList *cmd = a->cmd;
+    a->world_bound_mode = 0u; // post PSO/root signature switch
     if (target) {
         // Bloom target: idle in PIXEL_SHADER_RESOURCE, render target only for this pass.
         barrier_transition(cmd, target, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -4356,6 +4568,7 @@ static void post_draw_fullscreen(VxApp *a, ID3D12PipelineState *pso, uint32_t rt
 // The caller then runs fxaa_ps from SRV 76 to the swapchain/still target.
 static void post_draw_custom(VxApp *a, uint32_t slot, ID3D12PipelineState *pso) {
     ID3D12GraphicsCommandList *cmd = a->cmd;
+    a->world_bound_mode = 0u; // custom root signature/PSO switch
     float w = (float)(a->width > 0u ? a->width : 1u);
     float h = (float)(a->height > 0u ? a->height : 1u);
     float cc[24];
@@ -4425,35 +4638,43 @@ static bool run_post(VxApp *a) {
     float qw = (float)(a->bloom_quarter_w > 0u ? a->bloom_quarter_w : 1u);
     float qh = (float)(a->bloom_quarter_h > 0u ? a->bloom_quarter_h : 1u);
 
-    // 1. Bright-pass + half-res downsample of the HDR scene.
-    set_viewport(a, a->bloom_half_w, a->bloom_half_h);
-    float p_bright[4] = { 0.0f, 0.0f, inv_w, inv_h };
-    post_draw_fullscreen(a, a->post_bright_pso, VX_RTV_BLOOM_HALF_A_SLOT, a->bloom_half[0], p_bright,
-                         VX_SRV_HDR_SCENE_SLOT, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX);
-    // 2-3. Half-res separable blur (H: half[0] -> half[1], V: half[1] -> half[0]).
-    float p_h[4] = { 1.0f / hw, 0.0f, 0.0f, 0.0f };
-    float p_v[4] = { 0.0f, 1.0f / hh, 0.0f, 0.0f };
-    post_draw_fullscreen(a, a->post_blur_pso, VX_RTV_BLOOM_HALF_B_SLOT, a->bloom_half[1], p_h,
-                         VX_SRV_BLOOM_HALF_A_SLOT, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX);
-    post_draw_fullscreen(a, a->post_blur_pso, VX_RTV_BLOOM_HALF_A_SLOT, a->bloom_half[0], p_v,
-                         VX_SRV_BLOOM_HALF_B_SLOT, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX);
-    // 4. Quarter-res downsample of the half-res bloom.
-    set_viewport(a, a->bloom_quarter_w, a->bloom_quarter_h);
-    float p_down[4] = { 0.0f, 0.0f, 1.0f / hw, 1.0f / hh };
-    post_draw_fullscreen(a, a->post_down_pso, VX_RTV_BLOOM_QUARTER_A_SLOT, a->bloom_quarter[0], p_down,
-                         VX_SRV_BLOOM_HALF_A_SLOT, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX);
-    // 5-6. Quarter-res separable blur.
-    float p_qh[4] = { 1.0f / qw, 0.0f, 0.0f, 0.0f };
-    float p_qv[4] = { 0.0f, 1.0f / qh, 0.0f, 0.0f };
-    post_draw_fullscreen(a, a->post_blur_pso, VX_RTV_BLOOM_QUARTER_B_SLOT, a->bloom_quarter[1], p_qh,
-                         VX_SRV_BLOOM_QUARTER_A_SLOT, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX);
-    post_draw_fullscreen(a, a->post_blur_pso, VX_RTV_BLOOM_QUARTER_A_SLOT, a->bloom_quarter[0], p_qv,
-                         VX_SRV_BLOOM_QUARTER_B_SLOT, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX);
-    // 6b. God rays: radial march through the bright quarter bloom toward the sun's screen pos
-    //     (p2 = sun_uv.x, sun_uv.y, sun_visible, screen_aspect) -> quarter-res god-ray target.
-    float p_ray[4] = { a->scene_godray[0], a->scene_godray[1], a->scene_godray[2], a->scene_godray[3] };
-    post_draw_fullscreen(a, a->post_godray_pso, VX_RTV_GODRAY_SLOT, a->godray_target, p_ray,
-                         VX_SRV_BLOOM_QUARTER_A_SLOT, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX);
+    // 1-6b. Bloom + god-ray chain, skipped entirely when every bloom/halation/flare/star/god-ray
+    //       consumer is off for this scene (composite gates the corresponding texture reads on
+    //       the same params, so the idle PSR bloom targets are never sampled stale).
+    if (a->scene_need_bloom) {
+        // 1. Bright-pass + half-res downsample of the HDR scene.
+        set_viewport(a, a->bloom_half_w, a->bloom_half_h);
+        float p_bright[4] = { 0.0f, 0.0f, inv_w, inv_h };
+        post_draw_fullscreen(a, a->post_bright_pso, VX_RTV_BLOOM_HALF_A_SLOT, a->bloom_half[0], p_bright,
+                             VX_SRV_HDR_SCENE_SLOT, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX);
+        // 2-3. Half-res separable blur (H: half[0] -> half[1], V: half[1] -> half[0]).
+        float p_h[4] = { 1.0f / hw, 0.0f, 0.0f, 0.0f };
+        float p_v[4] = { 0.0f, 1.0f / hh, 0.0f, 0.0f };
+        post_draw_fullscreen(a, a->post_blur_pso, VX_RTV_BLOOM_HALF_B_SLOT, a->bloom_half[1], p_h,
+                             VX_SRV_BLOOM_HALF_A_SLOT, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX);
+        post_draw_fullscreen(a, a->post_blur_pso, VX_RTV_BLOOM_HALF_A_SLOT, a->bloom_half[0], p_v,
+                             VX_SRV_BLOOM_HALF_B_SLOT, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX);
+        // 4. Quarter-res downsample of the half-res bloom.
+        set_viewport(a, a->bloom_quarter_w, a->bloom_quarter_h);
+        float p_down[4] = { 0.0f, 0.0f, 1.0f / hw, 1.0f / hh };
+        post_draw_fullscreen(a, a->post_down_pso, VX_RTV_BLOOM_QUARTER_A_SLOT, a->bloom_quarter[0], p_down,
+                             VX_SRV_BLOOM_HALF_A_SLOT, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX);
+        // 5-6. Quarter-res separable blur.
+        float p_qh[4] = { 1.0f / qw, 0.0f, 0.0f, 0.0f };
+        float p_qv[4] = { 0.0f, 1.0f / qh, 0.0f, 0.0f };
+        post_draw_fullscreen(a, a->post_blur_pso, VX_RTV_BLOOM_QUARTER_B_SLOT, a->bloom_quarter[1], p_qh,
+                             VX_SRV_BLOOM_QUARTER_A_SLOT, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX);
+        post_draw_fullscreen(a, a->post_blur_pso, VX_RTV_BLOOM_QUARTER_A_SLOT, a->bloom_quarter[0], p_qv,
+                             VX_SRV_BLOOM_QUARTER_B_SLOT, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX);
+        // 6b. God rays: radial march through the bright quarter bloom toward the sun's screen pos
+        //     (p2 = sun_uv.x, sun_uv.y, sun_visible, screen_aspect) -> quarter-res god-ray target.
+        if (a->scene_need_godray) {
+            float p_ray[4] = { a->scene_godray[0], a->scene_godray[1], a->scene_godray[2],
+                               a->scene_godray[3] };
+            post_draw_fullscreen(a, a->post_godray_pso, VX_RTV_GODRAY_SLOT, a->godray_target, p_ray,
+                                 VX_SRV_BLOOM_QUARTER_A_SLOT, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX);
+        }
+    }
     // 7. Composite: HDR (DOF/tilt-shift, sharpen/clarity) + particles + finishing FX + bloom
     set_full_viewport(a);
     //    (halation) + god rays -> exposure -> ACES -> grade -> split tone -> warmth/tint ->
@@ -4517,9 +4738,13 @@ static void finish_scene(VxApp *a) {
     if (!a) return;
     a->scene_active = false;
     if (!a->scene_pass_started) return;
+    // Frames with no opaque geometry (or no blend draw) still need the sky behind everything.
+    (void)ensure_sky_drawn(a);
     bool had_copy = a->scene_copied;
     a->scene_pass_started = false;
     a->scene_copied = false;
+    a->world_bound_mode = 0u;
+    a->sky_drawn = false;
     if (!a->post_done) {
         // Composite samples the scene depth for DOF, so the depth buffer must be readable.
         if (a->scene_depth && !had_copy) {
@@ -4545,6 +4770,7 @@ bool vx_frame_draw(uint64_t handle, float time_seconds) {
     if (!begin_overlay_pass(a, true)) return false;
 
     ID3D12GraphicsCommandList *cmd = a->cmd;
+    a->world_bound_mode = 0u; // gradient PSO/root signature
     if (a->pso && a->root_sig) {
         ID3D12GraphicsCommandList_SetPipelineState(cmd, a->pso);
         ID3D12GraphicsCommandList_SetGraphicsRootSignature(cmd, a->root_sig);
@@ -4591,6 +4817,7 @@ bool vx_shadow_begin(uint64_t handle, const float *light_view_proj16) {
     }
 
     ID3D12GraphicsCommandList *cmd = a->cmd;
+    a->world_bound_mode = 0u; // shadow PSO/root signature
     if (a->shadow_in_psr) {
         barrier_transition(cmd, a->shadow_map, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
                            D3D12_RESOURCE_STATE_DEPTH_WRITE);
@@ -4672,6 +4899,7 @@ bool vx_shadow_end(uint64_t handle) {
         return false;
     }
     a->shadow_active = false;
+    a->world_bound_mode = 0u;
     if (a->shadow_map && !a->shadow_in_psr) {
         barrier_transition(a->cmd, a->shadow_map, D3D12_RESOURCE_STATE_DEPTH_WRITE,
                            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
@@ -5007,14 +5235,14 @@ static void pack_scene_state(VxApp *a, const VxSceneParams *params, bool shadow_
     g.light_info[0] = (float)lc;
 
     uint8_t *scene_slot = a->scene_cb_mapped + (size_t)bi * VX_SCENE_CB_BYTES;
-    memset(scene_slot, 0, VX_SCENE_CB_BYTES);
+    // Full 720-byte struct written (g was zeroed on the stack); 48 B slot pad is never read.
     memcpy(scene_slot, &g, sizeof(g));
     D3D12_GPU_VIRTUAL_ADDRESS cb_va =
         ID3D12Resource_GetGPUVirtualAddress(a->scene_cb) + (uint64_t)bi * VX_SCENE_CB_BYTES;
 
-    // Pack the active local lights into this back buffer's light CB slot (zero-pad the rest).
+    // Pack the active local lights into this back buffer's light CB slot; entries beyond lc are
+    // never read by the shaders (they loop to g_light_info.x), so no padding memset is needed.
     uint8_t *lights_slot = a->lights_cb_mapped + (size_t)bi * VX_LIGHT_CB_BYTES;
-    memset(lights_slot, 0, VX_LIGHT_CB_BYTES);
     if (lc > 0u) memcpy(lights_slot, a->pending_lights, (size_t)lc * sizeof(VxLight));
     D3D12_GPU_VIRTUAL_ADDRESS lights_va =
         ID3D12Resource_GetGPUVirtualAddress(a->lights_cb) + (uint64_t)bi * VX_LIGHT_CB_BYTES;
@@ -5081,6 +5309,13 @@ static void pack_scene_state(VxApp *a, const VxSceneParams *params, bool shadow_
     a->scene_godray[1] = gsv;
     a->scene_godray[2] = g.extra[2] > 0.0005f ? gok : 0.0f;
     a->scene_godray[3] = aspect;
+
+    // Post pass scheduling: the bloom/quarter chain is needed when bloom itself, halation, lens
+    // flare, star filter or god rays can consume the bright/bloom textures; the god-ray pass
+    // additionally requires the sun to be visible (scene_godray[2] is 0 when god rays are off).
+    a->scene_need_bloom = bloom_intensity > 0.0005f || g.filters[3] > 0.0005f || g.fx[0] > 0.0005f ||
+                          g.fx[3] > 0.0005f || g.extra[2] > 0.0005f;
+    a->scene_need_godray = a->scene_godray[2] > 0.0005f;
 }
 
 bool vx_scene_begin(uint64_t handle, uint64_t tex_id, const VxSceneParams *params) {
@@ -5111,20 +5346,13 @@ bool vx_scene_begin(uint64_t handle, uint64_t tex_id, const VxSceneParams *param
 
     pack_scene_state(a, params, a->frame_shadow_valid, false);
     a->scene_tex_slot = t->srv_slot;
+    a->sky_drawn = false;
+    a->world_bound_mode = 0u;
 
-    ID3D12GraphicsCommandList *cmd = a->cmd;
-
-    // 1. Sky: fullscreen triangle first (depth test/write off), behind the world.
-    if (a->sky_pso && a->sky_root_sig) {
-        ID3D12GraphicsCommandList_SetPipelineState(cmd, a->sky_pso);
-        ID3D12GraphicsCommandList_SetGraphicsRootSignature(cmd, a->sky_root_sig);
-        ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(cmd, 0u, a->scene_cb_va);
-        ID3D12GraphicsCommandList_IASetPrimitiveTopology(cmd, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        ID3D12GraphicsCommandList_DrawInstanced(cmd, 3u, 1u, 0u, 0u);
-    }
-
-    // 2. World: camera root constants, scene CBV, albedo + shadow SRV tables.
+    // Sky is deferred until opaque draws complete (ensure_sky_drawn: Early-Z against the
+    // writable scene depth). Bind the world state for the first opaque draw now.
     bind_world_state(a, a->world_pso, a->world_root_sig, false);
+    a->world_bound_mode = 1u;
     a->scene_active = true;
     a->frame_drew = true;
     return true;
@@ -5132,18 +5360,33 @@ bool vx_scene_begin(uint64_t handle, uint64_t tex_id, const VxSceneParams *param
 
 static bool draw_world_mesh(VxApp *a, VxMesh *m, const float *model16, bool blend) {
     ID3D12GraphicsCommandList *cmd = a->cmd;
-    if (blend) {
+    if (!blend) {
+        // Once the scene copy flipped depth read-only, opaque draws are not representable
+        // (the caller must issue all opaque draws before translucent draws); skip defensively.
+        if (a->scene_copied) return true;
+        if (a->world_bound_mode != 1u) {
+            bind_world_state(a, a->world_pso, a->world_root_sig, false);
+            a->world_bound_mode = 1u;
+        }
+    } else {
+        // Opaque draws are complete: draw the Early-Z sky once before any translucent/copy path.
+        if (!ensure_sky_drawn(a)) return false;
         bool use_water = a->has_water && a->water_pso && a->water_root_sig && a->hdr_scene &&
                          a->scene_copy && a->scene_depth;
         if (use_water) {
             if (!ensure_scene_copy(a)) return false;
-            bind_world_state(a, a->water_pso, a->water_root_sig, true);
+            if (a->world_bound_mode != 2u) {
+                bind_world_state(a, a->water_pso, a->water_root_sig, true);
+                a->world_bound_mode = 2u;
+            }
         } else {
-            ID3D12PipelineState *pso = a->world_blend_pso ? a->world_blend_pso : a->world_pso;
-            bind_world_state(a, pso, a->world_root_sig, false);
+            uint32_t mode = a->world_blend_pso ? 3u : 1u;
+            if (a->world_bound_mode != mode) {
+                ID3D12PipelineState *pso = a->world_blend_pso ? a->world_blend_pso : a->world_pso;
+                bind_world_state(a, pso, a->world_root_sig, false);
+                a->world_bound_mode = mode;
+            }
         }
-    } else {
-        bind_world_state(a, a->world_pso, a->world_root_sig, false);
     }
     float draw[VX_WORLD_MODEL_DWORDS];
     memcpy(draw, model16, 16u * sizeof(float));
@@ -5291,8 +5534,10 @@ bool vx_fx_draw(uint64_t handle, float time_seconds) {
     if (a->pending_fx_count == 0u) return true;
     if (!ensure_fx_pipeline(a)) return false;
     if (!(time_seconds > -1.0e9f && time_seconds < 1.0e9f)) time_seconds = 0.0f;
+    if (!ensure_sky_drawn(a)) return false;
 
     ID3D12GraphicsCommandList *cmd = a->cmd;
+    a->world_bound_mode = 0u; // FX PSO/root signature switch
     ID3D12GraphicsCommandList_SetPipelineState(cmd, a->fx_pso);
     ID3D12GraphicsCommandList_SetGraphicsRootSignature(cmd, a->fx_root_sig);
     ID3D12GraphicsCommandList_IASetPrimitiveTopology(cmd, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -5370,6 +5615,8 @@ uint64_t vx_frame_end(uint64_t handle) {
     a->post_done = false;
     a->shadow_active = false;
     a->frame_pass_started = false;
+    a->world_bound_mode = 0u;
+    a->sky_drawn = false;
 
     HRESULT hr = ID3D12GraphicsCommandList_Close(a->cmd);
     if (FAILED(hr)) {
@@ -5380,6 +5627,7 @@ uint64_t vx_frame_end(uint64_t handle) {
 
     ID3D12CommandList *lists[1] = { (ID3D12CommandList *)a->cmd };
     ID3D12CommandQueue_ExecuteCommandLists(a->queue, 1u, lists);
+    a->gpu_idle_since_submit = false;
 
     uint64_t sig = ++a->fence_next;
     hr = ID3D12CommandQueue_Signal(a->queue, a->fence, sig);
@@ -5500,6 +5748,7 @@ static bool ui_draw_batch(VxApp *a, uint32_t ring_slot, const VxUiVertex *verts,
     ID3D12GraphicsCommandList_RSSetViewports(cmd, 1u, &vp);
     ID3D12GraphicsCommandList_RSSetScissorRects(cmd, 1u, &sc);
 
+    a->world_bound_mode = 0u; // UI PSO/root signature switch
     ID3D12GraphicsCommandList_SetPipelineState(cmd, a->ui_pso);
     ID3D12GraphicsCommandList_SetGraphicsRootSignature(cmd, a->ui_root_sig);
     ID3D12DescriptorHeap *heaps[1] = { a->srv_heap };
@@ -5904,6 +6153,7 @@ static bool pt_still_record(VxApp *a, uint64_t tex_id, uint32_t width, uint32_t 
                             const VxStillDraw *opaque, size_t opaque_count, const VxStillDraw *translucent,
                             size_t translucent_count, uint32_t samples, uint32_t bounces, VxPtStill *pf) {
     memset(pf, 0, sizeof(*pf));
+    a->world_bound_mode = 0u; // PT binds its compute/raytracing state
     if (!a->pt_ready || !a->pt_state || !a->pt_global_rs || !a->pt_resolve_pso || !a->pt_resolve_rs || !a->pt_heap ||
         !a->pt_sbt || !a->pt_cb_mapped || !a->pt_lights_cb_mapped || !a->pt_cache_valid || !a->pt_cache_vb ||
         !a->pt_cache_ib) {
@@ -6011,8 +6261,8 @@ static bool pt_still_record(VxApp *a, uint64_t tex_id, uint32_t width, uint32_t 
             vx_set_error("pt: instance/record upload map failed");
             ok = false;
         } else {
-            memset(inst, 0, (size_t)inst_bytes);
-            memset(recs, 0, (size_t)rec_bytes);
+            // Every descriptor field is written below (records via a zeroed local struct); no
+            // full-buffer memset on the write-combined staging memory.
             for (uint32_t i = 0u; i < n; i++) {
                 uint32_t slot = uniq_slot[draw_blas[i]];
                 VxMesh *m = uniq[draw_blas[i]];
@@ -6225,7 +6475,8 @@ static bool pt_still_record(VxApp *a, uint64_t tex_id, uint32_t width, uint32_t 
             uint32_t cap = lcf >= (float)VX_MAX_LIGHTS ? VX_MAX_LIGHTS : (uint32_t)lcf;
             if (cap < lc) lc = cap;
         }
-        memset(a->pt_lights_cb_mapped, 0, VX_LIGHT_CB_BYTES);
+        // Trailing light entries beyond lc are never read (the shader loops to pt2[0]); only
+        // write the active entries.
         if (lc > 0u) memcpy(a->pt_lights_cb_mapped, a->pending_lights, (size_t)lc * sizeof(VxLight));
         VxPtGpu b;
         memset(&b, 0, sizeof(b));
@@ -6281,8 +6532,7 @@ static bool pt_still_record(VxApp *a, uint64_t tex_id, uint32_t width, uint32_t 
         for (uint32_t s = 0u; s < samples; s++) {
             b.pt[3] = (float)s;
             uint8_t *slot = a->pt_cb_mapped + (size_t)s * VX_PT_CB_BYTES;
-            memset(slot, 0, VX_PT_CB_BYTES);
-            memcpy(slot, &b, sizeof(b));
+            memcpy(slot, &b, sizeof(b)); // 352 B struct fully initialized; slot padding unread
         }
     }
 
@@ -6374,9 +6624,17 @@ static bool pt_still_record(VxApp *a, uint64_t tex_id, uint32_t width, uint32_t 
         uint64_t g1_d = ID3D12Resource_GetGPUVirtualAddress(pf->guide1);
         uint64_t dna_d = ID3D12Resource_GetGPUVirtualAddress(pf->dn_a);
         uint64_t dnb_d = ID3D12Resource_GetGPUVirtualAddress(pf->dn_b);
-        barrier_transition(cmd, pf->acc, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        barrier_transition(cmd, pf->guide0, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        barrier_transition(cmd, pf->guide1, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        {
+            D3D12_RESOURCE_BARRIER db[3];
+            uint32_t ndb = 0u;
+            ndb = barrier_push(db, ndb, pf->acc, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                               D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            ndb = barrier_push(db, ndb, pf->guide0, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                               D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            ndb = barrier_push(db, ndb, pf->guide1, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                               D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            if (ndb) ID3D12GraphicsCommandList_ResourceBarrier(cmd, ndb, db);
+        }
         ID3D12GraphicsCommandList_SetComputeRootSignature(cmd, a->pt_denoise_rs);
         ID3D12GraphicsCommandList_SetPipelineState(cmd, a->pt_denoise_pso);
         uint32_t gx = (width + 7u) / 8u;
@@ -6719,6 +6977,8 @@ uint64_t vx_still_render(uint64_t handle, uint64_t tex_id, uint32_t width, uint3
             a->post_done = false;
             a->shadow_active = false;
             a->frame_shadow_valid = false;
+            a->world_bound_mode = 0u;
+            a->sky_drawn = false;
 
             // Logo image upload: UPLOAD staging -> sRGB texture, then to PIXEL_SHADER_RESOURCE.
             if (image_quad_count > 0u) {
@@ -6764,11 +7024,13 @@ uint64_t vx_still_render(uint64_t handle, uint64_t tex_id, uint32_t width, uint3
                     }
                     if (ok && !vx_shadow_end(handle)) ok = false;
                 }
-                // 2. HDR scene: sky + opaque meshes.
+                // 2. HDR scene: opaque meshes then Early-Z sky (drawn by ensure_sky_drawn after
+                //    the opaque list, before any translucent/copy/post step).
                 if (ok && !vx_scene_begin(handle, tex_id, params)) ok = false;
                 for (size_t i = 0u; ok && i < opaque_count; i++) {
                     if (!vx_draw_mesh(handle, opaque[i].mesh_id, opaque[i].model)) ok = false;
                 }
+                if (ok && !ensure_sky_drawn(a)) ok = false;
                 // 3. Translucent meshes sorted back-to-front by world-space mesh-center distance to
                 //    the still camera (descending), then drawn with the water/glass PSO.
                 if (ok && translucent_count > 0u) {
@@ -6859,6 +7121,7 @@ uint64_t vx_still_render(uint64_t handle, uint64_t tex_id, uint32_t width, uint3
             if (ok) {
                 ID3D12CommandList *lists[1] = { (ID3D12CommandList *)a->cmd };
                 ID3D12CommandQueue_ExecuteCommandLists(a->queue, 1u, lists);
+                a->gpu_idle_since_submit = false;
                 uint64_t sig = ++a->fence_next;
                 HRESULT hr2 = ID3D12CommandQueue_Signal(a->queue, a->fence, sig);
                 if (FAILED(hr2)) {
@@ -6868,6 +7131,7 @@ uint64_t vx_still_render(uint64_t handle, uint64_t tex_id, uint32_t width, uint3
                 } else {
                     a->fence_values[0] = sig;
                     wait_fence_value(a, sig);
+                    a->gpu_idle_since_submit = true;
                     reason = ID3D12Device_GetDeviceRemovedReason(a->device);
                     if (reason != S_OK) {
                         mark_device_removed(a, reason);
@@ -6923,6 +7187,8 @@ uint64_t vx_still_render(uint64_t handle, uint64_t tex_id, uint32_t width, uint3
     a->post_done = false;
     a->shadow_active = false;
     a->frame_pass_started = false;
+    a->world_bound_mode = 0u;
+    a->sky_drawn = false;
     a->still_active = false;
     a->still_target = NULL;
     a->width = save_w;

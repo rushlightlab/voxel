@@ -213,13 +213,14 @@ float caustic_pattern(float2 p, float t) {
     return saturate(n1 * 0.9 + n2 * 0.5);
 }
 
-// Projects a world point through the camera view-proj into screen uv (w <= 0 => behind camera).
-float2 world_to_uv(float3 wp, out float w) {
+// Projects a world point through the camera view-proj into screen (u, v, ndc_z) (w <= 0 => behind camera).
+float3 world_to_uvz(float3 wp, out float w) {
     float4 c = mul(g_view_proj, float4(wp, 1.0));
     w = c.w;
-    if (c.w <= 1e-4) return float2(-1.0, -1.0);
-    float2 ndc = c.xy / c.w;
-    return float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    if (c.w <= 1e-4) return float3(-1.0, -1.0, 1.0);
+    float inv_w = rcp(c.w);
+    float2 ndc = c.xy * inv_w;
+    return float3(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5, c.z * inv_w);
 }
 
 // Reconstructs the world-space point behind a screen uv with hardware depth z (D3D 0..1).
@@ -230,14 +231,15 @@ float3 scene_world_at(float2 uv, float depth) {
 }
 
 // Screen-space reflection trace: world-space march along R growing the step each iteration,
-// projecting into the screen and comparing the ray point's distance from the camera against the
-// scene depth reconstructed at that pixel. A hit (ray behind visible geometry) is accepted only
-// when the scene point is in front of the water surface and above it (no self-reflection /
-// submerged bed hits), then refined with 4 binary steps. Fades at screen edges / far hits.
-float4 ssr_trace(float3 origin, float3 R, float3 cam, float3 N, float surf_y, float surf_dist, float2 screen) {
+// projecting into screen space and comparing ray NDC z directly against the hardware depth
+// buffer (no inv_view_proj mat4 mul or length() calls inside the march/refinement loops).
+// Accepts hits behind the water surface within a depth thickness band, refines with 4 binary
+// steps, and fades at screen edges / far hits.
+float4 ssr_trace(float3 origin, float3 R, float3 N, float surf_y, float surf_z, float2 screen) {
     float3 p0 = origin + N * 0.04;
     float t = 0.25;
     float prev_t = t;
+    float prev_z = surf_z;
     float step_t = 0.16;
     float hit_t = -1.0;
     [loop] for (int i = 0; i < SSR_STEPS; i++) {
@@ -248,21 +250,24 @@ float4 ssr_trace(float3 origin, float3 R, float3 cam, float3 N, float surf_y, fl
         float3 wp = p0 + R * t;
         if (wp.y < surf_y - 0.20) break; // reflections never see submerged geometry
         float w;
-        float2 uv = world_to_uv(wp, w);
+        float3 uvz = world_to_uvz(wp, w);
         if (w <= 1e-4) break;
-        if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) break;
-        int2 px = int2(clamp(uv * screen, float2(0.0, 0.0), screen - float2(1.0, 1.0)));
+        if (uvz.x < 0.0 || uvz.x > 1.0 || uvz.y < 0.0 || uvz.y > 1.0) break;
+        if (uvz.z < 0.0 || uvz.z > 1.0) break;
+        int2 px = int2(clamp(uvz.xy * screen, float2(0.0, 0.0), screen - float2(1.0, 1.0)));
         float sz = g_scene_depth.Load(int3(px, 0));
-        if (sz >= 0.999999) continue; // sky: nothing to hit yet
-        float3 swp = scene_world_at(uv, sz);
-        float scene_d = length(swp - cam);
-        float ray_d = length(wp - cam);
-        if (ray_d > scene_d) {
-            if (scene_d > surf_dist + 0.06 && swp.y > surf_y - 0.35) {
+        if (sz >= 0.999999) {
+            prev_z = uvz.z;
+            continue; // sky: nothing to hit yet
+        }
+        if (uvz.z > sz) {
+            float thick = max(0.015, (uvz.z - prev_z) * 1.5);
+            if (sz > surf_z + 1e-5 && (uvz.z - sz) < thick) {
                 hit_t = t;
             }
             break;
         }
+        prev_z = uvz.z;
     }
     if (hit_t < 0.0) return float4(0.0, 0.0, 0.0, 0.0);
     float lo = prev_t;
@@ -271,31 +276,34 @@ float4 ssr_trace(float3 origin, float3 R, float3 cam, float3 N, float surf_y, fl
         float mid = 0.5 * (lo + hi);
         float3 wp = p0 + R * mid;
         float w;
-        float2 uv = world_to_uv(wp, w);
+        float3 uvz = world_to_uvz(wp, w);
         if (w <= 1e-4) { hi = mid; continue; }
-        int2 px = int2(clamp(uv * screen, float2(0.0, 0.0), screen - float2(1.0, 1.0)));
+        int2 px = int2(clamp(uvz.xy * screen, float2(0.0, 0.0), screen - float2(1.0, 1.0)));
         float sz = g_scene_depth.Load(int3(px, 0));
         if (sz >= 0.999999) { lo = mid; continue; }
-        float3 swp = scene_world_at(uv, sz);
-        float scene_d = length(swp - cam);
-        float ray_d = length(wp - cam);
-        if (ray_d > scene_d) {
+        if (uvz.z > sz) {
             hi = mid;
         } else {
             lo = mid;
         }
     }
     float wf;
-    float2 fuv = world_to_uv(p0 + R * hi, wf);
-    if (wf <= 1e-4 || fuv.x < 0.0 || fuv.x > 1.0 || fuv.y < 0.0 || fuv.y > 1.0) return float4(0.0, 0.0, 0.0, 0.0);
-    float2 e2 = min(fuv, 1.0 - fuv);
+    float3 fuvz = world_to_uvz(p0 + R * hi, wf);
+    if (wf <= 1e-4 || fuvz.x < 0.0 || fuvz.x > 1.0 || fuvz.y < 0.0 || fuvz.y > 1.0) return float4(0.0, 0.0, 0.0, 0.0);
+    float2 e2 = min(fuvz.xy, 1.0 - fuvz.xy);
     float edge = min(e2.x, e2.y);
     float edge_fade = smoothstep(0.0, 0.06, edge);
     float dist_fade = 1.0 - smoothstep(SSR_MAX_DIST * 0.62, SSR_MAX_DIST, hi);
     float near_fade = smoothstep(0.15, 0.60, hi);
     float weight = edge_fade * dist_fade * near_fade;
-    float3 col = g_scene_copy.SampleLevel(g_sampler, clamp(fuv, float2(0.002, 0.002), float2(0.998, 0.998)), 0).rgb;
+    float3 col = g_scene_copy.SampleLevel(g_sampler, clamp(fuvz.xy, float2(0.002, 0.002), float2(0.998, 0.998)), 0).rgb;
     return float4(col, weight);
+}
+
+float3 srgb_to_linear(float3 c) {
+    float3 lo = c / 12.92;
+    float3 hi = pow((max(c, float3(0.0, 0.0, 0.0)) + 0.055) / 1.055, 2.4);
+    return lerp(hi, lo, step(c, float3(0.04045, 0.04045, 0.04045)));
 }
 
 float4 water_ps(WaterVSOut i) : SV_Target {
@@ -304,7 +312,7 @@ float4 water_ps(WaterVSOut i) : SV_Target {
         clip(tex.a - 0.5);
     }
     uint flags = i.flags;
-    float3 vtint = pow(saturate(i.tint.rgb), 2.2);
+    float3 vtint = srgb_to_linear(saturate(i.tint.rgb));
     float3 albedo = tex.rgb * vtint;
 
     float3 cam = g_camera_pos.xyz;
@@ -343,7 +351,9 @@ float4 water_ps(WaterVSOut i) : SV_Target {
         float F = F0 + (1.0 - F0) * pow(1.0 - ndv, 4.0);
 
         float ndl_sun = saturate(dot(N, sun_dir));
-        float shadow = lerp(1.0, shadow_visibility(world_pos, N, ndl_sun), shadow_strength);
+        float shadow = (shadow_strength > 0.001)
+                     ? lerp(1.0, shadow_visibility(world_pos, N, ndl_sun), shadow_strength)
+                     : 1.0;
 
         // Reflection: analytic sky along the mirrored view vector + shadowed sun glint/spec.
         float3 R = reflect(-V, N);
@@ -357,22 +367,26 @@ float4 water_ps(WaterVSOut i) : SV_Target {
         float3 analytic = sky + sun_col * ((glint + spec) * shadow);
 
         // SSR: march the reflected ray through scene depth and blend its hit colour over the
-        // analytic sky (weight fades at edges/far hits/roughness; g_water.z scales reflection).
+        // analytic sky (skipped when water_reflection <= 0.001).
         float refl_gain = clamp(g_water.z, 0.0, 1.5);
-        float4 ssr = ssr_trace(world_pos, R, cam, N, world_pos.y, dist, screen);
-        float ssr_w = saturate(ssr.a * refl_gain);
-        float3 reflection = lerp(analytic, ssr.rgb, ssr_w) * refl_gain;
+        float3 reflection = float3(0.0, 0.0, 0.0);
+        if (refl_gain > 0.001) {
+            float4 ssr = ssr_trace(world_pos, R, N, world_pos.y, i.pos.z, screen);
+            float ssr_w = saturate(ssr.a * refl_gain);
+            reflection = lerp(analytic, ssr.rgb, ssr_w) * refl_gain;
+        }
 
         // Coloured local lights: tight specular glints + a soft diffuse lift so lanterns and
         // glowstone sparkle on ponds at night (same falloff as world.hlsl: (1 - d^2/r^2)^2).
         uint light_count = (uint)clamp(g_light_info.x + 0.5, 0.0, 64.0);
         [loop] for (uint li = 0u; li < light_count; li++) {
             float4 lp = g_lights[li * 2u];
-            float4 lc = g_lights[li * 2u + 1u];
             float3 ld = lp.xyz - world_pos;
             float d2 = dot(ld, ld);
             float r2 = max(lp.w * lp.w, 1e-4);
-            float att = saturate(1.0 - d2 / r2);
+            if (d2 >= r2) continue;
+            float4 lc = g_lights[li * 2u + 1u];
+            float att = 1.0 - d2 / r2;
             att *= att;
             float3 ldir = ld * rsqrt(max(d2, 1e-4));
             float3 Hl = normalize(ldir + V);
@@ -382,15 +396,22 @@ float4 water_ps(WaterVSOut i) : SV_Target {
             reflection += lc.rgb * (lc.w * att * (lspec + ldiff));
         }
 
-        // Refraction: sample the opaque scene copy at a small ripple-perturbed screen uv.
+        // Refraction: sample scene depth at the ripple-perturbed uv first; if a foreground
+        // object sits in front of the water surface there (sz <= water_z), fall back to the
+        // un-offset screen_uv to prevent foreground halos bleeding into the water.
         float2 offs = N.xz * (0.032 * clamp(26.0 / max(dist, 1.0), 0.35, 1.8));
         float2 ruv = clamp(screen_uv + offs, float2(0.002, 0.002), float2(0.998, 0.998));
+        int2 px = int2(clamp(ruv * screen, float2(0.0, 0.0), screen - float2(1.0, 1.0)));
+        float sz = g_scene_depth.Load(int3(px, 0));
+        if (sz <= i.pos.z) {
+            ruv = clamp(screen_uv, float2(0.002, 0.002), float2(0.998, 0.998));
+            px = int2(clamp(ruv * screen, float2(0.0, 0.0), screen - float2(1.0, 1.0)));
+            sz = g_scene_depth.Load(int3(px, 0));
+        }
         float3 refr = g_scene_copy.SampleLevel(g_sampler, ruv, 0).rgb;
 
         // Depth behind the water: reconstruct the scene point at ruv from scene depth and
         // compare its view-ray distance to the water surface distance.
-        int2 px = int2(clamp(ruv * screen, float2(0.0, 0.0), screen - float2(1.0, 1.0)));
-        float sz = g_scene_depth.Load(int3(px, 0));
         float delta = 48.0;
         float3 swp = world_pos;
         if (sz < 0.999999) {
@@ -442,7 +463,9 @@ float4 water_ps(WaterVSOut i) : SV_Target {
     float ndv = saturate(dot(N, V));
     float F = 0.04 + 0.96 * pow(1.0 - ndv, 5.0);
     float ndl_sun = saturate(dot(N, sun_dir));
-    float shadow = lerp(1.0, shadow_visibility(world_pos, N, ndl_sun), shadow_strength);
+    float shadow = (shadow_strength > 0.001)
+                 ? lerp(1.0, shadow_visibility(world_pos, N, ndl_sun), shadow_strength)
+                 : 1.0;
 
     float3 R = reflect(-V, N);
     float3 R2 = normalize(float3(R.x, max(R.y, 0.08), R.z));
@@ -453,6 +476,10 @@ float4 water_ps(WaterVSOut i) : SV_Target {
     float3 reflection = sky + sun_col * (spec * shadow);
 
     float2 ruv = clamp(screen_uv + N.xy * 0.012, float2(0.002, 0.002), float2(0.998, 0.998));
+    int2 gpx = int2(clamp(ruv * screen, float2(0.0, 0.0), screen - float2(1.0, 1.0)));
+    if (g_scene_depth.Load(int3(gpx, 0)) <= i.pos.z) {
+        ruv = clamp(screen_uv, float2(0.002, 0.002), float2(0.998, 0.998));
+    }
     float3 refr = g_scene_copy.SampleLevel(g_sampler, ruv, 0).rgb;
     float3 tinted = refr * lerp(float3(1.0, 1.0, 1.0), saturate(albedo * 1.9 + 0.05), 0.55);
 

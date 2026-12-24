@@ -257,7 +257,9 @@ priv fn open_zip_archive(origin: str, move archive: zip.Archive) -> Container fa
     }
     let root_prefix = detect_root(clean.view_of())?
     let root_len = root_prefix.len()
-    let rel_files: Map<str, Vec<u8>> = Map.new()
+    // Classify accepted paths first (no inflation yet) so dead SSTables can be skipped.
+    let accepted: Map<str, u64> = Map.new()
+    let accepted_order: Vec<str> = []
     let ignored: u64 = 0u64
     for ci in 0..clean.len() {
         let nm = clean[ci]
@@ -278,10 +280,77 @@ priv fn open_zip_archive(origin: str, move archive: zip.Archive) -> Container fa
             }
         }
         if accept {
-            let bytes = zip_entry_bytes(archive, clean_idx[ci])?
-            rel_files.insert(rel.clone(), move bytes)
+            if !accepted.contains(rel) {
+                accepted_order.push(rel.clone())
+            }
+            accepted.insert(rel.clone(), clean_idx[ci])
         } else {
             ignored += 1u64
+        }
+    }
+    let rel_files: Map<str, Vec<u8>> = Map.new()
+    if accepted.lookup("level.dat") is .Some(li) {
+        let lb = zip_entry_bytes(archive, li)?
+        rel_files.insert("level.dat", move lb)
+    }
+    if accepted.lookup("levelname.txt") is .Some(lni) {
+        let lnb = zip_entry_bytes(archive, lni)?
+        rel_files.insert("levelname.txt", move lnb)
+    }
+    // Extract CURRENT + MANIFEST and resolve the live table numbers BEFORE inflating .ldb/.sst
+    // entries; only live tables (and WAL logs) are decompressed. Fall back to extracting every
+    // table when CURRENT/MANIFEST is missing or unparseable.
+    let live_known = false
+    let live_nums: Map<u64, bool> = Map.new()
+    if accepted.lookup("db/CURRENT") is .Some(cur_idx) {
+        let cb = zip_entry_bytes(archive, cur_idx)?
+        let cur = std.text.trim(std.text.from_utf8_lossy(cb.view_of()))
+        rel_files.insert("db/CURRENT", move cb)
+        if cur.len() > 0u64 && cur.starts_with("MANIFEST-") && !cur.contains("/") && !cur.contains("\\") {
+            let mrel = "db/${cur}"
+            if accepted.lookup(mrel) is .Some(mi) {
+                let mb = zip_entry_bytes(archive, mi)?
+                let parsed: Result<Vec<Vec<u8>>, DbError> = try {
+                    .Ok(parse_log_records(mb.view_of())?)
+                } catch {
+                    e => .Err(e),
+                }
+                match parsed {
+                    .Ok(recs) => {
+                        if parse_manifest_live(recs) is .Some(nums) {
+                            live_known = true
+                            for num in nums {
+                                live_nums.insert(num, true)
+                            }
+                        }
+                    },
+                    .Err(_) => {},
+                }
+                rel_files.insert(mrel.clone(), move mb)
+            }
+        }
+    }
+    for rel in accepted_order {
+        if !rel.starts_with("db/") { continue }
+        let name = rel[3u64..rel.len()]
+        if name == "CURRENT" || rel_files.contains(rel) { continue }
+        let extract = false
+        if is_log_name(name) {
+            extract = true
+        } else if is_table_name(name) {
+            if !live_known {
+                extract = true
+            } else if parse_table_num(name, ".ldb") is .Some(num) {
+                if live_nums.contains(num) { extract = true }
+            } else if parse_table_num(name, ".sst") is .Some(num) {
+                if live_nums.contains(num) { extract = true }
+            }
+        }
+        if extract {
+            if accepted.lookup(rel) is .Some(ei) {
+                let bytes = zip_entry_bytes(archive, ei)?
+                rel_files.insert(rel.clone(), move bytes)
+            }
         }
     }
     return build_container(rel_files, origin, true, root_prefix, total, junk, ignored)?

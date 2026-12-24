@@ -1080,17 +1080,6 @@ priv fn clone_draws(src: [gpu.StillDraw]) -> Vec<gpu.StillDraw> {
     out
 }
 
-priv fn clone_batch(src: gpu.UiBatch) -> gpu.UiBatch {
-    let out = gpu.UiBatch.new()
-    let n: u64 = src.verts.len()
-    let i: u64 = 0u64
-    while i < n {
-        out.verts.push(src.verts.view_of()[i])
-        i += 1u64
-    }
-    out
-}
-
 /// Renders one complete offscreen still (world + post + overlay-only UI + optional logo image)
 /// at `width` x `height` and returns the encoded file bytes.
 ///  - `format`: PNG (lossless; RGB8 when opaque, RGBA8 when `transparent`), JPG (baseline 4:4:4
@@ -1125,6 +1114,24 @@ priv fn render_still_encoded(
         credits_scale, credits_opacity, logo_scale, logo_opacity,
     )
     let has_image: bool = image_quads.verts.len() > 0u64 && logo_rgba.len() > 0u64
+    let img_rgba: Vec<u8> = Vec.new<u8>()
+    if has_image {
+        img_rgba.push_bytes(logo_rgba)
+    }
+    // Construct StillInput once and reuse across all accumulation samples, mutating only
+    // `input.params` per Halton jitter sample (no deep cloning of draw/UI/logo buffers).
+    let input = gpu.StillInput {
+        width: width,
+        height: height,
+        params: gpu.scene_params_variant(params, base_vp, backdrop),
+        opaque: clone_draws(base_opaque),
+        translucent: clone_draws(base_translucent),
+        overlay: overlay,
+        image_quads: image_quads,
+        image_w: if has_image { logo_w } else { 0u32 },
+        image_h: if has_image { logo_h } else { 0u32 },
+        image_rgba: img_rgba,
+    }
     let total: u64 = width.to_u64() * height.to_u64() * 4u64
     let lut: [f32; 256] = srgb_linear_lut()
     // The linear-light accumulator (W*H*4 f32) is only allocated for multi-sample stills; a
@@ -1135,23 +1142,10 @@ priv fn render_still_encoded(
     while si < n_samples {
         // One sample = the unjittered frame (exact legacy still); >= 2 samples use the Halton
         // (2, 3) sub-pixel sequence in [-0.5, 0.5) px.
-        let (jx, jy) = if n_samples == 1u32 { (0.0f32, 0.0f32) } else { sample_jitter(si.to_u64()) }
-        let sample_vp: [f32; 16] = jitter_view_proj(base_vp, jx, jy, width, height)
-        let img_rgba: Vec<u8> = []
-        if has_image {
-            img_rgba.push_bytes(logo_rgba)
-        }
-        let input = gpu.StillInput {
-            width: width,
-            height: height,
-            params: gpu.scene_params_variant(params, sample_vp, backdrop),
-            opaque: clone_draws(base_opaque),
-            translucent: clone_draws(base_translucent),
-            overlay: clone_batch(overlay),
-            image_quads: clone_batch(image_quads),
-            image_w: if has_image { logo_w } else { 0u32 },
-            image_h: if has_image { logo_h } else { 0u32 },
-            image_rgba: img_rgba,
+        if n_samples > 1u32 {
+            let (jx, jy) = sample_jitter(si.to_u64())
+            let sample_vp: [f32; 16] = jitter_view_proj(base_vp, jx, jy, width, height)
+            input.params = gpu.scene_params_variant(params, sample_vp, backdrop)
         }
         let rgba: Vec<u8> = match app.still_render(tex, input) {
             .Ok(v) => v,

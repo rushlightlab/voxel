@@ -1374,6 +1374,18 @@ pub fn App.draw(a: App, time_seconds: f32) -> bool needs { Vx } {
     Vx.frame_draw(a.handle, time_seconds)
 }
 
+/// Begins a batched GPU upload: subsequent `mesh_upload` / `texarray_create` calls record into
+/// one upload command list and flush together on `App.upload_end`. Call between frames.
+pub fn App.upload_begin(a: App) -> bool needs { Vx } {
+    Vx.upload_begin(a.handle)
+}
+
+/// Ends a batched GPU upload started by `App.upload_begin`: executes one GPU submission, waits
+/// once on the fence, and releases all temporary staging buffers.
+pub fn App.upload_end(a: App) -> bool needs { Vx } {
+    Vx.upload_end(a.handle)
+}
+
 /// Uploads a static world mesh (32-byte `WorldVertex` + uint32 indices) to DEFAULT-heap GPU
 /// buffers. Call between frames (not between `frame_begin` and `frame_end`).
 pub fn App.mesh_upload(a: App, vertices: [WorldVertex], indices: [u32]) -> Result<MeshId, GpuError> needs { Vx } {

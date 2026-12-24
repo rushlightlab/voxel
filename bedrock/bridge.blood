@@ -101,11 +101,8 @@ priv fn map_layer_palette(
 // Biome (dominant surface biome id -> Java biome name)
 // ---------------------------------------------------------------------------
 
-/// Dominant biome id for one chunk column: Data3D's paletted 3D biome sections (skipping
-/// the 512-byte heightmap), else legacy Data2D's 256 trailing u8 ids, else plains (-1).
-pub fn chunk_biome(world: World, cx: i32, cz: i32, dim: i32) -> (i32, str) {
-    let k3 = chunk_key(cx, cz, dim, KEY_DATA3D, false, 0i32)
-    if world.store.get(k3.view_of()) is .Some(v3) {
+priv fn biome_from_data(data3d: Option<Vec<u8>>, data2d: Option<Vec<u8>>) -> (i32, str) {
+    if data3d is .Some(v3) {
         let biomes = decode_data3d_biomes(v3.view_of())
         if biomes.len() > 0u64 {
             let counts: Map<i32, u64> = Map.new()
@@ -120,8 +117,7 @@ pub fn chunk_biome(world: World, cx: i32, cz: i32, dim: i32) -> (i32, str) {
             return (best, biome_name(best.to_i64()))
         }
     }
-    let k2 = chunk_key(cx, cz, dim, KEY_DATA2D, false, 0i32)
-    if world.store.get(k2.view_of()) is .Some(v2) {
+    if data2d is .Some(v2) {
         if v2.len() == 768u64 {
             let counts: Map<i32, u64> = Map.new()
             let i: u64 = 0u64
@@ -136,6 +132,22 @@ pub fn chunk_biome(world: World, cx: i32, cz: i32, dim: i32) -> (i32, str) {
         }
     }
     (-1i32, "minecraft:plains")
+}
+
+/// Dominant biome id for one chunk column: Data3D's paletted 3D biome sections (skipping
+/// the 512-byte heightmap), else legacy Data2D's 256 trailing u8 ids, else plains (-1).
+pub fn chunk_biome(world: World, cx: i32, cz: i32, dim: i32) -> (i32, str) {
+    let mut_d3: Option<Vec<u8>> = Option.None
+    let k3 = chunk_key(cx, cz, dim, KEY_DATA3D, false, 0i32)
+    if world.store.get(k3.view_of()) is .Some(v3) {
+        mut_d3 = Option.Some(v3)
+    }
+    let mut_d2: Option<Vec<u8>> = Option.None
+    let k2 = chunk_key(cx, cz, dim, KEY_DATA2D, false, 0i32)
+    if world.store.get(k2.view_of()) is .Some(v2) {
+        mut_d2 = Option.Some(v2)
+    }
+    biome_from_data(mut_d3, mut_d2)
 }
 
 priv fn dominant_id(counts: Map<i32, u64>) -> i32 {
@@ -212,7 +224,7 @@ priv fn with_conn_props(base: anvil.RawState, mask: u64) -> anvil.RawState {
 
 /// Rewrites fence / pane cells' palette entries with neighbour-derived connection properties.
 /// Cross-chunk border connections are not derived (edges may stay as posts); all neighbours inside
-/// the 16x16 section are considered.
+/// the 16x16 section are considered. Mutates the section in place (no palette/cell clones).
 priv fn synthesize_connections(move sec: anvil.RawSection) -> anvil.RawSection {
     if sec.uniform || sec.palette.len() == 0u64 || sec.cells.len() < 4096u64 {
         return sec
@@ -227,64 +239,52 @@ priv fn synthesize_connections(move sec: anvil.RawSection) -> anvil.RawSection {
         pi += 1u64
     }
     if !has_any { return sec }
-    let new_palette = sec.palette.clone()
-    let new_cells = sec.cells.clone()
     let cache: Map<u64, u16> = Map.new()
     // k index = base_pi * 16 + mask
     let ci: u64 = 0u64
     while ci < 4096u64 {
-        let cur_pi = new_cells.view_of()[ci].to_u64()
+        let cur_pi = sec.cells.view_of()[ci].to_u64()
         if cur_pi < kinds.len() && kinds.view_of()[cur_pi] != 0u8 {
             let k = kinds.view_of()[cur_pi]
             let lx = (ci % 16u64).to_i32()
             let lz = ((ci / 16u64) % 16u64).to_i32()
             let mut_mask: u64 = 0u64
             if lz > 0i32 {
-                let np = new_cells.view_of()[ci - 16u64].to_u64()
+                let np = sec.cells.view_of()[ci - 16u64].to_u64()
                 if np < kinds.len() && kinds.view_of()[np] == k { mut_mask = mut_mask | 1u64 }
             }
             if lx < 15i32 {
-                let np = new_cells.view_of()[ci + 1u64].to_u64()
+                let np = sec.cells.view_of()[ci + 1u64].to_u64()
                 if np < kinds.len() && kinds.view_of()[np] == k { mut_mask = mut_mask | 2u64 }
             }
             if lz < 15i32 {
-                let np = new_cells.view_of()[ci + 16u64].to_u64()
+                let np = sec.cells.view_of()[ci + 16u64].to_u64()
                 if np < kinds.len() && kinds.view_of()[np] == k { mut_mask = mut_mask | 4u64 }
             }
             if lx > 0i32 {
-                let np = new_cells.view_of()[ci - 1u64].to_u64()
+                let np = sec.cells.view_of()[ci - 1u64].to_u64()
                 if np < kinds.len() && kinds.view_of()[np] == k { mut_mask = mut_mask | 8u64 }
             }
             let ckey = cur_pi * 16u64 + mut_mask
             match cache.lookup(ckey) {
                 .Some(cached) => {
-                    new_cells[ci] = cached
+                    sec.cells[ci] = cached
                 },
                 .None => {
-                    if new_palette.len() < 4096u64 {
-                        let base = new_palette.view_of()[cur_pi]
-                        let ns = with_conn_props(clone_raw(base), mut_mask)
-                        let npi = new_palette.len().to_u16()
-                        new_palette.push(ns)
+                    if sec.palette.len() < 4096u64 {
+                        let ns = with_conn_props(clone_raw(sec.palette.view_of()[cur_pi]), mut_mask)
+                        let npi = sec.palette.len().to_u16()
+                        sec.palette.push(ns)
                         kinds.push(k)
                         cache.insert(ckey, npi)
-                        new_cells[ci] = npi
+                        sec.cells[ci] = npi
                     }
                 },
             }
         }
         ci += 1u64
     }
-    anvil.RawSection {
-        y: sec.y,
-        uniform: false,
-        uniform_index: 0u16,
-        palette: new_palette,
-        cells: new_cells,
-        biome_uniform: sec.biome_uniform,
-        biome_palette: sec.biome_palette,
-        biome_cells: sec.biome_cells,
-    }
+    sec
 }
 
 priv fn supports_waterlogging(st: view anvil.RawState) -> bool {
@@ -331,6 +331,7 @@ priv fn with_waterlogged_true(base: anvil.RawState) -> anvil.RawState {
 /// Decodes one overworld chunk's subchunks into mapped `anvil.RawSection`s. Legacy-only chunks
 /// (LegacyTerrain 0x30 with no SubChunkPrefix) yield no sections and `has_legacy_terrain = true`.
 pub fn decode_chunk(world: World, index: ChunkIndex, cx: i32, cz: i32, dim: i32) -> DecodedChunk {
+    let _ = index
     let sections: Vec<anvil.RawSection> = []
     let sub_seen: u64 = 0u64
     let sub_ok: u64 = 0u64
@@ -338,24 +339,40 @@ pub fn decode_chunk(world: World, index: ChunkIndex, cx: i32, cz: i32, dim: i32)
     let runtime_seen: u64 = 0u64
     let skipped: u64 = 0u64
     let has_legacy = false
-    let tags = index.chunk_tags_of(cx, cz, dim)
-    let ti: u64 = 0u64
-    while ti < tags.len() {
-        if tags.view_of()[ti].0 == KEY_LEGACY_TERRAIN && tags.view_of()[ti].1 > 0u64 {
-            has_legacy = true
-        }
-        ti += 1u64
-    }
-    let (bid, bname) = chunk_biome(world, cx, cz, dim)
-    let ys = index.chunk_ys_of(cx, cz, dim)
-    let yi: u64 = 0u64
-    while yi < ys.len() {
-        let y = ys.view_of()[yi]
-        yi += 1u64
-        let key = chunk_key(cx, cz, dim, KEY_SUBCHUNK, true, y)
-        let .Some(val) = world.store.get(key.view_of()) else {
+    // One prefix range scan fetches all live records of this chunk (subchunks, biome, legacy).
+    let prefix = chunk_prefix(cx, cz, dim)
+    let records = world.store.get_prefix(prefix.view_of())
+    let subs: Vec<(i32, Vec<u8>)> = []
+    let mut_d3: Option<Vec<u8>> = Option.None
+    let mut_d2: Option<Vec<u8>> = Option.None
+    for rec in move records {
+        let info = parse_key(rec.0.view_of())
+        if !info.is_chunk || info.x != cx || info.z != cz || info.dim != dim {
             continue
         }
+        if info.tag == KEY_SUBCHUNK && info.has_y {
+            subs.push((info.y, move rec.1))
+        } else if info.tag == KEY_LEGACY_TERRAIN {
+            has_legacy = true
+        } else if info.tag == KEY_DATA3D {
+            mut_d3 = Option.Some(move rec.1)
+        } else if info.tag == KEY_DATA2D {
+            mut_d2 = Option.Some(move rec.1)
+        }
+    }
+    subs.sort_by(|a: (i32, Vec<u8>), b: (i32, Vec<u8>)| -> Ordering {
+        if a.0 < b.0 {
+            Ordering.Less
+        } else if a.0 > b.0 {
+            Ordering.Greater
+        } else {
+            Ordering.Equal
+        }
+    })
+    let (bid, bname) = biome_from_data(mut_d3, mut_d2)
+    for sub in move subs {
+        let y = sub.0
+        let val = move sub.1
         sub_seen += 1u64
         if val.len() == 0u64 {
             sub_failed += 1u64
@@ -386,6 +403,35 @@ pub fn decode_chunk(world: World, index: ChunkIndex, cx: i32, cz: i32, dim: i32)
         let (m0, air0, rt0) = map_layer_palette(layer0, mut mut_palette, mut mut_index)
         let _ = layer0
         runtime_seen += rt0
+        // Uniform single-layer subchunks (air, stone, water, ...) need no 4096-cell loop.
+        if !has_l1 && layer0.uniform {
+            if m0.len() > 0u64 {
+                let p0 = m0.view_of()[0u64].to_u64()
+                if p0 < mut_palette.len() {
+                    let first_state = clone_raw(mut_palette.view_of()[p0])
+                    if is_air_name_java(first_state.name) {
+                        skipped += 1u64
+                        continue
+                    }
+                    let upal: Vec<anvil.RawState> = []
+                    upal.push(first_state)
+                    let bpal: Vec<str> = []
+                    bpal.push(bname.clone())
+                    let sec = anvil.RawSection {
+                        y: y,
+                        uniform: true,
+                        uniform_index: 0u16,
+                        palette: upal,
+                        cells: Vec.new<u16>(),
+                        biome_uniform: true,
+                        biome_palette: bpal,
+                        biome_cells: Vec.new<u16>(),
+                    }
+                    sections.push(synthesize_connections(move sec))
+                }
+            }
+            continue
+        }
         let mut_m1: Vec<u16> = Vec.new()
         let mut_air1: Vec<bool> = Vec.new()
         let mut_water1: Vec<bool> = Vec.new()
@@ -520,6 +566,25 @@ pub fn chunk_is_decodable(index: ChunkIndex, cx: i32, cz: i32, dim: i32) -> bool
 pub fn region_has_decodable(
     index: ChunkIndex, min_cx: i32, max_cx: i32, min_cz: i32, max_cz: i32, dim: i32,
 ) -> bool {
+    if min_cx > max_cx || min_cz > max_cz { return false }
+    let wx = (max_cx.to_i64() - min_cx.to_i64() + 1i64).to_u64()
+    let wz = (max_cz.to_i64() - min_cz.to_i64() + 1i64).to_u64()
+    if wx <= 1024u64 && wz <= 1024u64 && wx * wz <= index.entries.len() {
+        let xv = min_cx.to_i64()
+        while xv <= max_cx.to_i64() {
+            let zv = min_cz.to_i64()
+            while zv <= max_cz.to_i64() {
+                if index.find(xv.to_i32(), zv.to_i32(), dim) is .Some(ci) {
+                    if index.entries.view_of()[ci].subchunk_ys.len() > 0u64 {
+                        return true
+                    }
+                }
+                zv += 1i64
+            }
+            xv += 1i64
+        }
+        return false
+    }
     let i: u64 = 0u64
     while i < index.entries.len() {
         let e = index.entries.view_of()[i]
@@ -580,7 +645,7 @@ pub fn overworld_chunk_kinds(index: ChunkIndex) -> (u64, u64) {
             if e.subchunk_ys.len() > 0u64 {
                 modern += 1u64
             } else {
-                let lt = e.tag_counts.lookup(KEY_LEGACY_TERRAIN) ?? 0u64
+                let lt = e.tag_count(KEY_LEGACY_TERRAIN)
                 if lt > 0u64 {
                     legacy += 1u64
                 }
@@ -596,15 +661,43 @@ pub fn overworld_chunk_kinds(index: ChunkIndex) -> (u64, u64) {
 pub fn nearby_top_subchunk(index: ChunkIndex, cx: i32, cz: i32, rad: i32, dim: i32) -> Option<i32> {
     let found = false
     let best: i32 = 0i32
+    let min_x = cx.to_i64() - rad.to_i64()
+    let max_x = cx.to_i64() + rad.to_i64()
+    let min_z = cz.to_i64() - rad.to_i64()
+    let max_z = cz.to_i64() + rad.to_i64()
+    let wx = (max_x - min_x + 1i64).to_u64()
+    let wz = (max_z - min_z + 1i64).to_u64()
+    if wx <= 1024u64 && wz <= 1024u64 && wx * wz <= index.entries.len() {
+        let xv = min_x
+        while xv <= max_x {
+            let zv = min_z
+            while zv <= max_z {
+                if index.find(xv.to_i32(), zv.to_i32(), dim) is .Some(ci) {
+                    let ys = index.entries.view_of()[ci].subchunk_ys
+                    if ys.len() > 0u64 {
+                        let top = ys.view_of()[ys.len() - 1u64].to_i32()
+                        if !found || top > best {
+                            best = top
+                        }
+                        found = true
+                    }
+                }
+                zv += 1i64
+            }
+            xv += 1i64
+        }
+        if found { return Option.Some(best) }
+        return Option.None
+    }
     let i: u64 = 0u64
     while i < index.entries.len() {
         let e = index.entries.view_of()[i]
-        if e.dim == dim && e.subchunk_ys.len() > 0u64 && e.x >= cx - rad && e.x <= cx + rad
-            && e.z >= cz - rad && e.z <= cz + rad
+        if e.dim == dim && e.subchunk_ys.len() > 0u64 && e.x.to_i64() >= min_x && e.x.to_i64() <= max_x
+            && e.z.to_i64() >= min_z && e.z.to_i64() <= max_z
         {
             let ys = e.subchunk_ys
             if ys.len() > 0u64 {
-                let top = ys.view_of()[ys.len() - 1u64]
+                let top = ys.view_of()[ys.len() - 1u64].to_i32()
                 if !found || top > best {
                     best = top
                 }

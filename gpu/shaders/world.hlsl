@@ -19,7 +19,7 @@
 //     radius, color.rgb + intensity); g_light_info.x = active count. Diffuse attenuation
 //     (1 - d^2/r^2)^2 with Lambert ndl, added to the lit colour before fog.
 //   * Vertex `tint` RGB is an sRGB-encoded color multiplier (biome grass/foliage/water tints,
-//     or white); the PS decodes sRGB -> linear (pow 2.2) before multiplying the linear albedo.
+//     or white); the PS decodes sRGB -> linear before multiplying the linear albedo.
 //
 // Conventions (kept in sync with gpu/native/vx_gpu.c and gpu/README.md):
 //   * Matrices are column-major 4x4: element (row r, col c) lives at float index c*4 + r, so
@@ -213,7 +213,21 @@ float caustic_pattern(float2 p, float t) {
     return saturate(n1 * 0.9 + n2 * 0.5);
 }
 
+// Exact IEC 61966-2-1 sRGB -> linear decode for vertex biome tints.
+float3 srgb_to_linear(float3 c) {
+    float3 lo = c / 12.92;
+    float3 hi = pow((max(c, float3(0.0, 0.0, 0.0)) + 0.055) / 1.055, 2.4);
+    return lerp(hi, lo, step(c, float3(0.04045, 0.04045, 0.04045)));
+}
+
 float4 world_ps(WorldVSOut i) : SV_Target {
+    // Precompute screen-space UV and position derivatives in uniform control flow (before
+    // cutout clip or micro_on branching) so SampleGrad has valid 2x2 quad gradients.
+    float2 duv_dx = ddx(i.uv);
+    float2 duv_dy = ddy(i.uv);
+    float3 dpos_dx = ddx(i.world_pos);
+    float3 dpos_dy = ddy(i.world_pos);
+
     // _SRGB texture array sample -> linear albedo. Cutout geometry discards texels below 0.5
     // alpha (leaves, plants, flowers); opaque/cutout/translucent compare alpha exactly here.
     float4 tex = g_albedo.Sample(g_sampler, float3(i.uv, (float)i.layer));
@@ -223,7 +237,7 @@ float4 world_ps(WorldVSOut i) : SV_Target {
     }
     // Vertex tint RGB is sRGB-encoded (biome colormap bytes / white); decode to a linear
     // multiplier so the product with the linear albedo matches sRGB-space color multiplication.
-    float3 vtint = pow(saturate(i.tint.rgb), 2.2);
+    float3 vtint = srgb_to_linear(saturate(i.tint.rgb));
     float3 albedo = tex.rgb * vtint;
     float3 ng = normalize(i.normal);
     float3 n = ng;
@@ -242,18 +256,37 @@ float4 world_ps(WorldVSOut i) : SV_Target {
         float2 texel = 1.0 / float2((float)max(tw, 1u), (float)max(th, 1u));
         float2 uv = i.uv;
         float3 luma3 = float3(LUMA_R, LUMA_G, LUMA_B);
-        float lU1 = dot(g_albedo.Sample(g_sampler, float3(uv + float2(texel.x, 0.0), (float)i.layer)).rgb, luma3);
-        float lU0 = dot(g_albedo.Sample(g_sampler, float3(uv - float2(texel.x, 0.0), (float)i.layer)).rgb, luma3);
-        float lV1 = dot(g_albedo.Sample(g_sampler, float3(uv + float2(0.0, texel.y), (float)i.layer)).rgb, luma3);
-        float lV0 = dot(g_albedo.Sample(g_sampler, float3(uv - float2(0.0, texel.y), (float)i.layer)).rgb, luma3);
+        float lU1 = dot(g_albedo.SampleGrad(g_sampler, float3(uv + float2(texel.x, 0.0), (float)i.layer), duv_dx, duv_dy).rgb, luma3);
+        float lU0 = dot(g_albedo.SampleGrad(g_sampler, float3(uv - float2(texel.x, 0.0), (float)i.layer), duv_dx, duv_dy).rgb, luma3);
+        float lV1 = dot(g_albedo.SampleGrad(g_sampler, float3(uv + float2(0.0, texel.y), (float)i.layer), duv_dx, duv_dy).rgb, luma3);
+        float lV0 = dot(g_albedo.SampleGrad(g_sampler, float3(uv - float2(0.0, texel.y), (float)i.layer), duv_dx, duv_dy).rgb, luma3);
         if (tex.a >= 0.5) {
             hU = lU1 - lU0;
             hV = lV1 - lV0;
         }
-        // Tangent frame from the face normal (voxel faces are axis-aligned in practice).
-        float3 upv = abs(ng.y) < 0.95 ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0);
-        float3 T = normalize(cross(upv, ng));
-        float3 B = cross(ng, T);
+        // Tangent frame from screen-space UV/position derivatives (fallback to face basis).
+        float det = duv_dx.x * duv_dy.y - duv_dx.y * duv_dy.x;
+        float3 T, B;
+        if (abs(det) > 1e-8) {
+            float inv_det = rcp(det);
+            float3 t_raw = (dpos_dx * duv_dy.y - dpos_dy * duv_dx.y) * inv_det;
+            t_raw -= ng * dot(t_raw, ng);
+            float t_len2 = dot(t_raw, t_raw);
+            if (t_len2 > 1e-8) {
+                T = t_raw * rsqrt(t_len2);
+                float3 b_raw = (dpos_dy * duv_dx.x - dpos_dx * duv_dy.x) * inv_det;
+                float sign_b = (dot(cross(ng, T), b_raw) < 0.0) ? -1.0 : 1.0;
+                B = cross(ng, T) * sign_b;
+            } else {
+                float3 upv = abs(ng.y) < 0.95 ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0);
+                T = normalize(cross(upv, ng));
+                B = cross(ng, T);
+            }
+        } else {
+            float3 upv = abs(ng.y) < 0.95 ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0);
+            T = normalize(cross(upv, ng));
+            B = cross(ng, T);
+        }
         n = normalize(ng - (micro * MICRO_BUMP) * (hU * T + hV * B));
     }
 
@@ -261,8 +294,17 @@ float4 world_ps(WorldVSOut i) : SV_Target {
     float ndl = saturate(dot(n, sun_dir));
     float ndl_geo = saturate(dot(ng, sun_dir));
 
-    // Shadow factor darkens only the direct sun term; ambient keeps shaded faces readable.
-    float shadow = lerp(1.0, shadow_visibility(i.world_pos, ng, ndl_geo), saturate(g_params.z));
+    // Shadow factor darkens only the direct sun term; skip the 9-tap PCF lookup when shadows
+    // are disabled or the face is geometrically turned away from the sun.
+    float shadow_str = saturate(g_params.z);
+    float shadow = 1.0;
+    if (shadow_str > 0.001) {
+        if (ndl_geo > 0.001) {
+            shadow = lerp(1.0, shadow_visibility(i.world_pos, ng, ndl_geo), shadow_str);
+        } else {
+            shadow = 1.0 - shadow_str;
+        }
+    }
     float3 sun = g_sun_color.rgb * (ndl * shadow);
 
     // Hemisphere ambient: ground bounce at the bottom, sky dome above. The ambient sky color
@@ -294,7 +336,8 @@ float4 world_ps(WorldVSOut i) : SV_Target {
         if (metal > 0.5) {
             float3 Rv = reflect(-V, n);
             float3 env = lerp(g_sky_horizon.rgb, g_sky_zenith.rgb, saturate(Rv.y * 0.5 + 0.5));
-            color += albedo * env * (0.50 * micro * saturate(0.35 + 0.65 * ndv));
+            float3 F_metal = lerp(albedo, float3(1.0, 1.0, 1.0), pow(1.0 - ndv, 5.0));
+            color += F_metal * env * (0.50 * micro);
         }
     }
 
@@ -312,11 +355,12 @@ float4 world_ps(WorldVSOut i) : SV_Target {
     uint light_count = (uint)clamp(g_light_info.x + 0.5, 0.0, (float)MAX_LIGHTS);
     [loop] for (uint li = 0u; li < light_count; li++) {
         float4 lp = g_lights[li * 2u];
-        float4 lc = g_lights[li * 2u + 1u];
         float3 ld = lp.xyz - i.world_pos;
         float d2 = dot(ld, ld);
         float r2 = max(lp.w * lp.w, 1e-4);
-        float att = saturate(1.0 - d2 / r2);
+        if (d2 >= r2) continue;
+        float4 lc = g_lights[li * 2u + 1u];
+        float att = 1.0 - d2 / r2;
         att *= att;
         float3 ldir = ld * rsqrt(max(d2, 1e-4));
         float lndl = saturate(dot(n, ldir));

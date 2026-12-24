@@ -61,6 +61,10 @@ A state is `BlockState { name, properties }` where `name` is canonical `namespac
 - `registry.len()`, `registry.get_view(id)`, `registry.get(id)` (cloned)
 
 Duplicate property orders return the same id; ids are assigned in first-seen order.
+Hot paths avoid redundant clones/sorts: already-sorted properties skip the clone+sort in
+`properties_key` / `BlockState.key` / `BlockState.new`, `parse_properties` sorts its result in
+place, `BlockState.namespace`/`path` slice without calling `split_name`, and `intern` moves its
+freshly built state into the registry instead of cloning it again.
 
 ## Blockstate JSON resolution
 
@@ -109,6 +113,31 @@ walks `parent` upward child → parent:
 use the primary model; multipart unions every matching part; if matched model files are missing
 the block-named model `block/<path>` is tried as a last resort. A missing blockstate returns
 `None`.
+
+### BakeCache
+
+`BakeCache` memoizes parsed blockstate JSON (`ns:path`), parsed raw model JSON (`ns:path`),
+baked `BakedModel` quads (`ns:path`) and baked state results (`BlockState.key()`), plus a
+per-model resolved `#var` texture-ref table used while baking. Share one cache across a whole
+registry bake so shared parent chains/models are parsed and baked once:
+
+- `let cache = BakeCache.new()`
+- `bake_model_cached(pack, model_ref, mut cache) -> Option<BakedModel>`
+- `resolve_models_cached(pack, state, mut cache) -> Vec<ModelRef>`
+- `resolve_model_cached(pack, state, mut cache) -> Option<ModelRef>`
+- `bake_state_cached(pack, state, mut cache) -> Option<BakedModel>`
+- `bake_state_subset_fallback_cached(pack, state, mut cache) -> Option<BakedModel>` — legacy
+  compatible variant-property subset fallback for blockstates whose variant keys omit extra
+  world properties (called after an exact bake miss; uses parsed variants + cached model
+  availability in O(#variants) instead of enumerating up to 2^n property subsets, preserving the
+  descending-bitmask chosen model). Multipart blockstates are monotone under property dropping,
+  so a failed exact bake implies all subsets fail; duplicate-key exotic states fall back to the
+  literal loop.
+- `BakeCache.cached_{blockstate,raw_model,model,state}_count(cache)` for diagnostics/tests.
+
+Existing `bake_model` / `resolve_models` / `resolve_model` / `bake_state` signatures are
+unchanged and use a fresh cache internally. `resolve_texture_ref` uses fixed 16-slot scratch
+cycle tracking (no per-call heap `Map`), and face `#var` lookups are memoized per model bake.
 
 ### Output layout
 
@@ -239,7 +268,9 @@ modern bake falls back to the magenta checker.
 - **Layout detection:** `Pack.layout_kind(pack)` (alias `pack_layout_kind`) returns
   `LayoutKind { Modern, Legacy, Unknown }`; `pack_has_legacy_textures(pack)` /
   `pack_has_modern_textures(pack)` test for `assets/minecraft/textures/blocks/*.png` and
-  `assets/minecraft/textures/block/*.png`. A pack with legacy `textures/blocks` and **no**
+  `assets/minecraft/textures/block/*.png`. Detection collects all three layout facts in one
+  `list_paths("assets/minecraft/")` pass and filters in memory (one zip central-directory scan
+  per layout check; `augment_legacy_pack_forced` does not rescan for legacy textures). A pack with legacy `textures/blocks` and **no**
   modern `textures/block` is `Legacy` (the 1.8.9 jar's old blockstates included); a pack with
   modern `textures/block` or blockstates without legacy textures is `Modern`; no textures and
   no blockstates is `Unknown`.
@@ -291,7 +322,8 @@ modern bake falls back to the magenta checker.
   alias table, modern no-op + forced mode, synthesis + bake of cubes/grass/leaves/logs/water,
   stairs/slab/fence/cross/torch geometry and orientation, missing textures reported in
   `missed`, namespace/duplicate handling, and a real-1.8.9-jar synthesis test when the jar is
-  installed). `mcdata` now has 35 tests.
+  installed). `mcdata` now has 38 tests (including `BakeCache` equivalence and legacy-subset
+  fallback equivalence tests in `mcdata_tests.blood`).
 
 ## Validation against a real client jar
 

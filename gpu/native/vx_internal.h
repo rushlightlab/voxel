@@ -372,6 +372,11 @@ typedef struct VxApp {
     ID3D12CommandAllocator *upload_alloc;
     ID3D12GraphicsCommandList *upload_cmd;
     uint64_t upload_fence_value;
+    bool upload_batching;
+    ID3D12Resource **batch_temp_res;
+    uint32_t batch_temp_count;
+    uint32_t batch_temp_cap;
+    bool gpu_idle_since_submit;
 
     // --- DXR 1.1 path-traced stills (offscreen only; raster viewport untouched) ---
     bool dxr_ok;                    // ray tracing tier >= 1.1, VX_NO_DXR not set, pipeline created
@@ -419,6 +424,10 @@ typedef struct VxApp {
     bool post_done;             // post chain ran this frame (back buffer holds the graded image)
     bool shadow_active;         // between vx_shadow_begin and vx_shadow_end
     bool frame_shadow_valid;    // a shadow pass completed in this frame
+    uint32_t world_bound_mode;  // 0=none, 1=opaque, 2=water, 3=blend
+    bool sky_drawn;             // Early-Z sky pass already recorded for this scene
+    bool scene_need_bloom;      // bloom / halation / god-rays / star filter active this scene
+    bool scene_need_godray;     // god-rays active and sun visible this scene
     uint32_t frame_buffer_index;
     bool frame_drew;
     // Scene bindings saved at vx_scene_begin so later draws can rebind root state.

@@ -44,18 +44,57 @@ pub struct LegacyReport {
     pub missed: Vec<str>,
 }
 
-/// True when the pack contains at least one `assets/minecraft/textures/block/*.png` entry (the
-/// post-1.13 flat texture layout; legacy jars use `textures/blocks/`).
-pub fn pack_has_modern_textures(pack: Pack) -> bool needs { std.sys.Fs } {
-    let tex = pack.list_paths("assets/minecraft/textures/block/")
+@derive(Copy)
+priv struct LayoutScan {
+    has_legacy_tex: bool,
+    has_modern_tex: bool,
+    has_blockstate_json: bool,
+}
+
+/// One `list_paths` pass (a single zip central-directory walk) collecting every layout fact the
+/// modern/legacy probes need, instead of rescanning the jar once per prefix.
+priv fn scan_pack_layout(pack: Pack) -> LayoutScan needs { std.sys.Fs } {
+    let paths = pack.list_paths("assets/minecraft/")
+    let has_legacy: bool = false
+    let has_modern: bool = false
+    let has_bs: bool = false
     let i: u64 = 0u64
-    while i < tex.len() {
-        if tex[i].ends_with(".png") {
-            return true
+    while i < paths.len() {
+        let p: str = paths.view_of()[i]
+        if !has_modern && p.starts_with("assets/minecraft/textures/block/") && p.ends_with(".png") {
+            has_modern = true
+        } else if !has_legacy && p.starts_with("assets/minecraft/textures/blocks/") && p.ends_with(".png") {
+            has_legacy = true
+        }
+        if !has_bs && p.starts_with("assets/minecraft/blockstates/") && p.ends_with(".json") {
+            has_bs = true
         }
         i += 1u64
     }
-    false
+    LayoutScan {
+        has_legacy_tex: has_legacy,
+        has_modern_tex: has_modern,
+        has_blockstate_json: has_bs,
+    }
+}
+
+priv fn layout_of_scan(scan: LayoutScan) -> LayoutKind {
+    if scan.has_legacy_tex && !scan.has_modern_tex {
+        return .Legacy
+    }
+    if scan.has_blockstate_json {
+        return .Modern
+    }
+    if scan.has_legacy_tex {
+        return .Legacy
+    }
+    .Unknown
+}
+
+/// True when the pack contains at least one `assets/minecraft/textures/block/*.png` entry (the
+/// post-1.13 flat texture layout; legacy jars use `textures/blocks/`).
+pub fn pack_has_modern_textures(pack: Pack) -> bool needs { std.sys.Fs } {
+    scan_pack_layout(pack).has_modern_tex
 }
 
 /// Legacy when the pack ships `textures/blocks/*.png` and no modern `textures/block/*.png`
@@ -63,35 +102,12 @@ pub fn pack_has_modern_textures(pack: Pack) -> bool needs { std.sys.Fs } {
 /// they use legacy names/textures and no `textures/block/`), Modern when it has modern
 /// `textures/block/*.png` or any blockstates without legacy textures, Unknown otherwise.
 pub fn pack_layout_kind(pack: Pack) -> LayoutKind needs { std.sys.Fs } {
-    let legacy_tex = pack_has_legacy_textures(pack)
-    if legacy_tex && !pack_has_modern_textures(pack) {
-        return .Legacy
-    }
-    let bs = pack.list_paths("assets/minecraft/blockstates/")
-    let i: u64 = 0u64
-    while i < bs.len() {
-        if bs[i].ends_with(".json") {
-            return .Modern
-        }
-        i += 1u64
-    }
-    if legacy_tex {
-        return .Legacy
-    }
-    .Unknown
+    layout_of_scan(scan_pack_layout(pack))
 }
 
 /// True when the pack contains at least one `assets/minecraft/textures/blocks/*.png` entry.
 pub fn pack_has_legacy_textures(pack: Pack) -> bool needs { std.sys.Fs } {
-    let tex = pack.list_paths("assets/minecraft/textures/blocks/")
-    let i: u64 = 0u64
-    while i < tex.len() {
-        if tex[i].ends_with(".png") {
-            return true
-        }
-        i += 1u64
-    }
-    false
+    scan_pack_layout(pack).has_legacy_tex
 }
 
 pub fn Pack.layout_kind(pack: Pack) -> LayoutKind needs { std.sys.Fs } {
@@ -1708,7 +1724,8 @@ pub fn augment_legacy_pack(mut pack: Pack, state_names: [str]) -> LegacyReport n
 /// Like `augment_legacy_pack` but synthesizes whenever legacy textures exist, even when the pack
 /// also carries blockstates (mixed packs / `--legacy-assets on`).
 pub fn augment_legacy_pack_forced(mut pack: Pack, state_names: [str]) -> LegacyReport needs { std.sys.Fs } {
-    let layout = pack_layout_kind(pack)
+    let scan = scan_pack_layout(pack)
+    let layout = layout_of_scan(scan)
     let missed: Vec<str> = Vec.new<str>()
     let report = LegacyReport {
         layout: layout,
@@ -1718,7 +1735,7 @@ pub fn augment_legacy_pack_forced(mut pack: Pack, state_names: [str]) -> LegacyR
         aliased_textures: 0u64,
         missed: missed,
     }
-    if !pack_has_legacy_textures(pack) {
+    if !scan.has_legacy_tex {
         return report
     }
     augment_into(mut pack, state_names, move report)

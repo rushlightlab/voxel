@@ -86,6 +86,42 @@ pub struct BakedModel {
     pub quads: Vec<BakedQuad>,
 }
 
+/// Shared memoization used while baking a whole registry: parsed blockstate/raw-model JSON,
+/// baked model quads, and baked state results keyed by canonical paths / state keys. The pack
+/// must not change while a cache is in use. All fields are private; use the cached helpers
+/// (`bake_model_cached`, `bake_state_cached`, ...) or `MeshTable` baking.
+pub struct BakeCache {
+    priv blockstates: Map<str, Option<BlockstateDef>>,
+    priv raw_models: Map<str, Option<RawModel>>,
+    priv baked_models: Map<str, Option<BakedModel>>,
+    priv baked_states: Map<str, Option<BakedModel>>,
+}
+
+pub fn BakeCache.new() -> BakeCache {
+    BakeCache {
+        blockstates: Map.new<str, Option<BlockstateDef>>(),
+        raw_models: Map.new<str, Option<RawModel>>(),
+        baked_models: Map.new<str, Option<BakedModel>>(),
+        baked_states: Map.new<str, Option<BakedModel>>(),
+    }
+}
+
+pub fn BakeCache.cached_blockstate_count(cache: BakeCache) -> u64 {
+    cache.blockstates.len()
+}
+
+pub fn BakeCache.cached_raw_model_count(cache: BakeCache) -> u64 {
+    cache.raw_models.len()
+}
+
+pub fn BakeCache.cached_model_count(cache: BakeCache) -> u64 {
+    cache.baked_models.len()
+}
+
+pub fn BakeCache.cached_state_count(cache: BakeCache) -> u64 {
+    cache.baked_states.len()
+}
+
 pub fn clone_quad(q: BakedQuad) -> BakedQuad {
     BakedQuad {
         positions: q.positions,
@@ -354,19 +390,32 @@ priv fn parse_raw_model(bytes: [u8]) -> Option<RawModel> {
 // ---------------------------------------------------------------------------
 
 /// Resolves a `#var` texture reference through merged textures and strips the default
-/// `minecraft:` namespace; unresolved references are returned as-is.
+/// `minecraft:` namespace; unresolved references are returned as-is. Allocation-free cycle
+/// tracking (fixed 16-slot scratch array, matching the 16-reference step cap).
 pub fn resolve_texture_ref(raw: str, textures: Map<str, str>) -> str {
     if raw.starts_with("#") {
         let current: str = raw[1u64..raw.len()].clone()
-        let seen: Map<str, bool> = Map.new()
+        let seen: [str; 16] = [
+            "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "",
+        ]
         let steps: u32 = 0u32
         while steps < 16u32 {
-            if seen.contains(current) {
+            let si: u64 = 0u64
+            let dup: bool = false
+            while si < steps.to_u64() {
+                if seen[si] == current {
+                    dup = true
+                    break
+                }
+                si += 1u64
+            }
+            if dup {
                 break
             }
-            seen.insert(current.clone(), true)
-            match textures.lookup(current.clone()) {
-                .Some(next) => {
+            seen[steps.to_u64()] = current.clone()
+            match textures.get_view_str(current) {
+                .Some(next_view) => {
+                    let next: str = next_view.to_owned()
                     if next.starts_with("#") {
                         current = next[1u64..next.len()].clone()
                     } else {
@@ -395,55 +444,140 @@ pub fn normalize_texture(name: str) -> str {
 /// Returns `.None` when the root model file is missing or unparseable; a cycle or missing
 /// terminal parent simply ends the chain (e.g. `builtin/generated`, `item/generated`).
 pub fn bake_model(pack: Pack, model_ref: ModelRef) -> Option<BakedModel> needs { std.sys.Fs } {
+    let cache = BakeCache.new()
+    bake_model_cached(pack, model_ref, mut cache)
+}
+
+/// Cached form of `bake_model`: raw JSON and baked quads are memoized in `cache`, so shared
+/// parent chains and repeated model references are parsed/baked only once.
+pub fn bake_model_cached(
+    pack: Pack, model_ref: ModelRef, mut cache: BakeCache,
+) -> Option<BakedModel> needs { std.sys.Fs } {
+    let key = model_ref.canonical()
+    if !ensure_baked_model(pack, model_ref, mut cache) {
+        return .None
+    }
+    match cache.baked_models.get_view(key) {
+        .Some(entry) => {
+            match entry {
+                .Some(bm) => .Some(clone_baked_model(bm)),
+                .None => .None,
+            }
+        },
+        .None => .None,
+    }
+}
+
+/// Deep copy of a baked model (quads + texture names).
+pub fn clone_baked_model(bm: view BakedModel) -> BakedModel {
+    let quads: Vec<BakedQuad> = Vec.with_capacity<BakedQuad>(bm.quads.len())
+    for q in bm.quads.view_of() {
+        quads.push(clone_quad(q))
+    }
+    BakedModel { quads: quads }
+}
+
+/// Appends clones of `model_ref`'s baked quads to `quads`; returns whether the model exists.
+priv fn append_model_cached(
+    pack: Pack, model_ref: ModelRef, mut cache: BakeCache, mut quads: Vec<BakedQuad>,
+) -> bool needs { std.sys.Fs } {
+    let key = model_ref.canonical()
+    if !ensure_baked_model(pack, model_ref, mut cache) {
+        return false
+    }
+    match cache.baked_models.get_view(key) {
+        .Some(entry) => {
+            match entry {
+                .Some(bm) => {
+                    for q in bm.quads.view_of() {
+                        quads.push(clone_quad(q))
+                    }
+                    true
+                },
+                .None => false,
+            }
+        },
+        .None => false,
+    }
+}
+
+/// Populates the model cache for `model_ref`; returns true when the root model exists and
+/// parsed (even if it bakes to zero quads).
+pub fn ensure_baked_model(
+    pack: Pack, model_ref: ModelRef, mut cache: BakeCache,
+) -> bool needs { std.sys.Fs } {
+    let root_key = model_ref.canonical()
+    let already: Option<bool> = match cache.baked_models.get_view(root_key) {
+        .Some(entry) => match entry {
+            .Some(_) => Option.Some(true),
+            .None => Option.Some(false),
+        },
+        .None => Option.None,
+    }
+    match already {
+        .Some(ok) => return ok,
+        .None => {}
+    }
+
     let merged: Map<str, str> = Map.new()
     let visited: Map<str, bool> = Map.new()
-    let elements: Option<Vec<RawElement>> = Option.None
+    let elements_key: Option<str> = Option.None
     let current = ModelRef { ns: model_ref.ns.clone(), path: model_ref.path.clone() }
     let depth: u32 = 0u32
     let first: bool = true
+    let failed_root: bool = false
 
     while depth < MODEL_DEPTH_CAP {
-        let key = current.canonical()
-        if visited.contains(key) {
+        let raw_key = current.canonical()
+        if visited.contains(raw_key) {
             break
         }
-        visited.insert(key.clone(), true)
-        let asset = "models/${current.path}.json"
-        let raw_bytes: Vec<u8> = match pack.read_asset(current.ns, asset) {
-            .Some(b) => b,
-            .None => {
-                if first {
-                    return .None
-                }
-                break
-            },
-        }
-        let .Some(raw_model) = parse_raw_model(raw_bytes.view_of()) else {
-            if first {
-                return .None
+        visited.insert(raw_key.clone(), true)
+        if cache.raw_models.get_view(raw_key) is .None {
+            let asset = "models/${current.path}.json"
+            let parsed: Option<RawModel> = match pack.read_asset(current.ns, asset) {
+                .Some(bytes) => parse_raw_model(bytes.view_of()),
+                .None => Option.None,
             }
-            break
+            cache.raw_models.insert(raw_key.clone(), parsed)
         }
-        let RawModel { parent, textures, elements: raw_elements } = raw_model
-        // Child textures override parent textures: traversal goes child -> parent, first wins.
-        for k in textures.keys_view() {
-            if !merged.contains(k) {
-                match textures.get_view(k) {
-                    .Some(tv) => {
-                        merged.insert(k.clone(), tv.to_owned())
+        let parent_next: Option<ModelRef> = Option.None
+        let raw_missing: bool = false
+        match cache.raw_models.get_view(raw_key) {
+            .Some(entry) => {
+                match entry {
+                    .Some(raw) => {
+                        // Child textures override parent textures: traversal goes child -> parent,
+                        // first value wins.
+                        for k in raw.textures.keys_view() {
+                            if !merged.contains(k) {
+                                match raw.textures.get_view(k) {
+                                    .Some(tv) => merged.insert(k.clone(), tv.to_owned()),
+                                    .None => {}
+                                }
+                            }
+                        }
+                        if elements_key.is_none() && raw.elements is .Some(_) {
+                            elements_key = Option.Some(raw_key.clone())
+                        }
+                        match raw.parent {
+                            .Some(p) => parent_next = Option.Some(ModelRef.clone_ref(p)),
+                            .None => {}
+                        }
                     },
-                    .None => {}
+                    .None => raw_missing = true,
                 }
-            }
+            },
+            .None => raw_missing = true,
         }
-        if elements.is_none() {
-            match raw_elements {
-                .Some(list) => elements = Option.Some(list),
-                .None => {}
+        if raw_missing {
+            if first {
+                failed_root = true
             }
+            break
         }
         first = false
-        match parent {
+        match parent_next {
             .Some(p) => {
                 current = p
                 depth += 1u32
@@ -452,16 +586,45 @@ pub fn bake_model(pack: Pack, model_ref: ModelRef) -> Option<BakedModel> needs {
         }
     }
 
+    if failed_root {
+        cache.baked_models.insert(root_key, Option.None)
+        return false
+    }
+
     let quads: Vec<BakedQuad> = []
-    match elements {
-        .Some(list) => {
-            for el in list {
-                bake_element(el, merged, mut quads)
+    match elements_key {
+        .Some(ek) => {
+            match cache.raw_models.get_view(ek) {
+                .Some(entry) => {
+                    match entry {
+                        .Some(raw) => {
+                            match raw.elements {
+                                .Some(list) => {
+                                    // Per-model resolved texture-ref table (#var -> name) so a
+                                    // face variable shared by several faces resolves only once.
+                                    let resolved_refs: Map<str, str> = Map.new()
+                                    for el in list {
+                                        bake_element(el, merged, mut resolved_refs, mut quads)
+                                    }
+                                },
+                                .None => {}
+                            }
+                        },
+                        .None => {}
+                    }
+                },
+                .None => {}
             }
         },
         .None => {}
     }
-    .Some(BakedModel { quads: quads })
+
+    let stored: Vec<BakedQuad> = Vec.with_capacity<BakedQuad>(quads.len())
+    for q in quads.view_of() {
+        stored.push(clone_quad(q))
+    }
+    cache.baked_models.insert(root_key, Option.Some(BakedModel { quads: stored }))
+    true
 }
 
 priv fn ratio(num: f32, den: f32) -> f32 {
@@ -661,7 +824,28 @@ priv fn rotate_uv(u: f32, v: f32, rect: [f32; 4], deg: u16) -> (f32, f32) {
     }
 }
 
-priv fn bake_element(el: RawElement, textures: Map<str, str>, mut quads: Vec<BakedQuad>) {
+/// Resolves a face texture ref through the model's `#var` table, memoizing `#var` results in
+/// `resolved_refs` (shared across all elements/faces of one model bake).
+priv fn resolve_face_texture(
+    raw_face: str, textures: Map<str, str>, mut resolved_refs: Map<str, str>,
+) -> str {
+    if raw_face.starts_with("#") {
+        match resolved_refs.get_view(raw_face) {
+            .Some(v) => return v.to_owned(),
+            .None => {}
+        }
+        let resolved = resolve_texture_ref(raw_face, textures)
+        resolved_refs.insert(raw_face.clone(), resolved.clone())
+        resolved
+    } else {
+        normalize_texture(raw_face)
+    }
+}
+
+priv fn bake_element(
+    el: view RawElement, textures: Map<str, str>, mut resolved_refs: Map<str, str>,
+    mut quads: Vec<BakedQuad>,
+) {
     for f in el.faces {
         let rect: [f32; 4] = match f.uv {
             .Some(u) => u,
@@ -692,7 +876,7 @@ priv fn bake_element(el: RawElement, textures: Map<str, str>, mut quads: Vec<Bak
             .Some(rot) => rotate_vector(base_normal, rot.axis, rot.angle),
             .None => base_normal,
         }
-        let texture = resolve_texture_ref(f.texture, textures)
+        let texture = resolve_face_texture(f.texture, textures, mut resolved_refs)
         quads.push(BakedQuad {
             positions: positions,
             normal: normal,

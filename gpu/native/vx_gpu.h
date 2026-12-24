@@ -539,6 +539,16 @@ bool vx_fx_draw(uint64_t handle, float time_seconds);
 /// was open).
 uint64_t vx_frame_end(uint64_t handle);
 
+/// Begins a batched GPU upload: opens the upload command list once so subsequent
+/// vx_mesh_upload / vx_texarray_create calls record copies into the same command list and
+/// defer staging buffer release until vx_upload_end submits once and waits once on the fence.
+/// Must be called between frames (not while a frame or another upload batch is open).
+bool vx_upload_begin(uint64_t handle);
+
+/// Ends a batched GPU upload started by vx_upload_begin: closes and executes the upload
+/// command list once, waits once on the fence, and releases all deferred staging buffers.
+bool vx_upload_end(uint64_t handle);
+
 /// Uploads a static world mesh: copies `vertex_count` VxWorldVertex and `index_count` uint32
 /// indices (must be non-zero, indices reference vertices) into DEFAULT-heap vertex/index
 /// buffers via UPLOAD-heap staging with a fence wait. The caller's memory is copied before the

@@ -182,22 +182,79 @@ priv fn Reader.take_u8(mut r: Reader) -> u8 fails { Error } {
     b
 }
 
+@overflow(wrap)
 priv fn Reader.take_u16(mut r: Reader) -> u16 fails { Error } {
-    let hi = r.take_u8()?.to_u16()
-    let lo = r.take_u8()?.to_u16()
-    (hi << 8u16) | lo
+    let p = r.pos
+    if p > r.data.len() || r.data.len() - p < 2u64 { fail .Truncated }
+    let v = (r.data[p].to_u16() << 8u16) | r.data[p + 1u64].to_u16()
+    r.pos = p + 2u64
+    v
 }
 
+@overflow(wrap)
 priv fn Reader.take_u32(mut r: Reader) -> u32 fails { Error } {
-    let hi = r.take_u16()?.to_u32()
-    let lo = r.take_u16()?.to_u32()
-    (hi << 16u32) | lo
+    let p = r.pos
+    if p > r.data.len() || r.data.len() - p < 4u64 { fail .Truncated }
+    let v = (r.data[p].to_u32() << 24u32)
+        | (r.data[p + 1u64].to_u32() << 16u32)
+        | (r.data[p + 2u64].to_u32() << 8u32)
+        | r.data[p + 3u64].to_u32()
+    r.pos = p + 4u64
+    v
 }
 
+@overflow(wrap)
 priv fn Reader.take_u64(mut r: Reader) -> u64 fails { Error } {
-    let hi = r.take_u32()?.to_u64()
-    let lo = r.take_u32()?.to_u64()
-    (hi << 32u64) | lo
+    let p = r.pos
+    if p > r.data.len() || r.data.len() - p < 8u64 { fail .Truncated }
+    let hi = (r.data[p].to_u32() << 24u32)
+        | (r.data[p + 1u64].to_u32() << 16u32)
+        | (r.data[p + 2u64].to_u32() << 8u32)
+        | r.data[p + 3u64].to_u32()
+    let lo = (r.data[p + 4u64].to_u32() << 24u32)
+        | (r.data[p + 5u64].to_u32() << 16u32)
+        | (r.data[p + 6u64].to_u32() << 8u32)
+        | r.data[p + 7u64].to_u32()
+    r.pos = p + 8u64
+    (hi.to_u64() << 32u64) | lo.to_u64()
+}
+
+@overflow(wrap)
+priv fn read_be_i32_array(data: [u8], start: u64, n: u64) -> Vec<i32> {
+    let items: Vec<i32> = Vec.with_capacity<i32>(n)
+    let p = start
+    let i: u64 = 0u64
+    while i < n {
+        let v = (data[p].to_u32() << 24u32)
+            | (data[p + 1u64].to_u32() << 16u32)
+            | (data[p + 2u64].to_u32() << 8u32)
+            | data[p + 3u64].to_u32()
+        items.push(v.to_i32())
+        p += 4u64
+        i += 1u64
+    }
+    items
+}
+
+@overflow(wrap)
+priv fn read_be_i64_array(data: [u8], start: u64, n: u64) -> Vec<i64> {
+    let items: Vec<i64> = Vec.with_capacity<i64>(n)
+    let p = start
+    let i: u64 = 0u64
+    while i < n {
+        let hi = (data[p].to_u32() << 24u32)
+            | (data[p + 1u64].to_u32() << 16u32)
+            | (data[p + 2u64].to_u32() << 8u32)
+            | data[p + 3u64].to_u32()
+        let lo = (data[p + 4u64].to_u32() << 24u32)
+            | (data[p + 5u64].to_u32() << 16u32)
+            | (data[p + 6u64].to_u32() << 8u32)
+            | data[p + 7u64].to_u32()
+        items.push(((hi.to_u64() << 32u64) | lo.to_u64()).to_i64())
+        p += 8u64
+        i += 1u64
+    }
+    items
 }
 
 /// Reads an i32 length prefix and rejects negative or over-cap values.
@@ -289,19 +346,15 @@ priv fn Reader.parse_payload(mut r: Reader, tag: u8) -> Value fails { Error } {
     if tag == TAG_INT_ARRAY {
         let n = r.take_len(MAX_ARRAY_ITEMS)?
         if n > (r.data.len() - r.pos) / 4u64 { fail .Truncated }
-        let items: Vec<i32> = Vec.with_capacity<i32>(n)
-        for _: u64 in 0u64..n {
-            items.push(r.take_u32()?.to_i32())
-        }
+        let items = read_be_i32_array(r.data, r.pos, n)
+        r.pos += n * 4u64
         return .IntArray(items)
     }
     if tag == TAG_LONG_ARRAY {
         let n = r.take_len(MAX_ARRAY_ITEMS)?
         if n > (r.data.len() - r.pos) / 8u64 { fail .Truncated }
-        let items: Vec<i64> = Vec.with_capacity<i64>(n)
-        for _: u64 in 0u64..n {
-            items.push(r.take_u64()?.to_i64())
-        }
+        let items = read_be_i64_array(r.data, r.pos, n)
+        r.pos += n * 8u64
         return .LongArray(items)
     }
     fail .BadTag(tag)

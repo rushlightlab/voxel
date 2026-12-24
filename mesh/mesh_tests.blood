@@ -1842,3 +1842,325 @@ test "override: translucent native group preserved on tint-only or out-of-scope 
     assert mb.quads == 6u64
     }
 }
+
+// ---------------------------------------------------------------------------
+// Slice 2C: BakeCache compat, proportional buffers/Y bounds, AO flip, par textures
+// ---------------------------------------------------------------------------
+
+test "bake_state_compat picks subset models in legacy descending-bitmask order" {
+    provide { std.sys.SystemFs } {
+    let pack = mcdata.Pack.new()
+    pack.add_memory("textures/block/stone.png", solid_png(16u32, 16u32, 128u8, 128u8, 132u8, 255u8).view_of())
+    // Distinct tintindex per model identifies which variant model was selected.
+    let tex6 = "{\"textures\":{\"all\":\"block/stone\"},\"elements\":[{\"from\":[0,0,0],\"to\":[16,8,16],\"faces\":{\"up\":{\"texture\":\"#all\",\"cullface\":\"up\",\"tintindex\":6}}}]}"
+    let tex5 = "{\"textures\":{\"all\":\"block/stone\"},\"elements\":[{\"from\":[0,0,0],\"to\":[16,8,16],\"faces\":{\"up\":{\"texture\":\"#all\",\"cullface\":\"up\",\"tintindex\":5}}}]}"
+    let tex1 = "{\"textures\":{\"all\":\"block/stone\"},\"elements\":[{\"from\":[0,0,0],\"to\":[16,8,16],\"faces\":{\"up\":{\"texture\":\"#all\",\"cullface\":\"up\",\"tintindex\":1}}}]}"
+    let tex0 = "{\"textures\":{\"all\":\"block/stone\"},\"elements\":[{\"from\":[0,0,0],\"to\":[16,8,16],\"faces\":{\"up\":{\"texture\":\"#all\",\"cullface\":\"up\",\"tintindex\":0}}}]}"
+    pack.add_memory("models/block/m6.json", std.bytes.of_str(tex6).view_of())
+    pack.add_memory("models/block/m5.json", std.bytes.of_str(tex5).view_of())
+    pack.add_memory("models/block/m1.json", std.bytes.of_str(tex1).view_of())
+    pack.add_memory("models/block/m0.json", std.bytes.of_str(tex0).view_of())
+    pack.add_memory("blockstates/tricky_a.json", std.bytes.of_str("{\"variants\":{\"a=1,b=2,c=3\":\"block/broken\",\"b=2,c=3\":\"block/m6\",\"a=1,c=3\":\"block/m5\",\"a=1\":\"block/m1\",\"\":\"block/m0\"}}").view_of())
+    pack.add_memory("blockstates/tricky_b.json", std.bytes.of_str("{\"variants\":{\"a=1,b=2,c=3\":\"block/broken\",\"b=2,c=3\":\"block/broken2\",\"a=1,c=3\":\"block/m5\",\"a=1\":\"block/m1\",\"\":\"block/m0\"}}").view_of())
+    pack.add_memory("blockstates/tricky_c.json", std.bytes.of_str("{\"variants\":{\"a=1,b=2,c=3\":\"block/broken\",\"a=1\":\"block/m1\",\"\":\"block/m0\"}}").view_of())
+
+    let registry = mcdata.BlockStateRegistry.new()
+    let props: Vec<mcdata.Property> = [
+        mcdata.Property { key: "a", value: "1" },
+        mcdata.Property { key: "b", value: "2" },
+        mcdata.Property { key: "c", value: "3" },
+    ]
+    let id_a = registry.intern("minecraft:tricky_a", props)
+    let id_b = registry.intern("minecraft:tricky_b", props)
+    let id_c = registry.intern("minecraft:tricky_c", props)
+    let table = bake_registry(pack, registry)
+    assert table.missing_models == 0u64
+    match table.entry_view(id_a) {
+        .Some(e) => {
+            assert e.quads.len() == 1u64
+            assert e.quads.view_of()[0u64].tintindex == 6i32
+        },
+        .None => assert false,
+    }
+    match table.entry_view(id_b) {
+        .Some(e) => {
+            assert e.quads.len() == 1u64
+            assert e.quads.view_of()[0u64].tintindex == 5i32
+        },
+        .None => assert false,
+    }
+    match table.entry_view(id_c) {
+        .Some(e) => {
+            assert e.quads.len() == 1u64
+            // Max proper mask 6 has no exact variant; the "" variant model wins (legacy order).
+            assert e.quads.view_of()[0u64].tintindex == 0i32
+        },
+        .None => assert false,
+    }
+    }
+}
+
+test "MeshBuffers sizing scales with sections and Y bounds are conservative" {
+    provide { std.sys.SystemFs } {
+    let c0 = mesh_buffer_caps(0u64)
+    assert c0 == (0u64, 0u64, 0u64, 0u64)
+    let c1 = mesh_buffer_caps(1u64)
+    assert c1 == (6144u64, 9216u64, 1152u64, 1728u64)
+    let c5 = mesh_buffer_caps(5u64)
+    assert c5 == (30720u64, 46080u64, 5760u64, 8640u64)
+    let c24 = mesh_buffer_caps(24u64)
+    assert c24 == (65536u64, 98304u64, 8192u64, 12288u64)
+    let c100 = mesh_buffer_caps(100u64)
+    assert c100 == (65536u64, 98304u64, 8192u64, 12288u64)
+
+    let pack = tint_pack()
+    let registry = mcdata.BlockStateRegistry.new()
+    let air_id = registry.intern("minecraft:air", Vec.new<mcdata.Property>())
+    let stone_id = registry.intern("minecraft:stone", Vec.new<mcdata.Property>())
+    let water_id = registry.intern("minecraft:water", Vec.new<mcdata.Property>())
+    let table = bake_registry(pack, registry)
+
+    // Empty chunk: no sections -> zero pre-allocation, empty buffers, zero bounds.
+    let empty_chunk = ChunkData { cx: 2i32, cz: 3i32, sections: Vec.new<SectionData>() }
+    let empty_set = ChunkSet.new()
+    empty_set.insert(empty_chunk)
+    let me = mesh_chunk_at(empty_set, 2i32, 3i32, table, TintLookup.none())
+    assert me.quads == 0u64 && me.translucent_quads == 0u64
+    assert me.vertices.cap() == 0u64 && me.indices.cap() == 0u64
+    assert me.min_y == 0i32 && me.max_y == 0i32
+    assert me.trans_min_y == 0i32 && me.trans_max_y == 0i32
+
+    // Single section with a stone cube at world y=64..65 (section y=4, local y=0).
+    let sec4 = make_section(4i32, air_id, [(0u64, stone_id)])
+    let set = ChunkSet.new()
+    set.insert(ChunkData { cx: 0i32, cz: 0i32, sections: [sec4] })
+    let m = mesh_chunk_at(set, 0i32, 0i32, table, TintLookup.none())
+    assert m.quads == 6u64
+    assert m.min_y == 64i32 && m.max_y == 65i32
+    assert m.translucent_quads == 0u64
+    assert m.trans_min_y == 0i32 && m.trans_max_y == 0i32
+    // One-section buffers reserve proportional capacities (not the old 65536/98304/8192/12288).
+    assert m.vertices.cap() == c1.0 && m.indices.cap() == c1.1
+    assert m.translucent_vertices.cap() <= 2048u64 && m.translucent_indices.cap() <= 3072u64
+    assert m.vertices.cap() < 65536u64
+    assert m.indices.cap() < 98304u64
+
+    // Negative section Y: world y=-16..-15.
+    let secn = make_section(-1i32, air_id, [(0u64, stone_id)])
+    let setn = ChunkSet.new()
+    setn.insert(ChunkData { cx: 0i32, cz: 0i32, sections: [secn] })
+    let mn = mesh_chunk_at(setn, 0i32, 0i32, table, TintLookup.none())
+    assert mn.quads == 6u64
+    assert mn.min_y == -16i32 && mn.max_y == -15i32
+
+    // Translucent-only chunk: opaque bounds stay 0/0, translucent bounds cover the water cube.
+    let secw = make_section(4i32, air_id, [(0u64, water_id)])
+    let setw = ChunkSet.new()
+    setw.insert(ChunkData { cx: 0i32, cz: 0i32, sections: [secw] })
+    let mw = mesh_chunk_at(setw, 0i32, 0i32, table, TintLookup.none())
+    assert mw.quads == 0u64 && mw.translucent_quads == 6u64
+    assert mw.min_y == 0i32 && mw.max_y == 0i32
+    assert mw.trans_min_y == 64i32 && mw.trans_max_y == 65i32
+
+    // Partial-height (0..0.5) opaque model at section y=-1: floor(min) = -16, ceil(max) = -15.
+    let pack2 = mcdata.Pack.new()
+    pack2.add_memory("textures/block/stone.png", solid_png(16u32, 16u32, 128u8, 128u8, 132u8, 255u8).view_of())
+    pack2.add_memory("blockstates/slabby.json", std.bytes.of_str("{\"variants\":{\"\":\"block/slabby\"}}").view_of())
+    pack2.add_memory("models/block/slabby.json", std.bytes.of_str("{\"textures\":{\"all\":\"block/stone\"},\"elements\":[{\"from\":[0,0,0],\"to\":[16,8,16],\"faces\":{\"up\":{\"texture\":\"#all\",\"cullface\":\"up\"},\"down\":{\"texture\":\"#all\",\"cullface\":\"down\"}}}]}").view_of())
+    let reg2 = mcdata.BlockStateRegistry.new()
+    let air2 = reg2.intern("minecraft:air", Vec.new<mcdata.Property>())
+    let slab_id = reg2.intern("minecraft:slabby", Vec.new<mcdata.Property>())
+    let table2 = bake_registry(pack2, reg2)
+    let secp = make_section(-1i32, air2, [(0u64, slab_id)])
+    let setp = ChunkSet.new()
+    setp.insert(ChunkData { cx: 0i32, cz: 0i32, sections: [secp] })
+    let mp = mesh_chunk_at(setp, 0i32, 0i32, table2, TintLookup.none())
+    assert mp.quads == 2u64
+    assert mp.min_y == -16i32 && mp.max_y == -15i32
+    }
+}
+
+test "AO diagonal flip changes only triangle indices on asymmetric top-face AO" {
+    provide { std.sys.SystemFs } {
+    let pack = cube_pack()
+    let registry = mcdata.BlockStateRegistry.new()
+    let air_id = registry.intern("minecraft:air", Vec.new<mcdata.Property>())
+    let stone_id = registry.intern("minecraft:stone", Vec.new<mcdata.Property>())
+    let table = bake_registry(pack, registry)
+
+    // Target stone at (1,0,1); occluders at (0,1,1), (1,1,0), (0,1,0) give top-face AO
+    // [0, 2, 3, 2] (ao0 + ao2 = 3 < ao1 + ao3 = 4 -> flipped 1-3 diagonal).
+    let cells: Vec<(u64, u32)> = [
+        (0u64 * 256u64 + 1u64 * 16u64 + 1u64, stone_id),
+        (1u64 * 256u64 + 1u64 * 16u64 + 0u64, stone_id),
+        (1u64 * 256u64 + 0u64 * 16u64 + 1u64, stone_id),
+        (1u64 * 256u64 + 0u64 * 16u64 + 0u64, stone_id),
+    ]
+    let sec = make_section(0i32, air_id, cells.view_of())
+    let set = ChunkSet.new()
+    set.insert(ChunkData { cx: 0i32, cz: 0i32, sections: [sec] })
+    let m = mesh_chunk_at(set, 0i32, 0i32, table, TintLookup.none())
+    assert m.quads > 0u64
+
+    let found: bool = false
+    let q: u64 = 0u64
+    while q * 4u64 + 3u64 < m.vertices.len() {
+        let v0 = m.vertices.view_of()[q * 4u64]
+        let v1 = m.vertices.view_of()[q * 4u64 + 1u64]
+        let v2 = m.vertices.view_of()[q * 4u64 + 2u64]
+        let v3 = m.vertices.view_of()[q * 4u64 + 3u64]
+        if v0.normal[1u64] == 127i8 && is_near(v0.pos[1u64], 1.0f32)
+            && v0.pos[0u64] >= 1.0f32 && v0.pos[0u64] <= 2.0f32
+            && v0.pos[2u64] >= 1.0f32 && v0.pos[2u64] <= 2.0f32
+            && v1.pos[0u64] >= 1.0f32 && v1.pos[0u64] <= 2.0f32
+            && v1.pos[2u64] >= 1.0f32 && v1.pos[2u64] <= 2.0f32
+            && v2.pos[0u64] >= 1.0f32 && v2.pos[0u64] <= 2.0f32
+            && v2.pos[2u64] >= 1.0f32 && v2.pos[2u64] <= 2.0f32
+            && v3.pos[0u64] >= 1.0f32 && v3.pos[0u64] <= 2.0f32
+            && v3.pos[2u64] >= 1.0f32 && v3.pos[2u64] <= 2.0f32
+        {
+            found = true
+            let ao0: u32 = (v0.flags & gpu.VERTEX_AO_MASK).to_u32()
+            let ao1: u32 = (v1.flags & gpu.VERTEX_AO_MASK).to_u32()
+            let ao2: u32 = (v2.flags & gpu.VERTEX_AO_MASK).to_u32()
+            let ao3: u32 = (v3.flags & gpu.VERTEX_AO_MASK).to_u32()
+            assert ao0 == 0u32 && ao1 == 2u32 && ao2 == 3u32 && ao3 == 2u32
+            assert (ao0 + ao2) < (ao1 + ao3)
+            let base = (q * 4u64).to_u32()
+            assert m.indices.len() == m.quads * 6u64
+            // Find this quad's 6 indices (quads are emitted in vertex order; locate by base).
+            let ii: u64 = 0u64
+            let at: u64 = 0u64
+            let found_ix: bool = false
+            while ii + 5u64 < m.indices.len() {
+                if m.indices.view_of()[ii] == base {
+                    found_ix = true
+                    at = ii
+                    break
+                }
+                ii += 6u64
+            }
+            assert found_ix
+            assert m.indices.view_of()[at] == base
+            assert m.indices.view_of()[at + 1u64] == base + 1u32
+            assert m.indices.view_of()[at + 2u64] == base + 3u32
+            assert m.indices.view_of()[at + 3u64] == base + 1u32
+            assert m.indices.view_of()[at + 4u64] == base + 2u32
+            assert m.indices.view_of()[at + 5u64] == base + 3u32
+            // Winding preserved: both flipped triangles have +Y geometric normal.
+            let tri: u64 = 0u64
+            while tri < 2u64 {
+                let i0 = m.indices.view_of()[at + tri * 3u64]
+                let i1 = m.indices.view_of()[at + tri * 3u64 + 1u64]
+                let i2 = m.indices.view_of()[at + tri * 3u64 + 2u64]
+                let a = m.vertices.view_of()[i0.to_u64()].pos
+                let b = m.vertices.view_of()[i1.to_u64()].pos
+                let c = m.vertices.view_of()[i2.to_u64()].pos
+                let ux = b[0u64] - a[0u64]
+                let uy = b[1u64] - a[1u64]
+                let uz = b[2u64] - a[2u64]
+                let vx = c[0u64] - a[0u64]
+                let vy = c[1u64] - a[1u64]
+                let vz = c[2u64] - a[2u64]
+                let ny = uz * vx - ux * vz
+                assert ny > 0.0f32
+                let _ = uy
+                let _ = vy
+                tri += 1u64
+            }
+        }
+        q += 1u64
+    }
+    assert found
+    }
+}
+
+test "parallel texture decoding matches serial ordering, layers, and bytes" {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
+    let pack = mcdata.Pack.new()
+    pack.add_memory("textures/block/red.png", solid_png(16u32, 16u32, 200u8, 10u8, 10u8, 255u8).view_of())
+    pack.add_memory("textures/block/green.png", solid_png(8u32, 8u32, 10u8, 200u8, 10u8, 255u8).view_of())
+    pack.add_memory("textures/block/blue.png", solid_png(16u32, 32u32, 10u8, 10u8, 200u8, 255u8).view_of())
+    pack.add_memory("textures/block/cut.png", cutout_png().view_of())
+    pack.add_memory("textures/block/alpha.png", solid_png(16u32, 16u32, 1u8, 2u8, 3u8, 100u8).view_of())
+    let names: [str; 8] = [
+        "block/red", "block/missing", "block/green", "block/red",
+        "block/blue", "block/cut", "block/alpha", "block/green",
+    ]
+    let serial = collect_textures(pack, names)
+    let par = collect_textures_par(pack, names)
+    assert serial.layer_count() == par.layer_count()
+    assert par.layer_count() == 6u32
+    assert serial.layers.len() == par.layers.len()
+    assert serial.missing.len() == par.missing.len() && serial.missing.len() == 1u64
+    assert serial.missing.view_of()[0u64] == par.missing.view_of()[0u64]
+    assert serial.rgba.len() == par.rgba.len()
+    let i: u64 = 0u64
+    while i < serial.rgba.len() {
+        assert serial.rgba.view_of()[i] == par.rgba.view_of()[i]
+        i += 1u64
+    }
+    let ci: u64 = 0u64
+    while ci < serial.cutout.len() {
+        assert serial.cutout.view_of()[ci] == par.cutout.view_of()[ci]
+        ci += 1u64
+    }
+    let ni: u64 = 0u64
+    while ni < names.len() {
+        assert serial.layer_of(names[ni]) == par.layer_of(names[ni])
+        ni += 1u64
+    }
+    // Small batches take the serial path and agree too.
+    let small: [str; 2] = ["block/blue", "block/missing"]
+    let s_small = collect_textures(pack, small)
+    let p_small = collect_textures_par(pack, small)
+    assert s_small.layer_count() == p_small.layer_count()
+    assert s_small.layer_of("block/blue") == p_small.layer_of("block/blue")
+    assert s_small.layer_of("block/missing") == p_small.layer_of("block/missing")
+
+    // Registry bake with par texture bank is identical to the serial bake.
+    let reg_pack = mcdata.Pack.new()
+    reg_pack.add_memory("textures/block/red.png", solid_png(16u32, 16u32, 200u8, 10u8, 10u8, 255u8).view_of())
+    reg_pack.add_memory("textures/block/green.png", solid_png(16u32, 16u32, 10u8, 200u8, 10u8, 255u8).view_of())
+    reg_pack.add_memory("textures/block/blue.png", solid_png(16u32, 16u32, 10u8, 10u8, 200u8, 255u8).view_of())
+    reg_pack.add_memory("textures/block/cut.png", cutout_png().view_of())
+    reg_pack.add_memory("textures/block/alpha.png", solid_png(16u32, 16u32, 1u8, 2u8, 3u8, 100u8).view_of())
+    add_cube_model(mut reg_pack, "red_block", "block/red", "block/red", "block/red", false, false)
+    add_cube_model(mut reg_pack, "green_block", "block/green", "block/green", "block/green", false, false)
+    add_cube_model(mut reg_pack, "blue_block", "block/blue", "block/blue", "block/blue", false, false)
+    add_cube_model(mut reg_pack, "cut_block", "block/cut", "block/cut", "block/cut", false, false)
+    add_cube_model(mut reg_pack, "alpha_block", "block/alpha", "block/alpha", "block/alpha", false, false)
+    let reg = mcdata.BlockStateRegistry.new()
+    let _ = reg.intern("minecraft:air", Vec.new<mcdata.Property>())
+    let _ = reg.intern("minecraft:red_block", Vec.new<mcdata.Property>())
+    let _ = reg.intern("minecraft:green_block", Vec.new<mcdata.Property>())
+    let _ = reg.intern("minecraft:blue_block", Vec.new<mcdata.Property>())
+    let _ = reg.intern("minecraft:cut_block", Vec.new<mcdata.Property>())
+    let _ = reg.intern("minecraft:alpha_block", Vec.new<mcdata.Property>())
+    let ts = bake_registry(reg_pack, reg)
+    let tp = bake_registry_with_textures_par(reg_pack, reg, Vec.new<str>())
+    assert ts.textures.layer_count() == tp.textures.layer_count()
+    assert ts.textures.rgba.len() == tp.textures.rgba.len()
+    let ri: u64 = 0u64
+    while ri < ts.textures.rgba.len() {
+        assert ts.textures.rgba.view_of()[ri] == tp.textures.rgba.view_of()[ri]
+        ri += 1u64
+    }
+    assert ts.state_count() == tp.state_count()
+    let si: u64 = 0u64
+    while si < ts.state_count() {
+        let es = ts.entries.view_of()[si]
+        let ep = tp.entries.view_of()[si]
+        assert es.name == ep.name && es.quads.len() == ep.quads.len()
+        let qi: u64 = 0u64
+        while qi < es.quads.len() {
+            assert es.quads.view_of()[qi].texture == ep.quads.view_of()[qi].texture
+            assert es.layers.view_of()[qi] == ep.layers.view_of()[qi]
+            assert es.normals.view_of()[qi] == ep.normals.view_of()[qi]
+            assert es.ao_dirs.view_of()[qi] == ep.ao_dirs.view_of()[qi]
+            qi += 1u64
+        }
+        si += 1u64
+    }
+    }
+}

@@ -89,9 +89,9 @@ setup, toolchain upgrade notes, shader rebuild and debug variables.
 . .\.toolchain\env.ps1            # local helper: VS x64 env, LLVM, Blood on PATH
 blood load .
 blood check                       # ok
-blood lint gpu app                # 0 findings
+blood lint nbt anvil mcdata mesh scene gpu app bedrock tools/scan tools/bedscan   # 0 findings
 blood test                        # workspace tests
-blood build app.main -o target\voxel.exe
+blood build app.main --release --opt 3 --lto thin -o target\voxel.exe   # optimized build
 ```
 
 ## Usage

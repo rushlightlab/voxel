@@ -113,11 +113,21 @@ same-series -> `1.20*` -> any; legacy worlds prefer newest legacy jar 1.12..1.8)
 legacy 1.8-1.12 synthesis in memory (`--legacy-assets`) -> tints/emissive -> region decode ->
 scans (emissive 512 nearest pivot, water/metal/level, mood palette, Find-a-shot, inventory,
 textures) -> rules + connected flood-fill -> bake -> parallel chunk meshing via
-`std.tasks.par_map` (culling, AO, cutout, translucent split, overrides, clip) -> texture array +
-mesh uploads (old resources destroyed first, buffers reused). Streaming reloads the square
-`radius` when horizontal distance to the center exceeds `radius*16 - 24` (floor 8) and the chunk
-changes; rule/clip changes remesh without re-decode. Live switch: `prepare_world` ->
-`commit_world` (rollback on failure); rules persist; worlds read-only.
+`std.tasks.par_map` (culling, AO, cutout, translucent split, overrides, clip) -> one batched GPU
+upload (`App.upload_begin` .. `App.upload_end`: texture array + all chunk meshes, old resources
+destroyed first, buffers reused). Java and Bedrock per-chunk decode also run through
+`std.tasks.par_map` (NBT/sections / `bedrock.decode_chunk`), interning in deterministic input
+order; the CPU RGBA texture bytes are released after the texture array upload succeeds.
+Per-chunk draw entries prebuild model matrix + conservative AABB (chunk origin 16x16 XZ,
+`MeshBuffers.min_y..max_y` / `trans_min_y..trans_max_y` block Y) at load/remesh; the live
+camera/shadow frustums, still camera frustums and translucent sort order are cached/invalidated
+by region revision + eye (+ pivot Y / lights state), so lights and translucent sorting skip
+unchanged frames. Streaming reloads the square `radius` when horizontal distance to the center
+exceeds `radius*16 - 24` (floor 8) and the chunk changes; rule/clip changes remesh without
+re-decode, and a remesh whose bake fingerprint (`extra_material_textures` order) is unchanged
+keeps the baked mesh table + GPU texture array (clip-only or class/tint/light rule edits only
+re-scan, re-mesh and re-upload meshes). Live switch: `prepare_world` -> `commit_world`
+(rollback on failure); rules persist; worlds read-only.
 **Bedrock path:** `bedrock.is_bedrock_path` routes `.mcworld`/folder picks to
 `prepare_bedrock_world` (open container -> `World.build_index` -> `overworld_chunk_kinds` rejects
 legacy-only worlds -> Java jar assets/tints -> synthesized `LevelInfo` with `Bedrock <inv>`
@@ -132,12 +142,16 @@ identically. The load report adds `world format: Bedrock (...)`, `bedrock index:
 `bedrock region: ...` lines; legacy-terrain chunks are reported as not supported. Studio World
 tab shows `name · Bedrock <version>` plus the shared region stats.
 
-**Frame loop.** Per frame: events/layout -> camera tick + path playback/preview (path pose drives
-view; interactive fields kept) -> re-center -> nearest 64 lights -> `frame_begin` -> shadow
-(opaque/cutout; ortho half-extent `radius*16*1.25`, eye 260 toward sun, near 1/far 520) ->
-`begin_scene` -> opaque -> translucent sorted by chunk distance -> `draw_fx` -> `end_scene`
-(post) -> `ui_draw` -> `frame_end`. Between frames: load/switch drain, still/anim/batch jobs,
-pickers, uploads, saves, drops. Home draws gradient + card; demo skips UI.
+**Frame loop.** Per frame: events/layout (one cached `QuickLayout` shared by hit-testing and
+draw, recomputed only when size or layout state changes) -> camera tick + path
+playback/preview (path pose drives view; interactive fields kept) -> re-center -> nearest 64
+lights (cached by region revision + lights state + eye; `set_lights` only on change) ->
+`frame_begin` -> shadow (opaque/cutout; ortho half-extent `radius*16*1.25`, eye 260 toward sun,
+near 1/far 520; chunks culled by the shadow frustum) -> `begin_scene` -> opaque chunks culled
+by the camera frustum -> translucent chunks in cached back-to-front order, culled by the camera
+frustum -> `draw_fx` -> `end_scene` (post) -> `ui_draw` -> `frame_end`. Between frames:
+load/switch drain, still/anim/batch jobs, pickers, uploads, saves, drops. Home draws gradient +
+card; demo skips UI.
 
 **Camera.** Orbit: az 0.72 rad (41.25°), elev 38°, dist 40 (12..120), elev -5..85°, pan pivot Y
 clamp ±60, near 0.1/far 500, FOV 25..80 (45); Fly: pitch ±89°, speed 2..120 (20; Shift x4, Ctrl

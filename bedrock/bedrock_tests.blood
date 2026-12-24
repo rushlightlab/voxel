@@ -733,6 +733,76 @@ test "store merges tables and WAL, resolves sequences, applies tombstones and ma
     assert count2 == 3u64
 }
 
+test "store prefix scan resolves tables and WAL with sequence and tombstone rules" {
+    let files = t_memory_files()
+    // Table 1: p/a seq 2, p/b seq 4, p/gone seq 1, q/a seq 1.
+    let e1: Vec<(Vec<u8>, Vec<u8>)> = []
+    e1.push((t_internal_key(b"p/a", 2u64, 1u8), std.bytes.of_str("a2")))
+    e1.push((t_internal_key(b"p/b", 4u64, 1u8), std.bytes.of_str("b4")))
+    e1.push((t_internal_key(b"p/gone", 1u64, 1u8), std.bytes.of_str("bye")))
+    e1.push((t_internal_key(b"q/a", 1u64, 1u8), std.bytes.of_str("qa")))
+    t_put_file(mut files, "000001.ldb", t_sstable_clean(e1, 0u8))
+    // Table 2: p/a seq 6, p/gone seq 5 tombstone, p/z seq 3.
+    let e2: Vec<(Vec<u8>, Vec<u8>)> = []
+    e2.push((t_internal_key(b"p/a", 6u64, 1u8), std.bytes.of_str("a6")))
+    e2.push((t_internal_key(b"p/gone", 5u64, 0u8), Vec.new<u8>()))
+    e2.push((t_internal_key(b"p/z", 3u64, 1u8), std.bytes.of_str("z3")))
+    t_put_file(mut files, "000002.ldb", t_sstable_clean(e2, 4u8))
+    let edits: Vec<u8> = []
+    t_edit_new_file(mut edits, 0u32, 1u64, 100u64, "p/a", "q/a")
+    t_edit_new_file(mut edits, 0u32, 2u64, 100u64, "p/a", "p/z")
+    let manifest: Vec<u8> = []
+    manifest.push_bytes(t_log_record(edits.view_of(), 1u8).view_of())
+    t_put_file(mut files, "MANIFEST-000010", manifest)
+    t_put_file(mut files, "CURRENT", std.bytes.of_str("MANIFEST-000010\n"))
+    // WAL: delete p/b (seq 20), put p/c (seq 21), put p/a (seq 22).
+    let ops: Vec<(u8, Vec<u8>, Vec<u8>)> = []
+    ops.push((0u8, std.bytes.of_str("p/b"), Vec.new<u8>()))
+    ops.push((1u8, std.bytes.of_str("p/c"), std.bytes.of_str("c21")))
+    ops.push((1u8, std.bytes.of_str("p/a"), std.bytes.of_str("a22")))
+    let wal: Vec<u8> = []
+    wal.push_bytes(t_log_record(t_wal_batch(20u64, ops).view_of(), 1u8).view_of())
+    t_put_file(mut files, "000003.log", wal)
+    let store = open_store(move files)
+    assert store.stats.manifest_ok
+    let pfx = std.bytes.of_str("p/")
+    let got = store.get_prefix(pfx.view_of())
+    assert got.len() == 3u64
+    assert std.bytes.eq(got[0u64].0.view_of(), b"p/a")
+    assert std.bytes.eq(got[0u64].1.view_of(), b"a22")
+    assert std.bytes.eq(got[1u64].0.view_of(), b"p/c")
+    assert std.bytes.eq(got[1u64].1.view_of(), b"c21")
+    assert std.bytes.eq(got[2u64].0.view_of(), b"p/z")
+    assert std.bytes.eq(got[2u64].1.view_of(), b"z3")
+    // Streaming variant returns the same live entries with key metadata.
+    let ents = store.scan_prefix(pfx.view_of())
+    assert ents.len() == 3u64
+    assert ents[0u64].seq == 22u64 && ents[0u64].kind == 1u8
+    assert ents[1u64].seq == 21u64
+    assert ents[2u64].seq == 3u64
+    // Point-prefix q/ still sees only table 1's q/a.
+    let qgot = store.get_prefix(b"q/")
+    assert qgot.len() == 1u64 && std.bytes.eq(qgot[0u64].1.view_of(), b"qa")
+    // No match and empty-result safety.
+    assert store.get_prefix(b"none/").len() == 0u64
+    // Table.read_prefix directly skips non-overlapping tables via bounds and returns sorted entries.
+    let t1 = open_table("t1", t_sstable_clean(e1, 0u8), MAX_BLOCK_OUT)?
+    let direct = t1.read_prefix(pfx.view_of(), MAX_BLOCK_OUT)
+    assert direct.len() == 3u64
+    assert std.bytes.eq(direct[0u64].key.view_of(), b"p/a")
+    assert t1.read_prefix(b"zzz", MAX_BLOCK_OUT).len() == 0u64
+    // Prefix key helper matches key layout for overworld and non-overworld dimensions.
+    let cp0 = chunk_prefix(1i32, 2i32, 0i32)
+    assert cp0.len() == 8u64
+    let k0 = chunk_key(1i32, 2i32, 0i32, KEY_SUBCHUNK, true, -4i32)
+    assert key_starts_with(k0.view_of(), cp0.view_of())
+    let cp1 = chunk_prefix(1i32, 2i32, 1i32)
+    assert cp1.len() == 12u64
+    let k1 = chunk_key(1i32, 2i32, 1i32, KEY_SUBCHUNK, true, 3i32)
+    assert key_starts_with(k1.view_of(), cp1.view_of())
+    assert !key_starts_with(k0.view_of(), cp1.view_of())
+}
+
 test "manifest deleted file excluded, missing files tolerated, unknown tags fall back" {
     let e1: Vec<(Vec<u8>, Vec<u8>)> = []
     e1.push((t_internal_key(b"one", 1u64, 1u8), std.bytes.of_str("1")))
@@ -1256,6 +1326,46 @@ test "containers open real zips and worlds through memory" {
     assert r is .Err(.NotAWorld)
 }
 
+test "zip container extracts only live SSTables named by CURRENT/MANIFEST" {
+    let edits: Vec<u8> = []
+    t_edit_new_file(mut edits, 0u32, 1u64, 100u64, "a", "k")
+    let manifest: Vec<u8> = []
+    manifest.push_bytes(t_log_record(edits.view_of(), 1u8).view_of())
+    let z = zip.Archive.new()
+    z.put("level.dat", t_level_dat_bytes("Zip Live", 10i32, 1i32, 766i32, 0i32, 10i32, 64i32, 20i32, 42i64), .Deflated)?
+    z.put("db/CURRENT", b"MANIFEST-000010\n", .Stored)?
+    z.put("db/MANIFEST-000010", manifest.view_of(), .Stored)?
+    z.put("db/000001.ldb", b"live", .Stored)?
+    z.put("db/000002.ldb", b"dead", .Stored)?
+    z.put("db/000009.sst", b"dead-sst", .Stored)?
+    z.put("db/000003.log", b"log", .Stored)?
+    let zb = zip.Archive.to_bytes(z)
+    let c = open_zip_bytes("live.mcworld", zb.view_of())?
+    assert c.db_files.contains("CURRENT") && c.db_files.contains("MANIFEST-000010")
+    assert c.db_files.contains("000001.ldb")
+    assert c.db_files.contains("000003.log")
+    assert !c.db_files.contains("000002.ldb")
+    assert !c.db_files.contains("000009.sst")
+    // Corrupt MANIFEST falls back to extracting every table so open_store can scan them.
+    let z2 = zip.Archive.new()
+    z2.put("level.dat", t_level_dat_bytes("Zip Fallback", 10i32, 1i32, 766i32, 0i32, 10i32, 64i32, 20i32, 42i64), .Deflated)?
+    z2.put("db/CURRENT", b"MANIFEST-000010\n", .Stored)?
+    z2.put("db/MANIFEST-000010", b"\xFF\xFE\xFD", .Stored)?
+    z2.put("db/000001.ldb", b"live", .Stored)?
+    z2.put("db/000002.ldb", b"dead", .Stored)?
+    let zb2 = zip.Archive.to_bytes(z2)
+    let c2 = open_zip_bytes("fallback.mcworld", zb2.view_of())?
+    assert c2.db_files.contains("000001.ldb") && c2.db_files.contains("000002.ldb")
+    // Missing CURRENT also falls back to extracting all tables.
+    let z3 = zip.Archive.new()
+    z3.put("level.dat", t_level_dat_bytes("Zip NoCurrent", 10i32, 1i32, 766i32, 0i32, 10i32, 64i32, 20i32, 42i64), .Deflated)?
+    z3.put("db/000001.ldb", b"live", .Stored)?
+    z3.put("db/000002.ldb", b"dead", .Stored)?
+    let zb3 = zip.Archive.to_bytes(z3)
+    let c3 = open_zip_bytes("nocurrent.mcworld", zb3.view_of())?
+    assert c3.db_files.contains("000001.ldb") && c3.db_files.contains("000002.ldb")
+}
+
 // ===========================================================================
 // Workspace-level synthetic world + level.dat/world info tests
 // ===========================================================================
@@ -1509,7 +1619,7 @@ test "env gated real Bedrock worlds open, scan and decode blocks (VOXEL_BEDROCK_
                     while ci < idx.entries.len() && !decoded_one {
                         let e = idx.entries[ci]
                         if e.dim == 0i32 && e.subchunk_ys.len() > 0u64 {
-                            let y = e.subchunk_ys[0u64]
+                            let y = e.subchunk_ys[0u64].to_i32()
                             let key = chunk_key(e.x, e.z, 0i32, KEY_SUBCHUNK, true, y)
                             if world.store.get(key.view_of()) is .Some(val) {
                                 if val.len() > 0u64 && (val[0] == 8u8 || val[0] == 9u8) {
@@ -1976,6 +2086,7 @@ test "env gated real Bedrock mapping coverage + chunk bridge (VOXEL_BEDROCK_DIR)
                 let e = idx.entries[ci]
                 ci += 1u64
                 if e.dim == 0i32 && e.subchunk_ys.len() > 0u64 {
+                    let _ = e.subchunk_ys[0u64].to_i32()
                     let dc = decode_chunk(world, idx, e.x, e.z, 0i32)
                     assert dc.sections.len() > 0u64
                     assert dc.biome_name.starts_with("minecraft:")

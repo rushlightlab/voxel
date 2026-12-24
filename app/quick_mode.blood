@@ -3938,6 +3938,78 @@ pub fn QuickLayout.compute(app: gpu.App, q: QuickState, w: f32, h: f32) -> Quick
     }
 }
 
+/// Inputs of `QuickLayout.compute` that can change between frames (size + every measured label
+/// / rect source). Cached alongside the computed layout, shared by the event hit-test pass and
+/// the draw pass so the layout is computed once per changed frame instead of twice.
+pub struct LayoutKey {
+    pub w: f32,
+    pub h: f32,
+    pub world_label: str,
+    pub look_custom: bool,
+    pub look_id: str,
+    pub time_hours: f32,
+    pub camera_mode: CameraMode,
+    pub fly_speed: f32,
+    pub studio: bool,
+    pub shot_chip_txt: str,
+    pub suggestion_active: bool,
+    pub suggestion_txt: str,
+    pub path_keys: u64,
+    pub recipe_idx: u64,
+    pub filter_idx: u64,
+    pub aspect: FrameAspect,
+    pub fx_layer: u64,
+}
+
+/// Snapshots the current layout inputs (cheap handle copies; no text measurement).
+pub fn layout_key_of(q: QuickState, w: f32, h: f32) -> LayoutKey {
+    LayoutKey {
+        w: w, h: h, world_label: q.world_label.clone(), look_custom: q.time_mode_custom,
+        look_id: q.look_id.clone(), time_hours: q.time_hours, camera_mode: q.camera_mode,
+        fly_speed: q.fly_speed, studio: q.studio, shot_chip_txt: q.shot_chip_txt.clone(),
+        suggestion_active: q.suggestion_active, suggestion_txt: q.suggestion_txt.clone(),
+        path_keys: q.path.keys.len(), recipe_idx: q.recipe_idx,
+        filter_idx: q.filter_idx, aspect: q.aspect, fx_layer: q.fx_layer,
+    }
+}
+
+/// True when `key` still describes `q` at size `w` x `h` (so the cached layout can be reused
+/// without recomputing measured chip rects).
+pub fn layout_key_matches(q: QuickState, key: LayoutKey, w: f32, h: f32) -> bool {
+    w == key.w && h == key.h && q.world_label == key.world_label
+        && q.time_mode_custom == key.look_custom && q.look_id == key.look_id
+        && q.time_hours == key.time_hours && q.camera_mode == key.camera_mode
+        && q.fly_speed == key.fly_speed && q.studio == key.studio
+        && q.shot_chip_txt == key.shot_chip_txt && q.suggestion_active == key.suggestion_active
+        && q.suggestion_txt == key.suggestion_txt && q.path.keys.len() == key.path_keys
+        && q.recipe_idx == key.recipe_idx && q.filter_idx == key.filter_idx
+        && q.aspect == key.aspect && q.fx_layer == key.fx_layer
+}
+
+/// Returns the cached layout when its key still matches, otherwise computes and caches a fresh
+/// one. Used before events (hit testing) and before drawing so both share one computation for
+/// unchanged frames while still reflecting layout-affecting state edits immediately.
+pub fn ensure_layout(
+    app: gpu.App, q: QuickState, w: f32, h: f32, cache: Option<QuickLayout>, key: Option<LayoutKey>,
+) -> (QuickLayout, LayoutKey) needs { std.mem.Arena, gpu.Vx } {
+    match cache {
+        .Some(lo) => {
+            match key {
+                .Some(k) => {
+                    if layout_key_matches(q, k, w, h) {
+                        return (lo, k.clone())
+                    }
+                },
+                .None => {},
+            }
+        },
+        .None => {},
+    }
+    let fresh = QuickLayout.compute(app, q, w, h)
+    (fresh, layout_key_of(q, w, h))
+}
+
+
 /// Top-bar world chip label for a world display name: shortened to ~24 bytes on a UTF-8 code
 /// point boundary with a trailing ellipsis, then " ▾" ("Skyfrost Tree - Floating… ▾"). Falls back
 /// to "Open world ▾" when no world name is known. Call on world load/switch only (allocates).

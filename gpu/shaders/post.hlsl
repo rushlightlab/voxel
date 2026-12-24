@@ -236,9 +236,9 @@ float4 godray_ps(PostVSOut i) : SV_Target {
     }
     float decay = clamp(g_extra.w, 0.5, 0.995);
     float2 delta = (sun_uv - i.uv) / (float)GODRAY_TAPS;
-    // Per-pixel jitter along the ray (quarter-res pixel coordinates).
+    // Per-pixel IGN jitter along the ray (quarter-res pixel coordinates).
     float2 qpx = floor(i.uv * max(float2(g_sky_extra.z, g_sky_extra.w), float2(1.0, 1.0)) * 0.25);
-    float jitter = frac(sin(dot(qpx, float2(12.9898, 78.233))) * 43758.5453);
+    float jitter = frac(52.9829189 * frac(dot(qpx, float2(0.06711056, 0.00583715))));
     float2 uv = i.uv + delta * jitter;
     float3 acc = float3(0.0, 0.0, 0.0);
     float w = 1.0;
@@ -621,31 +621,28 @@ float3 lens_flare_at(float2 uv, float2 screen_sz) {
     return clamp(col, float3(0.0, 0.0, 0.0), float3(6.0, 6.0, 6.0));
 }
 
-// One star-filter tap: a sharp HDR highlight sample gated above the bloom threshold (so bright
-// sky does not smear into haze), clamped so the sun disc does not explode. The blurred half
-// bloom is too wide (sigma ~3.3 px) to trace thin rays past a few pixels, so the ray taps read
-// the crisp HDR scene highlights directly with the same highlight threshold semantics.
-#define STAR_TAPS 16
-#define STAR_SPACING_PX 3.2
+// One star-filter tap: reads the bright-passed half-res bloom texture (t_bloom_half, 4x fewer
+// pixels & cache-friendly) with a selective highlight gate so flat bright sky does not wash
+// into haze while lanterns, moon, sun disc and specular glints produce crisp 6-point streaks.
+#define STAR_TAPS 8
+#define STAR_SPACING_PX 6.0
 
-float3 star_tap(float2 uv) {
-    float3 s = t_src.SampleLevel(s_linear, clamp(uv, float2(0.001, 0.001), float2(0.999, 0.999)), 0).rgb;
+float3 star_tap_val(float3 s) {
     float l = max(max(s.r, s.g), s.b);
-    // Selective threshold in exposure-normalized units: pre-ACES luminance above ~1.3 (which
-    // tone-maps to near white). Lit snow/flat sky stay below it (so a sunlit snowfield does not
-    // turn into one giant star), while lanterns, the moon, the sun disc and specular glints pass.
-    float thr = clamp(1.3 / max(p1.w, 0.05), 0.9, 6.0);
-    float g = smoothstep(thr, thr * 1.7, l);
-    float cap = thr * 4.0;
+    float thr = clamp(0.65 / max(p1.w, 0.05), 0.45, 3.0);
+    float g = smoothstep(thr, thr * 1.8, l);
+    float cap = thr * 6.0;
     return min(s, float3(cap, cap, cap)) * g;
 }
 
-// Star filter (linear HDR, pre-exposure): 6-point sparkle on bright points. A soft centre base
-// comes from the bright-pass half bloom (t1); the rays sample HDR highlights along 3 axes at
-// 0/60/120 deg (-> 0/60/120/180/240/300 deg) with STAR_TAPS taps per side at STAR_SPACING_PX
-// (scaled by height/720) and weights exp(-k * 0.24), plus the centre tap. Axis 0 is warm-white,
-// the diagonal axes slightly cool. Only lanterns, the moon, sun glints and snow speculars exceed
-// the selective threshold, so the streaks stay thin and readable.
+float3 star_tap(float2 uv) {
+    float3 s = t_bloom_half.SampleLevel(s_linear, clamp(uv, float2(0.001, 0.001), float2(0.999, 0.999)), 0).rgb;
+    return star_tap_val(s);
+}
+
+// Star filter (linear HDR, pre-exposure): 6-point sparkle on bright points. Samples the
+// bright-passed half-res bloom texture (t1) along 3 axes at 0/60/120 deg with 8 steps per side
+// (48 half-res taps instead of 96 full-res HDR taps) and exponential falloff exp(-k * 0.44).
 float3 star_filter_at(float2 uv, float2 screen_sz) {
     float strength = g_fx.w;
     if (strength <= 0.0005) return float3(0.0, 0.0, 0.0);
@@ -660,25 +657,21 @@ float3 star_filter_at(float2 uv, float2 screen_sz) {
     float3 cool = float3(0.80, 0.90, 1.0);
     float3 acc = float3(0.0, 0.0, 0.0);
 
-    // Soft bloom base at the pixel (t1, bright-pass half bloom) keeps the highlight cores
-    // reading as glow; the crisp rays below carry the 6-point star.
+    // Soft bloom base + center highlight tap reusing the same half-res bloom fetch.
     float3 bh = t_bloom_half.SampleLevel(s_linear, clamp(uv, float2(0.001, 0.001), float2(0.999, 0.999)), 0).rgb;
-    acc += bh * 0.55 * warm;
-    acc += star_tap(uv) * 0.5 * warm;
+    acc += (bh * 0.55 + star_tap_val(bh) * 0.5) * warm;
 
     [unroll] for (int a = 0; a < 3; a++) {
         float3 tint = (a == 0) ? warm : cool;
         [unroll] for (int k = 1; k <= STAR_TAPS; k++) {
-            float w = exp(-(float)k * 0.24);
+            float w = exp(-(float)k * 0.44);
             float2 off = axes[a] * step_uv * (float)k;
             float3 s1 = star_tap(uv + off);
             float3 s2 = star_tap(uv - off);
             acc += (s1 + s2) * (w * tint);
         }
     }
-    // No average across taps: at a highlight many taps hit the bright source (bright core),
-    // while along a ray only the taps that land back on the highlight contribute.
-    acc *= strength * 0.105;
+    acc *= strength * 0.19;
     return clamp(acc, float3(0.0, 0.0, 0.0), float3(8.0, 8.0, 8.0));
 }
 
@@ -944,14 +937,22 @@ float4 composite_ps(PostVSOut i) : SV_Target {
     }
 
     // --- Bloom (halation tints the bloom warm red-orange before adding) ---
-    float3 bh = t_bloom_half.SampleLevel(s_linear, i.uv, 0).rgb;
-    float3 bq = t_bloom_quarter.SampleLevel(s_linear, i.uv, 0).rgb;
-    float halation = saturate(g_filters.w);
-    float3 bloom_col = lerp(float3(1.0, 1.0, 1.0), float3(1.0, 0.35, 0.12), halation);
-    float3 bloom = (bh * 0.50 + bq * 0.70) * bloom_col;
+    // Gated on bloom intensity / god-ray active flags so disabled bloom/god-ray passes can be
+    // skipped on the CPU without sampling stale targets.
+    float3 c = hdr;
+    float bloom_int = max(p0.y, 0.0);
+    if (bloom_int > 0.0005) {
+        float3 bh = t_bloom_half.SampleLevel(s_linear, i.uv, 0).rgb;
+        float3 bq = t_bloom_quarter.SampleLevel(s_linear, i.uv, 0).rgb;
+        float halation = saturate(g_filters.w);
+        float3 bloom_col = lerp(float3(1.0, 1.0, 1.0), float3(1.0, 0.35, 0.12), halation);
+        float3 bloom = (bh * 0.50 + bq * 0.70) * bloom_col;
+        c += bloom * bloom_int;
+    }
     // Screen-space god rays (already scaled by godray_intensity + radial mask in godray_ps).
-    float3 rays = t_godray.SampleLevel(s_linear, i.uv, 0).rgb;
-    float3 c = hdr + bloom * max(p0.y, 0.0) + rays;
+    if (g_extra.z > 0.0005 && g_lens_sun.z > 0.0005) {
+        c += t_godray.SampleLevel(s_linear, i.uv, 0).rgb;
+    }
 
     // --- Exposure + ACES tone mapping ---
     c = aces_narkowicz(c * max(p1.w, 0.0));
@@ -1040,12 +1041,11 @@ float4 composite_ps(PostVSOut i) : SV_Target {
         c = saturate(c + leak * (1.0 - c * 0.30));
     }
 
-    // --- Film grain: animated hash noise at pixel + time, stronger in shadows ---
+    // --- Film grain: Interleaved Gradient Noise (no sin() banding at large time_seconds) ---
     float grain = saturate(g_grade_tint.w);
     if (grain > 0.0001) {
         float2 px = floor(i.uv * screen_sz);
-        float t = floor(g_sky_extra.y * 24.0);
-        float n = frac(sin(dot(px + float2(t * 17.13, t * 31.71), float2(12.9898, 78.233))) * 43758.5453);
+        float n = frac(52.9829189 * frac(dot(px + frac(g_sky_extra.y * 5.588238) * 64.0, float2(0.06711056, 0.00583715))));
         float lum = dot(c, float3(0.2126, 0.7152, 0.0722));
         float shade = 1.20 - 0.70 * saturate(lum);
         c += (n - 0.5) * 2.0 * grain * 0.16 * shade;
@@ -1053,13 +1053,15 @@ float4 composite_ps(PostVSOut i) : SV_Target {
 
     // --- Lens dirt (display space, after grain): procedural dust specks, soft smudges and
     //     scratches, multiplied by bright display areas so it glints in highlights (warm-neutral
-    //     tint). Skipped entirely when lens_dirt <= 0.0005. ---
+    //     tint). Gated on both dirt strength and bright > 0.001 so dark pixels skip the fbm/3x3. ---
     float dirt = clamp(g_lens_dirt.x, 0.0, 1.2);
-    if (dirt > 0.0005) {
+    if (dirt > 0.001) {
         float lum_d = dot(c, float3(0.2126, 0.7152, 0.0722));
         float bright = smoothstep(0.55, 1.0, lum_d);
-        float dmask = lens_dirt_at(i.uv, max(p1.z, 0.2));
-        c += dmask * bright * float3(1.0, 0.94, 0.84) * (dirt * 0.62);
+        if (bright > 0.001) {
+            float dmask = lens_dirt_at(i.uv, max(p1.z, 0.2));
+            c += dmask * bright * float3(1.0, 0.94, 0.84) * (dirt * 0.62);
+        }
     }
 
     // --- Overlay image (display space, after lens dirt, before output): user PNG/JPG uploaded

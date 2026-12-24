@@ -31,16 +31,16 @@ pub struct MappedState {
     pub aliased: bool,
 }
 
-priv fn append_props(mut out: Vec<(str, str)>, src: Vec<(str, str)>) {
-    for pr in src {
-        out.push((pr.0.clone(), pr.1.clone()))
+priv fn append_props(mut out: Vec<(str, str)>, move src: Vec<(str, str)>) {
+    for pr in move src {
+        out.push(move pr)
     }
 }
 
-priv fn make_state(name: str, props: Vec<(str, str)>, approx: bool, aliased: bool) -> MappedState {
-    let sorted: Vec<(str, str)> = props.clone()
+priv fn make_state(name: str, move props: Vec<(str, str)>, approx: bool, aliased: bool) -> MappedState {
+    let sorted: Vec<(str, str)> = move props
     sorted.sort_by(|a: (str, str), b: (str, str)| -> Ordering { a.0.cmp(b.0) })
-    MappedState { name: name.clone(), props: sorted, approx: approx, aliased: aliased }
+    MappedState { name: name.clone(), props: move sorted, approx: approx, aliased: aliased }
 }
 
 /// Looks up a Bedrock state property by key.
@@ -536,10 +536,10 @@ pub fn map_block(name: str, props: [(str, str)]) -> MappedState {
     if name.len() == 0u64 || name == "minecraft:air" || name == "minecraft:cave_air"
         || name == "minecraft:void_air"
     {
-        return make_state("minecraft:air", out, false, false)
+        return make_state("minecraft:air", move out, false, false)
     }
     if !name.starts_with("minecraft:") {
-        return make_state(name, out, true, false)
+        return make_state(name, move out, true, false)
     }
     let p: str = name[10u64..name.len()]
 
@@ -550,7 +550,7 @@ pub fn map_block(name: str, props: [(str, str)]) -> MappedState {
         || p == "invisible_bedrock" || p == "client_request_placeholder_block"
         || p == "light_block" || p.starts_with("light_block_") || p.starts_with("element_")
     {
-        return make_state("minecraft:air", out, false, true)
+        return make_state("minecraft:air", move out, false, true)
     }
 
     // --- Colour families (wool / carpet / concrete / glass / terracotta) ---
@@ -573,178 +573,178 @@ pub fn map_block(name: str, props: [(str, str)]) -> MappedState {
         } else {
             "terracotta"
         }
-        return make_state("minecraft:${c}_${suffix}", out, false, true)
+        return make_state("minecraft:${c}_${suffix}", move out, false, true)
     }
     if p == "hardened_clay" {
-        return make_state("minecraft:terracotta", out, false, true)
+        return make_state("minecraft:terracotta", move out, false, true)
     }
 
     // --- Old wood families ---
     if p == "planks" {
         let w = wood_or(props, "wood_type", "oak")
-        return make_state("minecraft:${w}_planks", out, false, true)
+        return make_state("minecraft:${w}_planks", move out, false, true)
     }
     if p == "log" {
         let w = wood_or(props, "old_log_type", "oak")
         put(mut out, "axis", axis_of(props))
         let approx = match find_prop(props, "old_log_type") { .Some(_) => false, .None => true }
-        return make_state("minecraft:${w}_log", out, approx, true)
+        return make_state("minecraft:${w}_log", move out, approx, true)
     }
     if p == "log2" {
         let w = wood_or(props, "new_log_type", "acacia")
         put(mut out, "axis", axis_of(props))
-        return make_state("minecraft:${w}_log", out, false, true)
+        return make_state("minecraft:${w}_log", move out, false, true)
     }
     if p == "leaves" {
         let t = wood_or(props, "old_leaf_type", "oak")
-        return make_state("minecraft:${t}_leaves", out, false, true)
+        return make_state("minecraft:${t}_leaves", move out, false, true)
     }
     if p == "leaves2" {
         let t = wood_or(props, "new_leaf_type", "acacia")
-        return make_state("minecraft:${t}_leaves", out, false, true)
+        return make_state("minecraft:${t}_leaves", move out, false, true)
     }
     if p == "sapling" {
         let t = wood_or(props, "sapling_type", "oak")
-        return make_state("minecraft:${t}_sapling", out, false, true)
+        return make_state("minecraft:${t}_sapling", move out, false, true)
     }
     if p == "wood" {
         let w = wood_or(props, "wood_type", "oak")
         let stripped = if bool_prop(props, "stripped_bit") { "stripped_" } else { "" }
         put(mut out, "axis", axis_of(props))
-        return make_state("minecraft:${stripped}${w}_wood", out, false, true)
+        return make_state("minecraft:${stripped}${w}_wood", move out, false, true)
     }
     if p == "fence" {
         let w = wood_or(props, "wood_type", "oak")
         let fp = fence_props()
-        append_props(mut out, fp)
-        return make_state("minecraft:${w}_fence", out, false, true)
+        append_props(mut out, move fp)
+        return make_state("minecraft:${w}_fence", move out, false, true)
     }
     if p == "fence_gate" {
         let w = wood_or(props, "wood_type", "oak")
         let gp = gate_props(props)
-        append_props(mut out, gp)
-        return make_state("minecraft:${w}_fence_gate", out, false, true)
+        append_props(mut out, move gp)
+        return make_state("minecraft:${w}_fence_gate", move out, false, true)
     }
     if p == "wooden_slab" {
         let w = wood_or(props, "wood_type", "oak")
         let sp = slab_props(props)
-        append_props(mut out, sp)
-        return make_state("minecraft:${w}_slab", out, false, true)
+        append_props(mut out, move sp)
+        return make_state("minecraft:${w}_slab", move out, false, true)
     }
     if p == "double_wooden_slab" {
         let w = wood_or(props, "wood_type", "oak")
         put(mut out, "type", "double")
-        return make_state("minecraft:${w}_slab", out, false, true)
+        return make_state("minecraft:${w}_slab", move out, false, true)
     }
     if p == "wooden_door" {
         let dp = door_props(props)
-        append_props(mut out, dp)
-        return make_state("minecraft:oak_door", out, false, true)
+        append_props(mut out, move dp)
+        return make_state("minecraft:oak_door", move out, false, true)
     }
     if p == "trapdoor" {
         let tp = trapdoor_props(props)
-        append_props(mut out, tp)
-        return make_state("minecraft:oak_trapdoor", out, false, true)
+        append_props(mut out, move tp)
+        return make_state("minecraft:oak_trapdoor", move out, false, true)
     }
     if p == "wooden_button" {
         let bp = button_props(props)
-        append_props(mut out, bp)
-        return make_state("minecraft:oak_button", out, false, true)
+        append_props(mut out, move bp)
+        return make_state("minecraft:oak_button", move out, false, true)
     }
     if p == "wooden_pressure_plate" {
         let pp = plate_props(props, false)
-        append_props(mut out, pp)
-        return make_state("minecraft:oak_pressure_plate", out, false, true)
+        append_props(mut out, move pp)
+        return make_state("minecraft:oak_pressure_plate", move out, false, true)
     }
 
     // --- Old stone / dirt / sand families ---
     if p == "grass" {
-        return make_state("minecraft:grass_block", out, false, true)
+        return make_state("minecraft:grass_block", move out, false, true)
     }
     if p == "dirt" {
         let dt = prop_or(props, "dirt_type", "normal")
-        if dt == "coarse" { return make_state("minecraft:coarse_dirt", out, false, true) }
-        return make_state("minecraft:dirt", out, false, true)
+        if dt == "coarse" { return make_state("minecraft:coarse_dirt", move out, false, true) }
+        return make_state("minecraft:dirt", move out, false, true)
     }
     if p == "sand" {
         if prop_or(props, "sand_type", "normal") == "red" {
-            return make_state("minecraft:red_sand", out, false, true)
+            return make_state("minecraft:red_sand", move out, false, true)
         }
-        return make_state("minecraft:sand", out, false, true)
+        return make_state("minecraft:sand", move out, false, true)
     }
     if p == "stone" {
         let st = prop_or(props, "stone_type", "stone")
-        if st == "granite" { return make_state("minecraft:granite", out, false, true) }
-        if st == "granite_smooth" { return make_state("minecraft:polished_granite", out, false, true) }
-        if st == "diorite" { return make_state("minecraft:diorite", out, false, true) }
-        if st == "diorite_smooth" { return make_state("minecraft:polished_diorite", out, false, true) }
-        if st == "andesite" { return make_state("minecraft:andesite", out, false, true) }
-        if st == "andesite_smooth" { return make_state("minecraft:polished_andesite", out, false, true) }
-        return make_state("minecraft:stone", out, false, true)
+        if st == "granite" { return make_state("minecraft:granite", move out, false, true) }
+        if st == "granite_smooth" { return make_state("minecraft:polished_granite", move out, false, true) }
+        if st == "diorite" { return make_state("minecraft:diorite", move out, false, true) }
+        if st == "diorite_smooth" { return make_state("minecraft:polished_diorite", move out, false, true) }
+        if st == "andesite" { return make_state("minecraft:andesite", move out, false, true) }
+        if st == "andesite_smooth" { return make_state("minecraft:polished_andesite", move out, false, true) }
+        return make_state("minecraft:stone", move out, false, true)
     }
     if p == "stonebrick" {
         let t = prop_or(props, "stone_brick_type", "default")
-        if t == "mossy" { return make_state("minecraft:mossy_stone_bricks", out, false, true) }
-        if t == "cracked" { return make_state("minecraft:cracked_stone_bricks", out, false, true) }
-        if t == "chiseled" { return make_state("minecraft:chiseled_stone_bricks", out, false, true) }
-        return make_state("minecraft:stone_bricks", out, false, true)
+        if t == "mossy" { return make_state("minecraft:mossy_stone_bricks", move out, false, true) }
+        if t == "cracked" { return make_state("minecraft:cracked_stone_bricks", move out, false, true) }
+        if t == "chiseled" { return make_state("minecraft:chiseled_stone_bricks", move out, false, true) }
+        return make_state("minecraft:stone_bricks", move out, false, true)
     }
     if p == "monster_egg" {
         let t = prop_or(props, "monster_egg_stone_type", "stone")
-        if t == "cobblestone" { return make_state("minecraft:infested_cobblestone", out, false, true) }
-        if t == "stone_brick" { return make_state("minecraft:infested_stone_bricks", out, false, true) }
-        if t == "mossy_stone_brick" { return make_state("minecraft:infested_mossy_stone_bricks", out, false, true) }
-        if t == "cracked_stone_brick" { return make_state("minecraft:infested_cracked_stone_bricks", out, false, true) }
-        if t == "chiseled_stone_brick" { return make_state("minecraft:infested_chiseled_stone_bricks", out, false, true) }
-        return make_state("minecraft:infested_stone", out, false, true)
+        if t == "cobblestone" { return make_state("minecraft:infested_cobblestone", move out, false, true) }
+        if t == "stone_brick" { return make_state("minecraft:infested_stone_bricks", move out, false, true) }
+        if t == "mossy_stone_brick" { return make_state("minecraft:infested_mossy_stone_bricks", move out, false, true) }
+        if t == "cracked_stone_brick" { return make_state("minecraft:infested_cracked_stone_bricks", move out, false, true) }
+        if t == "chiseled_stone_brick" { return make_state("minecraft:infested_chiseled_stone_bricks", move out, false, true) }
+        return make_state("minecraft:infested_stone", move out, false, true)
     }
     if p == "stone_block_slab" || p == "stone_slab" {
         let nm = slab_type_1(prop_or(props, "stone_slab_type", "smooth_stone"))
         let sp = slab_props(props)
-        append_props(mut out, sp)
-        return make_state(nm, out, false, true)
+        append_props(mut out, move sp)
+        return make_state(nm, move out, false, true)
     }
     if p == "stone_block_slab2" || p == "stone_slab2" {
         let nm = slab_type_2(prop_or(props, "stone_slab_type_2", "mossy_cobblestone"))
         let sp = slab_props(props)
-        append_props(mut out, sp)
-        return make_state(nm, out, false, true)
+        append_props(mut out, move sp)
+        return make_state(nm, move out, false, true)
     }
     if p == "stone_block_slab3" || p == "stone_slab3" {
         let nm = slab_type_3(prop_or(props, "stone_slab_type_3", "andesite"))
         let sp = slab_props(props)
-        append_props(mut out, sp)
-        return make_state(nm, out, false, true)
+        append_props(mut out, move sp)
+        return make_state(nm, move out, false, true)
     }
     if p == "stone_block_slab4" || p == "stone_slab4" {
         let nm = slab_type_4(prop_or(props, "stone_slab_type_4", "cut_sandstone"))
         let sp = slab_props(props)
-        append_props(mut out, sp)
-        return make_state(nm, out, false, true)
+        append_props(mut out, move sp)
+        return make_state(nm, move out, false, true)
     }
     if p == "double_stone_block_slab" || p == "double_stone_slab" {
         let nm = slab_type_1(prop_or(props, "stone_slab_type", "smooth_stone"))
         put(mut out, "type", "double")
-        return make_state(nm, out, false, true)
+        return make_state(nm, move out, false, true)
     }
     if p == "double_stone_block_slab2" || p == "double_stone_slab2" {
         let nm = slab_type_2(prop_or(props, "stone_slab_type_2", "mossy_cobblestone"))
         put(mut out, "type", "double")
-        return make_state(nm, out, false, true)
+        return make_state(nm, move out, false, true)
     }
     if p == "double_stone_block_slab3" {
         let nm = slab_type_3(prop_or(props, "stone_slab_type_3", "andesite"))
         put(mut out, "type", "double")
-        return make_state(nm, out, false, true)
+        return make_state(nm, move out, false, true)
     }
     if p == "double_stone_block_slab4" {
         let nm = slab_type_4(prop_or(props, "stone_slab_type_4", "cut_sandstone"))
         put(mut out, "type", "double")
-        return make_state(nm, out, false, true)
+        return make_state(nm, move out, false, true)
     }
     if p == "cobblestone_wall" {
         if wall_is_empty(props) {
-            return make_state("minecraft:air", out, false, true)
+            return make_state("minecraft:air", move out, false, true)
         }
         let t = prop_or(props, "wall_block_type", "cobblestone")
         let base: str = if t == "brick" {
@@ -755,8 +755,8 @@ pub fn map_block(name: str, props: [(str, str)]) -> MappedState {
             t
         }
         let wp = wall_props(props)
-        append_props(mut out, wp)
-        return make_state("minecraft:${base}_wall", out, false, true)
+        append_props(mut out, move wp)
+        return make_state("minecraft:${base}_wall", move out, false, true)
     }
     if p == "sandstone" || p == "red_sandstone" {
         let t = prop_or(props, "sand_stone_type", "default")
@@ -775,77 +775,77 @@ pub fn map_block(name: str, props: [(str, str)]) -> MappedState {
         } else {
             "minecraft:${suffix}_${base}"
         }
-        return make_state(nm, out, false, true)
+        return make_state(nm, move out, false, true)
     }
     if p == "quartz_block" {
         let t = prop_or(props, "chisel_type", "default")
         if t == "lines" {
             put(mut out, "axis", axis_of(props))
-            return make_state("minecraft:quartz_pillar", out, false, true)
+            return make_state("minecraft:quartz_pillar", move out, false, true)
         }
-        if t == "chiseled" { return make_state("minecraft:chiseled_quartz_block", out, false, true) }
-        if t == "smooth" { return make_state("minecraft:smooth_quartz", out, false, true) }
-        return make_state("minecraft:quartz_block", out, false, true)
+        if t == "chiseled" { return make_state("minecraft:chiseled_quartz_block", move out, false, true) }
+        if t == "smooth" { return make_state("minecraft:smooth_quartz", move out, false, true) }
+        return make_state("minecraft:quartz_block", move out, false, true)
     }
     if p == "purpur_block" {
         let t = prop_or(props, "chisel_type", "default")
         if t == "chiseled" || t == "lines" {
             put(mut out, "axis", axis_of(props))
-            return make_state("minecraft:purpur_pillar", out, false, true)
+            return make_state("minecraft:purpur_pillar", move out, false, true)
         }
-        return make_state("minecraft:purpur_block", out, false, true)
+        return make_state("minecraft:purpur_block", move out, false, true)
     }
     if p == "prismarine" {
         let t = prop_or(props, "prismarine_block_type", "default")
-        if t == "dark" { return make_state("minecraft:dark_prismarine", out, false, true) }
-        if t == "bricks" { return make_state("minecraft:prismarine_bricks", out, false, true) }
-        return make_state("minecraft:prismarine", out, false, true)
+        if t == "dark" { return make_state("minecraft:dark_prismarine", move out, false, true) }
+        if t == "bricks" { return make_state("minecraft:prismarine_bricks", move out, false, true) }
+        return make_state("minecraft:prismarine", move out, false, true)
     }
     if p == "sponge" {
         if prop_or(props, "sponge_type", "dry") == "wet" {
-            return make_state("minecraft:wet_sponge", out, false, true)
+            return make_state("minecraft:wet_sponge", move out, false, true)
         }
-        return make_state("minecraft:sponge", out, false, true)
+        return make_state("minecraft:sponge", move out, false, true)
     }
 
     // --- Flowers / plants ---
     if p == "yellow_flower" {
-        return make_state("minecraft:dandelion", out, false, true)
+        return make_state("minecraft:dandelion", move out, false, true)
     }
     if p == "red_flower" {
-        return make_state(flower_name(prop_or(props, "flower_type", "poppy")), out, false, true)
+        return make_state(flower_name(prop_or(props, "flower_type", "poppy")), move out, false, true)
     }
     if p == "double_plant" {
         let nm = double_plant_name(prop_or(props, "double_plant_type", "grass"))
         put(mut out, "half", double_plant_half(props))
-        return make_state(nm, out, false, true)
+        return make_state(nm, move out, false, true)
     }
     if p == "tallgrass" {
         let t = prop_or(props, "tall_grass_type", "default")
         if t == "fern" {
             if find_prop(props, "upper_block_bit") is .Some(_) {
-                return make_state("minecraft:fern", out, true, true)
+                return make_state("minecraft:fern", move out, true, true)
             }
-            return make_state("minecraft:fern", out, false, true)
+            return make_state("minecraft:fern", move out, false, true)
         }
         if t == "tall" {
             put(mut out, "half", double_plant_half(props))
-            return make_state("minecraft:tall_grass", out, true, true)
+            return make_state("minecraft:tall_grass", move out, true, true)
         }
-        return make_state("minecraft:short_grass", out, false, true)
+        return make_state("minecraft:short_grass", move out, false, true)
     }
     if p == "double_plant_type" {
-        return make_state("minecraft:short_grass", out, true, true)
+        return make_state("minecraft:short_grass", move out, true, true)
     }
     if p == "deadbush" {
-        return make_state("minecraft:dead_bush", out, false, true)
+        return make_state("minecraft:dead_bush", move out, false, true)
     }
     if p == "waterlily" {
-        return make_state("minecraft:lily_pad", out, false, true)
+        return make_state("minecraft:lily_pad", move out, false, true)
     }
     if p == "reeds" {
         put(mut out, "age", prop_or(props, "age", "0"))
-        return make_state("minecraft:sugar_cane", out, false, true)
+        return make_state("minecraft:sugar_cane", move out, false, true)
     }
     if p == "beetroot" {
         let g = prop_or(props, "growth", "0")
@@ -858,98 +858,98 @@ pub fn map_block(name: str, props: [(str, str)]) -> MappedState {
         let ag: str = ""
         ag.push_i64(clamped)
         put(mut out, "age", ag)
-        return make_state("minecraft:beetroots", out, false, true)
+        return make_state("minecraft:beetroots", move out, false, true)
     }
     if p == "carrots" || p == "potatoes" || p == "wheat" {
         put(mut out, "age", prop_or(props, "growth", "0"))
-        return make_state("minecraft:${p}", out, false, true)
+        return make_state("minecraft:${p}", move out, false, true)
     }
     if p == "seagrass" {
         let t = prop_or(props, "sea_grass_type", "default")
         if t == "double_bot" {
             put(mut out, "half", "lower")
-            return make_state("minecraft:tall_seagrass", out, false, true)
+            return make_state("minecraft:tall_seagrass", move out, false, true)
         }
         if t == "double_top" {
             put(mut out, "half", "upper")
-            return make_state("minecraft:tall_seagrass", out, false, true)
+            return make_state("minecraft:tall_seagrass", move out, false, true)
         }
-        return make_state("minecraft:seagrass", out, false, true)
+        return make_state("minecraft:seagrass", move out, false, true)
     }
     if p == "coral_block" {
         let fam = coral_family(prop_or(props, "coral_color", "blue"))
         let dead = if bool_prop(props, "dead_bit") { "dead_" } else { "" }
-        return make_state("minecraft:${dead}${fam}_coral_block", out, true, true)
+        return make_state("minecraft:${dead}${fam}_coral_block", move out, true, true)
     }
     if p == "coral" {
         let fam = coral_family(prop_or(props, "coral_color", "blue"))
         let dead = if bool_prop(props, "dead_bit") { "dead_" } else { "" }
-        return make_state("minecraft:${dead}${fam}_coral_fan", out, true, true)
+        return make_state("minecraft:${dead}${fam}_coral_fan", move out, true, true)
     }
     if p == "coral_fan" {
         let fam = coral_family(prop_or(props, "coral_color", "blue"))
         let dead = if bool_prop(props, "dead_bit") { "dead_" } else { "" }
-        return make_state("minecraft:${dead}${fam}_coral_fan", out, true, true)
+        return make_state("minecraft:${dead}${fam}_coral_fan", move out, true, true)
     }
     if p == "coral_fan_hang2" || p == "coral_fan_hang" {
         let fam = coral_family(prop_or(props, "coral_color", "blue"))
         let dead = if bool_prop(props, "dead_bit") { "dead_" } else { "" }
         put(mut out, "facing", horiz_facing(props))
-        return make_state("minecraft:${dead}${fam}_coral_wall_fan", out, true, true)
+        return make_state("minecraft:${dead}${fam}_coral_wall_fan", move out, true, true)
     }
 
     // --- Invisible-not, simple aliases ---
-    if p == "brick_block" { return make_state("minecraft:bricks", out, false, true) }
-    if p == "end_bricks" { return make_state("minecraft:end_stone_bricks", out, false, true) }
-    if p == "nether_brick" { return make_state("minecraft:nether_bricks", out, false, true) }
-    if p == "red_nether_brick" { return make_state("minecraft:red_nether_bricks", out, false, true) }
+    if p == "brick_block" { return make_state("minecraft:bricks", move out, false, true) }
+    if p == "end_bricks" { return make_state("minecraft:end_stone_bricks", move out, false, true) }
+    if p == "nether_brick" { return make_state("minecraft:nether_bricks", move out, false, true) }
+    if p == "red_nether_brick" { return make_state("minecraft:red_nether_bricks", move out, false, true) }
     if p == "end_brick_stairs" {
         let sp = stairs_props(props)
-        append_props(mut out, sp)
-        return make_state("minecraft:end_stone_brick_stairs", out, false, true)
+        append_props(mut out, move sp)
+        return make_state("minecraft:end_stone_brick_stairs", move out, false, true)
     }
     if p == "normal_stone_stairs" {
         let sp = stairs_props(props)
-        append_props(mut out, sp)
-        return make_state("minecraft:stone_stairs", out, false, true)
+        append_props(mut out, move sp)
+        return make_state("minecraft:stone_stairs", move out, false, true)
     }
     if p == "normal_stone_slab" {
         let sp = slab_props(props)
-        append_props(mut out, sp)
-        return make_state("minecraft:smooth_stone_slab", out, false, true)
+        append_props(mut out, move sp)
+        return make_state("minecraft:smooth_stone_slab", move out, false, true)
     }
-    if p == "grass_path" { return make_state("minecraft:dirt_path", out, false, true) }
-    if p == "mob_spawner" { return make_state("minecraft:spawner", out, false, true) }
-    if p == "noteblock" { return make_state("minecraft:note_block", out, false, true) }
-    if p == "melon_block" { return make_state("minecraft:melon", out, false, true) }
+    if p == "grass_path" { return make_state("minecraft:dirt_path", move out, false, true) }
+    if p == "mob_spawner" { return make_state("minecraft:spawner", move out, false, true) }
+    if p == "noteblock" { return make_state("minecraft:note_block", move out, false, true) }
+    if p == "melon_block" { return make_state("minecraft:melon", move out, false, true) }
     if p == "lit_pumpkin" {
         put(mut out, "facing", horiz_facing(props))
-        return make_state("minecraft:jack_o_lantern", out, false, true)
+        return make_state("minecraft:jack_o_lantern", move out, false, true)
     }
-    if p == "magma" { return make_state("minecraft:magma_block", out, false, true) }
-    if p == "slime" { return make_state("minecraft:slime_block", out, false, true) }
-    if p == "web" { return make_state("minecraft:cobweb", out, false, true) }
-    if p == "seaLantern" { return make_state("minecraft:sea_lantern", out, false, true) }
-    if p == "silver_glazed_terracotta" { return make_state("minecraft:light_gray_glazed_terracotta", out, false, true) }
-    if p == "stonecutter_block" { return make_state("minecraft:stonecutter", out, false, true) }
+    if p == "magma" { return make_state("minecraft:magma_block", move out, false, true) }
+    if p == "slime" { return make_state("minecraft:slime_block", move out, false, true) }
+    if p == "web" { return make_state("minecraft:cobweb", move out, false, true) }
+    if p == "seaLantern" { return make_state("minecraft:sea_lantern", move out, false, true) }
+    if p == "silver_glazed_terracotta" { return make_state("minecraft:light_gray_glazed_terracotta", move out, false, true) }
+    if p == "stonecutter_block" { return make_state("minecraft:stonecutter", move out, false, true) }
     if p == "lit_redstone_lamp" {
         put(mut out, "lit", "true")
-        return make_state("minecraft:redstone_lamp", out, false, true)
+        return make_state("minecraft:redstone_lamp", move out, false, true)
     }
     if p == "redstone_lamp" {
         put(mut out, "lit", "false")
-        return make_state("minecraft:redstone_lamp", out, false, true)
+        return make_state("minecraft:redstone_lamp", move out, false, true)
     }
     if p.ends_with("_copper_bulb") || p == "copper_bulb" {
         put(mut out, "lit", if bool_prop(props, "lit") { "true" } else { "false" })
-        return make_state("minecraft:redstone_lamp", out, true, true)
+        return make_state("minecraft:redstone_lamp", move out, true, true)
     }
-    if p == "dirt_with_roots" { return make_state("minecraft:rooted_dirt", out, false, true) }
+    if p == "dirt_with_roots" { return make_state("minecraft:rooted_dirt", move out, false, true) }
     if p == "portal" {
         let ax = prop_or(props, "portal_axis", "z")
         let jax: str = if ax == "x" { "x" } else { "z" }
         put(mut out, "axis", jax)
-        return make_state("minecraft:nether_portal", out, false, true)
+        return make_state("minecraft:nether_portal", move out, false, true)
     }
     if p == "tripWire" || p == "trip_wire" {
         let tp: Vec<(str, str)> = []
@@ -958,62 +958,62 @@ pub fn map_block(name: str, props: [(str, str)]) -> MappedState {
         put(mut tp, "north", "false")
         put(mut tp, "south", "false")
         put(mut tp, "west", "false")
-        append_props(mut out, tp)
-        return make_state("minecraft:tripwire", out, true, true)
+        append_props(mut out, move tp)
+        return make_state("minecraft:tripwire", move out, true, true)
     }
     if p == "lit_deepslate_redstone_ore" {
-        return make_state("minecraft:deepslate_redstone_ore", out, true, true)
+        return make_state("minecraft:deepslate_redstone_ore", move out, true, true)
     }
     if p == "lit_redstone_ore" {
-        return make_state("minecraft:redstone_ore", out, true, true)
+        return make_state("minecraft:redstone_ore", move out, true, true)
     }
     if p == "azalea_leaves_flowered" {
-        return make_state("minecraft:flowering_azalea_leaves", out, false, true)
+        return make_state("minecraft:flowering_azalea_leaves", move out, false, true)
     }
     if p == "waxed_copper" {
-        return make_state("minecraft:waxed_copper_block", out, false, true)
+        return make_state("minecraft:waxed_copper_block", move out, false, true)
     }
     if p == "prismarine_bricks_stairs" {
         let sp = stairs_props(props)
-        append_props(mut out, sp)
-        return make_state("minecraft:prismarine_brick_stairs", out, false, true)
+        append_props(mut out, move sp)
+        return make_state("minecraft:prismarine_brick_stairs", move out, false, true)
     }
     if p.starts_with("colored_torch_") {
-        return make_state("minecraft:torch", out, true, true)
+        return make_state("minecraft:torch", move out, true, true)
     }
     if p.ends_with("_shelf") {
         let base = p[0u64..p.len() - 6u64]
-        return make_state("minecraft:${base}_planks", out, true, true)
+        return make_state("minecraft:${base}_planks", move out, true, true)
     }
     if p == "undyed_shulker_box" {
-        return make_state("minecraft:shulker_box", out, false, true)
+        return make_state("minecraft:shulker_box", move out, false, true)
     }
     if p == "normal_stone_double_slab" {
         put(mut out, "type", "double")
-        return make_state("minecraft:smooth_stone_slab", out, false, true)
+        return make_state("minecraft:smooth_stone_slab", move out, false, true)
     }
-    if p == "skull" { return make_state("minecraft:skeleton_skull", out, false, true) }
-    if p == "standing_sign" { return make_state("minecraft:oak_sign", out, false, true) }
-    if p == "wall_sign" { return make_state("minecraft:oak_wall_sign", out, false, true) }
-    if p == "standing_banner" { return make_state("minecraft:white_banner", out, false, true) }
-    if p == "wall_banner" { return make_state("minecraft:white_wall_banner", out, false, true) }
-    if p == "darkoak_wall_sign" { return make_state("minecraft:dark_oak_wall_sign", out, false, true) }
+    if p == "skull" { return make_state("minecraft:skeleton_skull", move out, false, true) }
+    if p == "standing_sign" { return make_state("minecraft:oak_sign", move out, false, true) }
+    if p == "wall_sign" { return make_state("minecraft:oak_wall_sign", move out, false, true) }
+    if p == "standing_banner" { return make_state("minecraft:white_banner", move out, false, true) }
+    if p == "wall_banner" { return make_state("minecraft:white_wall_banner", move out, false, true) }
+    if p == "darkoak_wall_sign" { return make_state("minecraft:dark_oak_wall_sign", move out, false, true) }
     if p == "iron_chain" {
         put(mut out, "axis", axis_of(props))
-        return make_state("minecraft:chain", out, false, true)
+        return make_state("minecraft:chain", move out, false, true)
     }
     if p == "piston_arm_collision" || p == "sticky_piston_arm_collision" || p == "moving_block" {
-        return make_state("minecraft:moving_piston", out, true, true)
+        return make_state("minecraft:moving_piston", move out, true, true)
     }
     if p == "mangrove_roots" {
-        return make_state("minecraft:mangrove_roots", out, false, false)
+        return make_state("minecraft:mangrove_roots", move out, false, false)
     }
     if p == "muddy_mangrove_roots" {
         put(mut out, "axis", axis_of(props))
-        return make_state("minecraft:muddy_mangrove_roots", out, false, false)
+        return make_state("minecraft:muddy_mangrove_roots", move out, false, false)
     }
-    if p == "pale_moss_block" { return make_state("minecraft:moss_block", out, false, true) }
-    if p == "pale_moss_carpet" { return make_state("minecraft:moss_carpet", out, false, true) }
+    if p == "pale_moss_block" { return make_state("minecraft:moss_block", move out, false, true) }
+    if p == "pale_moss_carpet" { return make_state("minecraft:moss_carpet", move out, false, true) }
 
     // --- Snow / water / lava ---
     if p == "snow_layer" {
@@ -1027,18 +1027,18 @@ pub fn map_block(name: str, props: [(str, str)]) -> MappedState {
         let ls: str = ""
         ls.push_i64(cl)
         put(mut out, "layers", ls)
-        return make_state("minecraft:snow", out, false, true)
+        return make_state("minecraft:snow", move out, false, true)
     }
     if p == "snow" {
-        return make_state("minecraft:snow_block", out, false, true)
+        return make_state("minecraft:snow_block", move out, false, true)
     }
     if p == "water" || p == "flowing_water" {
         put(mut out, "level", prop_or(props, "liquid_depth", "0"))
-        return make_state("minecraft:water", out, false, true)
+        return make_state("minecraft:water", move out, false, true)
     }
     if p == "lava" || p == "flowing_lava" {
         put(mut out, "level", prop_or(props, "liquid_depth", "0"))
-        return make_state("minecraft:lava", out, false, true)
+        return make_state("minecraft:lava", move out, false, true)
     }
 
     // --- pale_oak (1.21.4 Java, not in 1.20.x jar): approximate with oak ---
@@ -1046,54 +1046,54 @@ pub fn map_block(name: str, props: [(str, str)]) -> MappedState {
         let rest = p[9u64..p.len()]
         if p == "pale_oak_double_slab" {
             put(mut out, "type", "double")
-            return make_state("minecraft:oak_slab", out, true, true)
+            return make_state("minecraft:oak_slab", move out, true, true)
         }
         if rest == "slab" {
             let sp = slab_props(props)
-            append_props(mut out, sp)
-            return make_state("minecraft:oak_slab", out, true, true)
+            append_props(mut out, move sp)
+            return make_state("minecraft:oak_slab", move out, true, true)
         }
         if rest == "stairs" {
             let sp = stairs_props(props)
-            append_props(mut out, sp)
-            return make_state("minecraft:oak_stairs", out, true, true)
+            append_props(mut out, move sp)
+            return make_state("minecraft:oak_stairs", move out, true, true)
         }
         if rest == "trapdoor" {
             let tp = trapdoor_props(props)
-            append_props(mut out, tp)
-            return make_state("minecraft:oak_trapdoor", out, true, true)
+            append_props(mut out, move tp)
+            return make_state("minecraft:oak_trapdoor", move out, true, true)
         }
         if rest == "fence" {
             let fp = fence_props()
-            append_props(mut out, fp)
-            return make_state("minecraft:oak_fence", out, true, true)
+            append_props(mut out, move fp)
+            return make_state("minecraft:oak_fence", move out, true, true)
         }
         if rest == "fence_gate" {
             let gp = gate_props(props)
-            append_props(mut out, gp)
-            return make_state("minecraft:oak_fence_gate", out, true, true)
+            append_props(mut out, move gp)
+            return make_state("minecraft:oak_fence_gate", move out, true, true)
         }
         if rest == "button" {
             let bp = button_props(props)
-            append_props(mut out, bp)
-            return make_state("minecraft:oak_button", out, true, true)
+            append_props(mut out, move bp)
+            return make_state("minecraft:oak_button", move out, true, true)
         }
         if rest == "pressure_plate" {
             let pp = plate_props(props, false)
-            append_props(mut out, pp)
-            return make_state("minecraft:oak_pressure_plate", out, true, true)
+            append_props(mut out, move pp)
+            return make_state("minecraft:oak_pressure_plate", move out, true, true)
         }
         if rest == "door" {
             let dp = door_props(props)
-            append_props(mut out, dp)
-            return make_state("minecraft:oak_door", out, true, true)
+            append_props(mut out, move dp)
+            return make_state("minecraft:oak_door", move out, true, true)
         }
         if rest == "log" || rest == "wood" {
             put(mut out, "axis", axis_of(props))
-            return make_state("minecraft:oak_${rest}", out, true, true)
+            return make_state("minecraft:oak_${rest}", move out, true, true)
         }
         if rest == "leaves" || rest == "sapling" || rest == "planks" {
-            return make_state("minecraft:oak_${rest}", out, true, true)
+            return make_state("minecraft:oak_${rest}", move out, true, true)
         }
     }
 
@@ -1102,9 +1102,9 @@ pub fn map_block(name: str, props: [(str, str)]) -> MappedState {
         let base = p[0u64..p.len() - 12u64]
         put(mut out, "type", "double")
         if base == "normal_stone" {
-            return make_state("minecraft:smooth_stone_slab", out, false, true)
+            return make_state("minecraft:smooth_stone_slab", move out, false, true)
         }
-        return make_state("minecraft:${base}_slab", out, false, true)
+        return make_state("minecraft:${base}_slab", move out, false, true)
     }
     if p.ends_with("_slab") && std.text.contains(p, "_double_") {
         let idx = p.find("_double_") catch {
@@ -1114,67 +1114,67 @@ pub fn map_block(name: str, props: [(str, str)]) -> MappedState {
         let tail = p[idx + 8u64..p.len()]
         let base = "${a}_${tail}"
         put(mut out, "type", "double")
-        return make_state("minecraft:${base}", out, false, true)
+        return make_state("minecraft:${base}", move out, false, true)
     }
     if p.ends_with("_slab") {
         let sp = slab_props(props)
-        append_props(mut out, sp)
-        return make_state("minecraft:${p}", out, false, true)
+        append_props(mut out, move sp)
+        return make_state("minecraft:${p}", move out, false, true)
     }
 
     // --- Modern stairs pattern ---
     if p.ends_with("_stairs") {
         let sp = stairs_props(props)
-        append_props(mut out, sp)
-        return make_state("minecraft:${p}", out, false, true)
+        append_props(mut out, move sp)
+        return make_state("minecraft:${p}", move out, false, true)
     }
 
     // --- Modern fences / fence gates / trapdoors / doors ---
     if p.ends_with("_fence") && !p.ends_with("_fence_gate") {
         let fp = fence_props()
-        append_props(mut out, fp)
-        return make_state("minecraft:${p}", out, false, true)
+        append_props(mut out, move fp)
+        return make_state("minecraft:${p}", move out, false, true)
     }
     if p.ends_with("_fence_gate") {
         let gp = gate_props(props)
-        append_props(mut out, gp)
-        return make_state("minecraft:${p}", out, false, true)
+        append_props(mut out, move gp)
+        return make_state("minecraft:${p}", move out, false, true)
     }
     if p.ends_with("_trapdoor") {
         let tp = trapdoor_props(props)
-        append_props(mut out, tp)
-        return make_state("minecraft:${p}", out, false, true)
+        append_props(mut out, move tp)
+        return make_state("minecraft:${p}", move out, false, true)
     }
     if p.ends_with("_door") {
         let dp = door_props(props)
-        append_props(mut out, dp)
-        return make_state("minecraft:${p}", out, false, true)
+        append_props(mut out, move dp)
+        return make_state("minecraft:${p}", move out, false, true)
     }
     if p.ends_with("_button") {
         let bp = button_props(props)
-        append_props(mut out, bp)
-        return make_state("minecraft:${p}", out, false, true)
+        append_props(mut out, move bp)
+        return make_state("minecraft:${p}", move out, false, true)
     }
     if p.ends_with("_pressure_plate") {
         let weighted = std.text.contains(p, "weighted")
         let pp = plate_props(props, weighted)
-        append_props(mut out, pp)
-        return make_state("minecraft:${p}", out, false, true)
+        append_props(mut out, move pp)
+        return make_state("minecraft:${p}", move out, false, true)
     }
     if p.ends_with("_wall") && !p.ends_with("_wall_sign") && !p.ends_with("_wall_banner") {
         if wall_is_empty(props) {
-            return make_state("minecraft:air", out, false, true)
+            return make_state("minecraft:air", move out, false, true)
         }
         let wp = wall_props(props)
-        append_props(mut out, wp)
-        return make_state("minecraft:${p}", out, false, true)
+        append_props(mut out, move wp)
+        return make_state("minecraft:${p}", move out, false, true)
     }
     if p.ends_with("_standing_sign") {
         let base = p[0u64..p.len() - 14u64]
-        return make_state("minecraft:${base}_sign", out, false, true)
+        return make_state("minecraft:${base}_sign", move out, false, true)
     }
     if p.ends_with("_wall_sign") {
-        return make_state("minecraft:${p}", out, false, true)
+        return make_state("minecraft:${p}", move out, false, true)
     }
 
     // --- Light blocks with level suffix (light_block_15 etc.) -> air already handled above ---
@@ -1199,7 +1199,7 @@ pub fn map_block(name: str, props: [(str, str)]) -> MappedState {
         || p == "stripped_mangrove_wood" || p == "stripped_cherry_wood"
     {
         put(mut out, "axis", axis_of(props))
-        return make_state("minecraft:${p}", out, false, false)
+        return make_state("minecraft:${p}", move out, false, false)
     }
 
     // --- Specific modern directional / redstone / functional blocks ---
@@ -1207,42 +1207,42 @@ pub fn map_block(name: str, props: [(str, str)]) -> MappedState {
         put(mut out, "facing", horiz_facing(props))
         let lit = if p == "lit_furnace" { "true" } else { "false" }
         put(mut out, "lit", lit)
-        return make_state("minecraft:furnace", out, false, p == "lit_furnace")
+        return make_state("minecraft:furnace", move out, false, p == "lit_furnace")
     }
     if p == "blast_furnace" || p == "smoker" {
         put(mut out, "facing", horiz_facing(props))
         put(mut out, "lit", if bool_prop(props, "lit") { "true" } else { "false" })
-        return make_state("minecraft:${p}", out, false, false)
+        return make_state("minecraft:${p}", move out, false, false)
     }
     if p == "barrel" {
         put(mut out, "facing", full_facing(props))
         put(mut out, "open", if bool_prop(props, "open_bit") { "true" } else { "false" })
-        return make_state("minecraft:barrel", out, false, false)
+        return make_state("minecraft:barrel", move out, false, false)
     }
     if p == "bee_nest" || p == "beehive" {
         put(mut out, "facing", horiz_facing(props))
         put(mut out, "honey_level", prop_or(props, "honey_level", "0"))
-        return make_state("minecraft:${p}", out, false, false)
+        return make_state("minecraft:${p}", move out, false, false)
     }
     if p == "chest" || p == "trapped_chest" || p == "ender_chest" {
         put(mut out, "facing", horiz_facing(props))
         put(mut out, "type", "single")
         put(mut out, "waterlogged", "false")
-        return make_state("minecraft:${p}", out, true, false)
+        return make_state("minecraft:${p}", move out, true, false)
     }
     if p == "lectern" {
         put(mut out, "facing", horiz_facing(props))
         put(mut out, "has_book", "false")
         put(mut out, "powered", if bool_prop(props, "powered_bit") { "true" } else { "false" })
-        return make_state("minecraft:lectern", out, false, false)
+        return make_state("minecraft:lectern", move out, false, false)
     }
     if p == "loom" {
         put(mut out, "facing", horiz_facing(props))
-        return make_state("minecraft:loom", out, false, false)
+        return make_state("minecraft:loom", move out, false, false)
     }
     if p == "composter" {
         put(mut out, "level", prop_or(props, "composter_fill_level", "0"))
-        return make_state("minecraft:composter", out, false, false)
+        return make_state("minecraft:composter", move out, false, false)
     }
     if p == "cauldron" {
         let liquid = prop_or(props, "cauldron_liquid", "empty")
@@ -1251,22 +1251,22 @@ pub fn map_block(name: str, props: [(str, str)]) -> MappedState {
             std.Malformed { .. } => 0i64,
             std.Overflow {} => 0i64,
         }
-        if liquid == "lava" { return make_state("minecraft:lava_cauldron", out, false, false) }
+        if liquid == "lava" { return make_state("minecraft:lava_cauldron", move out, false, false) }
         if liquid == "powder_snow" {
             let lv: i64 = if fv < 1i64 { 1i64 } else if fv > 3i64 { 3i64 } else { fv }
             let ls: str = ""
             ls.push_i64(lv)
             put(mut out, "level", ls)
-            return make_state("minecraft:powder_snow_cauldron", out, false, false)
+            return make_state("minecraft:powder_snow_cauldron", move out, false, false)
         }
         if liquid == "water" || fv > 0i64 {
             let lv: i64 = if fv < 1i64 { 1i64 } else if fv > 3i64 { 3i64 } else { fv }
             let ls: str = ""
             ls.push_i64(lv)
             put(mut out, "level", ls)
-            return make_state("minecraft:water_cauldron", out, false, false)
+            return make_state("minecraft:water_cauldron", move out, false, false)
         }
-        return make_state("minecraft:cauldron", out, false, false)
+        return make_state("minecraft:cauldron", move out, false, false)
     }
     if p == "campfire" || p == "soul_campfire" {
         put(mut out, "facing", horiz_facing(props))
@@ -1274,30 +1274,30 @@ pub fn map_block(name: str, props: [(str, str)]) -> MappedState {
         put(mut out, "lit", lit)
         put(mut out, "signal_fire", "false")
         put(mut out, "waterlogged", "false")
-        return make_state("minecraft:${p}", out, false, false)
+        return make_state("minecraft:${p}", move out, false, false)
     }
     if p == "lantern" || p == "soul_lantern" {
         put(mut out, "hanging", if bool_prop(props, "hanging") { "true" } else { "false" })
-        return make_state("minecraft:${p}", out, false, false)
+        return make_state("minecraft:${p}", move out, false, false)
     }
     if p == "observer" {
         put(mut out, "facing", full_facing(props))
         put(mut out, "powered", if bool_prop(props, "powered_bit") { "true" } else { "false" })
-        return make_state("minecraft:observer", out, false, false)
+        return make_state("minecraft:observer", move out, false, false)
     }
     if p == "piston" || p == "sticky_piston" {
         put(mut out, "facing", full_facing(props))
         put(mut out, "extended", "false")
-        return make_state("minecraft:${p}", out, false, false)
+        return make_state("minecraft:${p}", move out, false, false)
     }
     if p == "dispenser" || p == "dropper" || p == "hopper" || p == "end_rod" {
         put(mut out, "facing", full_facing(props))
-        return make_state("minecraft:${p}", out, false, false)
+        return make_state("minecraft:${p}", move out, false, false)
     }
     if p == "ladder" {
         put(mut out, "facing", horiz_facing(props))
         put(mut out, "waterlogged", "false")
-        return make_state("minecraft:ladder", out, false, false)
+        return make_state("minecraft:ladder", move out, false, false)
     }
     if p == "torch" || p == "soul_torch" || p == "redstone_torch" || p == "unlit_redstone_torch" {
         let tf = prop_or(props, "torch_facing_direction", "top")
@@ -1306,20 +1306,20 @@ pub fn map_block(name: str, props: [(str, str)]) -> MappedState {
         if tf == "top" || tf == "unknown" || tf == "up" || tf == "down" {
             if is_red {
                 put(mut out, "lit", if lit { "true" } else { "false" })
-                return make_state("minecraft:redstone_torch", out, false, is_red)
+                return make_state("minecraft:redstone_torch", move out, false, is_red)
             }
-            return make_state("minecraft:${p}", out, false, false)
+            return make_state("minecraft:${p}", move out, false, false)
         }
         let side: str = invert_horiz(face6(tf))
         put(mut out, "facing", side)
         if is_red {
             put(mut out, "lit", if lit { "true" } else { "false" })
-            return make_state("minecraft:redstone_wall_torch", out, false, true)
+            return make_state("minecraft:redstone_wall_torch", move out, false, true)
         }
         if p == "soul_torch" {
-            return make_state("minecraft:soul_wall_torch", out, false, true)
+            return make_state("minecraft:soul_wall_torch", move out, false, true)
         }
-        return make_state("minecraft:wall_${p}", out, false, true)
+        return make_state("minecraft:wall_${p}", move out, false, true)
     }
     if p == "powered_repeater" || p == "unpowered_repeater" {
         let d0 = prop_or(props, "repeater_delay", "0")
@@ -1334,7 +1334,7 @@ pub fn map_block(name: str, props: [(str, str)]) -> MappedState {
         put(mut out, "facing", horiz_facing(props))
         put(mut out, "locked", "false")
         put(mut out, "powered", if p == "powered_repeater" { "true" } else { "false" })
-        return make_state("minecraft:repeater", out, false, true)
+        return make_state("minecraft:repeater", move out, false, true)
     }
     if p == "powered_comparator" || p == "unpowered_comparator" {
         put(mut out, "facing", horiz_facing(props))
@@ -1342,21 +1342,21 @@ pub fn map_block(name: str, props: [(str, str)]) -> MappedState {
         put(mut out, "mode", mode)
         let lit = p == "powered_comparator" || bool_prop(props, "output_lit_bit")
         put(mut out, "powered", if lit { "true" } else { "false" })
-        return make_state("minecraft:comparator", out, false, true)
+        return make_state("minecraft:comparator", move out, false, true)
     }
     if p == "redstone_wire" {
         put(mut out, "power", prop_or(props, "redstone_signal", "0"))
-        return make_state("minecraft:redstone_wire", out, true, false)
+        return make_state("minecraft:redstone_wire", move out, true, false)
     }
     if p == "daylight_detector" || p == "daylight_detector_inverted" {
         put(mut out, "inverted", if p == "daylight_detector_inverted" { "true" } else { "false" })
         put(mut out, "power", "0")
-        return make_state("minecraft:daylight_detector", out, false, p == "daylight_detector_inverted")
+        return make_state("minecraft:daylight_detector", move out, false, p == "daylight_detector_inverted")
     }
     if p == "lever" {
         let lp = lever_props(props)
-        append_props(mut out, lp)
-        return make_state("minecraft:lever", out, false, false)
+        append_props(mut out, move lp)
+        return make_state("minecraft:lever", move out, false, false)
     }
     if p == "tripwire" {
         let tp: Vec<(str, str)> = []
@@ -1365,24 +1365,24 @@ pub fn map_block(name: str, props: [(str, str)]) -> MappedState {
         put(mut tp, "north", "false")
         put(mut tp, "south", "false")
         put(mut tp, "west", "false")
-        append_props(mut out, tp)
-        return make_state("minecraft:tripwire", out, true, false)
+        append_props(mut out, move tp)
+        return make_state("minecraft:tripwire", move out, true, false)
     }
     if p == "tripwire_hook" {
         put(mut out, "attached", if bool_prop(props, "attached_bit") { "true" } else { "false" })
         put(mut out, "facing", horiz_facing(props))
         put(mut out, "powered", if bool_prop(props, "powered_bit") { "true" } else { "false" })
-        return make_state("minecraft:tripwire_hook", out, false, false)
+        return make_state("minecraft:tripwire_hook", move out, false, false)
     }
     if p == "rail" || p == "detector_rail" || p == "activator_rail" {
         let rp = rail_props(props, p != "rail")
-        append_props(mut out, rp)
-        return make_state("minecraft:${p}", out, false, false)
+        append_props(mut out, move rp)
+        return make_state("minecraft:${p}", move out, false, false)
     }
     if p == "golden_rail" {
         let rp = rail_props(props, true)
-        append_props(mut out, rp)
-        return make_state("minecraft:powered_rail", out, false, true)
+        append_props(mut out, move rp)
+        return make_state("minecraft:powered_rail", move out, false, true)
     }
     if p == "anvil" || p == "chipped_anvil" || p == "damaged_anvil" {
         let dmg = prop_or(props, "damage", "undamaged")
@@ -1390,32 +1390,32 @@ pub fn map_block(name: str, props: [(str, str)]) -> MappedState {
             else if dmg == "slightly_damaged" { "minecraft:chipped_anvil" }
             else { "minecraft:anvil" }
         put(mut out, "facing", horiz_facing(props))
-        return make_state(nm, out, false, true)
+        return make_state(nm, move out, false, true)
     }
     if p == "bell" {
         let att = prop_or(props, "attachment", "standing")
         let jatt: str = if att == "hanging" { "ceiling" } else if att == "multiple" { "single_wall" } else { "floor" }
         put(mut out, "attachment", jatt)
         put(mut out, "facing", horiz_facing(props))
-        return make_state("minecraft:bell", out, true, false)
+        return make_state("minecraft:bell", move out, true, false)
     }
     if p == "grindstone" {
         let att = prop_or(props, "attachment", "floor")
         let face: str = if att == "hanging" || att == "ceiling" { "ceiling" } else if att == "wall" { "wall" } else { "floor" }
         put(mut out, "face", face)
         put(mut out, "facing", horiz_facing(props))
-        return make_state("minecraft:grindstone", out, true, false)
+        return make_state("minecraft:grindstone", move out, true, false)
     }
     if p == "big_dripleaf" {
         put(mut out, "facing", horiz_facing(props))
         put(mut out, "tilt", prop_or(props, "big_dripleaf_tilt", "none"))
         put(mut out, "waterlogged", "false")
-        return make_state("minecraft:big_dripleaf", out, false, false)
+        return make_state("minecraft:big_dripleaf", move out, false, false)
     }
     if p == "small_dripleaf_block" {
         put(mut out, "facing", horiz_facing(props))
         put(mut out, "half", if bool_prop(props, "upper_block_bit") { "upper" } else { "lower" })
-        return make_state("minecraft:small_dripleaf", out, false, true)
+        return make_state("minecraft:small_dripleaf", move out, false, true)
     }
     if p == "candle" || p.ends_with("_candle") {
         let c0 = prop_or(props, "candles", "0")
@@ -1430,7 +1430,7 @@ pub fn map_block(name: str, props: [(str, str)]) -> MappedState {
         put(mut out, "candles", cs)
         put(mut out, "lit", if bool_prop(props, "lit") { "true" } else { "false" })
         put(mut out, "waterlogged", "false")
-        return make_state("minecraft:${p}", out, false, false)
+        return make_state("minecraft:${p}", move out, false, false)
     }
     if p == "chiseled_bookshelf" {
         put(mut out, "facing", horiz_facing(props))
@@ -1446,44 +1446,44 @@ pub fn map_block(name: str, props: [(str, str)]) -> MappedState {
             put(mut out, key, if on { "true" } else { "false" })
             slot += 1i64
         }
-        return make_state("minecraft:chiseled_bookshelf", out, false, false)
+        return make_state("minecraft:chiseled_bookshelf", move out, false, false)
     }
     if p == "sculk_catalyst" {
         put(mut out, "bloom", if bool_prop(props, "bloom") { "true" } else { "false" })
-        return make_state("minecraft:sculk_catalyst", out, false, false)
+        return make_state("minecraft:sculk_catalyst", move out, false, false)
     }
     if p == "sculk_sensor" {
         put(mut out, "sculk_sensor_phase", prop_or(props, "sculk_sensor_phase", "inactive"))
         put(mut out, "power", prop_or(props, "redstone_signal", "0"))
         put(mut out, "waterlogged", "false")
-        return make_state("minecraft:sculk_sensor", out, false, false)
+        return make_state("minecraft:sculk_sensor", move out, false, false)
     }
     if p == "sculk_shrieker" {
         put(mut out, "can_summon", if bool_prop(props, "can_summon") { "true" } else { "false" })
         put(mut out, "shrieking", "false")
         put(mut out, "waterlogged", "false")
-        return make_state("minecraft:sculk_shrieker", out, false, false)
+        return make_state("minecraft:sculk_shrieker", move out, false, false)
     }
     if p == "trial_spawner" {
         put(mut out, "trial_spawner_state", prop_or(props, "trial_spawner_state", "inactive"))
-        return make_state("minecraft:trial_spawner", out, true, false)
+        return make_state("minecraft:trial_spawner", move out, true, false)
     }
     if p == "vault" {
         put(mut out, "trial_spawner_state", "inactive")
-        return make_state("minecraft:trial_spawner", out, true, true)
+        return make_state("minecraft:trial_spawner", move out, true, true)
     }
     if p == "farmland" {
         put(mut out, "moisture", prop_or(props, "moisturized_amount", "0"))
-        return make_state("minecraft:farmland", out, false, false)
+        return make_state("minecraft:farmland", move out, false, false)
     }
     if p == "cocoa" {
         put(mut out, "age", prop_or(props, "age", "0"))
         put(mut out, "facing", horiz_facing(props))
-        return make_state("minecraft:cocoa", out, false, false)
+        return make_state("minecraft:cocoa", move out, false, false)
     }
     if p == "sweet_berry_bush" {
         put(mut out, "age", prop_or(props, "growth", "0"))
-        return make_state("minecraft:sweet_berry_bush", out, false, false)
+        return make_state("minecraft:sweet_berry_bush", move out, false, false)
     }
     if p == "bamboo" {
         let ab = if bool_prop(props, "age_bit") { "1" } else { "0" }
@@ -1497,14 +1497,14 @@ pub fn map_block(name: str, props: [(str, str)]) -> MappedState {
             "none"
         }
         put(mut out, "leaves", jl)
-        return make_state("minecraft:bamboo", out, false, false)
+        return make_state("minecraft:bamboo", move out, false, false)
     }
     if p == "bamboo_sapling" {
-        return make_state("minecraft:bamboo_sapling", out, false, false)
+        return make_state("minecraft:bamboo_sapling", move out, false, false)
     }
     if p == "cactus" || p == "sugar_cane" {
         put(mut out, "age", prop_or(props, "age", "0"))
-        return make_state("minecraft:${p}", out, false, false)
+        return make_state("minecraft:${p}", move out, false, false)
     }
     if p == "fire" || p == "soul_fire" {
         put(mut out, "age", prop_or(props, "age", "0"))
@@ -1513,27 +1513,27 @@ pub fn map_block(name: str, props: [(str, str)]) -> MappedState {
         put(mut out, "south", "false")
         put(mut out, "up", "false")
         put(mut out, "west", "false")
-        return make_state("minecraft:${p}", out, false, false)
+        return make_state("minecraft:${p}", move out, false, false)
     }
     if p == "tnt" {
         put(mut out, "unstable", if bool_prop(props, "explode_bit") { "true" } else { "false" })
-        return make_state("minecraft:tnt", out, false, false)
+        return make_state("minecraft:tnt", move out, false, false)
     }
     if p == "scaffolding" {
         put(mut out, "bottom", "false")
         put(mut out, "distance", "0")
         put(mut out, "waterlogged", "false")
-        return make_state("minecraft:scaffolding", out, true, false)
+        return make_state("minecraft:scaffolding", move out, true, false)
     }
     if p == "bubble_column" {
         put(mut out, "drag", if bool_prop(props, "drag_down") { "true" } else { "false" })
-        return make_state("minecraft:bubble_column", out, true, false)
+        return make_state("minecraft:bubble_column", move out, true, false)
     }
     if p == "bed" {
         put(mut out, "facing", horiz_facing(props))
         put(mut out, "part", if bool_prop(props, "head_piece_bit") { "head" } else { "foot" })
         put(mut out, "occupied", if bool_prop(props, "occupied_bit") { "true" } else { "false" })
-        return make_state("minecraft:white_bed", out, true, true)
+        return make_state("minecraft:white_bed", move out, true, true)
     }
     if p == "mushroom_stem" || p == "brown_mushroom_block" || p == "red_mushroom_block" {
         put(mut out, "down", "true")
@@ -1542,67 +1542,67 @@ pub fn map_block(name: str, props: [(str, str)]) -> MappedState {
         put(mut out, "south", "true")
         put(mut out, "east", "true")
         put(mut out, "west", "true")
-        return make_state("minecraft:${p}", out, true, false)
+        return make_state("minecraft:${p}", move out, true, false)
     }
     if p == "command_block" || p == "chain_command_block" || p == "repeating_command_block" {
         put(mut out, "conditional", if bool_prop(props, "conditional_bit") { "true" } else { "false" })
         put(mut out, "facing", full_facing(props))
-        return make_state("minecraft:${p}", out, false, false)
+        return make_state("minecraft:${p}", move out, false, false)
     }
     if p == "structure_block" {
         let mt = prop_or(props, "structure_block_type", "data")
         let jm: str = if mt == "save" || mt == "load" || mt == "corner" { mt } else { "data" }
         put(mut out, "mode", jm)
-        return make_state("minecraft:structure_block", out, false, false)
+        return make_state("minecraft:structure_block", move out, false, false)
     }
     if p == "flower_pot" {
-        return make_state("minecraft:flower_pot", out, false, false)
+        return make_state("minecraft:flower_pot", move out, false, false)
     }
     if p == "glow_lichen" {
         let mp = multi_face_props(props, "multi_face_direction_bits", true)
-        append_props(mut out, mp)
+        append_props(mut out, move mp)
         put(mut out, "waterlogged", "false")
-        return make_state("minecraft:glow_lichen", out, false, false)
+        return make_state("minecraft:glow_lichen", move out, false, false)
     }
     if p == "sculk_vein" {
         let mp = multi_face_props(props, "multi_face_direction_bits", true)
-        append_props(mut out, mp)
+        append_props(mut out, move mp)
         put(mut out, "waterlogged", "false")
-        return make_state("minecraft:sculk_vein", out, false, false)
+        return make_state("minecraft:sculk_vein", move out, false, false)
     }
     if p == "vine" {
         let mp = multi_face_props(props, "vine_direction_bits", false)
-        append_props(mut out, mp)
-        return make_state("minecraft:vine", out, false, false)
+        append_props(mut out, move mp)
+        return make_state("minecraft:vine", move out, false, false)
     }
     if p == "amethyst_cluster" || p == "large_amethyst_bud" || p == "medium_amethyst_bud"
         || p == "small_amethyst_bud" || p == "budding_amethyst"
     {
         if p == "budding_amethyst" {
-            return make_state("minecraft:budding_amethyst", out, false, false)
+            return make_state("minecraft:budding_amethyst", move out, false, false)
         }
         put(mut out, "facing", full_facing(props))
         put(mut out, "waterlogged", "false")
-        return make_state("minecraft:${p}", out, false, false)
+        return make_state("minecraft:${p}", move out, false, false)
     }
     if p == "pointed_dripstone" {
         put(mut out, "thickness", prop_or(props, "dripstone_thickness", "tip"))
         put(mut out, "vertical_direction", prop_or(props, "vertical_direction", "up"))
         put(mut out, "waterlogged", "false")
-        return make_state("minecraft:pointed_dripstone", out, true, false)
+        return make_state("minecraft:pointed_dripstone", move out, true, false)
     }
     if p == "pink_petals" {
         put(mut out, "facing", "north")
         // mcdata's multipart matcher compares property strings verbatim (no `|` OR expansion), so
         // emit the blockstate's literal OR value to select the 1-petal model.
         put(mut out, "flower_amount", "1|2|3|4")
-        return make_state("minecraft:pink_petals", out, true, false)
+        return make_state("minecraft:pink_petals", move out, true, false)
     }
     if p == "tall_grass" || p == "large_fern" || p == "sunflower" || p == "lilac" || p == "rose_bush"
         || p == "peony" || p == "pitcher_plant"
     {
         put(mut out, "half", double_plant_half(props))
-        return make_state("minecraft:${p}", out, false, false)
+        return make_state("minecraft:${p}", move out, false, false)
     }
 
     // --- Generic passthrough fallback ---
@@ -1611,7 +1611,7 @@ pub fn map_block(name: str, props: [(str, str)]) -> MappedState {
         put(mut out, "axis", axis_of(props))
     }
     let approx = any_meaningful_prop(props, translated_pillar)
-    make_state("minecraft:${p}", out, approx, false)
+    make_state("minecraft:${p}", move out, approx, false)
 }
 
 // ---------------------------------------------------------------------------
@@ -1649,9 +1649,32 @@ pub fn known_names_from_pack(move pack: mcdata.Pack) -> KnownNames needs { std.s
     KnownNames { names: names, pack: pack }
 }
 
+priv fn mapped_state_key(ms: MappedState) -> str {
+    if ms.props.len() == 0u64 {
+        return ms.name.clone()
+    }
+    let s: str = ms.name.clone()
+    s.push("[")
+    let i: u64 = 0u64
+    while i < ms.props.len() {
+        if i > 0u64 { s.push(",") }
+        let p = ms.props.view_of()[i]
+        s.push(p.0)
+        s.push("=")
+        s.push(p.1)
+        i += 1u64
+    }
+    s.push("]")
+    s
+}
+
 /// True when the mapped Java state bakes with the pack, trying property subsets the same way
 /// `mesh.bake_state_compat` does (extra properties are dropped until a variant/multipart matches).
 pub fn mapped_state_bakes(k: KnownNames, ms: MappedState) -> bool needs { std.sys.Fs } {
+    // The caller normally checks blockstate existence first; keep the guard for direct callers.
+    if !k.contains(ms.name) {
+        return false
+    }
     // Same compat special case as mesh.bake_state_compat: the redstone wire multipart matcher
     // does not expand `side|up` OR-values, but the dot model is valid for every wire state.
     if ms.name == "minecraft:redstone_wire" {
@@ -1779,6 +1802,9 @@ pub fn map_report(inv: Inventory, known: KnownNames) -> MapReport needs { std.sy
     let miss_states: Map<str, u64> = Map.new()
     let miss_bedrock: Map<str, str> = Map.new()
     let miss_example: Map<str, str> = Map.new()
+    // Cache blockstate baking per canonical mapped Java state: many Bedrock state keys map to
+    // the same Java state and each bake probes blockstate JSON + models.
+    let bake_cache: Map<str, bool> = Map.new()
     let keys = inv.state_counts.keys_view()
     let ki: u64 = 0u64
     while ki < keys.len() {
@@ -1796,7 +1822,21 @@ pub fn map_report(inv: Inventory, known: KnownNames) -> MapReport needs { std.sy
         }
         total += cells
         dstates += 1u64
-        if !known.contains(ms.name) {
+        let exists = known.contains(ms.name)
+        let bakes = if exists {
+            let mk = mapped_state_key(ms)
+            match bake_cache.lookup(mk) {
+                .Some(b) => b,
+                .None => {
+                    let b = mapped_state_bakes(known, ms)
+                    bake_cache.insert(mk, b)
+                    b
+                },
+            }
+        } else {
+            false
+        }
+        if !exists {
             unm += cells
             ust += 1u64
             let prev = unm_cells.lookup(ms.name) ?? 0u64
@@ -1805,7 +1845,7 @@ pub fn map_report(inv: Inventory, known: KnownNames) -> MapReport needs { std.sy
             unm_states.insert(ms.name.clone(), prevs + 1u64)
             unm_bedrock.insert(ms.name.clone(), nm.clone())
             unm_example.insert(ms.name.clone(), sk.clone())
-        } else if !mapped_state_bakes(known, ms) {
+        } else if !bakes {
             missing_cells += cells
             let prev = miss_cells.lookup(ms.name) ?? 0u64
             miss_cells.insert(ms.name.clone(), prev + cells)

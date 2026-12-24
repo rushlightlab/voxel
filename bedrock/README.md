@@ -14,12 +14,12 @@ Java client jar's textures/models via alias mapping (Slice B2/B3).
 | `package.blood` | Package `bedrock` (depends on first-party `zip` + workspace `anvil`/`mcdata`; tests get `.Fs` + `.Env`) |
 | `le_nbt.blood` | Bounded little-endian NBT tree + `parse_level_dat` (8-byte header or bare root) |
 | `snappy.blood` | Bounded raw Snappy block decoder (LevelDB compression type 1) |
-| `leveldb.blood` | Read-only SSTable / WAL / MANIFEST reader, streaming merge, point lookup (per-table key bounds) |
-| `container.blood` | Folder / `.mcworld` zip / in-memory container with junk filtering |
-| `world.blood` | `level.dat` info, key parsing, subchunk storage decode, chunk index, inventory, `is_bedrock_path` |
+| `leveldb.blood` | Read-only SSTable / WAL / MANIFEST reader, streaming merge, point lookup, key-only scan and prefix range scan (per-table key bounds) |
+| `container.blood` | Folder / `.mcworld` zip / in-memory container with junk filtering; zip inflates only manifest-live tables + logs |
+| `world.blood` | `level.dat` info, key parsing, subchunk storage decode, compact chunk index, inventory, `is_bedrock_path` |
 | `map.blood` | Bedrock block/state -> Java block-state alias + property mapping, biome ids, coverage report |
 | `bridge.blood` | Chunk decode: subchunks -> `anvil.RawSection` (layers, ordering, biomes, connections), index helpers |
-| `bedrock_tests.blood` | 30 tests: synthetic decoder + mapping/bridge tests + env-gated (`VOXEL_BEDROCK_DIR`) real-world tests |
+| `bedrock_tests.blood` | 36 tests: synthetic decoder + mapping/bridge/prefix tests + env-gated (`VOXEL_BEDROCK_DIR`) real-world tests |
 | `../tools/bedscan/` | `bedscan` CLI inspector (`--map` coverage report) |
 
 ## Format notes (verified on the five sample worlds)
@@ -30,7 +30,10 @@ Java client jar's textures/models via alias mapping (Slice B2/B3).
 - Ignored junk: any path component starting `._` (AppleDouble), `__MACOSX/`,
   `db_before_paste/`, `db_temp/`, nested `db/db/...`, `LOCK`, `LOG`, `LOG.old`, `chunks.dat`,
   `creation.zip`, non-db files, resource packs. Only needed entries are inflated from the zip;
-  `db/` files are extracted once into memory and the zip archive is dropped.
+  `db/CURRENT` and its `MANIFEST-*` are read first to resolve the live table numbers, then only
+  those live `.ldb`/`.sst` tables (plus `*.log` WAL files) are inflated; if `CURRENT`/MANIFEST is
+  missing or unparseable every table is extracted as a fallback. Extracted `db/` files are held
+  once in memory and the zip archive is dropped.
 - Real samples: `Metro_Industria.mcworld` has extra `db_before_paste/`, `db_temp/`,
   `chunks.dat`, `creation.zip`; `suburban-house-52272.mcworld` has AppleDouble junk at root,
   `db/._*` and a nested `db/db/._*` path. Both open cleanly.
@@ -64,11 +67,15 @@ Java client jar's textures/models via alias mapping (Slice B2/B3).
 - **MANIFEST**: `CURRENT` -> manifest log records of VersionEdits (tags 1..7, 9). Unknown tags
   (including RocksDB 100+) or malformed edits fall back to scanning every `.ldb`/`.sst` present.
   Manifest-referenced missing files are skipped and counted (`missing_tables`). Metro's manifest
-  lists 7 live tables of 15 `.ldb` files; the older ones are ignored and WAL ops are merged on
-  top. Tombstones hide older table values; highest sequence wins across tables + WAL.
+  lists 7 live tables of 15 `.ldb` files; the older ones are ignored (and skipped during zip
+  extraction) and WAL ops are merged on top. Tombstones hide older table values; highest
+  sequence wins across tables + WAL.
 - **Memory**: table file bytes are stored once (on-disk size) and data blocks are inflated one
   at a time during the k-way merge; WAL ops are held sorted. No full key/value map is built.
-  Zelda (66 MB zip / 71 MB db) peaks at **~172 MB working set** and scans in ~7.7 s.
+  Zelda (66 MB zip / 71 MB db) had a ~172 MB peak working set before the compact chunk index
+  (per-chunk `Map<u8,u64>` tag counts and `Vec<i32>` y lists replaced by `Vec<(u8,u64)>` +
+  `Vec<i8>`); full scan measured 6.3-7.4 s on the dev machine (down from ~8.5 s; noisy under
+  load, see performance notes below).
 
 ### Chunk keys
 - Overworld: 9 bytes `[x i32 LE][z i32 LE][tag u8]`; SubChunkPrefix (tag `0x2f`) adds
@@ -126,13 +133,20 @@ pub fn decode_snappy(data: [u8], max_out: u64) -> Vec<u8> fails { SnappyError }
 // leveldb.blood
 pub fn open_table(move name: str, move bytes: Vec<u8>, max_block_bytes: u64) -> Table fails { DbError }
 pub fn Table.read_entries(t: Table, bi: u64, max_block_bytes: u64) -> Vec<InternalEntry> fails { DbError }
+pub fn Table.read_key_entries(t: Table, bi: u64, max_block_bytes: u64) -> Vec<KeyEntry> fails { DbError }
+pub fn Table.read_prefix(t: Table, prefix: [u8], max_block_bytes: u64) -> Vec<InternalEntry>
 pub fn Table.lookup(t: Table, user_key: [u8], max_block_bytes: u64) -> Option<InternalEntry>
 pub fn parse_log_records(data: [u8]) -> Vec<Vec<u8>> fails { DbError }
 pub fn decode_write_batch(record: [u8]) -> Vec<WalOp> fails { DbError }
 pub fn open_store(move files: Map<str, Vec<u8>>) -> Store
 pub fn Store.scan_next(mut store: Store) -> Option<Entry>   // live deduped keys in order
+pub fn Store.scan_next_key(mut store: Store) -> Option<Vec<u8>> // key-only, no value copy
+pub fn Store.scan_next_key_into(mut store: Store, mut out: Vec<u8>) -> bool // reuses `out`
 pub fn Store.reset_scan(mut store: Store)
 pub fn Store.get(store: Store, user_key: [u8]) -> Option<Vec<u8>>
+pub fn Store.get_prefix(store: Store, prefix: [u8]) -> Vec<(Vec<u8>, Vec<u8>)>
+pub fn Store.scan_prefix(store: Store, prefix: [u8]) -> Vec<Entry>
+pub fn key_starts_with(key: [u8], prefix: [u8]) -> bool
 pub fn bytes_cmp(a: [u8], b: [u8]) -> Ordering
 
 // container.blood
@@ -149,17 +163,24 @@ pub fn World.scan(mut world: World) -> ScanResult          // index + inventory,
 pub fn World.build_index(mut world: World) -> ChunkIndex   // keys only, no subchunk decode
 pub fn read_world_info(level_dat: [u8]) -> WorldInfo fails { LeNbtError }
 pub fn parse_key(key: [u8]) -> KeyInfo
+pub fn chunk_prefix(x: i32, z: i32, dim: i32) -> Vec<u8>   // 8B overworld / 12B dim prefix
 pub fn chunk_key(x: i32, z: i32, dim: i32, tag: u8, has_y: bool, y: i32) -> Vec<u8>
 pub fn decode_subchunk(v: [u8]) -> SubChunk fails { SubChunkError }
 pub fn BlockDef.state_key(def: BlockDef) -> str
 // ChunkIndex.find / chunk_tags_of / chunk_ys_of / chunks_in_rect / chunks_near
+// ChunkEntry { x, z, dim, tag_counts: Vec<(u8, u64)>, subchunk_ys: Vec<i8> }
+pub fn ChunkEntry.tag_count(e: ChunkEntry, tag: u8) -> u64
 ```
 
 `World.scan` yields `ScanResult { index: ChunkIndex, inv: Inventory }`; `index` maps `(x, z, dim)`
-to a chunk entry with tag counts and sorted subchunk Y values; `Inventory` holds chunk/subchunk
-counts, version histogram, decoded/error counts, block/count map, distinct canonical state set,
-air cells, biome histogram, block-entity ids and entity/pending-tick/other record counts.
-`Store.get(chunk_key(...))` fetches any individual record (e.g. one subchunk) on demand.
+to a chunk entry with sorted `(tag, count)` pairs and sorted `i8` subchunk Y indices (no per-chunk
+hash maps); `Inventory` holds chunk/subchunk counts, version histogram, decoded/error counts,
+block/count map, distinct canonical state set, air cells, biome histogram, block-entity ids and
+entity/pending-tick/other record counts. `Store.get(chunk_key(...))` fetches any individual
+record on demand; `Store.get_prefix(chunk_prefix(x, z, dim))` fetches every live record of one
+chunk in a single range scan. `Store.scan_prefix` returns the same live entries (with sequence
+and kind) sorted by key; both merge tables + WAL with the same highest-sequence/tombstone rules
+as `Store.get` and skip tables outside the prefix using per-table min/max key bounds.
 
 ## Slice B2: Bedrock -> Java state mapping (`map.blood`)
 
@@ -252,12 +273,14 @@ pub fn nearby_top_subchunk(index, cx, cz, rad, dim) -> Option<i32>
 pub fn is_bedrock_path(path: str) -> bool needs { std.sys.Fs }
 ```
 
-- Iterates the chunk's SubChunkPrefix records from `ChunkIndex.chunk_ys_of` + `Store.get`, decodes
-  v8/v9 payloads, maps layer 0 blocks and layer 1 extra blocks through `map_block` (combined
-  deduped palette; **layer 1 is used only when layer 0 is air**, so air+water becomes water,
-  waterlogged blocks keep layer 0, and water+other keeps layer 0), emits `RawSection`s in vanilla
-  order `y*256 + z*16 + x` with subchunk y as the section Y, marks single-state sections uniform,
-  skips all-air sections, and attaches the uniform chunk biome (`biome_uniform = true`).
+- Fetches each chunk with one `Store.get_prefix(chunk_prefix(cx, cz, dim))` range scan (subchunks,
+  Data3D/Data2D biome and LegacyTerrain records together) instead of one `Store.get` per record,
+  decodes v8/v9 payloads, maps layer 0 blocks and layer 1 extra blocks through `map_block`
+  (combined deduped palette; **layer 1 is used only when layer 0 is air**, so air+water becomes
+  water, waterlogged blocks keep layer 0, and water+other keeps layer 0), emits `RawSection`s in
+  sorted subchunk Y order in vanilla cell order `y*256 + z*16 + x` with subchunk y as the section
+  Y, marks single-state sections uniform (uniform single-layer subchunks bypass the 4096-cell
+  loop), skips all-air sections, and attaches the uniform chunk biome (`biome_uniform = true`).
 - **Fence / glass-pane / iron-bar connection synthesis**: palette entries for `*_fence`, `*_glass_pane`
   and `iron_bars` get `north/east/south/west` booleans from their same-section neighbours (also
   covering cells already rewritten to connected variants).
@@ -267,11 +290,20 @@ pub fn is_bedrock_path(path: str) -> bool needs { std.sys.Fs }
 - `is_bedrock_path`: existing `.mcworld` file (case-insensitive suffix) or a folder whose root /
   single wrapper folder holds `level.dat` + `db/`; Java-style folders with only `level.dat` are
   not mis-detected.
-- **Performance**: `Table.lookup` now stores each table's min/max user key (`open_table` reads
-  the first/last data block once) and rejects out-of-range keys before inflating a block. On the
-  66 MB Zelda sample (28 SSTables, 325k subchunk records) point lookups dropped from ~5 ms to
-  <0.1 ms; region decode for 225 chunks (radius 7, 1262 subchunks) is ~340 ms. Key-only index
-  build for 65,377 decodable overworld chunks is ~830 ms; peak working set (app, radius 7) ~1.07 GB.
+- **Performance (Slice 2B)**: chunk decoding uses a single prefix scan per chunk (tables outside
+  the chunk's key range are skipped by their min/max user-key bounds; matching blocks are
+  inflated once), subchunk indices are unpacked word-by-word with `@overflow(wrap)`, uniform
+  single-layer subchunks skip the 4096-cell loop, and fence/pane connection synthesis mutates the
+  section in place. On the dev machine (release `--opt 3 --lto thin`, noisy shared load):
+  - App resize region decode: Cheese radius 4 **94 ms -> 17-18 ms**; Zelda radius 5 **183 ms ->
+    16-22 ms**.
+  - App key-only index: Cheese 1,469 chunks **35 ms -> 24-33 ms**; Zelda 65,377 chunks **839 ms ->
+    ~640-750 ms** (key-only lazy block scan reuses two key buffers per table and skips values).
+  - `bedscan` full scan (container + db open + scan): Cheese 244-248 ms internal (baseline 247.9
+    wall); Squid 770-882 ms internal vs ~1.07-1.11 s on the same tree before 2B (baseline 772.1
+    wall); Zelda 6.3-7.4 s scan vs ~8.2-9.0 s before 2B (baseline ~8.5 s).
+  - Zip container: Metro (7 live tables of 15) extraction 200-241 ms -> 119-136 ms; worlds whose
+    manifest references every table (Squid/Zelda/Cheese) pay only `CURRENT`+MANIFEST parsing.
 
 ## `bedscan` CLI
 

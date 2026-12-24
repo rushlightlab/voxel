@@ -65,11 +65,11 @@ pub fn TextureBank.layer_has_cutout(bank: TextureBank, layer: u32) -> bool {
     bank.cutout.view_of()[i]
 }
 
-priv fn frame_has_cutout(frame: Vec<u8>) -> bool {
+priv fn frame_has_cutout(frame: [u8]) -> bool {
     let n = frame.len() / 4u64
     let i: u64 = 0u64
     while i < n {
-        if frame.view_of()[i * 4u64 + 3u64] < 128u8 {
+        if frame[i * 4u64 + 3u64] < 128u8 {
             return true
         }
         i += 1u64
@@ -172,7 +172,7 @@ pub fn TextureBank.from_names(pack: mcdata.Pack, names: [str]) -> TextureBank ne
         }
         match decoded {
             .Some(frame) => {
-                let has_cutout = frame_has_cutout(frame)
+                let has_cutout = frame_has_cutout(frame.view_of())
                 bank.rgba.push_bytes(frame.view_of())
                 bank.cutout.push(has_cutout)
                 bank.layers.insert(name.clone(), layer)
@@ -186,7 +186,79 @@ pub fn TextureBank.from_names(pack: mcdata.Pack, names: [str]) -> TextureBank ne
     bank
 }
 
+/// One PNG decode input passed through `std.tasks.par_map` (already read from the pack so the
+/// workers only run the pure decode/crop/upscale step).
+priv struct TextureDecodeInput {
+    png: Option<Vec<u8>>,
+}
+
+priv fn decode_texture_input(input: TextureDecodeInput) -> Option<Vec<u8>> {
+    match input.png {
+        .Some(bytes) => decode_texture_frame(bytes.view_of()),
+        .None => Option.None,
+    }
+}
+
+/// Parallel-decoding version of `from_names`: unique names keep first-seen order and results are
+/// assembled in that same order, so `layers`, `rgba`, `cutout` and `missing` are byte-for-byte
+/// identical to the serial path. Small batches (<= 4 names) use the serial path. Needs
+/// `std.tasks.Tasks` (app provides `std.tasks.PoolTasks`).
+pub fn TextureBank.from_names_par(
+    pack: mcdata.Pack, names: [str],
+) -> TextureBank needs { std.sys.Fs, std.tasks.Tasks } {
+    if names.len() <= 4u64 {
+        return TextureBank.from_names(pack, names)
+    }
+    let unique: Vec<str> = []
+    let seen: Map<str, bool> = Map.new()
+    for name in names {
+        if !seen.contains(name) {
+            seen.insert(name.clone(), true)
+            unique.push(name.clone())
+        }
+    }
+    let inputs: Vec<TextureDecodeInput> = Vec.with_capacity<TextureDecodeInput>(unique.len())
+    let ui: u64 = 0u64
+    while ui < unique.len() {
+        let png: Option<Vec<u8>> = pack.read_texture(unique.view_of()[ui])
+        inputs.push(TextureDecodeInput { png: png })
+        ui += 1u64
+    }
+    let decoded: Vec<Option<Vec<u8>>> = std.tasks.par_map(inputs.view_of(), decode_texture_input)
+    let bank = TextureBank.new()
+    let di: u64 = 0u64
+    for d in move decoded {
+        let name: str = unique.view_of()[di].clone()
+        if bank.layers.contains(name) {
+            di += 1u64
+            continue
+        }
+        let layer: u32 = bank.layer_count()
+        match d {
+            .Some(frame) => {
+                let has_cutout = frame_has_cutout(frame.view_of())
+                bank.rgba.push_bytes(frame.view_of())
+                bank.cutout.push(has_cutout)
+                bank.layers.insert(name, layer)
+            },
+            .None => {
+                bank.layers.insert(name.clone(), FALLBACK_LAYER)
+                bank.missing.push(name)
+            },
+        }
+        di += 1u64
+    }
+    bank
+}
+
 /// Convenience alias for `TextureBank.from_names`.
 pub fn collect_textures(pack: mcdata.Pack, names: [str]) -> TextureBank needs { std.sys.Fs } {
     TextureBank.from_names(pack, names)
+}
+
+/// Parallel-decoding alias for `TextureBank.from_names_par`.
+pub fn collect_textures_par(
+    pack: mcdata.Pack, names: [str],
+) -> TextureBank needs { std.sys.Fs, std.tasks.Tasks } {
+    TextureBank.from_names_par(pack, names)
 }

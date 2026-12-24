@@ -505,3 +505,61 @@ pub fn recenter_chunk(focus: [f32; 3], cur_cx: i32, cur_cz: i32, radius: i64) ->
     if ncx == cur_cx && ncz == cur_cz { return .None }
     .Some((ncx, ncz))
 }
+
+// ---------------------------------------------------------------------------
+// 3D view / shadow frustum extraction and AABB culling (Gribb-Hartmann, D3D z in [0, 1])
+// ---------------------------------------------------------------------------
+
+/// Six inward-facing clip planes `[a, b, c, d]` (`a*x + b*y + c*z + d >= 0` is inside):
+/// 0 = left, 1 = right, 2 = bottom, 3 = top, 4 = near, 5 = far.
+pub struct Frustum {
+    pub planes: [[f32; 4]; 6],
+}
+
+priv fn frustum_norm_plane(a: f32, b: f32, c: f32, d: f32) -> [f32; 4] {
+    let len: f32 = std.f32.sqrt(a * a + b * b + c * c)
+    if len > 0.0f32 {
+        let inv: f32 = 1.0f32 / len
+        return [a * inv, b * inv, c * inv, d * inv]
+    }
+    [a, b, c, d]
+}
+
+/// Extracts the six frustum planes from a column-major Direct3D (`z in [0, 1]`) view-projection
+/// matrix (perspective or orthographic) using Gribb-Hartmann row combinations:
+/// left = r3 + r0, right = r3 - r0, bottom = r3 + r1, top = r3 - r1, near = r2, far = r3 - r2.
+pub fn frustum_from_vp(vp: [f32; 16]) -> Frustum {
+    let r0x: f32 = vp[0u64]; let r0y: f32 = vp[4u64]; let r0z: f32 = vp[8u64];  let r0w: f32 = vp[12u64]
+    let r1x: f32 = vp[1u64]; let r1y: f32 = vp[5u64]; let r1z: f32 = vp[9u64];  let r1w: f32 = vp[13u64]
+    let r2x: f32 = vp[2u64]; let r2y: f32 = vp[6u64]; let r2z: f32 = vp[10u64]; let r2w: f32 = vp[14u64]
+    let r3x: f32 = vp[3u64]; let r3y: f32 = vp[7u64]; let r3z: f32 = vp[11u64]; let r3w: f32 = vp[15u64]
+    Frustum {
+        planes: [
+            frustum_norm_plane(r3x + r0x, r3y + r0y, r3z + r0z, r3w + r0w),
+            frustum_norm_plane(r3x - r0x, r3y - r0y, r3z - r0z, r3w - r0w),
+            frustum_norm_plane(r3x + r1x, r3y + r1y, r3z + r1z, r3w + r1w),
+            frustum_norm_plane(r3x - r1x, r3y - r1y, r3z - r1z, r3w - r1w),
+            frustum_norm_plane(r2x,       r2y,       r2z,       r2w),
+            frustum_norm_plane(r3x - r2x, r3y - r2y, r3z - r2z, r3w - r2w),
+        ],
+    }
+}
+
+/// Conservative AABB-vs-frustum intersection test (positive-vertex test against all 6 planes).
+/// Returns false only when the entire axis-aligned box lies strictly outside at least one plane.
+pub fn frustum_intersects_aabb(
+    f: Frustum, min_x: f32, min_y: f32, min_z: f32, max_x: f32, max_y: f32, max_z: f32,
+) -> bool {
+    let i: u64 = 0u64
+    while i < 6u64 {
+        let p = f.planes[i]
+        let px: f32 = if p[0u64] >= 0.0f32 { max_x } else { min_x }
+        let py: f32 = if p[1u64] >= 0.0f32 { max_y } else { min_y }
+        let pz: f32 = if p[2u64] >= 0.0f32 { max_z } else { min_z }
+        if p[0u64] * px + p[1u64] * py + p[2u64] * pz + p[3u64] < 0.0f32 {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
