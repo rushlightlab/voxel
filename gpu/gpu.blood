@@ -64,6 +64,8 @@ pub const STATS_FLAG_DXR: u32 = 512u32
 /// Path-traced still limits (VxSceneParams.pt_samples / pt_bounces).
 pub const PT_MAX_SAMPLES: u32 = 512u32
 pub const PT_MAX_BOUNCES: u32 = 4u32
+/// Default path-trace denoiser flag (`SceneParams.pt_denoise`: 1 = à-trous denoise on).
+pub const PT_DENOISE_DEFAULT: f32 = 1.0f32
 pub const PT_SUN_ANGULAR_RADIUS: f32 = 0.014f32
 /// Largest width/height accepted by `App.still_render` (pixels per side, VX_STILL_MAX_EDGE).
 pub const STILL_MAX_EDGE: u32 = 8192u32
@@ -443,6 +445,9 @@ pub struct SceneParams {
     pub style_param2: f32,
     /// Effect card outline/tint ink colour in display sRGB 0..1 (default black).
     pub style_rgb: [f32; 3],
+    /// Path-traced still denoiser: 1 = à-trous edge-avoiding wavelet denoise on (default),
+    /// 0 = raw accumulation. Used only by DXR path-traced stills (`pt_samples >= 1`).
+    pub pt_denoise: f32,
 }
 
 /// `SceneParams.particle_kind` values.
@@ -569,6 +574,7 @@ pub fn SceneParams.golden_hour(
         style_param: 0.5f32,
         style_param2: 0.5f32,
         style_rgb: [0.0f32, 0.0f32, 0.0f32],
+        pt_denoise: PT_DENOISE_DEFAULT,
     }
 }
 
@@ -651,6 +657,7 @@ pub fn SceneParams.noon(
         style_param: 0.5f32,
         style_param2: 0.5f32,
         style_rgb: [0.0f32, 0.0f32, 0.0f32],
+        pt_denoise: PT_DENOISE_DEFAULT,
     }
 }
 
@@ -734,6 +741,7 @@ pub fn SceneParams.overcast(
         style_param: 0.5f32,
         style_param2: 0.5f32,
         style_rgb: [0.0f32, 0.0f32, 0.0f32],
+        pt_denoise: PT_DENOISE_DEFAULT,
     }
 }
 
@@ -816,6 +824,7 @@ pub fn scene_params_variant(p: view SceneParams, vp: [f32; 16], backdrop: u32) -
         style_param: p.style_param,
         style_param2: p.style_param2,
         style_rgb: p.style_rgb,
+        pt_denoise: p.pt_denoise,
     }
 }
 
@@ -901,6 +910,8 @@ priv fn scene_params_raw(p: SceneParams) -> SceneParamsRaw {
         style_param2: p.style_param2,
         style_rgb: p.style_rgb,
         pad5: [0.0f32, 0.0f32, 0.0f32],
+        pt_denoise: p.pt_denoise,
+        pad6: [0.0f32, 0.0f32, 0.0f32],
     }
 }
 

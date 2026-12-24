@@ -24,7 +24,12 @@
 //   t2 root SRV  : StructuredBuffer<PtMeshRecord> one 64 B record per TLAS instance (draw)
 //   t3/t4 table  : Texture2DArray<float4> albedo + RaytracingAccelerationStructure TLAS
 //   u0 root UAV  : RWStructuredBuffer<float4> accumulation (W*H, rgb = summed radiance, a = coverage)
+//   u1 root UAV  : RWStructuredBuffer<float4> guide0 (W*H: world geometric normal xyz, hit distance)
+//   u2 root UAV  : RWStructuredBuffer<float4> guide1 (W*H: linear albedo rgb, coverage 0/1)
 //   s0 static sampler: trilinear wrap/clamp (same as the world PSO)
+// Guides are written on sample 0 only (g_clouds.w > 0.5 gates the denoiser); the à-trous
+// denoiser (pt_denoise.hlsl) consumes them before pathtrace_resolve.hlsl resolves the still.
+// g_pt2.w = cloud cover; g_clouds = (altitude, thickness, speed, pt_denoise flag).
 
 cbuffer PtScene : register(b0) {
     column_major float4x4 g_inv_view_proj; // 0    camera clip -> world (inverse view-proj)
@@ -44,8 +49,8 @@ cbuffer PtScene : register(b0) {
     float4 g_backdrop_b;   // 272 rgb = backdrop colour B
     float4 g_extra;        // 288 x = emissive_gain, y = leaf_translucency, z = ambient_strength, w = water_level
     float4 g_pt;           // 304 x = width, y = height, z = pt_bounces (1..4), w = sample_index
-    float4 g_pt2;          // 320 x = active light count (0..64), y = sun cone cos (max), z/w reserved
-    float4 g_clouds;       // 336 x = cloud_altitude, y = cloud_thickness, z = cloud_speed, w = reserved
+    float4 g_pt2;          // 320 x = active light count (0..64), y = sun cone cos (max), z = water_wave, w = cloud_cover
+    float4 g_clouds;       // 336 x = cloud_altitude, y = cloud_thickness, z = cloud_speed, w = pt_denoise flag
 };
 
 cbuffer PtLights : register(b1) {
@@ -87,6 +92,8 @@ StructuredBuffer<PtMeshRecord> g_recs : register(t2);
 Texture2DArray<float4> g_albedo : register(t3);
 RaytracingAccelerationStructure g_tlas : register(t4);
 RWStructuredBuffer<float4> g_acc : register(u0);
+RWStructuredBuffer<float4> g_guide0 : register(u1);
+RWStructuredBuffer<float4> g_guide1 : register(u2);
 SamplerState g_samp : register(s0);
 
 static const float PT_PI = 3.14159265358979;
@@ -215,7 +222,8 @@ TriData fetch_tri(uint inst, uint prim, float2 bary) {
 }
 
 // ---------------------------------------------------------------------------
-// Sky / backdrop (same analytic formulas as sky.hlsl; clouds/mist skipped in the path tracer)
+// Sky / backdrop: same analytic formulas as sky.hlsl + the same ray-marched volumetric cloud
+// slab (14 jittered steps, 3 sun-transmittance taps, powder/ambient/silver lining) + mist band.
 // ---------------------------------------------------------------------------
 
 float hash31s(float3 p) {
@@ -254,7 +262,136 @@ float cloud_fbm_p(float3 p) {
     return sum / 0.875;
 }
 
-float3 sky_color(float3 dir) {
+float cloud_fbm2_p(float3 p) {
+    float sum = 0.0;
+    float amp = 0.6;
+    [unroll] for (int i = 0; i < 2; i++) {
+        sum += amp * value_noise3s(p);
+        p = p * 2.07 + float3(11.9, 23.3, 7.1);
+        amp *= 0.4;
+    }
+    return sum / 0.84;
+}
+
+float cloud_height_profile_p(float h) {
+    return smoothstep(0.0, 0.18, h) * (1.0 - smoothstep(0.50, 0.96, h));
+}
+
+float cloud_density_p(float3 p, float base, float thick, float cover, float2 wind, bool cheap) {
+    float h = (p.y - base) / max(thick, 1.0);
+    if (h <= 0.0 || h >= 1.0) return 0.0;
+    float hp = cloud_height_profile_p(h);
+    if (hp <= 0.001) return 0.0;
+    float3 q = float3(p.x + wind.x, p.y * 0.78, p.z + wind.y) * 0.024;
+    float n = cheap ? cloud_fbm2_p(q) : cloud_fbm_p(q);
+    float thr = lerp(0.74, 0.24, cover);
+    float spread = lerp(0.26, 0.10, saturate(cover));
+    float d = smoothstep(thr, thr + spread, n);
+    return d * hp;
+}
+
+// Mist band helpers (same formula as world.hlsl apply_mist: exponential height falloff * drift wisp).
+float mist_hash2(float2 p) {
+    float3 p3 = frac(float3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return frac((p3.x + p3.y) * p3.z);
+}
+
+float mist_noise2(float2 p) {
+    float2 i = floor(p);
+    float2 f = frac(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = mist_hash2(i);
+    float b = mist_hash2(i + float2(1.0, 0.0));
+    float c = mist_hash2(i + float2(0.0, 1.0));
+    float d = mist_hash2(i + float2(1.0, 1.0));
+    return lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y);
+}
+
+float mist_wisp(float3 p, float time_s) {
+    return 0.78 + 0.44 * mist_noise2(p.xz * 0.11 + float2(time_s * 0.05, -time_s * 0.035));
+}
+
+// Primary hit mist: exact raster formula evaluated at the hit world position.
+float3 mist_at_hit(float3 color, float3 world_pos) {
+    float dens = g_mist_color.w;
+    if (dens <= 0.0005) return color;
+    float falloff = max(g_mist[1], 0.01);
+    float h = max(world_pos.y - g_mist[0], 0.0);
+    float f = dens * exp(-h / falloff);
+    f = clamp(f * mist_wisp(world_pos, g_sky_extra.y), 0.0, 0.97);
+    return lerp(color, g_mist_color.rgb, f);
+}
+
+// Primary miss mist / cloud sea: integrate the height fog along the ray (12 jittered steps,
+// extinction = density * exp(-h/falloff) * wisp * 0.10/block) so downward rays below the slab
+// become a solid mist sea and near-horizon rays get a soft band.
+float3 mist_ray_color(float3 sky_col, float3 origin, float3 dir, uint2 px, float sample_idx) {
+    float dens = g_mist_color.w;
+    if (dens <= 0.0005) return sky_col;
+    float base = g_mist[0];
+    float falloff = max(g_mist[1], 0.01);
+    float ttime = g_sky_extra.y;
+    const float TMAX = 220.0;
+    const int STEPS = 12;
+    float dt = TMAX / (float)STEPS;
+    float jit = frac(sin(dot(px + float2(sample_idx * 7.31, sample_idx * 3.17), float2(12.9898, 78.233))) * 43758.5453);
+    float tcur = dt * jit;
+    float tau = 0.0;
+    [loop] for (int s = 0; s < STEPS; s++) {
+        float3 p = origin + dir * tcur;
+        float h = max(p.y - base, 0.0);
+        float d = dens * exp(-h / falloff);
+        tau += d * mist_wisp(p, ttime) * dt;
+        tcur += dt;
+    }
+    float T = exp(-tau * 0.10);
+    return lerp(g_mist_color.rgb, sky_col, T);
+}
+
+// Deterministic sky guide feature for the denoiser (sample 0 primary misses only): cloud opacity
+// along the ray from a fixed 8-step march, so the a-trous filter preserves cloud edges instead of
+// smearing the whole sky (miss guides otherwise share normal 0 / albedo 0 / far distance).
+float sky_cloud_alpha_guide(float3 dir, float3 origin) {
+    float cover = saturate(g_pt2.w);
+    float base = g_clouds.x;
+    float thick = g_clouds.y;
+    if (cover <= 0.01 || thick <= 1.0 || abs(dir.y) <= 0.0005) return 0.0;
+    float cloud_top = base + thick;
+    float inv_y = 1.0 / dir.y;
+    float t0 = (base - origin.y) * inv_y;
+    float t1 = (cloud_top - origin.y) * inv_y;
+    if (t0 > t1) {
+        float tmp = t0;
+        t0 = t1;
+        t1 = tmp;
+    }
+    t0 = max(t0, 0.0);
+    float tmax = 720.0;
+    if (t1 <= t0 + 0.01 || t0 >= tmax) return 0.0;
+    t1 = min(t1, tmax);
+    float fade = smoothstep(0.0, 0.075, abs(dir.y)) * (1.0 - smoothstep(tmax * 0.74, tmax, t0));
+    if (fade <= 0.001) return 0.0;
+    float dt = (t1 - t0) / 8.0;
+    float time_s = g_sky_extra.y;
+    float wind_s = time_s * g_clouds.z * 12.0;
+    float2 wind = float2(0.90, 0.40) * wind_s;
+    float tcur = t0 + dt * 0.5;
+    float trans = 1.0;
+    [loop] for (int s = 0; s < 8; s++) {
+        float3 p = origin + dir * tcur;
+        float dens = cloud_density_p(p, base, thick, cover, wind, false);
+        if (dens > 0.002) {
+            float a = 1.0 - exp(-dens * dt * 0.048);
+            trans *= (1.0 - a);
+            if (trans < 0.015) break;
+        }
+        tcur += dt;
+    }
+    return (1.0 - trans) * fade;
+}
+
+float3 sky_color(float3 dir, float3 origin, float jitter) {
     uint kind = (uint)(g_mist.z + 0.5);
     if (kind != 0u) {
         if (kind == 4u) return float3(0.0, 0.0, 0.0);
@@ -322,33 +459,74 @@ float3 sky_color(float3 dir) {
         float3 star_col = lerp(float3(0.72, 0.82, 1.0), float3(1.0, 0.92, 0.82), hash31s(i1 + 41.0));
         col += star_col * (star1 * tw1 * 0.80 + star2 * tw2 * 1.55) * night * stars_k * above;
     }
-    // Approximate cloud layer (cheap 2D slab slice of the raster volumetric deck: same 3-octave
-    // value-noise fbm, coverage threshold and wind drift, single plane at mid slab altitude).
+    // --- Volumetric cloud slab (same march as sky.hlsl; 14 jittered steps) ---
     float cover = saturate(g_pt2.w);
     float cloud_base = g_clouds.x;
     float cloud_thick = g_clouds.y;
-    if (cover > 0.01 && cloud_thick > 1.0 && up > 0.015) {
-        float hmid = cloud_base + cloud_thick * 0.5;
-        float t_hit = (hmid - g_camera_pos.y) / up;
-        if (t_hit > 0.0) {
-            float3 ph = g_camera_pos.xyz + dir * t_hit;
-            float wind = time_s * g_clouds.z * 12.0;
-            float3 q = float3(ph.x + 0.90 * wind, hmid * 0.78, ph.z + 0.40 * wind) * 0.024;
-            float n = cloud_fbm_p(q);
-            float thr = lerp(0.74, 0.24, cover);
-            float spread = lerp(0.26, 0.10, cover);
-            float dens = smoothstep(thr, thr + spread, n);
-            float fade = smoothstep(0.0, 0.075, abs(up)) * (1.0 - smoothstep(0.74 * 720.0, 720.0, t_hit));
-            float sun_t = saturate(dot(dir, sun_dir) * 0.5 + 0.5);
-            float day_gate = smoothstep(-0.04, 0.05, sun_dir.y);
-            float moon_k = saturate(g_moon.w);
-            float3 lit = lerp(horizon, zenith, 0.55) * 0.72;
-            lit += sun_col * (0.30 * pow(sun_t, 3.0) * day_gate);
-            lit += float3(0.42, 0.52, 0.85) * (0.10 * moon_k * (1.0 - day_gate));
-            // darker cloud bases, brighter sun-facing edges (fake thickness shading)
-            float edge = smoothstep(thr, thr + spread * 2.5, n);
-            float cloud_a = dens * 0.88 * fade;
-            col = lerp(col, lit * (0.82 + 0.25 * edge), cloud_a);
+    if (cover > 0.01 && cloud_thick > 1.0 && abs(up) > 0.0005) {
+        float cloud_top = cloud_base + cloud_thick;
+        float inv_y = 1.0 / up;
+        float t0 = (cloud_base - origin.y) * inv_y;
+        float t1 = (cloud_top - origin.y) * inv_y;
+        if (t0 > t1) {
+            float tmp = t0;
+            t0 = t1;
+            t1 = tmp;
+        }
+        t0 = max(t0, 0.0);
+        float tmax = 720.0;
+        if (t1 > t0 + 0.01 && t0 < tmax) {
+            t1 = min(t1, tmax);
+            float horizon_fade = smoothstep(0.0, 0.075, abs(up));
+            float dist_fade = 1.0 - smoothstep(tmax * 0.74, tmax, t0);
+            float fade = horizon_fade * dist_fade;
+            if (fade > 0.001) {
+                const int STEPS = 14;
+                float slab = t1 - t0;
+                float dt = slab / (float)STEPS;
+                float moon_k = saturate(g_moon.w);
+                float day_gate = smoothstep(-0.04, 0.05, sun_dir.y);
+                float3 L = sun_dir;
+                float3 Lcol = sun_col;
+                if (sun_dir.y < 0.03 && moon_k > 0.001) {
+                    L = normalize(g_moon.xyz);
+                    Lcol = sun_col * 0.8 + float3(0.42, 0.52, 0.85) * (0.35 * moon_k);
+                }
+                float3 amb_sky = lerp(horizon, zenith, 0.70);
+                float3 ambient = amb_sky * 0.62 + g_ground_color.rgb * 0.09;
+                float wind_s = time_s * g_clouds.z * 12.0;
+                float2 wind = float2(0.90, 0.40) * wind_s;
+                float sun_step = max(cloud_thick * 0.16, 5.0);
+                float sun_cos_c = saturate(dot(dir, sun_dir));
+                float tcur = t0 + dt * jitter;
+                float trans = 1.0;
+                float3 acc = float3(0.0, 0.0, 0.0);
+                [loop] for (int s = 0; s < STEPS; s++) {
+                    float3 p = origin + dir * tcur;
+                    float dens = cloud_density_p(p, cloud_base, cloud_thick, cover, wind, false);
+                    if (dens > 0.002) {
+                        float h = saturate((p.y - cloud_base) / cloud_thick);
+                        float tau = 0.0;
+                        [unroll] for (int k = 1; k <= 3; k++) {
+                            float3 lp = p + L * (sun_step * (float)k);
+                            tau += cloud_density_p(lp, cloud_base, cloud_thick, cover, wind, true);
+                        }
+                        tau *= sun_step;
+                        float sun_t = exp(-tau * 0.075);
+                        float powder = 1.0 - exp(-dens * 4.0);
+                        float3 lit = ambient * (0.58 + 0.42 * h)
+                                   + Lcol * (sun_t * (0.45 + 0.55 * powder) * 1.05);
+                        lit += sun_tint * (pow(sun_cos_c, 3.0) * 0.55 * (1.0 - sun_t) * (0.35 + 0.65 * powder) * day_gate);
+                        float a = 1.0 - exp(-dens * dt * 0.048);
+                        acc += (trans * a) * lit;
+                        trans *= (1.0 - a);
+                        if (trans < 0.015) break;
+                    }
+                    tcur += dt;
+                }
+                float cloud_a = (1.0 - trans) * fade;
+                col = col * (1.0 - cloud_a) + acc * fade;
+            }
         }
     }
     return col;
@@ -437,6 +615,8 @@ void RayGen() {
         float ft = saturate((p.primary_t - fog_start) / (fog_end - fog_start));
         ft = ft * ft * (3.0 - 2.0 * ft);
         radiance = lerp(radiance, g_fog.rgb, ft);
+        // Mist band / cloud sea on the primary hit (same formula as world.hlsl, after fog).
+        radiance = mist_at_hit(radiance, origin + dir * p.primary_t);
     }
     // Sanitize fireflies / NaN.
     radiance = max(radiance, float3(0.0, 0.0, 0.0));
@@ -450,6 +630,7 @@ void RayGen() {
         alpha = (kind == 4u) ? 0.0 : 1.0;
     }
     uint acc_index = px.y * w + px.x;
+    // Denoiser guides: hits are written by ClosestHit (depth 0), misses by Miss (sample 0 only).
     float4 val = float4(radiance, alpha);
     if (sample_index == 0u) {
         g_acc[acc_index] = val;
@@ -466,7 +647,29 @@ void RayGen() {
 void Miss(inout Payload payload) {
     if ((payload.flags & 2u) == 0u) {
         float3 dir = normalize(WorldRayDirection());
-        payload.radiance += payload.throughput * sky_color(dir);
+        float3 origin = WorldRayOrigin();
+        uint2 px = DispatchRaysIndex().xy;
+        float si = g_pt.w;
+        // Per-sample jitter breaks cloud-slab step banding and mist march stepping (accumulation
+        // averages the samples).
+        float jitter = frac(sin(dot(px + float2(si * 7.31, si * 3.17), float2(12.9898, 78.233))) * 43758.5453);
+        float3 col = sky_color(dir, origin, jitter);
+        if (payload.depth == 0u && g_clouds.w > 0.5 && si < 0.5) {
+            // Miss denoiser guide: normal 0, far distance, cloud opacity as the albedo feature,
+            // coverage 0.
+            uint gi = px.y * (uint)g_pt.x + px.x;
+            float ca = sky_cloud_alpha_guide(dir, origin);
+            g_guide0[gi] = float4(0.0, 0.0, 0.0, 1.0e5);
+            g_guide1[gi] = float4(ca, ca, ca, 0.0);
+        }
+        if (payload.depth == 0u && dir.y < 0.03) {
+            // Primary miss below / at the horizon (sky void): integrate the height mist band so
+            // downward rays under the slab see the cloud sea and the horizon gets a soft band.
+            // Upward sky rays are left to the analytic sky + volumetric clouds (raster parity:
+            // the mist band never veils the open sky).
+            col = mist_ray_color(col, origin, dir, px, si);
+        }
+        payload.radiance += payload.throughput * col;
     }
 }
 
@@ -516,6 +719,15 @@ void ClosestHit(inout Payload payload, in BuiltInTriangleIntersectionAttributes 
     float4 tex = g_albedo.SampleLevel(g_samp, float3(d.uv, (float)d.layer), 0);
     float3 tint = decode_tint(d.tint);
     float3 albedo = tex.rgb * tint;
+    // Denoiser guides at the primary hit (sample 0 only): geometric normal + hit distance,
+    // albedo + coverage.
+    if (payload.depth == 0u && g_clouds.w > 0.5 && g_pt.w < 0.5) {
+        uint2 gp = DispatchRaysIndex().xy;
+        uint gw = (uint)g_pt.x;
+        uint gi = gp.y * gw + gp.x;
+        g_guide0[gi] = float4(Ng, RayTCurrent());
+        g_guide1[gi] = float4(albedo, 1.0);
+    }
     uint flags = d.flags;
     float ao = lerp(0.55, 1.0, (float)(flags & 3u) / 3.0);
     bool metal = (flags & 0x80u) != 0u;
@@ -609,7 +821,7 @@ void ClosestHit(inout Payload payload, in BuiltInTriangleIntersectionAttributes 
             return;
         }
         float3 envd = do_reflect ? normalize(reflect(ray_dir, N)) : ray_dir;
-        payload.radiance += tp * sky_color(envd) * 0.5;
+        payload.radiance += tp * sky_color(envd, P, 0.5) * 0.5;
         return;
     }
 
@@ -634,6 +846,18 @@ void ClosestHit(inout Payload payload, in BuiltInTriangleIntersectionAttributes 
                 payload.radiance += tp * (diffuse_albedo + spec) * sun_col * ndl;
             }
         }
+    }
+
+    // --- Backlit foliage translucency (same formula as world.hlsl, flag 0x40) ---
+    if ((flags & 0x40u) != 0u) {
+        float leaf_t = clamp(g_extra.y, 0.0, 2.0) * 2.4;
+        float back = saturate(dot(-N, sun_dir) * 0.8 + 0.2);
+        if (sun_max > 1e-4 && leaf_t * back > 1e-4) {
+            bool leaf_blocked = trace_shadow(payload, geom_origin, sun_dir, 0.004, PT_RAY_MAX);
+            float trans_shadow = leaf_blocked ? 0.5 : 1.0;
+            payload.radiance += tp * albedo * sun_col * (leaf_t * back * trans_shadow);
+        }
+        payload.radiance += tp * albedo * g_sky_horizon.rgb * (0.08 * (0.5 + 0.5 * back));
     }
 
     // --- Local point lights NEE (up to 64, shortened shadow ray ignores the light's own block) ---

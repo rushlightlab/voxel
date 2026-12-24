@@ -13,6 +13,7 @@
 #include "post_dxil.inc"
 #include "pathtrace_dxil.inc"
 #include "pathtrace_resolve_dxil.inc"
+#include "pt_denoise_dxil.inc"
 #include <math.h>
 
 _Static_assert(sizeof(VxAdapterInfo) == 144u, "VxAdapterInfo ABI size");
@@ -26,7 +27,7 @@ _Static_assert(offsetof(VxWorldVertex, flags) == 15u, "VxWorldVertex.flags offse
 _Static_assert(offsetof(VxWorldVertex, uv) == 16u, "VxWorldVertex.uv offset");
 _Static_assert(offsetof(VxWorldVertex, layer) == 24u, "VxWorldVertex.layer offset");
 _Static_assert(offsetof(VxWorldVertex, tint) == 28u, "VxWorldVertex.tint offset");
-_Static_assert(sizeof(VxSceneParams) == 560u, "VxSceneParams ABI size");
+_Static_assert(sizeof(VxSceneParams) == 576u, "VxSceneParams ABI size");
 _Static_assert(offsetof(VxSceneParams, light_view_proj) == 168u, "VxSceneParams.light_view_proj offset");
 _Static_assert(offsetof(VxSceneParams, time_seconds) == 232u, "VxSceneParams.time_seconds offset");
 _Static_assert(offsetof(VxSceneParams, moon_dir) == 268u, "VxSceneParams.moon_dir offset");
@@ -104,7 +105,8 @@ _Static_assert(offsetof(VxSceneParams, style_amount) == 524u, "VxSceneParams.sty
 _Static_assert(offsetof(VxSceneParams, style_param) == 528u, "VxSceneParams.style_param offset");
 _Static_assert(offsetof(VxSceneParams, style_param2) == 532u, "VxSceneParams.style_param2 offset");
 _Static_assert(offsetof(VxSceneParams, style_rgb) == 536u, "VxSceneParams.style_rgb offset");
-_Static_assert(sizeof(VxSceneParams) == 560u, "VxSceneParams ABI size");
+_Static_assert(offsetof(VxSceneParams, pt_denoise) == 560u, "VxSceneParams.pt_denoise offset");
+_Static_assert(sizeof(VxSceneParams) == 576u, "VxSceneParams ABI size");
 _Static_assert(sizeof(VxLight) == 32u, "VxLight ABI size");
 _Static_assert(VX_MAX_LIGHTS * sizeof(VxLight) == VX_LIGHT_CB_BYTES, "light buffer holds VX_MAX_LIGHTS");
 _Static_assert(VX_SWAPCHAIN_BUFFERS == 3u, "RTV slots 3..7 assume 3 swapchain buffers");
@@ -1768,7 +1770,7 @@ static bool create_shadow_resources(VxApp *a) {
 // ---------------------------------------------------------------------------
 
 typedef struct VxPtRootSigBlob {
-    D3D12_ROOT_PARAMETER params[7];
+    D3D12_ROOT_PARAMETER params[9];
     D3D12_DESCRIPTOR_RANGE ranges[2];
     D3D12_STATIC_SAMPLER_DESC sampler;
     D3D12_ROOT_SIGNATURE_DESC desc;
@@ -1903,6 +1905,16 @@ static bool create_pt_pipeline(VxApp *a) {
     b.params[6].Descriptor.ShaderRegister = 0u;
     b.params[6].Descriptor.RegisterSpace = 0u;
     b.params[6].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+    // 7: u1 denoiser guide0 (normal xyz, hit distance) root UAV
+    b.params[7].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+    b.params[7].Descriptor.ShaderRegister = 1u;
+    b.params[7].Descriptor.RegisterSpace = 0u;
+    b.params[7].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+    // 8: u2 denoiser guide1 (albedo rgb, coverage) root UAV
+    b.params[8].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+    b.params[8].Descriptor.ShaderRegister = 2u;
+    b.params[8].Descriptor.RegisterSpace = 0u;
+    b.params[8].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
     // s0 static sampler: trilinear wrap UV / clamp W (same as the world PSO)
     b.sampler.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
     b.sampler.AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
@@ -1915,15 +1927,15 @@ static bool create_pt_pipeline(VxApp *a) {
     b.sampler.ShaderRegister = 0u;
     b.sampler.RegisterSpace = 0u;
     b.sampler.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-    b.desc.NumParameters = 7u;
+    b.desc.NumParameters = 9u;
     b.desc.pParameters = b.params;
     b.desc.NumStaticSamplers = 1u;
     b.desc.pStaticSamplers = &b.sampler;
     b.desc.Flags = D3D12_ROOT_SIGNATURE_FLAG_NONE;
     if (!pt_serialize_root_sig(a, &b.desc, "global", &a->pt_global_rs)) return false;
 
-    // --- Resolve pass root signature: b0 root constants (4 dw) + t0 root SRV accumulation ---
-    D3D12_ROOT_PARAMETER rp[2];
+    // --- Resolve pass root signature: b0 root constants (4 dw) + t0 acc SRV + t1 denoised SRV ---
+    D3D12_ROOT_PARAMETER rp[3];
     memset(rp, 0, sizeof(rp));
     rp[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     rp[0].Constants.ShaderRegister = 0u;
@@ -1934,12 +1946,52 @@ static bool create_pt_pipeline(VxApp *a) {
     rp[1].Descriptor.ShaderRegister = 0u;
     rp[1].Descriptor.RegisterSpace = 0u;
     rp[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    rp[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+    rp[2].Descriptor.ShaderRegister = 1u;
+    rp[2].Descriptor.RegisterSpace = 0u;
+    rp[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
     D3D12_ROOT_SIGNATURE_DESC rsd;
     memset(&rsd, 0, sizeof(rsd));
-    rsd.NumParameters = 2u;
+    rsd.NumParameters = 3u;
     rsd.pParameters = rp;
     rsd.Flags = D3D12_ROOT_SIGNATURE_FLAG_NONE;
     if (!pt_serialize_root_sig(a, &rsd, "resolve", &a->pt_resolve_rs)) return false;
+
+    // --- A-trous denoise root signature: b0 root constants (8 dw) + t0..t2 root SRVs + u0 UAV ---
+    D3D12_ROOT_PARAMETER dp[5];
+    memset(dp, 0, sizeof(dp));
+    dp[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    dp[0].Constants.ShaderRegister = 0u;
+    dp[0].Constants.RegisterSpace = 0u;
+    dp[0].Constants.Num32BitValues = 8u;
+    dp[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+    for (uint32_t i = 1u; i < 4u; i++) {
+        dp[i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+        dp[i].Descriptor.ShaderRegister = i - 1u;
+        dp[i].Descriptor.RegisterSpace = 0u;
+        dp[i].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+    }
+    dp[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+    dp[4].Descriptor.ShaderRegister = 0u;
+    dp[4].Descriptor.RegisterSpace = 0u;
+    dp[4].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+    D3D12_ROOT_SIGNATURE_DESC dsd;
+    memset(&dsd, 0, sizeof(dsd));
+    dsd.NumParameters = 5u;
+    dsd.pParameters = dp;
+    dsd.Flags = D3D12_ROOT_SIGNATURE_FLAG_NONE;
+    if (!pt_serialize_root_sig(a, &dsd, "denoise", &a->pt_denoise_rs)) return false;
+    D3D12_COMPUTE_PIPELINE_STATE_DESC cpd;
+    memset(&cpd, 0, sizeof(cpd));
+    cpd.pRootSignature = a->pt_denoise_rs;
+    cpd.CS.pShaderBytecode = vx_dxil_pt_denoise_cs;
+    cpd.CS.BytecodeLength = sizeof(vx_dxil_pt_denoise_cs);
+    HRESULT dhr = ID3D12Device_CreateComputePipelineState(a->device, &cpd, &IID_ID3D12PipelineState,
+                                                          (void **)&a->pt_denoise_pso);
+    if (FAILED(dhr) || !a->pt_denoise_pso) {
+        vx_log("pt denoise CreateComputePipelineState failed (0x%08lX)", (unsigned long)dhr);
+        return false;
+    }
 
     // --- Resolve PSO: fullscreen triangle -> RGBA16F linear HDR scene target ---
     D3D12_GRAPHICS_PIPELINE_STATE_DESC pd;
@@ -2111,12 +2163,27 @@ static bool create_pt_pipeline(VxApp *a) {
     return true;
 }
 
+static void pt_blas_cache_release_all(VxApp *a) {
+    if (!a) return;
+    for (uint32_t i = 0u; i < VX_MAX_MESHES; i++) {
+        if (a->pt_blas[i]) {
+            IUnknown_Release((IUnknown *)a->pt_blas[i]);
+            a->pt_blas[i] = NULL;
+        }
+        a->pt_blas_vc[i] = 0u;
+        a->pt_blas_ic[i] = 0u;
+    }
+}
+
 static void pt_release(VxApp *a) {
     if (!a) return;
     COM_RELEASE(a->pt_state);
     COM_RELEASE(a->pt_global_rs);
     COM_RELEASE(a->pt_resolve_rs);
     COM_RELEASE(a->pt_resolve_pso);
+    COM_RELEASE(a->pt_denoise_rs);
+    COM_RELEASE(a->pt_denoise_pso);
+    pt_blas_cache_release_all(a);
     COM_RELEASE(a->pt_heap);
     COM_RELEASE(a->pt_sbt);
     if (a->pt_cb && a->pt_cb_mapped) ID3D12Resource_Unmap(a->pt_cb, 0u, NULL);
@@ -4591,32 +4658,75 @@ static ID3D12Resource *create_still_image(VxApp *a, uint32_t w, uint32_t h) {
 
 typedef struct VxPtStill {
     ID3D12Resource *acc;       // RGBA32F accumulation (W*H float4, UAV)
+    ID3D12Resource *guide0;    // RGBA32F denoiser guides: world normal xyz + hit distance (W*H)
+    ID3D12Resource *guide1;    // RGBA32F denoiser guides: linear albedo rgb + coverage (W*H)
+    ID3D12Resource *dn_a;      // RGBA32F denoise ping-pong A (final denoised result lands here)
+    ID3D12Resource *dn_b;      // RGBA32F denoise ping-pong B
     ID3D12Resource *instances; // UPLOAD TLAS instance descs
     ID3D12Resource *records;   // UPLOAD One VxPtMeshRecord per draw
     ID3D12Resource *scratch;   // DEFAULT scratch for BLAS + TLAS builds
     ID3D12Resource *tlas;      // DEFAULT top-level acceleration structure
-    ID3D12Resource **blas;     // one bottom-level AS per unique mesh
+    ID3D12Resource **blas;     // per unique mesh bottom-level AS (cached-borrowed or newly built)
+    uint32_t *blas_slot;       // mesh table slot per unique mesh (BLAS cache key)
+    uint32_t *blas_vc;         // vertex count per unique mesh (cache validation)
+    uint32_t *blas_ic;         // index count per unique mesh (cache validation)
+    uint8_t *blas_is_new;      // 1 = built by this still (committed to the app cache on success)
     uint32_t blas_count;
+    uint32_t blas_reused;
+    uint32_t blas_built;
     uint32_t samples;
     uint32_t bounces;
+    bool denoise;
 } VxPtStill;
 
 static void pt_still_release(VxPtStill *pf) {
     if (!pf) return;
     if (pf->blas) {
-        for (uint32_t i = 0u; i < pf->blas_count; i++) COM_RELEASE(pf->blas[i]);
+        for (uint32_t i = 0u; i < pf->blas_count; i++) {
+            if (pf->blas[i]) COM_RELEASE(pf->blas[i]);
+        }
         free(pf->blas);
         pf->blas = NULL;
     }
+    free(pf->blas_slot); pf->blas_slot = NULL;
+    free(pf->blas_vc); pf->blas_vc = NULL;
+    free(pf->blas_ic); pf->blas_ic = NULL;
+    free(pf->blas_is_new); pf->blas_is_new = NULL;
     pf->blas_count = 0u;
     COM_RELEASE(pf->acc);
+    COM_RELEASE(pf->guide0);
+    COM_RELEASE(pf->guide1);
+    COM_RELEASE(pf->dn_a);
+    COM_RELEASE(pf->dn_b);
     COM_RELEASE(pf->instances);
     COM_RELEASE(pf->records);
     COM_RELEASE(pf->scratch);
     COM_RELEASE(pf->tlas);
 }
 
-static ID3D12Resource *pt_create_uav_buffer(VxApp *a, uint64_t bytes) {
+// Transfers newly built BLAS from a completed still into the app's per-mesh BLAS cache (keyed by
+// mesh slot + vertex/index counts; the whole cache is flushed whenever the unified geometry cache
+// is rebuilt on a mesh_revision bump). Called only after the still's GPU work has completed.
+static void pt_blas_commit(VxApp *a, VxPtStill *pf) {
+    if (!a || !pf || !pf->blas || !pf->blas_is_new) return;
+    for (uint32_t u = 0u; u < pf->blas_count; u++) {
+        if (!pf->blas_is_new[u] || !pf->blas[u]) continue;
+        uint32_t slot = pf->blas_slot[u];
+        if (slot >= VX_MAX_MESHES) continue;
+        if (a->pt_blas[slot]) {
+            IUnknown_Release((IUnknown *)a->pt_blas[slot]);
+            a->pt_blas[slot] = NULL;
+        }
+        a->pt_blas[slot] = pf->blas[u]; // cache takes ownership of the reference
+        a->pt_blas_vc[slot] = pf->blas_vc[u];
+        a->pt_blas_ic[slot] = pf->blas_ic[u];
+        pf->blas[u] = NULL; // pt_still_release must not release it
+        pf->blas_is_new[u] = 0u;
+    }
+}
+
+static ID3D12Resource *pt_create_uav_buffer(VxApp *a, uint64_t bytes, D3D12_RESOURCE_STATES init_state,
+                                            const char *what) {
     D3D12_HEAP_PROPERTIES hp;
     memset(&hp, 0, sizeof(hp));
     hp.Type = D3D12_HEAP_TYPE_DEFAULT;
@@ -4634,11 +4744,10 @@ static ID3D12Resource *pt_create_uav_buffer(VxApp *a, uint64_t bytes) {
     d.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
     d.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
     ID3D12Resource *r = NULL;
-    HRESULT hr = ID3D12Device_CreateCommittedResource(a->device, &hp, D3D12_HEAP_FLAG_NONE, &d,
-                                                      D3D12_RESOURCE_STATE_UNORDERED_ACCESS, NULL,
+    HRESULT hr = ID3D12Device_CreateCommittedResource(a->device, &hp, D3D12_HEAP_FLAG_NONE, &d, init_state, NULL,
                                                       &IID_ID3D12Resource, (void **)&r);
     if (FAILED(hr) || !r) {
-        vx_set_error("pt: accumulation buffer allocation (%llu bytes) failed (0x%08lX)",
+        vx_set_error("pt: %s buffer allocation (%llu bytes) failed (0x%08lX)", what ? what : "UAV",
                      (unsigned long long)bytes, (unsigned long)hr);
         COM_RELEASE(r);
         return NULL;
@@ -4680,6 +4789,7 @@ static ID3D12Resource *pt_create_as_buffer(VxApp *a, uint64_t bytes) {
 static void pt_cache_release(VxApp *a) {
     COM_RELEASE(a->pt_cache_vb);
     COM_RELEASE(a->pt_cache_ib);
+    pt_blas_cache_release_all(a);
     a->pt_cache_valid = false;
     a->pt_cache_rev = 0u;
 }
@@ -4786,6 +4896,8 @@ static bool pt_still_record(VxApp *a, uint64_t tex_id, uint32_t width, uint32_t 
     if (bounces > VX_PT_MAX_BOUNCES) bounces = VX_PT_MAX_BOUNCES;
     pf->samples = samples;
     pf->bounces = bounces;
+    bool denoise = params->pt_denoise > 0.5f;
+    pf->denoise = denoise;
     VxTexArray *t = texarray_from_id(a, tex_id);
     if (!t) {
         vx_set_error("pt: invalid or stale texture array id");
@@ -4919,7 +5031,11 @@ static bool pt_still_record(VxApp *a, uint64_t tex_id, uint32_t width, uint32_t 
     uint64_t scratch_total = 0u;
     if (ok) {
         pf->blas = (ID3D12Resource **)calloc(uniq_n, sizeof(ID3D12Resource *));
-        if (!pf->blas) {
+        pf->blas_slot = (uint32_t *)calloc(uniq_n, sizeof(uint32_t));
+        pf->blas_vc = (uint32_t *)calloc(uniq_n, sizeof(uint32_t));
+        pf->blas_ic = (uint32_t *)calloc(uniq_n, sizeof(uint32_t));
+        pf->blas_is_new = (uint8_t *)calloc(uniq_n, sizeof(uint8_t));
+        if (!pf->blas || !pf->blas_slot || !pf->blas_vc || !pf->blas_ic || !pf->blas_is_new) {
             vx_set_error("pt: out of memory");
             ok = false;
         } else {
@@ -4929,6 +5045,18 @@ static bool pt_still_record(VxApp *a, uint64_t tex_id, uint32_t width, uint32_t 
     for (uint32_t u = 0u; ok && u < uniq_n; u++) {
         uint32_t slot = uniq_slot[u];
         VxMesh *m = uniq[u];
+        pf->blas_slot[u] = slot;
+        pf->blas_vc[u] = m->vertex_count;
+        pf->blas_ic[u] = m->index_count;
+        // Reuse the per-mesh cached BLAS when the unified geometry cache is unchanged (same mesh
+        // slot + vertex/index counts; pt_cache_release flushed the cache on any revision bump).
+        if (a->pt_blas[slot] && a->pt_blas_vc[slot] == m->vertex_count && a->pt_blas_ic[slot] == m->index_count) {
+            pf->blas[u] = a->pt_blas[slot];
+            IUnknown_AddRef((IUnknown *)pf->blas[u]);
+            pf->blas_is_new[u] = 0u;
+            pf->blas_reused++;
+            continue;
+        }
         D3D12_RAYTRACING_GEOMETRY_DESC gd;
         memset(&gd, 0, sizeof(gd));
         gd.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;
@@ -4965,6 +5093,8 @@ static bool pt_still_record(VxApp *a, uint64_t tex_id, uint32_t width, uint32_t 
             ok = false;
             break;
         }
+        pf->blas_is_new[u] = 1u;
+        pf->blas_built++;
     }
 
     // --- TLAS prebuild info + patch instance acceleration structure addresses ---
@@ -5004,7 +5134,15 @@ static bool pt_still_record(VxApp *a, uint64_t tex_id, uint32_t width, uint32_t 
         pf->tlas = pt_create_as_buffer(a, aligned);
         pf->scratch = create_buffer_resource(a->device, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON,
                                              scratch_total > 256u ? scratch_total : 256u);
-        pf->acc = pt_create_uav_buffer(a, (uint64_t)width * (uint64_t)height * 16u);
+        uint64_t buf_bytes = (uint64_t)width * (uint64_t)height * 16u;
+        pf->acc = pt_create_uav_buffer(a, buf_bytes, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, "accumulation");
+        if (denoise) {
+            pf->guide0 = pt_create_uav_buffer(a, buf_bytes, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, "guide0");
+            pf->guide1 = pt_create_uav_buffer(a, buf_bytes, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, "guide1");
+            pf->dn_a = pt_create_uav_buffer(a, buf_bytes, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, "denoise A");
+            pf->dn_b = pt_create_uav_buffer(a, buf_bytes, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, "denoise B");
+            if (!pf->guide0 || !pf->guide1 || !pf->dn_a || !pf->dn_b) ok = false;
+        }
         if (!pf->tlas || !pf->scratch || !pf->acc) {
             if (!pf->scratch) vx_set_error("pt: scratch buffer allocation failed (%llu bytes)", (unsigned long long)scratch_total);
             ok = false;
@@ -5014,6 +5152,7 @@ static bool pt_still_record(VxApp *a, uint64_t tex_id, uint32_t width, uint32_t 
     // --- Record BLAS builds (one scratch slice each) ---
     uint64_t scratch_va = ok ? ID3D12Resource_GetGPUVirtualAddress(pf->scratch) : 0u;
     for (uint32_t u = 0u; ok && u < uniq_n; u++) {
+        if (!pf->blas_is_new[u]) continue; // reused from the per-mesh BLAS cache
         uint32_t slot = uniq_slot[u];
         VxMesh *m = uniq[u];
         D3D12_RAYTRACING_GEOMETRY_DESC gd;
@@ -5118,6 +5257,7 @@ static bool pt_still_record(VxApp *a, uint64_t tex_id, uint32_t width, uint32_t 
         b.clouds[0] = clampf(params->cloud_altitude, 0.0f, 512.0f);
         b.clouds[1] = clampf(params->cloud_thickness, 0.0f, 512.0f);
         b.clouds[2] = clampf(params->cloud_speed, -4.0f, 4.0f);
+        b.clouds[3] = denoise ? 1.0f : 0.0f;
         for (uint32_t s = 0u; s < samples; s++) {
             b.pt[3] = (float)s;
             uint8_t *slot = a->pt_cb_mapped + (size_t)s * VX_PT_CB_BYTES;
@@ -5167,6 +5307,12 @@ static bool pt_still_record(VxApp *a, uint64_t tex_id, uint32_t width, uint32_t 
         ID3D12GraphicsCommandList_SetComputeRootShaderResourceView(cmd, 3u, ib_va);
         ID3D12GraphicsCommandList_SetComputeRootShaderResourceView(cmd, 4u, rec_va);
         ID3D12GraphicsCommandList_SetComputeRootUnorderedAccessView(cmd, 6u, acc_va);
+        // Denoiser guide UAVs (u1/u2): bound to the acc buffer as a harmless dummy when the
+        // denoiser is off (the shaders gate all guide writes on g_clouds.w > 0.5).
+        uint64_t g0_va = pf->guide0 ? ID3D12Resource_GetGPUVirtualAddress(pf->guide0) : acc_va;
+        uint64_t g1_va = pf->guide1 ? ID3D12Resource_GetGPUVirtualAddress(pf->guide1) : acc_va;
+        ID3D12GraphicsCommandList_SetComputeRootUnorderedAccessView(cmd, 7u, g0_va);
+        ID3D12GraphicsCommandList_SetComputeRootUnorderedAccessView(cmd, 8u, g1_va);
 
         uint64_t sbt_va = ID3D12Resource_GetGPUVirtualAddress(a->pt_sbt);
         D3D12_DISPATCH_RAYS_DESC drd;
@@ -5199,19 +5345,73 @@ static bool pt_still_record(VxApp *a, uint64_t tex_id, uint32_t width, uint32_t 
         }
     }
 
-    // --- Resolve: accumulation / samples -> still HDR target (linear RGBA16F), then post chain ---
+    // --- A-trous edge-avoiding wavelet denoise: 5 passes, steps 1 / 2 / 4 / 8 / 16 ---
+    // Pass 0 reads the accumulation buffer (scaled by 1/samples) and writes dn_a; passes 1..4
+    // ping-pong dn_a <-> dn_b; the final filtered result lands in dn_a (NON_PIXEL -> PIXEL below).
+    if (ok && denoise) {
+        uint64_t acc_va_d = ID3D12Resource_GetGPUVirtualAddress(pf->acc);
+        uint64_t g0_d = ID3D12Resource_GetGPUVirtualAddress(pf->guide0);
+        uint64_t g1_d = ID3D12Resource_GetGPUVirtualAddress(pf->guide1);
+        uint64_t dna_d = ID3D12Resource_GetGPUVirtualAddress(pf->dn_a);
+        uint64_t dnb_d = ID3D12Resource_GetGPUVirtualAddress(pf->dn_b);
+        barrier_transition(cmd, pf->acc, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        barrier_transition(cmd, pf->guide0, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        barrier_transition(cmd, pf->guide1, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        ID3D12GraphicsCommandList_SetComputeRootSignature(cmd, a->pt_denoise_rs);
+        ID3D12GraphicsCommandList_SetPipelineState(cmd, a->pt_denoise_pso);
+        uint32_t gx = (width + 7u) / 8u;
+        uint32_t gy = (height + 7u) / 8u;
+        for (uint32_t k = 0u; k < 5u; k++) {
+            bool to_a = (k & 1u) == 0u;
+            ID3D12Resource *dst = to_a ? pf->dn_a : pf->dn_b;
+            uint64_t dst_va = to_a ? dna_d : dnb_d;
+            uint64_t src_va = (k == 0u) ? acc_va_d : (to_a ? dnb_d : dna_d);
+            barrier_transition(cmd, dst, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                               D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            // c0 = (scale, width, height, step px); c1 = (k_normal, k_depth, k_albedo, unused).
+            float dc[8];
+            dc[0] = (k == 0u) ? (1.0f / (float)samples) : 1.0f;
+            dc[1] = (float)width;
+            dc[2] = (float)height;
+            dc[3] = (float)(1u << k);
+            dc[4] = 24.0f; // normal exponent
+            dc[5] = 16.0f; // relative depth exponent
+            dc[6] = 6.0f;  // albedo difference exponent
+            dc[7] = 0.0f;
+            ID3D12GraphicsCommandList_SetComputeRoot32BitConstants(cmd, 0u, 8u, dc, 0u);
+            ID3D12GraphicsCommandList_SetComputeRootShaderResourceView(cmd, 1u, src_va);
+            ID3D12GraphicsCommandList_SetComputeRootShaderResourceView(cmd, 2u, g0_d);
+            ID3D12GraphicsCommandList_SetComputeRootShaderResourceView(cmd, 3u, g1_d);
+            ID3D12GraphicsCommandList_SetComputeRootUnorderedAccessView(cmd, 4u, dst_va);
+            ID3D12GraphicsCommandList_Dispatch(cmd, gx, gy, 1u);
+            barrier_transition(cmd, dst, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                               D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            pt_global_uav_barrier(cmd);
+        }
+        barrier_transition(cmd, pf->dn_a, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                           D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    }
+
+    // --- Resolve: accumulation (or denoised buffer) -> still HDR target (RGBA16F), then post ---
     if (ok) {
         uint64_t acc_va = ID3D12Resource_GetGPUVirtualAddress(pf->acc);
-        barrier_transition(cmd, pf->acc, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        if (denoise) {
+            barrier_transition(cmd, pf->acc, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                               D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        } else {
+            barrier_transition(cmd, pf->acc, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        }
         barrier_transition(cmd, a->hdr_scene, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
         D3D12_CPU_DESCRIPTOR_HANDLE rtv = rtv_handle(a, VX_RTV_HDR_SLOT);
         ID3D12GraphicsCommandList_SetPipelineState(cmd, a->pt_resolve_pso);
         ID3D12GraphicsCommandList_OMSetRenderTargets(cmd, 1u, &rtv, FALSE, NULL);
         ID3D12GraphicsCommandList_SetGraphicsRootSignature(cmd, a->pt_resolve_rs);
         set_full_viewport(a);
-        float rc[4] = { 1.0f / (float)samples, (float)width, (float)height, 0.0f };
+        float rc[4] = { 1.0f / (float)samples, (float)width, (float)height, denoise ? 1.0f : 0.0f };
         ID3D12GraphicsCommandList_SetGraphicsRoot32BitConstants(cmd, 0u, 4u, rc, 0u);
         ID3D12GraphicsCommandList_SetGraphicsRootShaderResourceView(cmd, 1u, acc_va);
+        uint64_t dn_va = denoise ? ID3D12Resource_GetGPUVirtualAddress(pf->dn_a) : acc_va;
+        ID3D12GraphicsCommandList_SetGraphicsRootShaderResourceView(cmd, 2u, dn_va);
         ID3D12GraphicsCommandList_IASetPrimitiveTopology(cmd, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         ID3D12GraphicsCommandList_DrawInstanced(cmd, 3u, 1u, 0u, 0u);
         barrier_transition(cmd, a->hdr_scene, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
@@ -5342,6 +5542,7 @@ uint64_t vx_still_render(uint64_t handle, uint64_t tex_id, uint32_t width, uint3
     // < 1.1, pipeline init failed, VX_NO_DXR=1) or there are no opaque draws to trace.
     uint32_t pt_samples = 0u;
     uint32_t pt_bounces = 2u;
+    bool pt_denoise = params->pt_denoise > 0.5f;
     if (params->pt_samples >= 0.5f) {
         float ps = params->pt_samples;
         if (ps < 1.0f) ps = 1.0f;
@@ -5679,6 +5880,10 @@ uint64_t vx_still_render(uint64_t handle, uint64_t tex_id, uint32_t width, uint3
         }
     }
 
+    // Persist newly built per-mesh BLAS into the app cache only after the still's GPU work has
+    // completed successfully (borrowed cache entries were addref'd and are released by pt_still_release).
+    if (use_pt && ok) pt_blas_commit(a, &pt_frame);
+
     if (cmd_open) {
         // Failed mid-recording: close the list so the next live frame can reset it cleanly.
         (void)ID3D12GraphicsCommandList_Close(a->cmd);
@@ -5742,8 +5947,11 @@ uint64_t vx_still_render(uint64_t handle, uint64_t tex_id, uint32_t width, uint3
     a->last_still_ms = ms;
     a->still_count++;
     if (use_pt) {
-        vx_log("still: %ux%u, pathtrace %u spp %u bounces, %zu opaque -> %zu bytes in %.2f ms", width, height,
-               pt_samples, pt_bounces, opaque_count, need, ms);
+        char extras[128];
+        snprintf(extras, sizeof(extras), "%s (blas %u reused, %u built)", pt_denoise ? " + denoise" : "",
+                 (unsigned)pt_frame.blas_reused, (unsigned)pt_frame.blas_built);
+        vx_log("still: %ux%u, pathtrace %u spp %u bounces%s, %zu opaque -> %zu bytes in %.2f ms", width, height,
+               pt_samples, pt_bounces, extras, opaque_count, need, ms);
     } else {
         vx_log("still: %ux%u, %zu opaque, %zu translucent, %zu overlay verts, %zu image verts -> %zu bytes in %.2f ms",
                width, height, opaque_count, translucent_count, overlay_count, image_quad_count, need, ms);

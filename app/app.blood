@@ -222,6 +222,7 @@ priv fn usage() -> str {
     s.push("             [--credits \"TITLE | BY AUTHOR\"] [--logo <path>] [--mark \"text\"] [--out <dir>]\n")
     s.push("             [--samples N] [--format png|jpg|webp] [--quality Q] [--transparent]\n")
     s.push("             [--renderer raster|pathtrace] [--pathtrace] [--pt-samples N] [--pt-bounces N]\n")
+    s.push("             [--pt-denoise on|off]\n")
     s.push("             [--batch <outdir>] [--batch-recipes a,b,c] [--batch-size WxH] [--headless]\n")
     s.push("             [--clip cylinder,R|box,HW,HD] [--clip-y BOT,TOP] [--clip-center X Z] [--no-clip]\n")
     s.push("  --world DIR   render a Minecraft Java world around the player/spawn instead of the demo\n")
@@ -270,6 +271,7 @@ priv fn usage() -> str {
     s.push("  --pathtrace   alias for --renderer pathtrace\n")
     s.push("  --pt-samples N  path-traced accumulated samples per pixel 1..512 (default 32)\n")
     s.push("  --pt-bounces N  path-trace bounces 1..4 (default 2; sun NEE cone + bounces to 4)\n")
+    s.push("  --pt-denoise M  path-trace a-trous edge-avoiding denoiser: on (default) or off\n")
     s.push("  --format F    still file format: png (default), jpg or webp; --render PATH also infers\n")
     s.push("                jpg/jpeg/webp from the extension (PNG otherwise)\n")
     s.push("  --quality Q   JPG quality 1..100 (default 92; WebP is lossless and ignores it)\n")
@@ -2341,6 +2343,7 @@ priv fn render_current_still(
     if dxr_ok && q.renderer is .PathTrace {
         params.pt_samples = clamp_pt_samples(q.pt_samples).to_f32()
         params.pt_bounces = clamp_pt_bounces(q.pt_bounces).to_f32()
+        params.pt_denoise = clamp_pt_denoise(if q.pt_denoise { 1.0f32 } else { 0.0f32 })
     } else {
         params.pt_samples = 0.0f32
     }
@@ -2564,6 +2567,8 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     let has_pt_samples_arg: bool = false
     let pt_bounces_arg: u32 = PT_BOUNCES_DEFAULT
     let has_pt_bounces_arg: bool = false
+    let pt_denoise_arg: bool = PT_DENOISE_DEFAULT
+    let has_pt_denoise_arg: bool = false
     let transparent_arg: bool = false
     let has_transparent_arg: bool = false
     let batch_dir: str = ""
@@ -2946,6 +2951,18 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 },
                 .None => {
                     let _ = write_out("error: --pt-bounces expects an integer in 1..4\n")
+                    return 2u8
+                },
+            }
+            ai += 1u64
+        } else if a == "--pt-denoise" && ai + 1u64 < args.len() {
+            match parse_pt_denoise_arg(args[ai + 1u64]) {
+                .Some(v) => {
+                    pt_denoise_arg = v
+                    has_pt_denoise_arg = true
+                }
+                .None => {
+                    let _ = write_out("error: --pt-denoise expects 'on' or 'off'\n")
                     return 2u8
                 },
             }
@@ -3520,6 +3537,13 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         q.pt_bounces = clamp_pt_bounces(loaded_settings.pt_bounces)
     } else {
         q.pt_bounces = PT_BOUNCES_DEFAULT
+    }
+    if has_pt_denoise_arg {
+        q.pt_denoise = pt_denoise_arg
+    } else if !no_settings {
+        q.pt_denoise = loaded_settings.pt_denoise
+    } else {
+        q.pt_denoise = PT_DENOISE_DEFAULT
     }
     // Graceful fallback: DXR path tracing selected but the adapter has no DXR 1.1 -> stills use
     // the raster renderer (exit 0); print one note so scripts/tests can see why.
@@ -4483,8 +4507,9 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 match saved {
                     .Ok(path) => {
                         let still_pt: bool = q.renderer is .PathTrace && dxr_ok
+                        let dn_tag: str = if q.pt_denoise { " + denoise" } else { "" }
                         let line: str = if still_pt {
-                            "still saved: ${path} (${sw}x${sh}, pathtrace ${q.pt_samples} spp, ${still_ms} ms)\n"
+                            "still saved: ${path} (${sw}x${sh}, pathtrace ${q.pt_samples} spp${dn_tag}, ${still_ms} ms)\n"
                         } else {
                             "still saved: ${path} (${sw}x${sh}, samples ${q.samples}, ${still_ms} ms)\n"
                         }

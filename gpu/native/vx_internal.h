@@ -350,6 +350,16 @@ typedef struct VxApp {
     bool pt_cache_valid;
     uint32_t pt_cache_voff[VX_MAX_MESHES]; // per-slot vertex offset (VxWorldVertex units)
     uint32_t pt_cache_ioff[VX_MAX_MESHES]; // per-slot index offset (uint32 units)
+    // Per-mesh BLAS cache (a-trous-clean: reused across stills until mesh_revision bumps). Valid only
+    // while pt_cache_valid and built against the current unified vertex/index buffers; released by
+    // pt_cache_release on geometry changes, app destroy and pipeline release.
+    ID3D12Resource *pt_blas[VX_MAX_MESHES];
+    uint32_t pt_blas_vc[VX_MAX_MESHES];
+    uint32_t pt_blas_ic[VX_MAX_MESHES];
+    // A-trous denoiser (pt_denoise.hlsl compiled as cs_6_0): compute root signature (b0 root
+    // constants + t0..t2 root SRVs + u0 root UAV) and compute PSO.
+    ID3D12RootSignature *pt_denoise_rs;
+    ID3D12PipelineState *pt_denoise_pso;
 
     // --- Resource tables ---
     VxMesh meshes[VX_MAX_MESHES];

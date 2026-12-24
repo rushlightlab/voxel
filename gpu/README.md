@@ -26,7 +26,7 @@ rays, ACES and grading; the 2D UI draws on top of the graded swapchain image. Em
 flags add HDR surface emission, foliage flags add backlit translucency, and local lights add
 coloured diffuse pools (+ water glints). It also owns a synchronous **offscreen
 still renderer** (`vx_still_render`) with an opt-in **DXR 1.1 path-traced still path**
-(`VxSceneParams.pt_samples >= 1`; `pathtrace.hlsl` + `pathtrace_resolve.hlsl`, DXR state object, BLAS/TLAS,\naccumulation buffer and the same post/overlay tail; raster remains the default and fallback): one complete frame at any `W×H` up to 8192 per side
+(`VxSceneParams.pt_samples >= 1`; `pathtrace.hlsl` + `pt_denoise.hlsl` + `pathtrace_resolve.hlsl`, DXR state object, cached per-mesh BLAS + per-still TLAS, **à-trous edge-avoiding denoiser with primary-hit normal/depth/albedo/coverage/cloud guides**, volumetric cloud slab + mist band in PT, accumulation buffer and the same post/overlay tail; raster remains the default and fallback): one complete frame at any `W×H` up to 8192 per side
 through the same pass chain on temporary targets, an overlay-only UI batch + optional logo
 image, and a readback to tightly packed RGBA8 (with a real alpha channel for the **Transparent**
 backdrop kind 4: sky writes alpha 0, world/water coverage alpha 1, composite/FXAA carry coverage
@@ -52,7 +52,8 @@ the Win32 shim also exposes `vx_open_folder` (ShellExecuteW) and `vx_clipboard_c
 | `gpu/native/water_dxil.inc` | Checked-in DXIL byte arrays (`vx_dxil_water_vs`, `vx_dxil_water_ps`) for the water/glass translucent PSO. |
 | `gpu/native/post_dxil.inc` | Checked-in DXIL byte arrays (`vx_dxil_post_vs`, `vx_dxil_bright_ps`, `vx_dxil_down_ps`, `vx_dxil_blur_ps`, `vx_dxil_godray_ps`, `vx_dxil_composite_ps`, `vx_dxil_fxaa_ps`, `vx_dxil_style_ps`) for the HDR post chain + stylised effect-card pass. |
 | `gpu/native/pathtrace_dxil.inc` | Checked-in DXIL library byte array (`vx_dxil_pathtrace_lib`, `dxc -T lib_6_3`) for the DXR path tracer: exports RayGen/Miss/ClosestHit/AnyHit. |
-| `gpu/native/pathtrace_resolve_dxil.inc` | Checked-in DXIL byte arrays (`vx_dxil_resolve_vs`, `vx_dxil_resolve_ps`) for the accumulation resolve pass. |
+| `gpu/native/pathtrace_resolve_dxil.inc` | Checked-in DXIL byte arrays (`vx_dxil_resolve_vs`, `vx_dxil_resolve_ps`) for the accumulation/denoise resolve pass. |
+| `gpu/native/pt_denoise_dxil.inc` | Checked-in DXIL byte array (`vx_dxil_pt_denoise_cs`, `dxc -T cs_6_0`) for the 5-pass à-trous edge-avoiding path-trace denoiser. |
 | `gpu/shaders/first_light.hlsl` | Full-screen triangle + animated aurora gradient, driven by root constants `b0` (time, width, height, aspect). |
 | `gpu/shaders/world.hlsl` | World mesh shader: camera `b0` + model/tint `b1` root constants, `b2` scene-constants CBV, `b3` local-light CBV (64 lights), `t0` Texture2DArray SRV, `t1` shadow map SRV, `s0` trilinear + `s1` comparison sampler; `TEXFLAGS0` AO/cutout/translucent/emissive/leaf flags, sRGB tint decode, `clip(alpha - 0.5)` on cutout vertices, emissive surface emission, 64-light coloured diffuse loop, backlit foliage translucency + ambient floor, distance fog, linear HDR output (no exposure/tonemap). |
 | `gpu/shaders/sky.hlsl` | Procedural sky: fullscreen triangle, `b0` scene-constants CBV; horizon→zenith gradient, sun-side warm scatter, sun halo + disc, below-horizon haze blend, moon disc + glow, two-tier hash starfield with twinkle, and a **ray-marched volumetric cloud slab** (3D value-noise fbm density shaped by cover/height, wind drift `time * cloud_speed`, 20 jittered steps, 3 sun-transmittance taps per sample with Beer-Lambert + powder + ambient + silver lining, front-to-back transmittance; fast path for cover ≤ 0.01 / thickness ≤ 1); linear HDR output. |
@@ -60,11 +61,12 @@ the Win32 shim also exposes `vx_open_folder` (ShellExecuteW) and `vx_clipboard_c
 | `gpu/shaders/post.hlsl` | HDR post chain: bright-pass + half downsample, separable gaussian blur, quarter downsample/blur, quarter-res god-ray pass (`godray_ps`: 28-tap radial march from each pixel toward the sun's screen position through the selective quarter bright source, decay + radial falloff, zero when sun below horizon/behind camera), composite (DOF/tilt-shift scatter blur, procedural camera-volume atmosphere particles after DOF and pre-exposure via `particles_at`: snow flakes + big soft bokeh discs, dust motes/sparkles, embers; finishing HDR FX via `lens_flare_at` [warm core glow, chromatic halo ring, 6-ray burst, cool anamorphic streak, ghost disc chain along the sun→centre axis, 5-tap depth occlusion at the sun pixel] and `star_filter_at` [soft half-bloom base + 6-point streaks from selective HDR highlight taps along 0/60/120°]; halation-tinted bloom add, god-ray add, exposure, ACES, contrast, lift/gamma, saturation/mono, warmth/tint; display-space `light_leak_at` [3 edge-anchored fbm-warped colour blobs, screen-weighted add] after vignette; animated grain) to the swapchain sRGB RTV. `style_ps` (M19 stylised effect cards) reads the graded LDR intermediate as raw sRGB bytes (UNORM SRV) with pixel `Load()` taps, applies one card in encoded space (g_style = kind/amount/param/param2, g_style_rgb = ink colour) and decodes to linear for the sRGB target: 0 none, 1 cel/toon (3–6 luma bands preserving hue + 3×3 Sobel ink outline), 2 pixelate (4–48 px blocks), 3 posterize (2–16 levels/channel), 4 halftone (45° round dots, 4–24 px cell, ink+paper), 5 dither (4×4 ordered Bayer, 2–8 levels/channel), 6 CRT (barrel curvature + black border, 3 px scanlines, tri-phosphor mask, compose 0.6 px shift, vignette), 7 RGB split (radial 2–16 px channel offset), 8 sketch/crosshatch (pencil Sobel edges + paper tone + 45° hatching). Output goes to the styled LDR target (RTV 11) when FXAA is on, else straight to the swapchain/still sRGB RTV. |
 | `gpu/shaders/shadow.hlsl` | Depth-only shadow caster VS (`b0` light view-proj + `b1` model root constants); position-only input. |
 | `gpu/shaders/ui2d.hlsl` | 2D UI shader: pixel→NDC VS (`b0` = screen size), texture sample + exact sRGB→linear vertex-color decode, multiplies the sampled RGB (white in the glyph/fill atlas; linear logo color when bound to a still's sRGB image texture) and outputs premultiplied alpha. |
-| `gpu/shaders/pathtrace.hlsl` | DXR 1.1 path-tracing library (`lib_6_3`): RayGen, Miss, AnyHit (cutout alpha + shadow pass-through for translucents), ClosestHit (sun/local NEE, GGX, emissive, water/glass dielectric approximation, cosine hemisphere bounce), PtScene/PtLights cbuffers and root SRV/UAV bindings. |
-| `gpu/shaders/pathtrace_resolve.hlsl` | Accumulation resolve pass: fullscreen VS/PS dividing the RGBA32F summed-radiance buffer by the sample count into the still RGBA16F target (post chain then grades it). |
-| `gpu/shaders/build.ps1` | Recompiles all HLSL files with `dxc` and regenerates `first_light_dxil.inc`, `world_dxil.inc`, `sky_dxil.inc`, `shadow_dxil.inc`, `ui2d_dxil.inc`, `water_dxil.inc`, `post_dxil.inc`, `pathtrace_resolve_dxil.inc`, `pathtrace_dxil.inc`. |
+| `gpu/shaders/pathtrace.hlsl` | DXR 1.1 path-tracing library (`lib_6_3`): RayGen, Miss (analytic sky + volumetric cloud slab march + horizon mist march), AnyHit (cutout alpha + shadow pass-through for translucents), ClosestHit (sun/local NEE, GGX, emissive, leaf translucency, water/glass dielectric approximation, cosine hemisphere bounce, primary-hit guide writes), PtScene/PtLights cbuffers and root SRV/UAV bindings (accumulation + guide0/guide1). |
+| `gpu/shaders/pt_denoise.hlsl` | À-trous edge-avoiding wavelet denoiser (`cs_6_0`, `pt_denoise_cs`): 5×5 B3-spline kernel with normal/depth/albedo/coverage edge-stopping weights, 5 passes at steps 1/2/4/8/16 ping-ponging RGBA32F buffers; sky/miss pixels filter only with steps ≤ 4. |
+| `gpu/shaders/pathtrace_resolve.hlsl` | Resolve pass: fullscreen VS/PS reading either the summed accumulation buffer / sample count or the denoised buffer (`r0.w` flag, `t1` root SRV) into the still RGBA16F target (post chain then grades it). |
+| `gpu/shaders/build.ps1` | Recompiles all HLSL files with `dxc` and regenerates `first_light_dxil.inc`, `world_dxil.inc`, `sky_dxil.inc`, `shadow_dxil.inc`, `ui2d_dxil.inc`, `water_dxil.inc`, `post_dxil.inc`, `pathtrace_resolve_dxil.inc`, `pt_denoise_dxil.inc`, `pathtrace_dxil.inc`. |
 | `gpu/package.blood` | FFI manifest: `symbols: ["vx_*"]`, Windows C sources/flags/libs (incl. `dwrite`), dependency on official `abi`. |
-| `gpu/abi.blood` | `@repr(C)` raw records (`AdapterRaw`, `EventRaw`, `StatsRaw` 164 B, `WorldVertex`, `SceneParamsRaw` 560 B, `UiVertexRaw`, `LightRaw` 32 B) and `pub extern service Vx`. |
+| `gpu/abi.blood` | `@repr(C)` raw records (`AdapterRaw`, `EventRaw`, `StatsRaw` 164 B, `WorldVertex`, `SceneParamsRaw` 576 B, `UiVertexRaw`, `LightRaw` 32 B) and `pub extern service Vx`. |
 | `gpu/gpu.blood` | Safe Blood API: adapters, `App.create` / `create_with_flags`, events, frame loop, gradient draw, mesh/texture upload, shadow + scene draws, `SceneParams` (incl. HDR post/cloud slab altitude/thickness/cover/speed, particle kind/amount/size/speed/bokeh, finishing FX `lens_flare`/`leak`/`leak_phase`/`star_filter`, moon/star, backdrop/mist, camera-filter, DOF/tilt-shift and stylised effect-card fields `style_kind`/`style_amount`/`style_param`/`style_param2`/`style_rgb`) + presets (`golden_hour`, `noon`, `overcast`), `BACKDROP_*` / `PARTICLE_*` / `STYLE_*` / `STUDIO_WHITE_RGB` / `LEAK_PHASE_DEFAULT` constants, 2D UI batch (`UiVertex`, `UiBatch`, `App.ui_draw`, `App.text_size`, `App.batch_text`), relative mouse capture, stats, destroy. |
 
 `gpu/package.blood` compiles `native/vx_win32.c` + `native/vx_gpu.c` + `native/vx_text.c` with
@@ -228,7 +230,7 @@ Layout (float4-aligned, matches the HLSL cbuffers byte-for-byte):
 | 528 | `particles[4]` | `float4` | x = particle_size (scale), y = particle_speed (scale), z = particle_bokeh (0..1), w reserved |
 | 544 | `lens_sun[4]` | `float4` | x = sun_uv.x, y = sun_uv.y, z = sun_visible (sun above horizon, in front of camera, uv in [-0.8, 1.8]), w = screen_aspect (lens flare gate/position) |
 | 560 | `fx[4]` | `float4` | x = lens_flare (0..1.5), y = leak (0..1.5), z = leak_phase (0..1), w = star_filter (0..1.5) |
-| 576 | `pt[4]` | `float4` | x = pt_samples (0..512), y = pt_bounces (1..4), z = path_traced flag (1 = DXR path-traced still), w reserved (`post.hlsl` declares `g_pt` as a layout spacer without reading it) |
+| 576 | `pt[4]` | `float4` | x = pt_samples (0..512), y = pt_bounces (1..4), z = path_traced flag (1 = DXR path-traced still), w = pt_denoise flag (1 = à-trous denoise on; `post.hlsl` declares `g_pt` as a layout spacer without reading it) |
 | 592 | `style[4]` | `float4` | x = style_kind (rounded + clamped 0..8: 0 none, 1 cel/toon, 2 pixelate, 3 posterize, 4 halftone, 5 dither, 6 CRT, 7 RGB split, 8 sketch), y = style_amount (0..1), z = style_param (0..1), w = style_param2 (0..1, custom-shader reserve) |
 | 608 | `style_rgb[4]` | `float4` | rgb = outline/tint ink colour (display sRGB 0..1, default black), w = custom-shader flag (0; reserved) — struct 624 B, fits the 768 B slot |
 
@@ -240,7 +242,7 @@ fence), zero-pads the rest and sets `light_info.x` to the active count (`params.
 when > 0, caps it). Each light is two `float4`s: `(pos.xyz, radius)` then `(color.rgb,
 intensity)`; world.hlsl reads them as `float4 g_lights[128]`.
 
-The ABI record `VxSceneParams` (**560 B**) is the caller-facing input. The original 232 B:
+The ABI record `VxSceneParams` (**576 B**) is the caller-facing input. The original 232 B:
 `view_proj[16]`, `camera_pos[3]`, `sun_dir[3]`, `sun_color[3]`, `sky_zenith[3]`,
 `sky_horizon[3]`, `ground_color[3]`, `fog_color[3]`, `fog_start`, `fog_end`, `exposure`,
 `ambient_strength`, `shadow_strength`, `light_view_proj[16]`; followed by the realism-pass
@@ -268,9 +270,12 @@ default 0.37), `star_filter` @508 (0..1.5); then the DXR path-traced still tail:
 1 cel, 2 pixelate, 3 posterize, 4 halftone, 5 dither, 6 CRT, 7 RGB split, 8 sketch; rounded +
 clamped 0..8), `style_amount` @524 (0..1; 0 disables the style pass), `style_param` @528
 (0..1), `style_param2` @532 (0..1, reserved for custom shaders), `style_rgb[3]` @536..547
-(outline/tint ink colour, display sRGB 0..1, default black), `pad5[3]` @548..559 (560 B total).
-`vx_scene_begin` ignores `pt_samples` (live viewport always raster); `vx_still_render` uses it
-for the PT path. The style tail applies to both live frames and stills (raster + DXR PT).
+(outline/tint ink colour, display sRGB 0..1, default black), `pad5[3]` @548..559; then the
+denoiser tail: `pt_denoise` @560 (1 = à-trous edge-avoiding denoiser on, default; 0 = raw
+accumulation; stored as 1/0 in `VxSceneGpu.pt.w` and `VxPtGpu.clouds.w`), `pad6[3]` @564..575
+(576 B total).
+`vx_scene_begin` ignores `pt_samples`/`pt_denoise` (live viewport always raster); `vx_still_render`
+uses them for the PT path. The style tail applies to both live frames and stills (raster + DXR PT).
 `vx_scene_begin` copies it into the 768 B CB slot (struct zero-padded), fixes up
 `inv_view_proj`, `shadow_strength` (0 when no shadow pass ran this frame), screen size
 (`sky_extra.zw`), and clamps the post/sky/backdrop/mist/filter/DOF ranges (vignette ≤ 0.9,
@@ -282,8 +287,8 @@ treated as neutral (1,1,1), dof_aperture 0..4, dof_max_blur 0..64, tilt_shift 0.
 emissive_gain 0..8, leaf_translucency 0..2, godray_intensity 0..1, godray_decay 0.5..0.995,
 micro_pbr 0..1.5, water_wave 0..3, water_reflection 0..3, caustics 0..1.5, foam 0..1,
 lens_flare 0..1.5, leak 0..1.5, leak_phase 0..1, star_filter 0..1.5, style_kind rounded and
-clamped 0..8, style_amount/param/param2 0..1, style_rgb 0..1, non-negative
-bloom/moon/stars, etc.). `scene_style` (true when kind ≥ 1 and amount > 0.0005) gates the
+clamped 0..8, style_amount/param/param2 0..1, style_rgb 0..1, pt_denoise > 0.5 → 1 else 0,
+non-negative bloom/moon/stars, etc.). `scene_style` (true when kind ≥ 1 and amount > 0.0005) gates the
 extra style draw in `run_post`; kind 0 or amount 0 leaves the post chain byte-identical.
 It also projects a far point along `sun_dir` through `view_proj` into `g.lens_sun` (`sun_uv
 x/y`, `sun_visible`, aspect) for the lens flare, and copies it into `scene_godray` for the
@@ -877,7 +882,14 @@ Implementation notes:
 - All temporary resources are released at the end of each call, so repeated stills recreate the
   targets (a few ms of allocation); there is no target cache yet.
 
-## DXR 1.1 path-traced stills (`pathtrace.hlsl`, `pathtrace_resolve.hlsl`)
+## DXR 1.1 path-traced stills (`pathtrace.hlsl`, `pt_denoise.hlsl`, `pathtrace_resolve.hlsl`)
+
+**M21 polish (2026-12-23):** à-trous edge-avoiding denoiser with primary-hit guides (normal/depth,
+albedo/coverage + deterministic cloud-opacity sky guide; `pt_denoise` param, default on), per-mesh
+BLAS cache reused across stills until `mesh_revision` changes, PT parity for the mist band/cloud
+sea (hit mist + horizon void ray march) and the volumetric cloud slab (14-step march in Miss),
+plus backlit foliage translucency. Raster output is unchanged (shader sources untouched, shared
+`SceneParams` additions only append the PT-only field).
 
 Opt-in offscreen still renderer selected by `VxSceneParams.pt_samples >= 1` (0 = raster default);
 the live viewport and the default still chain stay raster. Capability is queried once after device
@@ -898,7 +910,7 @@ Pipeline objects (created once at init when DXR is available; `pt_ready`):
     flag), `moon`, `sky_extra` (stars, time, aspect), `backdrop_a/b`, `extra` (emissive gain,
     leaf translucency, ambient strength, water level), `pt` (width, height, bounces,
     sample_index), `pt2` (light count, sun cone cos, water wave, cloud cover), `clouds`
-    (altitude, thickness, speed).
+    (altitude, thickness, speed, pt_denoise flag).
   - `b1` root CBV — local lights (2048 B, same 64 × `VxLight` layout as the raster light buffer).
   - root SRVs `t0` unified vertices (`StructuredBuffer<PtVertex>`, 32 B/vertex), `t1` unified
     indices (`StructuredBuffer<uint>`), `t2` mesh records (`StructuredBuffer<PtMeshRecord>`,
@@ -908,6 +920,10 @@ Pipeline objects (created once at init when DXR is available; `pt_ready`):
     `D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE` descriptor written with
     `CreateShaderResourceView(NULL, &srv, ...)` pointing at the TLAS GPU VA).
   - `u0` root UAV — accumulation `RWStructuredBuffer<float4>`.
+  - `u1`/`u2` root UAVs — denoiser guide buffers `guide0` (primary-hit world geometric normal xyz +
+    hit distance; miss: 0, 1e5) and `guide1` (primary-hit linear albedo rgb + coverage 0/1; miss:
+    deterministic cloud opacity rgb, coverage 0). Written on sample 0 only when `g_clouds.w > 0.5`
+    (when the denoiser is off the UAVs are bound to the acc buffer as an unused dummy).
 - **State object** (`D3D12_STATE_OBJECT_TYPE_RAYTRACING_PIPELINE`): DXIL library
   `pathtrace_dxil.inc` (`dxc -T lib_6_3`) with exports `RayGen`, `Miss`, `ClosestHit`, `AnyHit`;
   hit group `TriangleHitGroup` = AnyHit + ClosestHit (`D3D12_HIT_GROUP_TYPE_TRIANGLES`); shader
@@ -916,9 +932,22 @@ Pipeline objects (created once at init when DXR is available; `pt_ready`):
   global root signature. Shader binding table: one 192 B mapped UPLOAD buffer with 3 × 64 B
   records (RayGen, Miss, TriangleHitGroup) filled from `ID3D12StateObjectProperties::
   GetShaderIdentifier`.
-- **Resolve**: separate root signature (`b0` root constants 4 dw = inv_samples/W/H/reserved,
-  `t0` root SRV accumulation) and fullscreen PSO `pt_resolve_pso` (`resolve_vs`/`resolve_ps`,
-  RTV `R16G16B16A16_FLOAT`).
+- **À-trous denoiser** (`pt_denoise.hlsl` → `pt_denoise_dxil.inc`, compute PSO `pt_denoise_pso`,
+  root signature `pt_denoise_rs`): `b0` root constants 8 dw = `(scale, width, height, step_px)`
+  and `(k_normal, k_depth, k_albedo, unused)`; `t0..t2` root SRVs (source, guide0, guide1);
+  `u0` root UAV (destination); `[numthreads(8,8,1)]` dispatched over `ceil(W/8) × ceil(H/8)`.
+  5×5 B3-spline kernel (`[1,4,6,4,1]/16` product) with edge-stopping weights `spatial × normal ×
+  depth × albedo × coverage`: normal `exp(-24·(1 − dot(n0,n1)))` (0 across hit/miss, 1 for
+  miss/miss), relative depth `exp(-16·|d1−d0|/min(d0,d1))`, albedo `exp(-6·|a1−a0|)` (sky misses
+  use cloud opacity as the albedo feature so cloud edges survive), coverage
+  `1 − smoothstep(0.15, 0.6, |cov1−cov0|)`. Alpha/coverage passes through unchanged (center
+  coverage). Miss/sky pixels (normal 0) only filter with steps ≤ 4 px (passes 3/4 leave sky
+  radiance untouched so clouds are not smeared).
+- **Resolve**: separate root signature (`b0` root constants 4 dw = inv_samples/width/height/
+  denoise flag, `t0` root SRV accumulation, `t1` root SRV denoised buffer — bound to acc when
+  denoise is off) and fullscreen PSO `pt_resolve_pso` (`resolve_vs`/`resolve_ps`, RTV
+  `R16G16B16A16_FLOAT`). `resolve_ps` reads `g_dn[idx]` when `r0.w > 0.5`, else
+  `g_acc[idx] * r0.x`.
 - **Per-sample constants**: mapped UPLOAD ring `512 × 512 B` (`VX_PT_CB_SLOTS`), one slot per
   sample so all `DispatchRays` calls can be recorded in one command list with different
   `sample_index`; a 2048 B mapped UPLOAD copy of the pending local lights is uploaded per still.
@@ -928,6 +957,13 @@ Pipeline objects (created once at init when DXR is available; `pt_ready`):
   element offsets are cached in `pt_cache_voff`/`pt_cache_ioff`. Indices stay local to their mesh
   (the hit shader adds `vertex_offset`). CardyCraft radius 5: ~109.5 MB vertex + 20.5 MB index
   cache, reused across repeated stills (~stable across F9), freed on revision change/destroy.
+- **BLAS cache** (`pt_blas[]`, `pt_blas_vc[]`, `pt_blas_ic[]` per mesh slot): a unique mesh's
+  BLAS is reused across stills when the slot's cached resource exists with the same vertex/
+  index counts (the geometry cache is unchanged because `pt_cache_ensure` only rebuilds on a
+  `mesh_revision` bump). `pt_cache_release` (revision change, app destroy, pipeline release)
+  releases every cached BLAS. Newly built BLAS are committed to the cache only after the still's
+  fence wait succeeds; borrowed BLAS are addref'd for the duration of the still. Still log:
+  `(blas N reused, M built)`.
 
 Per still (`pt_still_record`, between frames after `pt_cache_ensure` + `wait_gpu_idle`):
 
@@ -935,31 +971,43 @@ Per still (`pt_still_record`, between frames after `pt_cache_ensure` + `wait_gpu
    `translucent` draw (`InstanceID` = record index, `InstanceContributionToHitGroupIndex` = 0,
    `Flags = TRIANGLE_CULL_DISABLE`); each record holds the mesh cache offsets and the draw's
    column-major model rows transposed to 3×4 (`world = r0*x + r1*y + r2*z + w`). Unique meshes
-   get one **BLAS** each: `D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES`, flags NONE, `IndexFormat =
-   R32_UINT`, `VertexFormat = R32G32B32_FLOAT` with `VertexBuffer.StrideInBytes = 32` (position at
-   offset 0), `IndexBuffer`/`VertexBuffer.StartAddress` at the mesh's cache slice. Prebuild info
-   from `ID3D12Device5::GetRaytracingAccelerationStructurePrebuildInfo`; BLAS resources are
-   DEFAULT buffers created with `ALLOW_UNORDERED_ACCESS | RAYTRACING_ACCELERATION_STRUCTURE` in
-   state `RAYTRACING_ACCELERATION_STRUCTURE`. One DEFAULT scratch buffer holds a 256-byte-aligned
-   slice per BLAS plus the TLAS build (separate slices, no reuse hazards). Builds are recorded on
-   the still's command list (`ID3D12GraphicsCommandList4::BuildRaytracingAccelerationStructure`)
-   with global UAV barriers: BLAS builds → barrier → TLAS build → barrier → DispatchRays.
-   BLAS resources, TLAS, scratch, instance/record upload buffers and the accumulation buffer are
-   released right after the still's fence wait (no persistent AS cache yet; the geometry cache is
-   the only retained PT allocation).
+   get one **BLAS** each (reused from the per-mesh cache when unchanged, else built):
+   `D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES`, flags NONE, `IndexFormat = R32_UINT`,
+   `VertexFormat = R32G32B32_FLOAT` with `VertexBuffer.StrideInBytes = 32` (position at offset 0),
+   `IndexBuffer`/`VertexBuffer.StartAddress` at the mesh's cache slice. Prebuild info from
+   `ID3D12Device5::GetRaytracingAccelerationStructurePrebuildInfo`; BLAS resources are DEFAULT
+   buffers created with `ALLOW_UNORDERED_ACCESS | RAYTRACING_ACCELERATION_STRUCTURE` in state
+   `RAYTRACING_ACCELERATION_STRUCTURE`. One DEFAULT scratch buffer holds a 256-byte-aligned slice
+   per newly built BLAS plus the TLAS build (reused BLAS need no slice; no reuse hazards). Builds
+   are recorded on the still's command list
+   (`ID3D12GraphicsCommandList4::BuildRaytracingAccelerationStructure`) with global UAV barriers:
+   BLAS builds → barrier → TLAS build → barrier → DispatchRays. The TLAS, scratch, instance/record
+   upload buffers, accumulation buffer and (when denoise is on) the two guide + two ping-pong
+   buffers are released right after the still's fence wait — bounded per-still transient memory
+   (5 × 16 B/pixel for acc + guides + 2 ping-pong = 73.7 MB at 1280×720, 59 MB of it denoise-only).
 2. **Accumulation buffer**: `W*H` `float4` UAV buffer (`ALLOW_UNORDERED_ACCESS`, initial
    `UNORDERED_ACCESS`; 16 B/pixel → 14.7 MB at 1280×720, 133 MB at 4K transient), bound as root
    UAV `u0`.
 3. **DispatchRays** `W×H×1` once per sample (`pt_samples` 1..512): each dispatch rebinds root
    param 0 to sample slot `s` (`SetComputeRootConstantBufferView`) and the shader also binds
-   `pt_state` via `SetPipelineState1` + compute root signature/heap once; a UAV barrier on the
-   accumulation buffer separates samples. Sample 0 writes the accumulator, later samples add
+   `pt_state` via `SetPipelineState1` + compute root signature/heap once; root UAVs `u1`/`u2`
+   bind the guide buffers (or the acc VA when denoise is off). A UAV barrier on the accumulation
+   buffer separates samples. Sample 0 writes the accumulator + guides, later samples add
    (`g_acc[idx] += val`), so no clear pass is needed.
-4. **Resolve**: transition accumulation `UNORDERED_ACCESS → PIXEL_SHADER_RESOURCE`, bind the
-   still HDR target (RTV slot 3, `RGBA16F`) + `pt_resolve_pso`, draw a fullscreen triangle that
-   writes `acc.rgb / samples` and coverage `acc.a / samples`, then transition the HDR target back
-   to `PIXEL_SHADER_RESOURCE`.
-5. **Post tail**: `run_post` runs the unchanged raster post chain on that HDR image (bloom,
+4. **Denoise** (when `pt_denoise > 0.5`): transition acc + guides `UNORDERED_ACCESS →
+   NON_PIXEL_SHADER_RESOURCE`; `pt_denoise_pso` runs 5 compute dispatches with steps 1, 2, 4, 8,
+   16: pass 0 reads `acc * (1/samples)` and writes `dn_a`; passes 1..4 ping-pong `dn_a ↔ dn_b`
+   (`scale = 1`); each pass transitions its destination `NON_PIXEL → UNORDERED_ACCESS`, dispatches,
+   transitions back and issues a global UAV barrier. The final result is in `dn_a`
+   (`NON_PIXEL → PIXEL_SHADER_RESOURCE` for the resolve PS). Constant weights: `k_normal 24`,
+   `k_depth 16`, `k_albedo 6`; `dn_a`/`dn_b` are created in `NON_PIXEL_SHADER_RESOURCE` (UAV
+   initial state for guides/acc).
+5. **Resolve**: transition accumulation `UNORDERED_ACCESS (or NON_PIXEL when denoised) →
+   PIXEL_SHADER_RESOURCE`, bind the still HDR target (RTV slot 3, `RGBA16F`) + `pt_resolve_pso`,
+   bind `t0` acc and `t1` `dn_a` (or acc when denoise off), draw a fullscreen triangle that writes
+   the denoised RGBA (coverage alpha preserved) or `acc.rgb / samples` / `acc.a / samples`, then
+   transition the HDR target back to `PIXEL_SHADER_RESOURCE`.
+6. **Post tail**: `run_post` runs the unchanged raster post chain on that HDR image (bloom,
    god rays, lens flare/star filter/leak, screen-space particles, exposure/ACES/contrast/lift/
    gamma/saturation/mono/warmth/tint/underwater tint/vignette/grain) into the still sRGB target;
    overlay, logo image and readback reuse the raster tail unchanged. In PT mode `pack_scene_state(
@@ -976,16 +1024,34 @@ Transport (`pathtrace.hlsl`):
   primary_t}`; RNG = PCG-hashed pixel/sample seed + per-step LCG; `TraceRay` with
   `RAY_FLAG_NONE`, mask 0xFF, recursion via Callable/ClosestHit calls. After the path: primary-hit
   distance fog toward `fog_color` (smoothstep between `fog_start`/`fog_end` using `primary_t`),
-  radiance sanitized/clamped to 256, coverage alpha (primary hit = 1; miss = 0 only for
-  `backdrop_kind == 4`), written to `g_acc[px.y * W + px.x]`.
-- **Miss**: `sky_color(dir)`. Backdrop overrides: StudioWhite `(2.05, 2.05, 2.10)`, Solid
-  `backdrop_a`, Gradient smoothstep mix `backdrop_b → backdrop_a` on `dir.y`, Transparent black.
-  Kind 0: same analytic sky as `sky.hlsl` (horizon→zenith `pow(saturate(y), 0.32)`, below-horizon
-  fog blend, sun-azimuth horizon scatter, sun halo/disc, moon disc + maria + glow, two-tier
-  twinkling hash starfield) plus a cheap single-plane cloud layer at mid slab altitude (same
-  3-octave 3D value-noise fbm, coverage threshold/spread, wind drift and horizon/dist fades as
-  the raster cloud deck, sun-side warm lighting + moon ambient; no 20-step volumetric march).
-  Shadow rays skip the miss contribution via the payload flag.
+  then the **mist band** at the hit world position `origin + dir * primary_t` (same formula as
+  `world.hlsl apply_mist`: `h = max(y − base, 0)`, `f = clamp(density·exp(−h/falloff)·wisp, 0, 0.97)`
+  with the drifting 2D value-noise wisp `0.78 + 0.44·noise(xz·0.11 + time·(0.05, −0.035))`,
+  `lerp(radiance, mist_color, f)`; skipped when density ≤ 0.0005), radiance sanitized/clamped to
+  256, coverage alpha (primary hit = 1; miss = 0 only for `backdrop_kind == 4`), written to
+  `g_acc[px.y * W + px.x]`.
+- **Miss**: `sky_color(dir, WorldRayOrigin(), jitter)`. Backdrop overrides: StudioWhite
+  `(2.05, 2.05, 2.10)`, Solid `backdrop_a`, Gradient smoothstep mix `backdrop_b → backdrop_a` on
+  `dir.y`, Transparent black. Kind 0: same analytic sky as `sky.hlsl` (horizon→zenith
+  `pow(saturate(y), 0.32)`, below-horizon fog blend, sun-azimuth horizon scatter, sun halo/disc,
+  moon disc + maria + glow, two-tier twinkling hash starfield) then the **volumetric cloud slab**
+  march from `sky.hlsl` in the ray's frame: intersect `[cloud_altitude, cloud_altitude +
+  cloud_thickness]` clamped to t ≤ 720 blocks, 14 jittered steps (per-pixel/per-sample hash
+  jitter), 3-octave 3D value-noise fbm density (`scale 0.024`, y squash 0.78, wind drift `time *
+  cloud_speed * 12` along `(0.90, 0.40)`, cover threshold/spread + rounded height profile), 3
+  two-octave sun-transmittance taps toward the sun (or moon at night), Beer-Lambert `exp(-tau *
+  0.075)`, powder, sky ambient, forward-scattered silver lining, front-to-back transmittance,
+  horizon/dist fades; composited `col·(1−cloud_a) + acc·fade`.
+  Primary misses (payload depth 0) with `dir.y < 0.03` additionally run **mist ray integration**
+  (`mist_ray_color`): 12 steps over 220 blocks with per-sample stochastic start jitter,
+  extinction `density · exp(-max(y − base,0)/falloff) · wisp · 0.10` per block, transmittance
+  `exp(-tau)`, `lerp(mist_color, sky_col, T)` — downward void rays under the slab form the
+  cloud sea (diorama) and near-horizon rays get a soft mist band; upward sky rays stay analytic +
+  clouds (raster parity: mist never veils the open sky). On sample 0 primary misses with the
+  denoiser on, Miss also writes the miss guides (`guide0 = (0,0,0,1e5)`, `guide1 = (ca,ca,ca,0)`
+  where `ca` is a deterministic 8-step cloud-opacity march `sky_cloud_alpha_guide`). Shadow rays
+  skip the miss contribution via the payload flag; secondary bounce misses use the same sky +
+  clouds from the bounce origin.
 - **AnyHit**: alpha cutout (`flags & 0x04`) samples the albedo texture and `IgnoreHit()` when
   alpha < 0.5 (also applies to shadow rays); shadow rays (`flags & 0x02`) `IgnoreHit()`
   translucent hits (`flags & 0x08` → transparent shadows, approximate) and otherwise set the
@@ -1001,6 +1067,10 @@ Transport (`pathtrace.hlsl`):
     soft penumbras) + cutout-aware shadow ray (`ACCEPT_FIRST_HIT_AND_END_SEARCH |
     SKIP_CLOSEST_HIT_SHADER`), diffuse Lambert + GGX specular (`F0 = 0.04` dielectric / albedo
     metal, roughness 0.55 / 0.30).
+  - **Backlit foliage translucency** (`flags & 0x40`): same as `world.hlsl` — `leaf_t =
+    leaf_translucency · 2.4`, `back = saturate(dot(−N, sun_dir)·0.8 + 0.2)`, a shadow ray along
+    `sun_dir` gives `trans_shadow = blocked ? 0.5 : 1`, adds `albedo · sun_color · leaf_t · back ·
+    trans_shadow` plus the `albedo · sky_horizon · 0.08 · (0.5 + 0.5·back)` ambient floor.
   - **Local point light NEE** over up to 64 lights from `b1`: `att = saturate(1 − d²/r²)²`,
     Lambert + GGX (×2.4/×2.2 gain), shadow ray shortened to `max(dist − 0.95, 0.02)` so the
     emissive block housing the light does not shadow its own pool; zero-contribution lights are
@@ -1015,13 +1085,17 @@ Transport (`pathtrace.hlsl`):
     (`water_wave` = `pt2.z`). Counts as one depth step. No refraction bending, no Beer–Lambert
     depth absorption, no caustics/foam.
 
-PT limits / approximations (Phase 1): no denoiser (residual grain at 16–32 spp, mostly in dark
-indirect areas); BLAS/TLAS rebuilt per still (geometry cache reused); transparent shadows for
-translucents; no DOF/tilt-shift in PT; screen-space particles still run in the post composite;
-lens-flare sun occlusion reads the empty PT scene depth (far plane → flare never occluded by
-geometry); sky clouds approximate, mist band/cloud sea and volumetric cloud self-shadowing are
-absent; derived micro-PBR normals, foliage translucency, caustics, water absorption and
-underwater fog are not simulated; transparent matte works via accumulated coverage alpha.
+PT limits / approximations (Phase 1 + M21 polish): denoiser is a 5-pass à-trous filter (no
+OIDN/ML, no temporal reuse across stills, no irradiance demodulation — it filters radiance with
+albedo/normal/depth/coverage/cloud-opacity edge weights; guidance edge quality depends on the
+guides, sky only filtered at steps ≤ 4 px); TLAS is rebuilt per still, per-mesh BLAS cached until
+mesh upload/destroy; transparent shadows for translucents; no DOF/tilt-shift in PT; screen-space
+particles still run in the post composite; lens-flare sun occlusion reads the empty PT scene depth
+(far plane → flare never occluded by geometry); clouds are the same 14-step slab march as raster
+(no cloud shadows on terrain, no temporal reprojection, horizon rays only above `dir.y ≥ 0.03`
+get the mist sea); derived micro-PBR normals, caustics, Beer-Lambert water absorption,
+underwater fog and caustics are not simulated; transparent matte works via accumulated coverage
+alpha (denoise preserves center coverage and never filters across coverage edges).
 
 ## C ABI (`vx_gpu.h`)
 
@@ -1074,7 +1148,7 @@ Blood `extern service` pass `(ptr, size_t count)`; fixed-size pointer params use
 | `VxUiVertex` (20 B, align 4) | `x, y: f32` @0, `u, v: f32` @8, `rgba: u32` @16 (R low byte, A high byte; RGB sRGB-encoded, A linear). See the UI section above. |
 | `VxStillDraw` (72 B, align 8) | `mesh_id: u64` @0, `model: f32[16]` @8 (column-major 4×4 model matrix, same as `vx_draw_mesh`). One mesh draw in a still's opaque / translucent list. |
 | `VxWorldVertex` (32 B, align 4) | `pos: f32[3]` @0, `normal: i8[3]` @12, `flags: u8` @15, `uv: f32[2]` @16, `layer: u32` @24, `tint: u32` @28. See the vertex format table above. |
-| `VxSceneParams` (560 B, align 4) | `view_proj[16]` @0, `camera_pos[3]` @64, `sun_dir[3]` @76, `sun_color[3]` @88, `sky_zenith[3]` @100, `sky_horizon[3]` @112, `ground_color[3]` @124, `fog_color[3]` @136, `fog_start` @148, `fog_end` @152, `exposure` @156, `ambient_strength` @160, `shadow_strength` @164, `light_view_proj[16]` @168, `time_seconds` @232, `bloom_threshold` @236, `bloom_intensity` @240, `saturation` @244, `contrast` @248, `warmth` @252, `vignette` @256, `cloud_cover` @260, `cloud_speed` @264, `moon_dir[3]` @268, `moon_intensity` @280, `stars` @284, `backdrop_kind` @288, `backdrop_a[3]` @292, `backdrop_b[3]` @304, `mist_color[3]` @316, `mist_density` @328, `mist_base_y` @332, `mist_falloff` @336, `mono` @340, `lift` @344, `gamma` @348, `tint_rgb[3]` @352, `halation` @364, `grain` @368, `dof_enabled` @372, `dof_focus` @376, `dof_aperture` @380, `dof_max_blur` @384, `tilt_shift` @388, `pad[2]` @392, `light_count` @400, `emissive_gain` @404, `leaf_translucency` @408, `godray_intensity` @412, `godray_decay` @416, `pad2[3]` @420, `micro_pbr` @432, `water_wave` @436, `water_reflection` @440, `caustics` @444, `foam` @448, `water_level` @452, `fxaa` @456, `pad3` @460, `cloud_altitude` @464, `cloud_thickness` @468, `particle_kind` @472, `particle_amount` @476, `particle_size` @480, `particle_speed` @484, `particle_bokeh` @488, `pad4` @492, `lens_flare` @496, `leak` @500, `leak_phase` @504, `star_filter` @508, `pt_samples` @512 (0 = raster, 1..512 = DXR path traced), `pt_bounces` @516 (1..4), `style_kind` @520 (0 none, 1 cel .. 8 sketch), `style_amount` @524, `style_param` @528, `style_param2` @532, `style_rgb[3]` @536 (ink colour, display sRGB 0..1), `pad5[3]` @548. Linear HDR RGB colors (except `style_rgb`); column-major matrices. |
+| `VxSceneParams` (576 B, align 4) | `view_proj[16]` @0, `camera_pos[3]` @64, `sun_dir[3]` @76, `sun_color[3]` @88, `sky_zenith[3]` @100, `sky_horizon[3]` @112, `ground_color[3]` @124, `fog_color[3]` @136, `fog_start` @148, `fog_end` @152, `exposure` @156, `ambient_strength` @160, `shadow_strength` @164, `light_view_proj[16]` @168, `time_seconds` @232, `bloom_threshold` @236, `bloom_intensity` @240, `saturation` @244, `contrast` @248, `warmth` @252, `vignette` @256, `cloud_cover` @260, `cloud_speed` @264, `moon_dir[3]` @268, `moon_intensity` @280, `stars` @284, `backdrop_kind` @288, `backdrop_a[3]` @292, `backdrop_b[3]` @304, `mist_color[3]` @316, `mist_density` @328, `mist_base_y` @332, `mist_falloff` @336, `mono` @340, `lift` @344, `gamma` @348, `tint_rgb[3]` @352, `halation` @364, `grain` @368, `dof_enabled` @372, `dof_focus` @376, `dof_aperture` @380, `dof_max_blur` @384, `tilt_shift` @388, `pad[2]` @392, `light_count` @400, `emissive_gain` @404, `leaf_translucency` @408, `godray_intensity` @412, `godray_decay` @416, `pad2[3]` @420, `micro_pbr` @432, `water_wave` @436, `water_reflection` @440, `caustics` @444, `foam` @448, `water_level` @452, `fxaa` @456, `pad3` @460, `cloud_altitude` @464, `cloud_thickness` @468, `particle_kind` @472, `particle_amount` @476, `particle_size` @480, `particle_speed` @484, `particle_bokeh` @488, `pad4` @492, `lens_flare` @496, `leak` @500, `leak_phase` @504, `star_filter` @508, `pt_samples` @512 (0 = raster, 1..512 = DXR path traced), `pt_bounces` @516 (1..4), `style_kind` @520 (0 none, 1 cel .. 8 sketch), `style_amount` @524, `style_param` @528, `style_param2` @532, `style_rgb[3]` @536 (ink colour, display sRGB 0..1), `pad5[3]` @548, `pt_denoise` @560 (1 = à-trous denoise on, 0 off), `pad6[3]` @564. Linear HDR RGB colors (except `style_rgb`); column-major matrices. |
 | `VxLight` (32 B, align 4) | `pos[3]` @0, `radius` @12, `color[3]` @16, `intensity` @28. World-space point light for `vx_set_lights` (block center, influence radius in blocks, linear RGB, HDR diffuse multiplier). |
 
 ### Native behavior
@@ -1218,6 +1292,7 @@ pub struct SceneParams {
     // DXR path-traced still tail: pt_samples (0 = raster, 1..512), pt_bounces (1..4)
     // stylised effect-card tail (560 B ABI): style_kind (0 none, 1..8), style_amount,
     // style_param, style_param2, style_rgb[3] (ink colour, display sRGB 0..1)
+    // denoiser tail (576 B ABI): pt_denoise (1 = a-trous denoise on default, 0 = off)
 }
 pub const STYLE_NONE/STYLE_CEL/STYLE_PIXELATE/STYLE_POSTERIZE/STYLE_HALFTONE/STYLE_DITHER/STYLE_CRT/STYLE_RGB_SPLIT/STYLE_SKETCH: f32
 pub fn SceneParams.golden_hour(view_proj, camera_pos, light_view_proj, scene_radius: f32) -> SceneParams
@@ -1325,7 +1400,8 @@ average fps, adapter, size, demo mode, layer/mesh info, present mode, last CPU f
 
 The shaders are compiled offline; runtime compiles 0 shaders and loads no `d3dcompiler` DLL.
 To change `first_light.hlsl`, `world.hlsl`, `sky.hlsl`, `shadow.hlsl`, `ui2d.hlsl`,
-`water.hlsl`, `post.hlsl`, `pathtrace.hlsl` (lib_6_3), or `pathtrace_resolve.hlsl`:
+`water.hlsl`, `post.hlsl`, `pathtrace.hlsl` (lib_6_3), `pt_denoise.hlsl` (cs_6_0), or
+`pathtrace_resolve.hlsl`:
 
 ```powershell
 pwsh -File gpu/shaders/build.ps1
@@ -1335,13 +1411,13 @@ pwsh -File gpu/shaders/build.ps1
 The script finds `dxc.exe` via `DXC`, `PATH`, or `%ProgramFiles(x86)%\Windows Kits\10\bin\*\x64`,
 compiles `first_light_vs`/`first_light_ps`, `world_vs`/`world_ps`, `sky_vs`/`sky_ps`,
 `shadow_vs`, `ui2d_vs`/`ui2d_ps`, `water_vs`/`water_ps`, `post_vs`/`bright_ps`/`down_ps`/
-`blur_ps`/`composite_ps`/`fxaa_ps` (`vs_6_0`/`ps_6_0`), `resolve_vs`/`resolve_ps`, and the
-raytracing library `pathtrace.hlsl` (`lib_6_3` → one blob exporting RayGen/Miss/ClosestHit/
-AnyHit) with `-O3 -WX -Qstrip_debug -Qstrip_reflect`, verifies each DXBC container header,
-and rewrites `gpu/native/first_light_dxil.inc`, `world_dxil.inc`, `sky_dxil.inc`,
-`shadow_dxil.inc`, `ui2d_dxil.inc`, `water_dxil.inc`, `post_dxil.inc`,
-`pathtrace_resolve_dxil.inc`, and `pathtrace_dxil.inc` (LF line endings, source SHA-256 in the
-manifest comment).
+`blur_ps`/`composite_ps`/`fxaa_ps` (`vs_6_0`/`ps_6_0`), `resolve_vs`/`resolve_ps`,
+`pt_denoise_cs` (`cs_6_0`), and the raytracing library `pathtrace.hlsl` (`lib_6_3` → one blob
+exporting RayGen/Miss/ClosestHit/AnyHit) with `-O3 -WX -Qstrip_debug -Qstrip_reflect`, verifies
+each DXBC container header, and rewrites `gpu/native/first_light_dxil.inc`, `world_dxil.inc`,
+`sky_dxil.inc`, `shadow_dxil.inc`, `ui2d_dxil.inc`, `water_dxil.inc`, `post_dxil.inc`,
+`pathtrace_resolve_dxil.inc`, `pt_denoise_dxil.inc`, and `pathtrace_dxil.inc` (LF line endings,
+source SHA-256 in the manifest comment).
 If a pipeline fails at startup the shim logs it (with `VX_LOG=1`) and degrades gracefully:
 gradient → clear-only fallback; world/post → `vx_scene_begin` fails; water → translucent world
 blend PSO fallback; sky → clear color behind the world; shadow → sun unshadowed.
@@ -1349,16 +1425,19 @@ blend PSO fallback; sky → clear color behind the world; shadow → sun unshado
 
 ## Known gaps / next steps
 
-- **DXR path-traced stills (Phase 1 limits):** stills only (live viewport stays raster); no
-  denoiser (residual grain, use 64+ spp for night/dark interiors); BLAS/TLAS are rebuilt per still
-  (the unified vertex/index cache is reused until the next mesh upload/destroy, ~130 MB at radius 5);
-  water/glass/ice are Fresnel reflection + straight-through tinted transmission with transparent
-  shadows (no refraction bending, Beer–Lambert absorption, caustics or foam); no DOF/tilt-shift in
-  PT (disabled in the scene CB); lens-flare occlusion reads the unused PT depth (always visible);
-  sky clouds are a single-plane approximation (no volumetric march, no mist band/cloud sea);
-  micro-PBR derived normals, foliage translucency, underwater fog and volumetric cloud lighting are
-  not simulated; accumulation buffer is RGBA32F (133 MB transient at 4K); PT is disabled with
-  VX_NO_DXR=1 (falls back to raster).
+- **DXR path-traced stills (M21 state):** stills only (live viewport stays raster); denoiser is a
+  5-pass à-trous filter (no OIDN/ML, no temporal reuse; residual low-spp grain in heavy indirect
+  areas); per-mesh BLAS cached + TLAS rebuilt per still (unified geometry cache ~130 MB at radius
+  5, retained until next mesh upload/destroy); denoise temporaries (guides + ping-pong) are
+  per-still transients (59 MB at 720p, 237 MB at 1080p, 133 MB acc); water/glass/ice are Fresnel
+  reflection + straight-through tinted transmission with transparent shadows (no refraction
+  bending, Beer-Lambert absorption, caustics or foam); no DOF/tilt-shift in PT (disabled in the
+  scene CB); lens-flare occlusion reads the unused PT depth (always visible); sky clouds use the
+  same 14-step volumetric slab march as raster and mist band/cloud sea is integrated for hits +
+  horizon misses (sky rays above `dir.y ≥ 0.03` are not veiled); micro-PBR derived normals,
+  underwater fog, caustics and temporal cloud reprojection are not simulated; accumulation +
+  guide/ping-pong buffers are RGBA32F (5 × 16 B/pixel transient when denoise is on: ~59 MB at
+  720p, 237 MB at 1080p, 1.3 GB at 4K); PT is disabled with VX_NO_DXR=1 (falls back to raster).
 - **Uploads are create-per-mesh with a synchronous fence wait:** each `vx_mesh_upload` /
   `vx_texarray_create` allocates new DEFAULT + UPLOAD buffers, copies, executes on the graphics
   queue and blocks until the fence signals. There is no persistent ring buffer, no batched

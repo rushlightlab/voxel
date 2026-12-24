@@ -172,6 +172,8 @@ pub const CID_G_TRANSPARENT: u32 = 51u32;
 pub const CID_G_MAT_EMISSIVE: u32 = 52u32;
 pub const CID_G_CLIP: u32 = 206u32;
 pub const CID_G_PATH_PREVIEW: u32 = 208u32;
+// Render tab toggle: path-trace a-trous denoiser (On/Off, persisted as settings pt_denoise).
+pub const CID_G_PT_DENOISE: u32 = 209u32;
 // Buttons. Preset / FX / size buttons encode the index in both id + arg.
 // Look presets: 22 buttons at ids 300..321 (arg = 0..21 cycle index: 12 Featured then 10 Classics);
 // the range moved here so it no longer collides with the FX/theme/size button ids.
@@ -624,6 +626,7 @@ pub fn QuickState.reset_all_settings(mut q: QuickState, presets: [scene.LookPres
     q.renderer = Renderer.Raster
     q.pt_samples = PT_SAMPLES_DEFAULT
     q.pt_bounces = PT_BOUNCES_DEFAULT
+    q.pt_denoise = PT_DENOISE_DEFAULT
     q.clip_reset_defaults()
     q.style_reset()
     q.settings_rev += 1u64
@@ -651,6 +654,7 @@ pub fn QuickState.to_settings(q: QuickState) -> AppSettings {
         renderer: renderer_name(q.renderer).clone(),
         pt_samples: q.pt_samples,
         pt_bounces: q.pt_bounces,
+        pt_denoise: q.pt_denoise,
         clip_enabled: q.clip_enabled,
         clip_shape: clip_shape_name(q.clip_shape).clone(),
         clip_radius: q.clip_radius,
@@ -1467,6 +1471,11 @@ pub fn studio_control_click(
         q.settings_rev += 1u64
         return
     }
+    if id == CID_G_PT_DENOISE {
+        q.pt_denoise = !q.pt_denoise
+        q.settings_rev += 1u64
+        return
+    }
     if id == CID_G_DOF {
         let t = q.tweaks.clone()
         t.has_dof_enabled = true
@@ -1928,6 +1937,7 @@ pub fn studio_toggle_label(id: u32) -> str {
     if id == CID_G_MAT_EMISSIVE { return "Makes emissive" }
     if id == CID_G_CLIP { return "Clip region" }
     if id == CID_G_PATH_PREVIEW { return "Preview path" }
+    if id == CID_G_PT_DENOISE { return "PT denoise" }
     "Toggle"
 }
 
@@ -2235,6 +2245,7 @@ pub fn studio_build_rows(q: QuickState, panel: Rect, view: Rect) -> StudioRows {
             if q.renderer is .PathTrace {
                 rb_row(mut rb, RK_CYCLE, CID_C_PT_SAMPLES, 0u32, STUDIO_ROW_H)
                 rb_row(mut rb, RK_CYCLE, CID_C_PT_BOUNCES, 0u32, STUDIO_ROW_H)
+                rb_row(mut rb, RK_TOGGLE, CID_G_PT_DENOISE, 0u32, STUDIO_ROW_H)
             }
             rb.y += 4.0f32
             rb_row(mut rb, RK_INFO2, I_OUT_DIR, 0u32, STUDIO_INFO2_H)
@@ -2553,6 +2564,7 @@ priv fn draw_studio_row(
             else if r.id == CID_G_MAT_EMISSIVE { mat_emissive_on(q) }
             else if r.id == CID_G_CLIP { q.clip_enabled }
             else if r.id == CID_G_PATH_PREVIEW { q.path_preview }
+            else if r.id == CID_G_PT_DENOISE { q.pt_denoise }
             else { false }
         panel_toggle(app, th, mut b, r.rect, studio_toggle_label(r.id), on, hov)
     } else if r.kind == RK_CYCLE {

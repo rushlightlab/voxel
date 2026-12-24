@@ -133,7 +133,7 @@ typedef struct VxWorldVertex {
     uint32_t tint;
 } VxWorldVertex;
 
-// Scene look parameters (520 bytes, align 4, no padding), passed to vx_scene_begin. All colors
+// Scene look parameters (576 bytes, align 4, no padding), passed to vx_scene_begin. All colors
 // are linear HDR (pre-exposure / pre-tonemap) RGB. Matrices are column-major 4x4.
 //   view_proj[16]      camera view-projection (camera -> clip)
 //   camera_pos[3]      world-space eye position
@@ -229,6 +229,10 @@ typedef struct VxWorldVertex {
 //   style_param        card parameter 0..1, mapped per card in post.hlsl style_ps (clamped)
 //   style_param2       secondary parameter 0..1 (reserved for custom .vxshader cards; clamped)
 //   style_rgb[3]       outline / tint ink colour in display sRGB 0..1 (default black; clamped)
+// Denoiser tail (appended after the 560-byte record -> 576 bytes):
+//   pt_denoise         1 = a-trous edge-avoiding denoiser on (default), 0 = raw accumulation
+//                      (path-traced stills only; clamped to 0/1). Uses primary-hit normal + depth
+//                      and albedo + coverage guides.
 typedef struct VxSceneParams {
     float view_proj[16];
     float camera_pos[3];
@@ -309,7 +313,9 @@ typedef struct VxSceneParams {
     float style_param2;      // 532 secondary parameter 0..1 (custom .vxshader cards)
     float style_rgb[3];      // 536..547 outline/tint ink colour (display sRGB 0..1)
     float pad5[3];           // 548..559 pad to 560 bytes (16-byte multiple)
-} VxSceneParams;             // 560 bytes total
+    float pt_denoise;        // 560 path-trace denoiser: 1 = on (default), 0 = off
+    float pad6[3];           // 564..575 pad to 576 bytes (16-byte multiple)
+} VxSceneParams;             // 576 bytes total
 
 // World-space coloured local light for vx_set_lights (32 bytes, align 4). `pos` is the world
 // position (block centers), `radius` the influence radius in blocks, `color` linear RGB and

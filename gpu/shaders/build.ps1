@@ -129,6 +129,12 @@ $targets = @(
         )
     },
     @{
+        Src = 'pt_denoise.hlsl'; Inc = 'pt_denoise_dxil.inc'
+        Specs = @(
+            @{ Entry = 'pt_denoise_cs'; Profile = 'cs_6_0' }
+        )
+    },
+    @{
         Src = 'pathtrace.hlsl'; Inc = 'pathtrace_dxil.inc'
         Lib = $true
         Specs = @(

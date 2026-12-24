@@ -3771,6 +3771,63 @@ test "pathtrace renderer: parsing, clamping, studio cycles, settings, dxr label"
     assert q.renderer is .Raster && q.pt_samples == 32u32 && q.pt_bounces == 2u32
 }
 
+test "pathtrace denoise: parsing, clamping, studio toggle, settings" {
+    assert parse_pt_denoise_arg("on") == .Some(true) && parse_pt_denoise_arg("off") == .Some(false)
+    assert parse_pt_denoise_arg("ON") == .Some(true) && parse_pt_denoise_arg("Off") == .Some(false)
+    assert parse_pt_denoise_arg("1") == .Some(true) && parse_pt_denoise_arg("0") == .Some(false)
+    assert parse_pt_denoise_arg("true") == .Some(true) && parse_pt_denoise_arg("false") == .Some(false)
+    assert parse_pt_denoise_arg("yes") == .Some(true) && parse_pt_denoise_arg("no") == .Some(false)
+    assert parse_pt_denoise_arg("maybe").is_none() && parse_pt_denoise_arg("").is_none()
+    assert clamp_pt_denoise(-1.0f32) == 0.0f32 && clamp_pt_denoise(0.0f32) == 0.0f32
+    assert clamp_pt_denoise(0.49f32) == 0.0f32 && clamp_pt_denoise(0.5f32) == 1.0f32
+    assert clamp_pt_denoise(1.0f32) == 1.0f32 && clamp_pt_denoise(4.0f32) == 1.0f32
+    assert PT_DENOISE_DEFAULT && gpu.PT_DENOISE_DEFAULT == 1.0f32
+    let presets = scene.builtin_presets()
+    let q = QuickState.new()
+    assert q.pt_denoise
+    assert studio_toggle_label(CID_G_PT_DENOISE) == "PT denoise"
+    // Studio toggle flips + bumps settings_rev; settings round-trip keeps false.
+    let rev0: u64 = q.settings_rev
+    studio_control_click(mut q, CID_G_PT_DENOISE, 0u32, false, presets.view_of())
+    assert !q.pt_denoise && q.settings_rev > rev0
+    let snap = q.to_settings()
+    assert !snap.pt_denoise
+    let back = decode_app_settings(encode_app_settings(snap))
+    assert !back.pt_denoise
+    // Missing key defaults to on; explicit true/false decode.
+    assert decode_app_settings("{}").pt_denoise
+    assert decode_app_settings("{\"pt_denoise\":false}").pt_denoise == false
+    assert decode_app_settings("{\"pt_denoise\":true}").pt_denoise
+    // Studio Render tab: the PT denoise row only appears while the renderer is PathTrace.
+    q.studio_tab = 5u64
+    q.studio_scroll = 0.0f32
+    let panel = Rect.new(48.0f32, 48.0f32, 320.0f32, 644.0f32)
+    let view = Rect.new(48.0f32, 88.0f32, 320.0f32, 605.0f32)
+    let rows = studio_build_rows(q, panel, view)
+    let has_dn: bool = false
+    let ri: u64 = 0u64
+    while ri < rows.n {
+        if rows.items[ri].kind == RK_TOGGLE && rows.items[ri].id == CID_G_PT_DENOISE { has_dn = true }
+        ri += 1u64
+    }
+    assert !has_dn
+    studio_control_click(mut q, CID_C_RENDERER, 0u32, false, presets.view_of())
+    let rows2 = studio_build_rows(q, panel, view)
+    let has_dn2: bool = false
+    let ri2: u64 = 0u64
+    while ri2 < rows2.n {
+        if rows2.items[ri2].kind == RK_TOGGLE && rows2.items[ri2].id == CID_G_PT_DENOISE { has_dn2 = true }
+        ri2 += 1u64
+    }
+    assert has_dn2
+    studio_control_click(mut q, CID_G_PT_DENOISE, 0u32, false, presets.view_of())
+    assert q.pt_denoise
+    // Reset all settings restores the denoiser on.
+    q.pt_denoise = false
+    q.reset_all_settings(presets.view_of())
+    assert q.pt_denoise
+}
+
 test "halton sequence and sub-pixel sample jitter" {
     // Base 2: 1/2, 1/4, 3/4, 1/8, 5/8, 3/8, 7/8, 1/16.
     assert near(halton(1u64, 2u64), 0.5f32)

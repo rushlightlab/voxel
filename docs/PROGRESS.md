@@ -106,7 +106,7 @@ is left uncommitted:
 | **M4** Realism + core finishing | Partial | HDR RGBA16F pipeline + 7-pass post (bloom ½+¼, exposure, ACES, contrast/saturation/warmth/vignette), water + glass/ice shader (fresnel, analytic sky/sun reflection, depth refraction + Beer-Lambert absorption, rippled normals), sky fbm clouds + moon + stars, `--elev` (`m5-water.png`, `m5-sky.png`, `m5-night.png`). Studio backdrops (StudioWhite/Solid/Gradient) + mist band/cloud sea, 10 camera filters + grain/halation/mono/lift/tint, DOF + tilt-shift, 8 preset rigs wired to chip + `--preset`/`--filter` (`still-diorama-card.png`, `m6-diorama.png`, `m6-noir.png`, `m6-pastel.png`, `m6-snow-spires.png`). Emissive blocks as coloured local lights (658 emissive candidates radius 4, nearest 64 uploaded per frame), backlit foliage translucency, quarter-res god rays, `--azimuth`/`--time`/`--lights` flags (`m7-lights-night.png`, `m7-godrays-golden.png`, `m7-foliage-golden.png`, `m7-lights-ui.png`). Realism pass 5 done: water SSR + caustics + foam + underwater tint + calm/ocean moods, derived micro-PBR relief/specular + metal family (`VERTEX_METAL`, 1,213 metal blocks), FXAA LDR intermediate pass (`m8-water-golden.png`, `m8-water-day.png`, `m8-water-calm-night.png`, `m8-fxaa-on/off.png`). |
 | **M5** Editor + Quick + Finishing UI | Partial | Quick mode UI over the live world: top bar, chips, dock, **working Light slider**, preset chip, aspect chip (16:9 ↔ 1:1 guide), hover/press states, DirectWrite Geist text, dark/light themes (`m5-ui.png`, `m5-ui-1x1.png`). **Not yet:** Studio rail + panels, popovers, Finishing stack UI, Recipes, Find-a-shot, watermarks UI, adapter selector, persistence, shortcuts beyond RMB/wheel/F9. |
 | **M6** Output | Mostly | Real offscreen still up to 8192, templates/border/dim/credits/logo overlays, `Render 4K` + `F9` + toast, CLI `--render/--size/--template/--credits/--logo/--mark/--out` (`still-golden.png`, `still-card-1x1.png`, `still-cinema-odd.png`); M14: `--samples` 1..32 linear-light accumulation, PNG/JPG/WebP + quality, transparent-background alpha matte (`--transparent`), 7-recipe batch (CLI `--batch`/`--batch-recipes`/`--batch-size` + in-app queue), `--headless`, clipboard copy + open folder, `--clock` deterministic stills (`m14-*` captures). **Not yet:** named shots list (save/re-render one/all), time-budget accumulation/progress/cancel, EXR/16-bit output, Studio quality slider, lossy WebP. |
-| **M7** Octane-class + extras | Partial | DXR 1.1 path-traced stills Phase 1 landed 2026-12-23 (`--renderer pathtrace`, see Extras checklist; raster remains default/live/fallback). Still open: denoiser, BLAS cache, DOF/cloud/mist parity, stylised effect cards / custom HLSL cards, camera paths/video, EXR, real-time RT experiments, LOD, legacy asset layout, entity rendering. |
+| **M7** Octane-class + extras | Partial | DXR 1.1 path-traced stills Phase 1 (`--renderer pathtrace`, see Extras checklist; raster remains default/live/fallback) + M21 polish (2026-12-23: à-trous denoiser with primary-hit guides, per-mesh BLAS cache, PT mist band/cloud sea + volumetric cloud slab in Miss, leaf translucency; `pt_denoise` default on). Still open: DOF/tilt-shift parity, micro-PBR/caustics/water absorption, custom HLSL cards, EXR, live PT viewport, LOD, legacy asset layout, entity rendering. |
 
 ---
 
@@ -119,7 +119,7 @@ is left uncommitted:
 - [x] **Foliage translucency** — `VERTEX_LEAF` backlit transmission (`leaf_translucency` 0.15–0.6 per rig) + ambient floor in `world.hlsl`.
 - [x] **God rays** — quarter-res 28-tap `godray_ps` from the blurred bright pass, `godray_intensity`/`godray_decay` per rig.
 - [x] **FXAA**: LDR intermediate → FXAA 3.11-lite → swapchain/still sRGB RTV (`--fxaa on|off`), UI drawn after. Still open: TAA / supersample.
-- [x] **Volumetric clouds** — ray-marched cloud slab in `gpu/shaders/sky.hlsl` (20 jittered steps, 3D value-noise fbm shaped by cover/height, 3 sun-transmittance taps with Beer-Lambert + powder + ambient + silver lining, moonlit night, wind drift, `cloud_altitude`/`cloud_thickness`/`cloud_cover`/`cloud_speed`, fast path cover <= 0.01, backdrop skip; `m10-clouds-day.png`, `m10-snow-spires.png`). Still open: vanilla cloud layer option, cloud shadows on terrain, cloud occlusion of god rays.
+- [x] **Volumetric clouds** — ray-marched cloud slab in `gpu/shaders/sky.hlsl` (20 jittered steps, 3D value-noise fbm shaped by cover/height, 3 sun-transmittance taps with Beer-Lambert + powder + ambient + silver lining, moonlit night, wind drift, `cloud_altitude`/`cloud_thickness`/`cloud_cover`/`cloud_speed`, fast path cover <= 0.01, backdrop skip; `m10-clouds-day.png`, `m10-snow-spires.png`). PT parity for the cloud slab + mist band landed in M21 below. Still open: vanilla cloud layer option, cloud shadows on terrain, cloud occlusion of god rays.
 - [x] **Atmosphere particles** — procedural camera-volume particles in `post.hlsl` composite after DOF/pre-exposure (`particles_at`: snow flakes + big soft bokeh discs, dust motes/sparkles with backlit glow + pastel pink variant, embers; `particle_kind/amount/size/speed/bokeh`, depth-culled via scene depth, `--particles on|off|snow|dust|embers`; `m10-snow-spires.png`, `m10-golden-dust.png`, `m10-pastel-sparkles.png`, `m10-ui.png`). Still open: rain/wetness, ash/petal presets, per-particle DOF bloom feed.
 - [ ] **TAA / supersample**: temporal jitter + resolve (beyond FXAA); optional 2× supersample.
 - [ ] **Tone/grade extras**: AgX option, split toning, curves/HSL, `.cube` LUT; before/after `V`.
@@ -264,8 +264,8 @@ is left uncommitted:
       works. Captures `m17-diorama-floating.png`, `m17-diorama-floating-pt.png`,
       `m17-clip-golden.png`, `m17-clip-box.png`, `m17-ui-clip.png` (+ `-box`/`-radius`). Still open:
       clip-region frame helpers ("frame clip region" / "fit clip region to frame" / "copy region
-      from selected bounds", P1), soft cut feather, viewport outline/gizmo + drag center, multi-region,
-      no mist in PT.
+      from selected bounds", P1), soft cut feather, viewport outline/gizmo + drag center, multi-region
+      (PT mist cloud sea landed in M21 below).
 - [ ] **Dimensions switcher**, mini-map, bookmarks.
 
 ### Output (M6 remainder)
@@ -327,10 +327,10 @@ is left uncommitted:
       MB, settles 687 MB). Timings (CardyCraft radius 5, GPU/save): 720p 16 spp 405/454 ms, 32 spp
       615/664 ms, 64 spp 954/1009 ms; 1080p 32 spp 1142/1248 ms. Captures `m16-raster-golden.png`,
       `m16-pathtrace-golden.png`, `m16-pathtrace-diorama.png`, `m16-pathtrace-night.png`,
-      `m16-ui-render-pt.png`. Still open: denoiser (residual grain at 16-32 spp), BLAS/TLAS cache across
-      stills (rebuilt per still), DOF/tilt-shift parity, volumetric clouds/mist band parity, micro-PBR
-      derived normals, foliage translucency, caustics/water absorption/refraction bending, lens-flare
-      occlusion in PT, live PT viewport, 4K transient accumulation (133 MB).
+      `m16-ui-render-pt.png`. (Denoiser, BLAS cache, PT clouds/mist parity + foliage translucency
+      landed in M21 below.) Still open: TLAS rebuild per still, DOF/tilt-shift parity, micro-PBR
+      derived normals, caustics/water absorption/refraction bending, lens-flare occlusion in PT,
+      live PT viewport, 4K transient accumulation (133 MB).
 - [x] **Stylised effect cards** (2026-12-23, M19): display-space style pass (`style_ps` in
       `post.hlsl` / `post_dxil.inc`) on the LDR intermediate between composite and FXAA/swapchain
       (`ldr_styled` RTV 11 / SRV 76, SRV heap 77, RTV heap 12; `post_style_pso` on the existing
@@ -395,6 +395,38 @@ is left uncommitted:
       no per-key easing/tangents/roll, no timeline keyframe drag/delete-one, no path persistence or
       `--path-file` JSON, time-of-day not per-key, synchronous ffmpeg encode (brief UI freeze), ffmpeg
       external, no audio/GIF/WebM/EXR.
+- [x] **DXR polish — denoiser, BLAS/TLAS caching, PT mist band + volumetric clouds** (2026-12-23,
+      M21): `SceneParams.pt_denoise` @560 (`VxSceneParams` 560 → 576 B; `VxSceneGpu` stays 624 B
+      `pt.w` flag; `VxPtGpu.clouds.w`), CLI `--pt-denoise on|off`, Studio Render "PT denoise"
+      toggle (`CID_G_PT_DENOISE = 209`), settings `pt_denoise` (default true), log
+      `pathtrace N spp + denoise`, `still: ... + denoise (blas N reused, M built)`. Guides
+      (`u1` guide0 = world normal+hit dist, `u2` guide1 = albedo+coverage; miss = cloud opacity)
+      written on sample 0; `pt_denoise.hlsl` (`pt_denoise_cs` cs_6_0) 5-pass à-trous (steps
+      1/2/4/8/16, 5×5 B3 kernel, weights normal exp(-24(1-dot)), depth exp(-16 rel),
+      albedo exp(-6), coverage; sky only steps ≤ 4 px) ping-pong RGBA32F; resolve reads denoised
+      buffer (`r0.w` flag + `t1`). Per-mesh BLAS cache (`pt_blas[]`) reused across stills until
+      `mesh_revision`/geometry cache rebuild (flushed on reload/remesh/destroy); TLAS/acc/guides/
+      ping-pong per-still transients. PT Miss: 14-step volumetric cloud slab march (same density/
+      3 taps/powder/ambient/silver lining/moon as `sky.hlsl`), primary-miss horizon mist ray
+      march (`dir.y < 0.03`, 12 jittered steps, extinction 0.10) + primary-hit `apply_mist`;
+      backlit FLAG_LEAF translucency. Verified: 209 tests (+1: denoise parsing/clamping/Studio
+      toggle/settings), check ok, lint 0, build ok, `VX_D3D12_DEBUG=1` PT 16 spp denoise+cache
+      0 errors (3 pre-existing clear-value warnings), `VX_NO_DXR=1` fallback exit 0, bad flag
+      exit 2, `--frames 60` Quick+Studio exit 0, raster still byte-identical to pre-M19 exe
+      (SHA-256 `60AE14B5…`, `--clock 2.0`), transparent PT partial-coverage 0.33 % preserved.
+      Timings 720p golden: BLAS cache 32 spp first 864 → repeat 728 ms GPU (~136 ms / ~16 %
+      saved; 16 spp 460 → 379, 64 spp 1566 → 1489); denoise fixed overhead ~19 ms (2 spp 72.2 on
+      vs 53.5 off); 16 spp repeat on 378.8 vs off 374.3/380.9 ms (saved 418/417 vs 420/422),
+      32 spp 741.3/732.7 vs 727.1/727.2 (saved 781/773 vs 768/770), 64 spp 1489/1547 vs
+      1440/1425 (saved 1536/1586 vs 1481/1466); 1080p 32 spp 1739/1819 ms once. Memory: 20 s idle flat 478.6 MB private; 5× F9 32 spp denoise on
+      459.5 → 935.9/935.5/951.6/951.6/951.6 → 817.8 MB settled (bounded); 5× F9 16 spp 476.6 →
+      952.8/981.6/974.1/988.2/974.3 → 819.4; clip/recipe reload batch rebuilds geometry cache +
+      BLAS (15 then 178 built) peak 932.6 MB exit 0. Captures `m21-pt-golden-32-dn.png`,
+      `m21-pt-golden-16-noisy.png` / `-dn.png`, `m21-denoise-ab.png`, `m21-pt-diorama-mist.png`,
+      `m21-pt-clouds-day.png`, `m21-pt-night.png`, `m21-ui-render-pt.png`. Still open: no
+      OIDN/temporal reuse/albedo demodulation; TLAS rebuilt per still; PT lacks DOF/tilt-shift,
+      micro-PBR, caustics/water absorption/refraction, lens-flare occlusion, live viewport; 4K
+      guide/ping-pong transient memory (≈1.3 GB with acc).
 - [ ] EXR/HDR 16-bit output; layered exports.
 - [x] Legacy version decoders (2026-12-23): 1.13–1.17 `Palette`/`BlockStates` (spanning <1.16, non-spanning
       1.16+, legacy biomes) and 1.8–1.12.2 `Blocks`/`Data`/`Add` + flattening table (`anvil/flatten.blood`, all

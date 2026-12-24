@@ -43,6 +43,8 @@ pub const PT_SAMPLES_MAX: u32 = 512u32;
 /// Default / maximum path-trace bounces (CLI `--pt-bounces`, Studio cycle 1/2/3).
 pub const PT_BOUNCES_DEFAULT: u32 = 2u32;
 pub const PT_BOUNCES_MAX: u32 = 4u32;
+/// Default path-trace denoiser state (`--pt-denoise`, Studio toggle, settings.json `pt_denoise`).
+pub const PT_DENOISE_DEFAULT: bool = true;
 
 /// Next renderer in the Studio cycle: Raster -> PathTrace -> Raster.
 pub fn next_renderer(r: Renderer) -> Renderer {
@@ -104,6 +106,19 @@ pub fn clamp_pt_bounces(n: u32) -> u32 {
     if n < 1u32 { return 1u32 }
     if n > PT_BOUNCES_MAX { return PT_BOUNCES_MAX }
     n
+}
+
+/// Parses `--pt-denoise on|off` (aliases 1/0, true/false, yes/no), case-insensitive.
+pub fn parse_pt_denoise_arg(s: str) -> Option<bool> {
+    let low = std.text.lower(s)
+    if low == "on" || low == "1" || low == "true" || low == "yes" { return .Some(true) }
+    if low == "off" || low == "0" || low == "false" || low == "no" { return .Some(false) }
+    .None
+}
+
+/// Clamps a raw `SceneParams.pt_denoise` float to 0/1 (>= 0.5 = on).
+pub fn clamp_pt_denoise(v: f32) -> f32 {
+    if v >= 0.5f32 { 1.0f32 } else { 0.0f32 }
 }
 
 /// Studio PT-samples cycle choices: 8 / 16 / 32 / 64.

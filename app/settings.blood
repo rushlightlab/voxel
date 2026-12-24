@@ -23,6 +23,7 @@ namespace app
 ///   renderer  still renderer: "raster" (default) | "pathtrace" (DXR 1.1 path-traced stills)
 ///   pt_samples path-trace accumulated samples per pixel 1..512 (default 32)
 ///   pt_bounces path-trace bounces 1..4 (default 2)
+///   pt_denoise path-trace a-trous denoiser on/off (default true)
 ///   clip_enabled  diorama clip region on/off (default off; restored centered on the pivot)
 ///   clip_shape    "cylinder" (default) | "box"
 ///   clip_radius   cylinder radius 1..512 blocks (default 26)
@@ -52,6 +53,7 @@ pub struct AppSettings {
     pub renderer: str = "raster",
     pub pt_samples: u32 = 32u32,
     pub pt_bounces: u32 = 2u32,
+    pub pt_denoise: bool = true,
     pub clip_enabled: bool = false,
     pub clip_shape: str = "cylinder",
     pub clip_radius: f32 = 26.0f32,
@@ -109,6 +111,7 @@ pub fn normalize_settings(s: AppSettings) -> AppSettings {
         renderer: s.renderer.clone(),
         pt_samples: s.pt_samples,
         pt_bounces: s.pt_bounces,
+        pt_denoise: s.pt_denoise,
         clip_enabled: s.clip_enabled,
         clip_shape: s.clip_shape.clone(),
         clip_radius: s.clip_radius,
@@ -167,6 +170,7 @@ pub fn normalize_settings(s: AppSettings) -> AppSettings {
     }
     out.pt_samples = clamp_pt_samples(s.pt_samples)
     out.pt_bounces = clamp_pt_bounces(s.pt_bounces)
+    out.pt_denoise = s.pt_denoise
     // Diorama clip region: unknown shape -> cylinder, extents outside 1..512 -> defaults, Y
     // offsets clamped to -200..200 (inverted range -> defaults). Center is always re-resolved
     // from the pivot on start (only framing parameters are persisted).

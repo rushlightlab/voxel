@@ -42,6 +42,7 @@ voxel [--world <folder>] [--jar <path>] [--radius N] [--demo mesh|gradient]
       [--credits "TITLE | BY AUTHOR"] [--logo <path.png>] [--mark "text"] [--out <dir>]
       [--samples N] [--format png|jpg|webp] [--quality Q] [--transparent]
       [--renderer raster|pathtrace] [--pathtrace] [--pt-samples N] [--pt-bounces N]
+      [--pt-denoise on|off]
       [--batch <outdir>] [--batch-recipes a,b,c] [--batch-size WxH] [--headless] [--clock S]
       [--clip cylinder,R|box,HW,HD] [--clip-y BOT,TOP] [--clip-center X,Z] [--no-clip]
       [--mat RULE ...]
@@ -207,6 +208,9 @@ voxel [--world <folder>] [--jar <path>] [--radius N] [--demo mesh|gradient]
 - `--pt-samples N` - path-traced accumulated samples per pixel, 1..512 (default 32; exit 2
   otherwise).
 - `--pt-bounces N` - path-trace bounces, 1..4 (default 2; exit 2 otherwise).
+- `--pt-denoise on|off` - path-trace à-trous edge-avoiding denoiser (default on; aliases
+  1/0, true/false, yes/no; exit 2 otherwise). Only affects PT stills; `off` renders raw
+  accumulation (noisy at 16–32 spp).
 - `--format png|jpg|webp` — still file format (default: inferred from the `--render` / `--batch`
   path extension `.jpg`/`.jpeg`/`.webp`, else loaded settings, else PNG; exit 2 on other
   values). JPG is baseline 4:4:4 at `--quality` (alpha discarded; transparent mattes flattened
@@ -676,14 +680,14 @@ F9, wheel zoom over the viewport, RMB orbit/pan). Stills and `--frames` work unc
   precedence and the effective folder is written), `samples` (1..32, clamped), `format`
   (`png|jpg|webp`, unknown → `png`), `quality` (1..100, out of range → 92), `transparent`
   (bool), `renderer` (`raster|pathtrace`, unknown -> `raster`), `pt_samples` (1..512, clamped),
-  `pt_bounces` (1..4, clamped), `clip_enabled` (default false), `clip_shape`
+  `pt_bounces` (1..4, clamped), `pt_denoise` (bool, default true), `clip_enabled` (default false), `clip_shape`
   (`cylinder|box`, unknown -> cylinder), `clip_radius` (1..512, out of range -> 26),
   `clip_half_w` / `clip_half_d` (1..512, -> 28 / 22), `clip_bottom_off` / `clip_top_off`
   (−200..200, inverted -> −14 / 34; default −14 / 34). Live slider tweaks, time-of-day,
   clip center and last-saved path are not persisted (the clip re-centers on the pivot at start).
   CLI precedence: `--format` > `--render` extension > settings > `png`; `--samples` /
-  `--quality` / `--transparent` / `--renderer` / `--pt-samples` / `--pt-bounces` > settings >
-  defaults (1 / 92 / false / raster / 32 / 2).
+  `--quality` / `--transparent` / `--renderer` / `--pt-samples` / `--pt-bounces` /
+  `--pt-denoise` > settings > defaults (1 / 92 / false / raster / 32 / 2 / on).
 - Saves happen on change (whenever a persisted control bumps `settings_rev`: Quick/Studio toggle,
   look/filter/FX/aspect/template/size/theme/reset, Ctrl+1/Ctrl+2) and on exit; the folder is
   created on demand. `--no-settings` disables both load and save. `Reset all settings` writes
@@ -1339,15 +1343,17 @@ The live viewport and the default still renderer stay raster; `--renderer pathtr
   `note: DXR 1.1 path tracing is unavailable on this adapter; stills fall back to raster` (and
   the shim logs `still: path tracing unavailable (...); falling back to raster`), stills use the
   raster renderer and exit 0. Saved PT stills print
-  `still saved: <path> (WxH, pathtrace N spp, M ms)`; raster stills keep
+  `still saved: <path> (WxH, pathtrace N spp + denoise, M ms)` (the ` + denoise` tag is omitted
+  when the denoiser is off; M16 printed `pathtrace N spp`); raster stills keep
   `(WxH, samples N, M ms)`.
 - **Studio → Render:** Presentation gains a **Renderer** cycle (`Raster` ↔ `Path traced (DXR)`,
   active hairline for PT), a **DXR path tracing** read-only info row (`DXR tier 1.2` or
   `unavailable`, rebuilt at the 0.5 s title cadence from `Stats`), and - only while the renderer
-  is `Path traced (DXR)` - **PT samples** cycle (8 / 16 / 32 / 64, default 32) and **PT bounces**
-  cycle (1 / 2 / 3, default 2). In-app `Render still`, `Render 4K` (F9), the Render-tab primary
-  button and the in-app `Render batch` queue all use the selected renderer (PT batch previews
-  render at the 1280-long-edge recipe preview size). `Reset all settings` restores Raster / 32 / 2.
+  is `Path traced (DXR)` - **PT samples** cycle (8 / 16 / 32 / 64, default 32), **PT bounces**
+  cycle (1 / 2 / 3, default 2) and (M21) the **PT denoise** toggle (On default). In-app
+  `Render still`, `Render 4K` (F9), the Render-tab primary button and the in-app `Render batch`
+  queue all use the selected renderer (PT batch previews render at the 1280-long-edge recipe
+  preview size). `Reset all settings` restores Raster / 32 / 2 / denoise On.
 - **Settings:** `AppSettings` gains `renderer` (`"raster"` | `"pathtrace"`; unknown → `"raster"`),
   `pt_samples` (clamped 1..512) and `pt_bounces` (clamped 1..4), saved/loaded with
   `settings.json`; older partial files take the defaults `"raster"` / 32 / 2.
@@ -2403,3 +2409,94 @@ later: neon-night, mirror-palace, sunset-drama, artemis-night, golden-aerial, sn
 - Preset thumbnails / hover previews in the Studio grid are not implemented (text buttons
   only); no user-editable preset definitions yet (the 22 are compiled-in rigs mirroring
   `scene.builtin_presets()`); recipes keep their 7 fixed look ids (existing looks only).
+
+## DXR polish — denoiser, BLAS cache, PT mist + volumetric clouds (M21)
+
+Second slice on the DXR 1.1 path-traced still renderer (`gpu/` + `app/`; raster stills stay
+byte-identical). See `gpu/README.md` "DXR 1.1 path-traced stills" for the native/shader details.
+
+- **Denoiser (`pt_denoise` @560, `SceneParams` 560 → 576 B; `VxSceneGpu` stays 624 B with
+  `pt.w` = flag; `VxPtGpu.clouds.w` = flag).** 5-pass à-trous edge-avoiding wavelet filter in
+  `gpu/shaders/pt_denoise.hlsl` (`pt_denoise_cs`, `cs_6_0`, `pt_denoise_dxil.inc`): passes at
+  steps 1/2/4/8/16, 5×5 B3-spline kernel, edge-stop weights from primary-hit guides written on
+  sample 0 — `guide0 = (world normal xyz, hit distance)`, `guide1 = (albedo rgb, coverage)` for
+  hits, `(0,0,0,1e5)` / `(cloud opacity, coverage 0)` for misses (`sky_cloud_alpha_guide` = an
+  8-step deterministic cloud-opacity march so cloud edges survive). Weights: normal
+  `exp(-24(1-dot))`, relative depth `exp(-16|d1-d0|/min)`, albedo `exp(-6|a1-a0|)`, coverage
+  `1-smoothstep(0.15,0.6,|cov1-cov0|)`; miss/sky pixels filter only at steps ≤ 4 px (passes 3/4
+  skip them, so clouds are not smeared). Only RGB is filtered; alpha/coverage passes through
+  unchanged (transparent matte edges stay clean). Ping-pong RGBA32F buffers; resolve reads the
+  denoised buffer (`pathtrace_resolve.hlsl` `r0.w` flag + `t1` root SRV) instead of raw
+  accumulation. `pt_denoise` = 1 on (default) / 0 off, clamped in `clamp_pt_denoise` and the C
+  packer; guides + ping-pong are per-still transients released after each still.
+- **CLI / settings / Studio:** `--pt-denoise on|off` (aliases 1/0, true/false, yes/no; exit 2
+  with `error: --pt-denoise expects 'on' or 'off'` otherwise); settings `pt_denoise` bool
+  (default true, CLI > settings > default); Studio Render tab row **PT denoise** toggle
+  (`CID_G_PT_DENOISE = 209`, shown only in PathTrace mode, On default, accent active when on);
+  `Reset all settings` restores on. Saved PT stills log
+  `pathtrace N spp + denoise` (`+ denoise` omitted with `--pt-denoise off`); native still log adds
+  `+ denoise (blas N reused, M built)`. `--pt-denoise` with raster renderer is accepted and inert.
+- **BLAS cache:** per mesh slot (`pt_blas[]` keyed by slot + vertex/index counts), valid while
+  the unified geometry cache revision is unchanged. Repeated stills reuse all BLAS (`blas 178
+  reused, 0 built`); any mesh upload/destroy (region reload / clip remesh / material remesh)
+  bumps `mesh_revision`, rebuilds the geometry cache and flushes/rebuilds the BLAS cache. New
+  BLAS are committed only after the still's fence wait; cached BLAS are released on geometry
+  revision change, `pt_release`, and app destroy. TLAS/scratch/instances/records/acc/guides/
+  ping-pong remain per-still transients.
+- **PT visual parity:** primary-hit mist band (`mist_at_hit`, identical formula to
+  `world.hlsl apply_mist`, after distance fog); primary-miss cloud sea / horizon mist
+  (`mist_ray_color`, 12 jittered steps over 220 blocks, extinction
+  `density·exp(-h/falloff)·wisp·0.10`, applied for `dir.y < 0.03` so upward sky rays are not
+  veiled — diorama recipe now shows a white cloud sea wrapping the floating island); volumetric
+  cloud slab in Miss (same 14-step march as `sky.hlsl`: 3D fbm density, 3 sun-transmittance
+  taps, powder/ambient/silver lining, moonlit night; per-pixel/per-sample jitter averaged by
+  accumulation); backlit `FLAG_LEAF` translucency (`leaf_t = leaf_translucency·2.4`, back term +
+  shadow ray `trans_shadow` 1/0.5 + ambient floor, same as `world.hlsl`).
+- **Verification (CardyCraft radius 5 unless noted, RTX 3060 Laptop, `--no-settings`, 1280×720
+  golden view `golden_hour --time 17.8 --azimuth 184 --elev 14`):** 209 workspace tests (+1:
+  `pathtrace denoise: parsing, clamping, studio toggle, settings`), `blood check gpu app` ok,
+  `blood lint gpu app` 0, build ok, `--frames 60` Quick + Studio exit 0, `VX_NO_DXR=1` falls back
+  to raster exit 0 with note, bad `--pt-denoise` exit 2. `VX_D3D12_DEBUG=1` PT 16 spp denoise +
+  BLAS cache: 0 errors, 3 pre-existing `ClearRenderTargetView` clear-value warnings; 4-frame PT
+  anim with BLAS reuse: 0 errors, 6 clear-value warnings (same pre-existing type). Raster still
+  with `--clock 2.0` is byte-identical (SHA-256 `60AE14B5…`) to the pre-M19 executable. In-app
+  F9 PT still with denoise on saved a PNG (842 KB), app alive, WM_CLOSE exit 0; `--anim`
+  4 frames 320×180 8 spp worked; transparent PT `--transparent` 8 spp denoise preserves 0.33 %
+  partial-coverage edge pixels (3.3 % alpha-0 sky).
+- **Timings (in-app F9, GPU still ms / saved ms):** 16 spp denoise on 1st 459.8 / repeat
+  378.8·378.5 (saved 511 / 418·417) vs off 1st 443.6 / 374.3·380.9 (saved 494 / 420·422);
+  32 spp on 1st 818.8–864.4 / repeat 732.7–741.3 (saved 875 / 781·773) vs off 1st 803.9 /
+  727.1·727.2 (saved 859 / 768·770); 64 spp on 1st 1565.8 / repeat 1489.4·1546.6 (saved 1618 /
+  1536·1586) vs off 1st 1527.6 / 1439.8·1424.5 (saved 1585 / 1481·1466). BLAS cache saves
+  **~136 ms** on the 2nd/3rd 32 spp still (864 → 728 ms GPU, ~16 %; 16 spp 460 → 379 ms; 64 spp
+  1566 → 1489 ms). Denoise fixed overhead measured at 2 spp: 72.2 ms on vs 53.5 ms off → **~19 ms**
+  (5 à-trous dispatches + guide buffers; < 3 % of a 32 spp still). 1920×1080 32 spp once:
+  1739.2 / 1819 ms (first still incl. 178 BLAS builds; M16 was 1142 / 1248 ms before clouds +
+  denoise).
+- **Memory:** 20 s idle in Studio Render tab (PT mode, denoise row) flat at 478.6 MB private
+  (spread 0.0 MB, WS 339.7 MB). Five consecutive F9 32 spp denoise-on stills: 459.5 MB before →
+  935.9 → 935.5 → 951.6 → 951.6 → 951.6 MB → 817.8 MB settled after 2 s (bounded; transient
+  acc + guides + 2 ping-pong = 5 × 16 B/px = 73.7 MB at 720p released per still, cached BLAS +
+  geometry cache retained). Five F9 16 spp denoise on: 476.6 → 952.8 / 981.6 / 974.1 / 988.2 /
+  974.3 → 819.4 MB settled. Geometry reload/clip remesh (`--batch` diorama_card → snow_postcard,
+  16 spp, 1280×720): geometry cache rebuilt twice, BLAS rebuilt 15 then 178 (cache flushed),
+  peak 932.6 MB, exit 0.
+- **Captures (`captures/`):** `m21-pt-golden-32-dn.png` (golden view, 32 spp denoise on: clean
+  snow/trees, crisp foliage/cutout silhouettes, puffy clouds through the haze);
+  `m21-pt-golden-16-noisy.png` / `m21-pt-golden-16-dn.png` / `m21-denoise-ab.png` (2× crop
+  side-by-side noisy vs denoised at 16 spp: grain strongly reduced, block/arch/foliage edges
+  preserved); `m21-pt-diorama-mist.png` (diorama_card 1024×1024 gallery card: mist cloud sea under
+  the floating island vs flat white in M16); `m21-pt-clouds-day.png` (`clean_daylight --elev 8`
+  32 spp: volumetric puffy clouds with lit edges matching the raster deck); `m21-pt-night.png`
+  (`starry_night --elev 16` 64 spp denoised: clean moonlit hubs, lantern pools, stars); 
+  `m21-ui-render-pt.png` (Studio Render tab with Renderer `Path traced (DXR)`, DXR tier 1.2, PT
+  samples 32, PT bounces 2, PT denoise On).
+- **Known gaps (M21):** no OIDN/ML denoiser, no temporal reuse across stills, denoise is
+  radiance-domain à-trous (no albedo demodulation); sky/clouds filtered only at steps ≤ 4 px and
+  guided by cloud opacity; clouds are 14-step single-scatter march (no cloud shadows on terrain,
+  no temporal cloud reprojection), mist ray march only for `dir.y < 0.03`; TLAS rebuilt per still
+  (only per-mesh BLAS cached; any mesh revision flushes the whole cache); PT still lacks
+  DOF/tilt-shift (disabled), micro-PBR derived normals, leaf-cluster self-shadowing fidelity,
+  caustics, Beer-Lambert water absorption/refraction bending, underwater fog, lens-flare
+  occlusion; guide + ping-pong buffers are RGBA32F (≈59 MB denoise transient at 720p, ≈237 MB at
+  1080p, ≈1.3 GB at 4K with acc); live PT viewport not implemented (stills only).
