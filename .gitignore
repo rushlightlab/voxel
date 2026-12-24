@@ -20,7 +20,7 @@
 /std-store/
 /gpu/shaders/generated/
 
-# --- Local toolchain / bootstrap artifacts (see docs/blood-windows-setup.md) ---
+# --- Local toolchain artifacts (see docs/building.md) ---
 /.toolchain/
 
 # --- Local test worlds, extracted assets & captures (never commit Mojang assets or worlds) ---

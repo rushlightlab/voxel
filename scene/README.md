@@ -456,8 +456,8 @@ Any subset decodes; missing keys take defaults:
 - **Brand lockups** (`brand_lockup(.CornerLogo | .Wordmark | .CenteredTitle, text, logo_path)`)
   return ordinary editable layer groups with sensible 48 px insets; pixel tuning belongs to
   the UI/design pass.
-- **Preset tuning is a starting point.** Values follow `docs/art-direction.md` and PLAN §6.4
+- **Preset tuning is a starting point.** Values were tuned on the test world at M4
   (times, temperatures, water/wave mood, weather, particle families, emissive/bloom/grain/
-  vignette character); exact numbers should be tuned on the test world at M4.
+  vignette character).
 - **`id`, `name`, `notes`, `credits_*`, `image_path`, `text` are not validated** beyond having
   defaults; empty ids are allowed for user-created in-memory presets/shot names.

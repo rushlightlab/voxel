@@ -1,5 +1,4 @@
-/// `app.theme`: Voxel UI design tokens for the dark (default) and light themes from
-/// docs/ui-drafts.md ("Colors — dark and light themes") and docs/art-direction.md.
+/// `app.theme`: Voxel UI design tokens for the dark (default) and light themes.
 ///
 /// Colors are packed RGBA8 `u32` values (R in bits 0..7, G 8..15, B 16..23, A 24..31),
 /// matching `gpu.UiVertex.rgba`: RGB is sRGB-encoded; alpha is linear coverage. Amber

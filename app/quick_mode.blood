@@ -1,4 +1,4 @@
-/// `app.quick_mode`: Quick mode (the default Voxel screen) from docs/ui-drafts.md "Draft 1":
+/// `app.quick_mode`: Quick mode (the default Voxel screen):
 /// slim top bar (mark, wordmark, world chip, look preset chip, Quick/Studio, Render 4K, ⋯),
 /// two quiet canvas chips, live frame guide for 1:1 crops, one anchored bottom dock (recipe,
 /// Light slider, filter, aspect, + Effect, Logo) and a 28px status bar. Also owns the

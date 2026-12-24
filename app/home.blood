@@ -2,8 +2,8 @@
 /// `--world`, no usable `last_world`, or `--home`): the gradient demo backdrop, one centered
 /// themed card (mark + "Voxel" + "Open a Minecraft world to start" + hint, amber **Open folder…**
 /// primary action, quiet **Try the demo scene** button, up to 5 recent worlds, inline error line)
-/// and a footer with the detected Minecraft assets path + version tag. Follows docs/ui-drafts.md
-/// "Draft 4 — First run (no world open)" and the dark/light tokens from app/theme.blood.
+/// and a footer with the detected Minecraft assets path + version tag. Uses the dark/light
+/// tokens from app/theme.blood.
 ///
 /// Also hosts the QuickState recent-world helpers (`set_recents` / `record_recent` /
 /// `remove_recent`) shared by the home screen and Studio → World.

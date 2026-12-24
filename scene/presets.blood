@@ -1,5 +1,5 @@
 /// Built-in look presets: the 22 shipped looks (12 Featured modern + 10 Classics) plus
-/// clamping. Values follow PLAN §6.4 and the preset recipes in `docs/art-direction.md`.
+/// clamping helpers.
 namespace scene
 
 /// Picker tab a preset belongs to.

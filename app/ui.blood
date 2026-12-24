@@ -1,6 +1,6 @@
 /// `app.ui`: immediate-style 2D UI helpers over `gpu.UiBatch`: pixel rectangles, rounded rects
 /// (CPU triangle fans, ~6 segments per corner), circles, panels, and the Voxel widgets (chip,
-/// primary button, plain text toggle, slider) from docs/ui-drafts.md. No scissor/clipping exists
+/// primary button, plain text toggle, slider) for the Voxel UI. No scissor/clipping exists
 /// in the UI batch, so every helper assumes the caller keeps geometry on screen.
 namespace app
 
