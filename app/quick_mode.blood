@@ -1233,6 +1233,15 @@ pub struct RecipeSpec {
     pub particle_kind: u32,
     pub particle_amount: f32,
     pub lens_flare: f32,
+    /// Diorama clip region bundled with the recipe (only `diorama_card` enables it; every other
+    /// recipe disables it). Absolute Y follows the pivot block Y via the top/bottom offsets.
+    pub clip_enabled: bool,
+    pub clip_shape: u8,
+    pub clip_radius: f32,
+    pub clip_half_w: f32,
+    pub clip_half_d: f32,
+    pub clip_bottom_off: i32,
+    pub clip_top_off: i32,
 }
 
 pub fn recipe_count() -> u64 { 7u64 }
@@ -1258,6 +1267,9 @@ priv fn recipe_base(
         water_reflection: 0.0f32, exposure_mul: 0.0f32,
         has_particles: false, particle_kind: 0u32, particle_amount: 0.0f32,
         lens_flare: 0.0f32,
+        clip_enabled: false, clip_shape: CLIP_DEFAULT_SHAPE, clip_radius: CLIP_DEFAULT_RADIUS,
+        clip_half_w: CLIP_DEFAULT_HALF_W, clip_half_d: CLIP_DEFAULT_HALF_D,
+        clip_bottom_off: CLIP_DEFAULT_BOTTOM_OFF, clip_top_off: CLIP_DEFAULT_TOP_OFF,
     }
 }
 
@@ -1346,9 +1358,16 @@ pub fn recipe_spec(idx: u64) -> RecipeSpec {
         "diorama_card", "diorama_white", "natural", 0u64, FrameAspect.Square1x1,
         StillTemplate.Gallery, "Diorama Card",
     )
-    r.elevation_deg = 24.0f32
-    r.distance = 40.0f32
+    r.elevation_deg = 22.0f32
+    r.distance = 68.0f32
     r.tilt_shift = 0.35f32
+    // Floating cut-out island: cylinder radius 24 around the pivot, 14 blocks below to 30 above
+    // the pivot block Y (the studio-white backdrop + mist cloud sea hide the underside).
+    r.clip_enabled = true
+    r.clip_shape = CLIP_SHAPE_CYLINDER
+    r.clip_radius = 24.0f32
+    r.clip_bottom_off = -14i32
+    r.clip_top_off = 30i32
     r
 }
 
@@ -1443,6 +1462,19 @@ pub fn QuickState.apply_recipe(mut q: QuickState, idx: u64, presets: [scene.Look
         t.lens_flare = r.lens_flare
     }
     q.tweaks = t
+    // Clip region belongs to the recipe: diorama_card enables the cylinder around the pivot,
+    // every other recipe disables it. Re-centered on the pivot; the render loop remeshes when
+    // the resolved clip differs from the one the loaded meshes were built with.
+    q.clip_enabled = r.clip_enabled
+    q.clip_shape = r.clip_shape
+    q.clip_radius = r.clip_radius
+    q.clip_half_w = r.clip_half_w
+    q.clip_half_d = r.clip_half_d
+    q.clip_bottom_off = r.clip_bottom_off
+    q.clip_top_off = r.clip_top_off
+    q.clip_center_on_pivot = true
+    q.clip_dirty = true
+    q.refresh_clip_label()
     if q.camera_mode is .Fly {
         let (pos, yaw, pitch) = fly_from_orbit(q.pivot, q.azimuth, q.elevation_deg, q.distance)
         q.fly_pos = pos
@@ -1587,6 +1619,11 @@ pub fn QuickState.apply_shot(mut q: QuickState, idx: u64) {
     q.shot_idx = i
     q.shot_applied = true
     q.refresh_shot_chip()
+    // A pivot-following clip re-centers on the new shot pivot (remesh on the next frame).
+    if q.clip_enabled && q.clip_center_on_pivot {
+        q.clip_dirty = true
+        q.refresh_clip_label()
+    }
     let label: str = q.shot_labels[i].clone()
     if label.len() > 0u64 {
         q.show_toast(label, true, 2.5f32)
@@ -1790,6 +1827,26 @@ pub struct QuickState {
     /// short display form (file name, trimmed to fit the panel row).
     pub last_saved_path: str,
     pub last_saved_name: str,
+    // --- Diorama clip region (app/clip.blood) ---
+    /// Clip enabled flag (diorama_card recipe / Studio toggle / --clip / settings).
+    pub clip_enabled: bool,
+    /// 0 = cylinder, 1 = box.
+    pub clip_shape: u8,
+    pub clip_radius: f32,
+    pub clip_half_w: f32,
+    pub clip_half_d: f32,
+    /// Y offsets relative to the pivot block Y (`floor(pivot.y) + off`).
+    pub clip_bottom_off: i32,
+    pub clip_top_off: i32,
+    /// True: clip center XZ + Y base follow the orbit pivot (recipe, "Center on pivot", settings).
+    /// False: explicit world center from `--clip-center X Z`.
+    pub clip_center_on_pivot: bool,
+    pub clip_cx: f32,
+    pub clip_cz: f32,
+    /// True when a clip control changed (cleared by the render loop after it checks the clip).
+    pub clip_dirty: bool,
+    /// Cached clip summary for the Studio Camera tab info row ("Off" / "cylinder r=26 · y=…").
+    pub clip_label: str,
     /// Time-of-day of the active look preset (Light slider double-click reset target).
     pub preset_time_hours: f32,
     /// Bumped whenever a persisted setting changes (drives settings.json saves).
@@ -1907,6 +1964,18 @@ pub fn QuickState.new() -> QuickState {
         batch_failed: 0u64,
         last_saved_path: "",
         last_saved_name: "",
+        clip_enabled: false,
+        clip_shape: CLIP_DEFAULT_SHAPE,
+        clip_radius: CLIP_DEFAULT_RADIUS,
+        clip_half_w: CLIP_DEFAULT_HALF_W,
+        clip_half_d: CLIP_DEFAULT_HALF_D,
+        clip_bottom_off: CLIP_DEFAULT_BOTTOM_OFF,
+        clip_top_off: CLIP_DEFAULT_TOP_OFF,
+        clip_center_on_pivot: true,
+        clip_cx: 0.0f32,
+        clip_cz: 0.0f32,
+        clip_dirty: false,
+        clip_label: "Off",
         preset_time_hours: 17.333f32,
         settings_rev: 0u64,
         reload_requested: false,
@@ -2028,6 +2097,55 @@ pub fn QuickState.current_rig(q: QuickState) -> LightRig {
 /// UI time readout "HH:MM".
 pub fn QuickState.time_text(q: QuickState) -> str {
     format_time_hours(q.time_hours)
+}
+
+/// Resolves the active clip region in absolute world block coordinates: XZ center from the
+/// orbit pivot when `clip_center_on_pivot` is set (else the explicit `--clip-center` value), and
+/// Y range `[floor(pivot.y) + bottom_off, floor(pivot.y) + top_off]`. Cheap, pure.
+pub fn QuickState.clip_region(q: QuickState) -> ClipRegion {
+    let cx: f32 = if q.clip_center_on_pivot { q.pivot[0u64] } else { q.clip_cx }
+    let cz: f32 = if q.clip_center_on_pivot { q.pivot[2u64] } else { q.clip_cz }
+    let c: ClipRegion = clip_from_pivot(
+        q.clip_shape, [cx, q.pivot[1u64], cz], q.clip_radius, q.clip_half_w, q.clip_half_d,
+        q.clip_bottom_off, q.clip_top_off,
+    )
+    c.enabled = q.clip_enabled
+    c
+}
+
+/// Rebuilds the cached Studio clip info label from the current clip fields (called on discrete
+/// clip changes / drag end only, never per frame).
+pub fn QuickState.refresh_clip_label(mut q: QuickState) {
+    let c: ClipRegion = q.clip_region()
+    if !q.clip_enabled {
+        q.clip_label = "Off"
+        return
+    }
+    q.clip_label = clip_describe(c)
+}
+
+/// Re-centers the clip XZ center (and Y base) on the current orbit pivot.
+pub fn QuickState.clip_center_pivot(mut q: QuickState) {
+    q.clip_center_on_pivot = true
+    q.clip_dirty = true
+    q.refresh_clip_label()
+}
+
+/// Resets the clip fields to the default diorama framing (disabled cylinder r=26, -14..+34)
+/// centered on the pivot, e.g. for "Reset all settings".
+pub fn QuickState.clip_reset_defaults(mut q: QuickState) {
+    q.clip_enabled = false
+    q.clip_shape = CLIP_DEFAULT_SHAPE
+    q.clip_radius = CLIP_DEFAULT_RADIUS
+    q.clip_half_w = CLIP_DEFAULT_HALF_W
+    q.clip_half_d = CLIP_DEFAULT_HALF_D
+    q.clip_bottom_off = CLIP_DEFAULT_BOTTOM_OFF
+    q.clip_top_off = CLIP_DEFAULT_TOP_OFF
+    q.clip_center_on_pivot = true
+    q.clip_cx = 0.0f32
+    q.clip_cz = 0.0f32
+    q.clip_dirty = true
+    q.clip_label = "Off"
 }
 
 // ---------------------------------------------------------------------------
@@ -2325,6 +2443,7 @@ pub fn QuickState.on_event(
                 // Esc clears interaction state: held keys, drags, mouse capture, Materials pick.
                 keys_clear(mut q.keys)
                 q.dragging_slider = false
+                q.clip_drag_end()
                 q.studio_drag_id = 0u32
                 if q.mat_pick_mode != MAT_PICK_NONE {
                     q.mat_pick_mode = MAT_PICK_NONE
@@ -2443,6 +2562,9 @@ pub fn QuickState.on_event(
             }
             if button == gpu.MOUSE_LEFT {
                 q.dragging_slider = false
+                // Clip sliders apply on drag end (value changed live while dragging, world
+                // rebuild + cached info label refresh happen here).
+                q.clip_drag_end()
                 q.studio_drag_id = 0u32
             }
         }
@@ -2469,6 +2591,7 @@ pub fn QuickState.on_event(
             if !focused {
                 keys_clear(mut q.keys)
                 q.dragging_slider = false
+                q.clip_drag_end()
                 q.studio_drag_id = 0u32
                 if q.orbit_drag {
                     q.orbit_drag = false

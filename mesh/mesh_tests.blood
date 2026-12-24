@@ -1410,3 +1410,304 @@ test "override: rule order — later matching rule wins for the same aspect, uns
     assert v2.layer == table.textures.layer_of("block/water")
     }
 }
+
+// ---------------------------------------------------------------------------
+// Diorama clip (MeshClip + mesh_chunk_at_clip)
+// ---------------------------------------------------------------------------
+
+priv fn mk_clip_cyl(cx: f32, cz: f32, r: f32, bottom: i32, top: i32) -> MeshClip {
+    MeshClip {
+        enabled: true, shape: CLIP_SHAPE_CYLINDER, cx: cx, cz: cz, radius_sq: r * r,
+        half_w: 0.0f32, half_d: 0.0f32, bottom_y: bottom, top_y: top,
+    }
+}
+
+priv fn mk_clip_box(cx: f32, cz: f32, hw: f32, hd: f32, bottom: i32, top: i32) -> MeshClip {
+    MeshClip {
+        enabled: true, shape: CLIP_SHAPE_BOX, cx: cx, cz: cz, radius_sq: 0.0f32,
+        half_w: hw, half_d: hd, bottom_y: bottom, top_y: top,
+    }
+}
+
+priv fn count_dir(vs: [gpu.WorldVertex], nx: i8, ny: i8, nz: i8) -> u64 {
+    let n: u64 = 0u64
+    let q: u64 = 0u64
+    while (q + 1u64) * 4u64 <= vs.len() {
+        let v = vs[q * 4u64]
+        if v.normal[0u64] == nx && v.normal[1u64] == ny && v.normal[2u64] == nz { n += 1u64 }
+        q += 1u64
+    }
+    n
+}
+
+test "mesh clip predicate: cylinder/box containment, Y range, boundary cells, disabled, chunk intersect" {
+    // Disabled clip: contains everything, every chunk intersects.
+    let off = MeshClip.none()
+    assert !off.enabled
+    assert MeshClip.contains(off, 0i32, 0i32, 0i32)
+    assert MeshClip.contains(off, -500i32, -64i32, 12345i32)
+    assert off.chunk_intersects(10i32, -3i32)
+    assert off.chunk_intersects(1000i32, 1000i32)
+
+    // Cylinder r=2 around (8.5, 8.5), y in [10..20]: cell centres (x+0.5, z+0.5).
+    let c = mk_clip_cyl(8.5f32, 8.5f32, 2.0f32, 10i32, 20i32)
+    assert MeshClip.contains(c, 8i32, 10i32, 8i32)
+    assert MeshClip.contains(c, 8i32, 20i32, 8i32)
+    // Boundary cell: centre (10.5, 8.5) is exactly radius 2 away -> kept (<=).
+    assert MeshClip.contains(c, 10i32, 15i32, 8i32)
+    // One more block out (centre 11.5 -> dx=3) and diagonals outside the circle (2.5, 2.5).
+    assert !MeshClip.contains(c, 11i32, 15i32, 8i32)
+    assert !MeshClip.contains(c, 10i32, 15i32, 10i32)
+    assert !MeshClip.contains(c, 5i32, 15i32, 8i32)
+    // Y range is inclusive on both ends.
+    assert !MeshClip.contains(c, 8i32, 9i32, 8i32)
+    assert !MeshClip.contains(c, 8i32, 21i32, 8i32)
+
+    // Box half extents 1.5 x 0.5 around (8.0, 8.0), y in [-5..5].
+    let b = mk_clip_box(8.0f32, 8.0f32, 1.5f32, 0.5f32, -5i32, 5i32)
+    assert MeshClip.contains(b, 6i32, 0i32, 7i32)   // centre (6.5, 0.5): dx -1.5, dz 0.5
+    assert MeshClip.contains(b, 8i32, 0i32, 8i32)   // centre (8.5, 8.5): dx 0.5, dz 0.5
+    assert !MeshClip.contains(b, 5i32, 0i32, 7i32)  // dx -2.0
+    assert !MeshClip.contains(b, 7i32, 0i32, 9i32)  // centre (7.5, 9.5): dz 1.5 > 0.5
+    assert !MeshClip.contains(b, 7i32, 6i32, 7i32)
+
+    // Chunk XZ intersection: 16-block chunks.
+    assert c.chunk_intersects(0i32, 0i32)     // chunk [0..16] holds (8.5, 8.5)
+    assert !c.chunk_intersects(1i32, 0i32)    // chunk x >= 16 is far away
+    assert !c.chunk_intersects(0i32, 1i32)
+    assert !c.chunk_intersects(-1i32, 0i32)
+    // Cylinder right at the chunk border overlaps both chunks.
+    let edge = mk_clip_cyl(16.0f32, 8.5f32, 2.0f32, 0i32, 10i32)
+    assert edge.chunk_intersects(0i32, 0i32)
+    assert edge.chunk_intersects(1i32, 0i32)
+    assert !edge.chunk_intersects(2i32, 0i32)
+    // Box overlapping one chunk only.
+    let b8 = mk_clip_box(8.0f32, 8.0f32, 4.0f32, 4.0f32, 0i32, 10i32)
+    assert b8.chunk_intersects(0i32, 0i32)
+    assert !b8.chunk_intersects(1i32, 0i32)
+    assert b8.chunk_intersects(0i32, 0i32)
+}
+
+test "clip: cylinder keeps only inside blocks and emits faces on the cut side (sealed walls)" {
+    provide { std.sys.SystemFs } {
+    let pack = cube_pack()
+    let registry = mcdata.BlockStateRegistry.new()
+    let air_id = registry.intern("minecraft:air", Vec.new<mcdata.Property>())
+    let stone_id = registry.intern("minecraft:stone", Vec.new<mcdata.Property>())
+    let table = bake_registry(pack, registry)
+    // Solid 3x3x3 stone cube at world (0..2, 0..2, 0..2).
+    let cells: Vec<(u64, u32)> = []
+    let y: u64 = 0u64
+    while y < 3u64 {
+        let z: u64 = 0u64
+        while z < 3u64 {
+            let x: u64 = 0u64
+            while x < 3u64 {
+                cells.push((y * 256u64 + z * 16u64 + x, stone_id))
+                x += 1u64
+            }
+            z += 1u64
+        }
+        y += 1u64
+    }
+    let sec = make_section(0i32, air_id, cells.view_of())
+    let set = ChunkSet.new()
+    set.insert(ChunkData { cx: 0i32, cz: 0i32, sections: [sec] })
+
+    // Unclipped: full 3x3x3 surface = 54 quads.
+    let full = mesh_chunk_at(set, 0i32, 0i32, table, TintLookup.none())
+    assert full.quads == 54u64
+
+    // Cylinder radius 1.0 around (2.0, 2.0): cells with centres 1.5/2.5 on X and Z (2x2 columns),
+    // all 3 Y layers kept -> 2x2x3 prism: surface 2*(2*3 + 2*3 + 2*2) = 32 quads.
+    let clip = mk_clip_cyl(2.0f32, 2.0f32, 1.0f32, 0i32, 10i32)
+    let ov = MatOverrides.empty()
+    let m = mesh_chunk_at_clip(set, 0i32, 0i32, table, TintLookup.none(), clip, ov)
+    assert m.quads == 32u64
+    assert m.translucent_quads == 0u64
+    assert m.vertices.len() == 32u64 * 4u64
+    // Every vertex stays inside the kept cells x,z in [1..3], y in [0..3].
+    let i: u64 = 0u64
+    while i < m.vertices.len() {
+        let v = m.vertices.view_of()[i]
+        assert v.pos[0u64] >= 1.0f32 && v.pos[0u64] <= 3.0f32
+        assert v.pos[1u64] >= 0.0f32 && v.pos[1u64] <= 3.0f32
+        assert v.pos[2u64] >= 1.0f32 && v.pos[2u64] <= 3.0f32
+        i += 1u64
+    }
+    // Cut-side faces exist: the west plane x=1 (cells x=1, their neighbour x=0 is clipped out)
+    // has one quad per (y, z) pair = 2*3 = 6; same for east x=3, north z=1, south z=3.
+    assert count_dir(m.vertices.view_of(), -127i8, 0i8, 0i8) == 6u64
+    assert count_dir(m.vertices.view_of(), 127i8, 0i8, 0i8) == 6u64
+    assert count_dir(m.vertices.view_of(), 0i8, 0i8, -127i8) == 6u64
+    assert count_dir(m.vertices.view_of(), 0i8, 0i8, 127i8) == 6u64
+    // Top and bottom caps of the 2x2 column = 4 quads each (6*4 walls + 4 + 4 = 32).
+    assert count_dir(m.vertices.view_of(), 0i8, 127i8, 0i8) == 4u64
+    assert count_dir(m.vertices.view_of(), 0i8, -127i8, 0i8) == 4u64
+    // Cut-west quads get full AO (the whole layer in front of them is air after clipping).
+    let q: u64 = 0u64
+    let cut_quads: u64 = 0u64
+    while q * 4u64 < m.vertices.len() {
+        let v = m.vertices.view_of()[q * 4u64]
+        if v.normal[0u64] == -127i8 {
+            cut_quads += 1u64
+            assert (v.flags & gpu.VERTEX_AO_MASK) == gpu.VERTEX_AO_MAX
+        }
+        q += 1u64
+    }
+    assert cut_quads == 6u64
+
+    // Clip disabled via MeshClip.none() equals the plain path.
+    let m0 = mesh_chunk_at_clip(set, 0i32, 0i32, table, TintLookup.none(), MeshClip.none(), ov)
+    assert m0.quads == 54u64
+    }
+}
+
+test "clip: Y range cuts bottom and top faces (closed underside), box clip extents" {
+    provide { std.sys.SystemFs } {
+    let pack = cube_pack()
+    let registry = mcdata.BlockStateRegistry.new()
+    let air_id = registry.intern("minecraft:air", Vec.new<mcdata.Property>())
+    let stone_id = registry.intern("minecraft:stone", Vec.new<mcdata.Property>())
+    let table = bake_registry(pack, registry)
+    let cells: Vec<(u64, u32)> = []
+    let y: u64 = 0u64
+    while y < 3u64 {
+        let z: u64 = 0u64
+        while z < 3u64 {
+            let x: u64 = 0u64
+            while x < 3u64 {
+                cells.push((y * 256u64 + z * 16u64 + x, stone_id))
+                x += 1u64
+            }
+            z += 1u64
+        }
+        y += 1u64
+    }
+    let sec = make_section(0i32, air_id, cells.view_of())
+    let set = ChunkSet.new()
+    set.insert(ChunkData { cx: 0i32, cz: 0i32, sections: [sec] })
+    let ov = MatOverrides.empty()
+
+    // Wide cylinder, Y range keeps only layer y=1 -> 3x3x1 slab = 2*9 + 4*3 = 30 quads.
+    let yclip = mk_clip_cyl(8.0f32, 8.0f32, 20.0f32, 1i32, 1i32)
+    let my = mesh_chunk_at_clip(set, 0i32, 0i32, table, TintLookup.none(), yclip, ov)
+    assert my.quads == 30u64
+    // Bottom cut face (-Y at y=1) and top face (+Y at y=2): 9 quads each.
+    assert count_dir(my.vertices.view_of(), 0i8, -127i8, 0i8) == 9u64
+    assert count_dir(my.vertices.view_of(), 0i8, 127i8, 0i8) == 9u64
+    let i: u64 = 0u64
+    while i < my.vertices.len() {
+        let v = my.vertices.view_of()[i]
+        assert v.pos[1u64] >= 1.0f32 && v.pos[1u64] <= 2.0f32
+        i += 1u64
+    }
+    // Section Y-range skip: a clip entirely outside the section emits nothing.
+    let outside_y = mk_clip_cyl(8.0f32, 8.0f32, 20.0f32, 100i32, 120i32)
+    let mo = mesh_chunk_at_clip(set, 0i32, 0i32, table, TintLookup.none(), outside_y, ov)
+    assert mo.quads == 0u64 && mo.vertices.len() == 0u64
+
+    // Box: half_w 1.5 keeps x cells 0,1,2 (centres 0.5/1.5/2.5 around cx=2.0);
+    // half_d 0.5 keeps z cells 1,2 (centres 1.5/2.5) -> 3x2x3 prism = 42 quads.
+    let bclip = mk_clip_box(2.0f32, 2.0f32, 1.5f32, 0.5f32, 0i32, 10i32)
+    let mb = mesh_chunk_at_clip(set, 0i32, 0i32, table, TintLookup.none(), bclip, ov)
+    assert mb.quads == 42u64
+    let j: u64 = 0u64
+    while j < mb.vertices.len() {
+        let v = mb.vertices.view_of()[j]
+        assert v.pos[0u64] >= 0.0f32 && v.pos[0u64] <= 3.0f32
+        assert v.pos[2u64] >= 1.0f32 && v.pos[2u64] <= 3.0f32
+        j += 1u64
+    }
+    // Box cut wall at z=1 (north face of cells z=1): 3 across * 3 high = 9 quads.
+    assert count_dir(mb.vertices.view_of(), 0i8, 0i8, -127i8) == 9u64
+    }
+}
+
+test "clip: fully outside chunk is empty; cross-chunk cut boundary emits faces; overrides combine" {
+    provide { std.sys.SystemFs } {
+    let pack = tint_pack()
+    let registry = mcdata.BlockStateRegistry.new()
+    let air_id = registry.intern("minecraft:air", Vec.new<mcdata.Property>())
+    let stone_id = registry.intern("minecraft:stone", Vec.new<mcdata.Property>())
+    let glass_id = registry.intern("minecraft:glass", Vec.new<mcdata.Property>())
+    let table = bake_registry(pack, registry)
+    let ov = MatOverrides.empty()
+
+    // Chunk 0: stone at world (15,0,0). Chunk 1: stone at world (16,0,0).
+    let s0 = make_section(0i32, air_id, [(15u64, stone_id)])
+    let s1 = make_section(0i32, air_id, [(0u64, stone_id)])
+    let set = ChunkSet.new()
+    set.insert(ChunkData { cx: 0i32, cz: 0i32, sections: [s0] })
+    set.insert(ChunkData { cx: 1i32, cz: 0i32, sections: [s1] })
+    // Unclipped: both cull the shared face -> 5 quads each.
+    assert mesh_chunk_at(set, 0i32, 0i32, table, TintLookup.none()).quads == 5u64
+    assert mesh_chunk_at(set, 1i32, 0i32, table, TintLookup.none()).quads == 5u64
+
+    // Clip keeping only world x <= 15 (cylinder around (7.5, 0.5) radius 8 -> chunk 0 cells only:
+    // chunk 1 starts at x=16, 8.5 > 8 away; cell 15 centre 15.5 is dx 8.0 inside, cell 16 centre
+    // 16.5 is dx 9.0 outside).
+    let left = mk_clip_cyl(7.5f32, 0.5f32, 8.0f32, 0i32, 10i32)
+    assert !left.chunk_intersects(1i32, 0i32)
+    // Fully outside chunk: zero quads, empty buffers.
+    let c1 = mesh_chunk_at_clip(set, 1i32, 0i32, table, TintLookup.none(), left, ov)
+    assert c1.quads == 0u64 && c1.vertices.len() == 0u64
+    assert c1.translucent_quads == 0u64 && c1.translucent_vertices.len() == 0u64
+    // Chunk 0's stone at (15,0,0) now sees its east neighbour (16,0,0) as clipped-out air ->
+    // all 6 faces emitted, including the cut face at x=16.
+    let c0 = mesh_chunk_at_clip(set, 0i32, 0i32, table, TintLookup.none(), left, ov)
+    assert c0.quads == 6u64
+    assert count_dir(c0.vertices.view_of(), 127i8, 0i8, 0i8) == 1u64
+
+    // Clip keeping only world x >= 16: chunk 1 keeps its west face (cut at x=16).
+    let right = mk_clip_cyl(24.5f32, 0.5f32, 8.0f32, 0i32, 10i32)
+    assert !right.chunk_intersects(0i32, 0i32)
+    let r0 = mesh_chunk_at_clip(set, 0i32, 0i32, table, TintLookup.none(), right, ov)
+    assert r0.quads == 0u64
+    let r1 = mesh_chunk_at_clip(set, 1i32, 0i32, table, TintLookup.none(), right, ov)
+    assert r1.quads == 6u64
+    assert count_dir(r1.vertices.view_of(), -127i8, 0i8, 0i8) == 1u64
+
+    // Overrides + clip: two glass blocks at (0,0,0) and (1,0,0), rule glass -> Water (world).
+    // Cylinder r=0.6 around (1.5, 0.5) keeps only block (1,0,0): 6 translucent water quads.
+    let gsec = make_section(0i32, air_id, [(0u64, glass_id), (1u64, glass_id)])
+    let gset = ChunkSet.new()
+    gset.insert(ChunkData { cx: 0i32, cz: 0i32, sections: [gsec] })
+    let wov = MatOverrides.empty()
+    wov.rules.push(mk_ov_rule("*glass*", MCLASS_WATER, MSCOPE_WORLD, 0i32, 0i32, 0i32))
+    wov.bind(table)
+    let gclip = mk_clip_cyl(1.5f32, 0.5f32, 0.6f32, 0i32, 0i32)
+    let gm = mesh_chunk_at_clip(gset, 0i32, 0i32, table, TintLookup.none(), gclip, wov)
+    assert gm.quads == 0u64
+    assert gm.translucent_quads == 6u64
+    let k: u64 = 0u64
+    while k < gm.translucent_vertices.len() {
+        let v = gm.translucent_vertices.view_of()[k]
+        assert (v.flags & gpu.VERTEX_TRANSLUCENT) != 0u8
+        assert (v.flags & gpu.VERTEX_WATER) != 0u8
+        assert v.pos[0u64] >= 1.0f32 && v.pos[0u64] <= 2.0f32
+        k += 1u64
+    }
+    // No clip with the same override: both blocks emit; both use the shared synthetic water cull
+    // group so the face between them stays culled -> 10 translucent quads.
+    let gall = mesh_chunk_at_ov(gset, 0i32, 0i32, table, TintLookup.none(), wov)
+    assert gall.translucent_quads == 10u64
+
+    // Opaque stone at (0,0,0) turned Water with a stone neighbour at (1,0,0): wide clip keeps
+    // both (6 opaque + 5 translucent, like the unclipped override test); a clip that keeps only
+    // x=0 leaves just the water block surrounded by clipped-out air: 6 translucent quads, no
+    // opaque quads.
+    let stsec = make_section(0i32, air_id, [(0u64, stone_id), (1u64, stone_id)])
+    let stset = ChunkSet.new()
+    stset.insert(ChunkData { cx: 0i32, cz: 0i32, sections: [stsec] })
+    let sov = MatOverrides.empty()
+    sov.rules.push(mk_ov_rule("stone", MCLASS_WATER, MSCOPE_SINGLE, 0i32, 0i32, 0i32))
+    sov.bind(table)
+    let wide = mk_clip_cyl(1.0f32, 0.5f32, 4.0f32, 0i32, 0i32)
+    let wm = mesh_chunk_at_clip(stset, 0i32, 0i32, table, TintLookup.none(), wide, sov)
+    assert wm.quads == 6u64 && wm.translucent_quads == 5u64
+    let narrow = mk_clip_cyl(0.5f32, 0.5f32, 0.6f32, 0i32, 0i32)
+    let nm = mesh_chunk_at_clip(stset, 0i32, 0i32, table, TintLookup.none(), narrow, sov)
+    assert nm.quads == 0u64 && nm.translucent_quads == 6u64
+    }
+}

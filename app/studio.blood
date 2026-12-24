@@ -59,6 +59,7 @@ pub const SEC_LOOK_RECIPES: u32 = 4u32;
 pub const SEC_CAM_CAMERA: u32 = 10u32;
 pub const SEC_CAM_DOF: u32 = 11u32;
 pub const SEC_CAM_NAV: u32 = 12u32;
+pub const SEC_CAM_CLIP: u32 = 13u32;
 pub const SEC_WORLD_INFO: u32 = 20u32;
 pub const SEC_WORLD_ACTIONS: u32 = 21u32;
 pub const SEC_WORLD_SHOTS: u32 = 22u32;
@@ -123,6 +124,14 @@ pub const CID_T_MAT_TINT_G: u32 = 38u32;
 pub const CID_T_MAT_TINT_B: u32 = 39u32;
 pub const CID_T_MAT_LIGHT: u32 = 40u32;
 pub const CID_T_MAT_RADIUS: u32 = 41u32;
+// Diorama clip region sliders (Camera tab -> Clip region): radius or box half extents (8..120 b)
+// and the Y offsets relative to the pivot (-80..0 / 0..120 b).
+// (IDs start at 200 so they cannot collide with the preset/FX/size/recipe/shot ID ranges.)
+pub const CID_T_CLIP_RADIUS: u32 = 200u32;
+pub const CID_T_CLIP_HALF_W: u32 = 201u32;
+pub const CID_T_CLIP_HALF_D: u32 = 202u32;
+pub const CID_T_CLIP_BOTTOM: u32 = 203u32;
+pub const CID_T_CLIP_TOP: u32 = 204u32;
 // Cycles.
 pub const CID_C_FILTER: u32 = 41u32;
 pub const CID_C_PARTICLES: u32 = 42u32;
@@ -139,10 +148,13 @@ pub const CID_C_MAT_COLOR: u32 = 53u32;
 pub const CID_C_RENDERER: u32 = 54u32;
 pub const CID_C_PT_SAMPLES: u32 = 55u32;
 pub const CID_C_PT_BOUNCES: u32 = 56u32;
+// Clip region shape cycle (Cylinder <-> Box).
+pub const CID_C_CLIP_SHAPE: u32 = 205u32;
 // Toggles.
 pub const CID_G_DOF: u32 = 50u32;
 pub const CID_G_TRANSPARENT: u32 = 51u32;
 pub const CID_G_MAT_EMISSIVE: u32 = 52u32;
+pub const CID_G_CLIP: u32 = 206u32;
 // Buttons. Preset / FX / size buttons encode the index in both id + arg.
 pub const CID_B_PRESET0: u32 = 60u32; // +0..7
 pub const CID_B_RESET_TWEAKS: u32 = 68u32;
@@ -175,6 +187,8 @@ pub const CID_B_MAT_NEXT: u32 = 141u32;
 pub const CID_B_MAT_PICK_BLOCK: u32 = 142u32;
 pub const CID_B_MAT_CLEAR: u32 = 143u32;
 pub const CID_B_MAT_SCOPE0: u32 = 144u32;
+// Clip region button: re-center the clip XZ center + Y base on the current orbit pivot.
+pub const CID_B_CLIP_CENTER: u32 = 207u32;
 
 // Info row ids (RK_INFO / RK_INFO2).
 pub const I_WORLD_TITLE: u32 = 1u32;
@@ -208,6 +222,7 @@ pub const I_MAT_PAGE: u32 = 31u32;
 pub const I_MAT_SCOPE: u32 = 32u32;
 pub const I_MAT_PICK: u32 = 33u32;
 pub const I_MAT_RULES: u32 = 34u32;
+pub const I_CLIP: u32 = 35u32;
 // Rig-info row ids (Finishing → Active effects; RK_RIGINFO).
 pub const R_FILTER: u32 = 1u32;
 pub const R_FX: u32 = 2u32;
@@ -575,6 +590,7 @@ pub fn QuickState.reset_all_settings(mut q: QuickState, presets: [scene.LookPres
     q.renderer = Renderer.Raster
     q.pt_samples = PT_SAMPLES_DEFAULT
     q.pt_bounces = PT_BOUNCES_DEFAULT
+    q.clip_reset_defaults()
     q.settings_rev += 1u64
 }
 
@@ -600,6 +616,13 @@ pub fn QuickState.to_settings(q: QuickState) -> AppSettings {
         renderer: renderer_name(q.renderer).clone(),
         pt_samples: q.pt_samples,
         pt_bounces: q.pt_bounces,
+        clip_enabled: q.clip_enabled,
+        clip_shape: clip_shape_name(q.clip_shape).clone(),
+        clip_radius: q.clip_radius,
+        clip_half_w: q.clip_half_w,
+        clip_half_d: q.clip_half_d,
+        clip_bottom_off: q.clip_bottom_off,
+        clip_top_off: q.clip_top_off,
     }
 }
 
@@ -655,7 +678,28 @@ pub fn studio_slider_label(id: u32) -> str {
     if id == CID_T_MAT_TINT_B { return "Tint B" }
     if id == CID_T_MAT_LIGHT { return "Light intensity" }
     if id == CID_T_MAT_RADIUS { return "Light radius" }
+    if id == CID_T_CLIP_RADIUS { return "Radius" }
+    if id == CID_T_CLIP_HALF_W { return "Half width" }
+    if id == CID_T_CLIP_HALF_D { return "Half depth" }
+    if id == CID_T_CLIP_BOTTOM { return "Bottom offset" }
+    if id == CID_T_CLIP_TOP { return "Top offset" }
     "Value"
+}
+
+/// True for the five diorama clip sliders (radius / half extents / Y offsets): their values
+/// apply to the world when the drag ends (mouse up / reset), not while dragging.
+pub fn clip_slider_id(id: u32) -> bool {
+    id == CID_T_CLIP_RADIUS || id == CID_T_CLIP_HALF_W || id == CID_T_CLIP_HALF_D
+        || id == CID_T_CLIP_BOTTOM || id == CID_T_CLIP_TOP
+}
+
+/// Applies a finished clip slider drag: refreshes the cached info label and asks the render
+/// loop to rebuild (no-op for other sliders). Called on mouse up / Esc / focus loss.
+pub fn QuickState.clip_drag_end(mut q: QuickState) {
+    if !clip_slider_id(q.studio_drag_id) { return }
+    q.clip_dirty = true
+    q.refresh_clip_label()
+    q.settings_rev += 1u64
 }
 
 pub fn studio_slider_min(id: u32) -> f32 {
@@ -697,6 +741,9 @@ pub fn studio_slider_min(id: u32) -> f32 {
     if id == CID_T_MAT_TINT_R || id == CID_T_MAT_TINT_G || id == CID_T_MAT_TINT_B { return 0.2f32 }
     if id == CID_T_MAT_LIGHT { return 0.25f32 }
     if id == CID_T_MAT_RADIUS { return 0.0f32 }
+    if id == CID_T_CLIP_RADIUS || id == CID_T_CLIP_HALF_W || id == CID_T_CLIP_HALF_D { return CLIP_RADIUS_MIN }
+    if id == CID_T_CLIP_BOTTOM { return CLIP_BOTTOM_MIN.to_f32() }
+    if id == CID_T_CLIP_TOP { return CLIP_TOP_MIN.to_f32() }
     0.0f32
 }
 
@@ -739,6 +786,9 @@ pub fn studio_slider_max(id: u32) -> f32 {
     if id == CID_T_MAT_TINT_R || id == CID_T_MAT_TINT_G || id == CID_T_MAT_TINT_B { return 2.0f32 }
     if id == CID_T_MAT_LIGHT { return 8.0f32 }
     if id == CID_T_MAT_RADIUS { return 32.0f32 }
+    if id == CID_T_CLIP_RADIUS || id == CID_T_CLIP_HALF_W || id == CID_T_CLIP_HALF_D { return CLIP_RADIUS_MAX }
+    if id == CID_T_CLIP_BOTTOM { return CLIP_BOTTOM_MAX.to_f32() }
+    if id == CID_T_CLIP_TOP { return CLIP_TOP_MAX.to_f32() }
     1.0f32
 }
 
@@ -746,7 +796,7 @@ pub fn studio_slider_dec(id: u32) -> u8 {
     if id == CID_T_LIGHT { return 0u8 }
     if id == CID_T_FOV || id == CID_T_ELEV || id == CID_T_AZIMUTH || id == CID_T_ISO_SIZE || id == CID_T_FLY_SPEED
         || id == CID_T_FLY_YAW || id == CID_T_FLY_PITCH || id == CID_T_DOF_FOCUS || id == CID_T_DOF_MAX_BLUR
-        || id == CID_T_CLOUD_ALT || id == CID_T_CLOUD_THICK {
+        || id == CID_T_CLOUD_ALT || id == CID_T_CLOUD_THICK || clip_slider_id(id) {
         return 0u8
     }
     2u8
@@ -766,6 +816,7 @@ pub fn studio_slider_suffix(id: u32) -> str {
         return "×"
     }
     if id == CID_T_MAT_RADIUS { return " b" }
+    if clip_slider_id(id) { return " b" }
     ""
 }
 
@@ -784,6 +835,11 @@ pub fn studio_slider_value(q: QuickState, id: u32) -> f32 {
         || id == CID_T_MAT_RADIUS {
         return mat_slider_value(q, id)
     }
+    if id == CID_T_CLIP_RADIUS { return q.clip_radius }
+    if id == CID_T_CLIP_HALF_W { return q.clip_half_w }
+    if id == CID_T_CLIP_HALF_D { return q.clip_half_d }
+    if id == CID_T_CLIP_BOTTOM { return q.clip_bottom_off.to_f32() }
+    if id == CID_T_CLIP_TOP { return q.clip_top_off.to_f32() }
     if id == CID_T_DOF_FOCUS {
         if q.tweaks.has_dof_focus { return clamp_f(q.tweaks.dof_focus, studio_slider_min(id), studio_slider_max(id)) }
         return clamp_f(camera_focus_dist(q.camera_mode, q.distance), studio_slider_min(id), studio_slider_max(id))
@@ -856,6 +912,13 @@ pub fn studio_slider_set(mut q: QuickState, id: u32, v: f32) {
         mat_slider_set(mut q, id, val)
         return
     }
+    // Clip sliders store whole-block values; the world rebuild waits for drag end (mouse up)
+    // so the live loop stays responsive while dragging.
+    if id == CID_T_CLIP_RADIUS { q.clip_radius = round_dec(val, 0u8); return }
+    if id == CID_T_CLIP_HALF_W { q.clip_half_w = round_dec(val, 0u8); return }
+    if id == CID_T_CLIP_HALF_D { q.clip_half_d = round_dec(val, 0u8); return }
+    if id == CID_T_CLIP_BOTTOM { q.clip_bottom_off = round_dec(val, 0u8).to_i32(); return }
+    if id == CID_T_CLIP_TOP { q.clip_top_off = round_dec(val, 0u8).to_i32(); return }
     let t = q.tweaks.clone()
     if id == CID_T_EXPOSURE { t.has_exposure = true; t.exposure_mul = val }
     else if id == CID_T_BLOOM { t.has_bloom = true; t.bloom = val }
@@ -909,6 +972,17 @@ pub fn studio_slider_reset(mut q: QuickState, id: u32) {
     if id == CID_T_MAT_TINT_R || id == CID_T_MAT_TINT_G || id == CID_T_MAT_TINT_B || id == CID_T_MAT_LIGHT
         || id == CID_T_MAT_RADIUS {
         mat_slider_reset(mut q, id)
+        return
+    }
+    if clip_slider_id(id) {
+        if id == CID_T_CLIP_RADIUS { q.clip_radius = CLIP_DEFAULT_RADIUS }
+        else if id == CID_T_CLIP_HALF_W { q.clip_half_w = CLIP_DEFAULT_HALF_W }
+        else if id == CID_T_CLIP_HALF_D { q.clip_half_d = CLIP_DEFAULT_HALF_D }
+        else if id == CID_T_CLIP_BOTTOM { q.clip_bottom_off = CLIP_DEFAULT_BOTTOM_OFF }
+        else { q.clip_top_off = CLIP_DEFAULT_TOP_OFF }
+        q.clip_dirty = true
+        q.refresh_clip_label()
+        q.settings_rev += 1u64
         return
     }
     let t = q.tweaks.clone()
@@ -1021,6 +1095,7 @@ pub fn studio_cycle_label(id: u32) -> str {
     if id == CID_C_MAT_CLASS { return "Class" }
     if id == CID_C_MAT_TEX { return "Texture" }
     if id == CID_C_MAT_COLOR { return "Light colour" }
+    if id == CID_C_CLIP_SHAPE { return "Shape" }
     "Cycle"
 }
 
@@ -1054,6 +1129,7 @@ pub fn studio_cycle_value(q: QuickState, id: u32) -> str {
             .None => { return "Auto" },
         }
     }
+    if id == CID_C_CLIP_SHAPE { return clip_shape_title(q.clip_shape) }
     ""
 }
 
@@ -1089,6 +1165,7 @@ pub fn studio_cycle_active(q: QuickState, id: u32) -> bool {
             .None => { return false },
         }
     }
+    if id == CID_C_CLIP_SHAPE { return q.clip_shape == CLIP_SHAPE_BOX }
     false
 }
 
@@ -1137,6 +1214,11 @@ pub fn studio_cycle_step(mut q: QuickState, id: u32, prev: bool) {
         mat_cycle_texture(mut q, prev)
     } else if id == CID_C_MAT_COLOR {
         mat_cycle_color(mut q, prev)
+    } else if id == CID_C_CLIP_SHAPE {
+        q.clip_shape = if q.clip_shape == CLIP_SHAPE_BOX { CLIP_SHAPE_CYLINDER } else { CLIP_SHAPE_BOX }
+        q.clip_dirty = true
+        q.refresh_clip_label()
+        q.settings_rev += 1u64
     }
 }
 
@@ -1173,6 +1255,7 @@ pub fn studio_button_label(id: u32, arg: u32) -> str {
     if id == CID_B_MAT_SCOPE0 + 1u32 { return "Single" }
     if id == CID_B_MAT_SCOPE0 + 2u32 { return "Connected" }
     if id == CID_B_MAT_SCOPE0 + 3u32 { return "Box" }
+    if id == CID_B_CLIP_CENTER { return "Center on pivot" }
     "Button"
 }
 
@@ -1274,6 +1357,14 @@ pub fn studio_control_click(
     }
     if id == CID_B_MAT_PICK_BLOCK { mat_arm_pick(mut q, MAT_PICK_BLOCK); return }
     if id == CID_B_MAT_CLEAR { mat_clear_rules(mut q); return }
+    if id == CID_B_CLIP_CENTER { q.clip_center_pivot(); return }
+    if id == CID_G_CLIP {
+        q.clip_enabled = !q.clip_enabled
+        q.clip_dirty = true
+        q.refresh_clip_label()
+        q.settings_rev += 1u64
+        return
+    }
     if id >= CID_B_MAT_SCOPE0 && id < CID_B_MAT_SCOPE0 + 4u32 {
         let k: u32 = id - CID_B_MAT_SCOPE0
         if k == 0u32 { mat_choose_scope_world(mut q) }
@@ -1284,7 +1375,8 @@ pub fn studio_control_click(
     }
     if id == CID_C_FILTER || id == CID_C_PARTICLES || id == CID_C_FX || id == CID_C_ASPECT || id == CID_C_TEMPLATE
         || id == CID_C_FORMAT || id == CID_C_SAMPLES || id == CID_C_RENDERER || id == CID_C_PT_SAMPLES
-        || id == CID_C_PT_BOUNCES || id == CID_C_MAT_CLASS || id == CID_C_MAT_TEX || id == CID_C_MAT_COLOR {
+        || id == CID_C_PT_BOUNCES || id == CID_C_MAT_CLASS || id == CID_C_MAT_TEX || id == CID_C_MAT_COLOR
+        || id == CID_C_CLIP_SHAPE {
         studio_cycle_step(mut q, id, prev)
     }
 }
@@ -1445,7 +1537,15 @@ pub fn path_basename(path: str) -> str {
 /// save for the Studio "Last saved" row; never called per frame).
 pub fn brief_text(text: str, max_bytes: u64) -> str {
     if text.len() <= max_bytes { return text.clone() }
-    "${text[0u64..max_bytes]}…"
+    // Never split a UTF-8 code point: if the cut byte is a continuation byte (10xxxxxx), back
+    // up to the start of that character (labels contain multi-byte glyphs such as the "·"
+    // separator; slicing mid-character traps utf8_boundary).
+    let bytes: [u8] = text
+    let cut: u64 = max_bytes
+    while cut > 0u64 && (bytes[cut] & 0xC0u8) == 0x80u8 {
+        cut -= 1u64
+    }
+    "${text[0u64..cut]}…"
 }
 
 /// Formats a world-space point as "(x.x, y.y, z.z)".
@@ -1492,6 +1592,7 @@ pub fn studio_info_label(id: u32) -> str {
     if id == I_MAT_SCOPE { return "Scope" }
     if id == I_MAT_PICK { return "Pick" }
     if id == I_MAT_RULES { return "Rules" }
+    if id == I_CLIP { return "Clip" }
     "Info"
 }
 
@@ -1528,6 +1629,7 @@ pub fn studio_info_value(q: QuickState, info: StudioInfo, id: u32) -> str {
     if id == I_MAT_SCOPE { return non_empty(q.mat_scope_summary) }
     if id == I_MAT_PICK { return mat_pick_hint(q.mat_pick_mode) }
     if id == I_MAT_RULES { return non_empty(q.mat_rules_label) }
+    if id == I_CLIP { return non_empty(q.clip_label) }
     "—"
 }
 
@@ -1631,6 +1733,7 @@ pub fn studio_section_label(sec: u32) -> str {
     if sec == SEC_CAM_CAMERA { return "Camera" }
     if sec == SEC_CAM_DOF { return "Depth of field" }
     if sec == SEC_CAM_NAV { return "Navigation" }
+    if sec == SEC_CAM_CLIP { return "Clip region" }
     if sec == SEC_WORLD_INFO { return "World info" }
     if sec == SEC_WORLD_ACTIONS { return "Actions" }
     if sec == SEC_WORLD_SHOTS { return "Find a shot" }
@@ -1655,6 +1758,7 @@ pub fn studio_toggle_label(id: u32) -> str {
     if id == CID_G_DOF { return "Depth of field" }
     if id == CID_G_TRANSPARENT { return "Transparent bg" }
     if id == CID_G_MAT_EMISSIVE { return "Makes emissive" }
+    if id == CID_G_CLIP { return "Clip region" }
     "Toggle"
 }
 
@@ -1803,6 +1907,23 @@ pub fn studio_build_rows(q: QuickState, panel: Rect, view: Rect) -> StudioRows {
                     rb_row(mut rb, RK_SLIDER, CID_T_FOV, 0u32, STUDIO_ROW_H)
                 }
             }
+            rb.y += 6.0f32
+        }
+        rb_section(mut rb, SEC_CAM_CLIP)
+        if section_open(q, SEC_CAM_CLIP) {
+            rb_row(mut rb, RK_TOGGLE, CID_G_CLIP, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_CYCLE, CID_C_CLIP_SHAPE, 0u32, STUDIO_ROW_H)
+            if q.clip_shape == CLIP_SHAPE_BOX {
+                rb_row(mut rb, RK_SLIDER, CID_T_CLIP_HALF_W, 0u32, STUDIO_ROW_H)
+                rb_row(mut rb, RK_SLIDER, CID_T_CLIP_HALF_D, 0u32, STUDIO_ROW_H)
+            } else {
+                rb_row(mut rb, RK_SLIDER, CID_T_CLIP_RADIUS, 0u32, STUDIO_ROW_H)
+            }
+            rb_row(mut rb, RK_SLIDER, CID_T_CLIP_BOTTOM, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_SLIDER, CID_T_CLIP_TOP, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_BUTTON, CID_B_CLIP_CENTER, 0u32, STUDIO_BTN_H + 2.0f32)
+            rb.y += 6.0f32
+            rb_row(mut rb, RK_INFO, I_CLIP, 0u32, STUDIO_INFO_H)
             rb.y += 6.0f32
         }
         rb_section(mut rb, SEC_CAM_DOF)
@@ -2206,6 +2327,7 @@ priv fn draw_studio_row(
         let on: bool = if r.id == CID_G_DOF { q.dof_on() }
             else if r.id == CID_G_TRANSPARENT { q.transparent }
             else if r.id == CID_G_MAT_EMISSIVE { mat_emissive_on(q) }
+            else if r.id == CID_G_CLIP { q.clip_enabled }
             else { false }
         panel_toggle(app, th, mut b, r.rect, studio_toggle_label(r.id), on, hov)
     } else if r.kind == RK_CYCLE {

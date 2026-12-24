@@ -2904,6 +2904,10 @@ test "studio path helpers: basename, brief text, block position, reset all setti
     assert brief_text("abcdefghij", 4u64) == "abcd…"
     assert brief_text("abc", 4u64) == "abc"
     assert brief_text("abcd", 4u64) == "abcd"
+    // Multi-byte glyphs are never split (cut backs up to the previous character boundary).
+    assert brief_text("ab · cd", 4u64) == "ab …"
+    assert brief_text("a·b", 2u64) == "a…"
+    assert brief_text("waxed_oxidized_cut_copper_slab · 1234", 32u64) == "waxed_oxidized_cut_copper_slab …"
     assert format_block_pos([1.234f32, 64.0f32, -2.06f32]) == "(1.2, 64.0, -2.1)"
     assert round_dec(1.2345f32, 2u8) == 1.23f32 || round_dec(1.2345f32, 2u8) == 1.24f32
     assert round_dec(-0.001f32, 2u8) == 0.0f32
@@ -3034,7 +3038,9 @@ test "recipes: 7 bundles with valid look/filter/fx/aspect/template and --recipe 
     let d = recipe_spec(0u64)
     assert d.look_id == "diorama_white" && d.filter_id == "natural" && d.fx_layer == 0u64
     assert d.aspect is .Square1x1 && d.template is .Gallery
-    assert near(d.elevation_deg, 24.0f32) && near(d.tilt_shift, 0.35f32)
+    assert near(d.elevation_deg, 22.0f32) && near(d.distance, 68.0f32) && near(d.tilt_shift, 0.35f32)
+    assert d.clip_enabled && d.clip_shape == CLIP_SHAPE_CYLINDER && near(d.clip_radius, 24.0f32)
+    assert d.clip_bottom_off == -14i32 && d.clip_top_off == 30i32
     let c = recipe_spec(1u64)
     assert c.look_id == "golden_hour" && c.filter_id == "golden_warm" && c.fx_layer == 1u64
     assert c.aspect is .Cinema239 && c.template is .Cinema
@@ -3069,7 +3075,8 @@ test "recipes: apply_recipe sets look/filter/fx/aspect/template/camera/fov/DOF a
     assert q.recipe_applied && q.recipe_idx == 0u64 && recipe_active(q, 0u64)
     assert q.look_id == "diorama_white" && q.filter_idx == 0u64 && q.fx_layer == 0u64
     assert q.aspect is .Square1x1 && q.still_template is .Gallery && q.has_template_pick
-    assert near(q.elevation_deg, 24.0f32) && near(q.distance, 40.0f32) && near(q.fov_deg, 45.0f32)
+    assert near(q.elevation_deg, 22.0f32) && near(q.distance, 68.0f32) && near(q.fov_deg, 45.0f32)
+    assert q.clip_enabled && near(q.clip_radius, 24.0f32) && q.clip_dirty
     assert near(q.azimuth, 41.25f32 * std.f32.PI / 180.0f32)
     assert !q.time_mode_custom && !q.tweaks.has_exposure && !q.tweaks.has_saturation
     assert q.tweaks.has_tilt_shift && near(q.tweaks.tilt_shift, 0.35f32)
@@ -4823,4 +4830,478 @@ test "apply_material_pick: single, connected and box captures through the pick r
     let pb = apply_material_pick(mut q, set, registry, w, h)
     assert !pb && q.mat_pick_mode == MAT_PICK_NONE
     assert q.mat_state_label == "blue_stained_glass"
+}
+
+// ---------------------------------------------------------------------------
+// Diorama clip region (app/clip.blood + mesher clip + scans + recipe + Studio + settings)
+// ---------------------------------------------------------------------------
+
+test "clip model: active, contains, bounds, chunk intersect, from_pivot, same, describe" {
+    // Disabled clip: inactive, contains everything, every chunk may intersect.
+    let off = ClipRegion.off()
+    assert !off.enabled && !clip_active(off)
+    assert clip_contains(off, 0i32, 0i32, 0i32)
+    assert clip_contains(off, -9999i32, -64i32, 4321i32)
+    assert clip_chunk_maybe_intersects(off, 500i32, -500i32)
+    assert clip_shape_name(CLIP_SHAPE_CYLINDER) == "cylinder" && clip_shape_title(CLIP_SHAPE_BOX) == "Box"
+    assert resolve_clip_shape_arg("Cylinder") == .Some(CLIP_SHAPE_CYLINDER)
+    assert resolve_clip_shape_arg("box") == .Some(CLIP_SHAPE_BOX)
+    assert resolve_clip_shape_arg("sphere").is_none()
+    // Floor/ceil helpers (also negative values).
+    assert clip_floor(2.7f32) == 2i32 && clip_floor(-0.2f32) == -1i32 && clip_floor(-2.0f32) == -2i32
+    assert clip_ceil(2.1f32) == 3i32 && clip_ceil(-0.2f32) == 0i32 && clip_ceil(-2.0f32) == -2i32
+
+    // Cylinder r=2 around (0.0, 0.0): keeps cells whose centre (+0.5) is within distance 2.
+    let c = clip_from_pivot(CLIP_SHAPE_CYLINDER, [0.0f32, 64.9f32, 0.0f32], 2.0f32, 0.0f32, 0.0f32, -4i32, 4i32)
+    assert c.enabled && clip_active(c)
+    assert c.bottom_y == 60i32 && c.top_y == 68i32 && c.cx == 0.0f32 && c.cz == 0.0f32
+    assert clip_contains(c, 0i32, 64i32, 0i32)
+    // Boundary: centre (1.5, 0.5) distance sqrt(2.5) <= 2 kept; (1.5, 1.5) dist ~2.12 outside.
+    assert clip_contains(c, 1i32, 64i32, 0i32)
+    assert !clip_contains(c, 1i32, 64i32, 1i32)
+    // Centre (-1.5, 0.5) is distance ~1.58 <= 2 -> kept; (-1.5, -1.5) is outside.
+    assert clip_contains(c, -2i32, 64i32, 0i32)
+    assert !clip_contains(c, -2i32, 64i32, -2i32)
+    // Y range inclusive; outside Y false even directly under the center.
+    assert clip_contains(c, 0i32, 60i32, 0i32) && clip_contains(c, 0i32, 68i32, 0i32)
+    assert !clip_contains(c, 0i32, 59i32, 0i32) && !clip_contains(c, 0i32, 69i32, 0i32)
+
+    // Box half extents 3 x 1 around (8.0, -8.0), Y 10..20.
+    let b = clip_from_pivot(CLIP_SHAPE_BOX, [8.0f32, 10.0f32, -8.0f32], 5.0f32, 3.0f32, 1.0f32, 0i32, 10i32)
+    assert clip_active(b)
+    assert clip_contains(b, 5i32, 10i32, -8i32)   // centre (5.5,-7.5): dx -2.5, dz 0.5
+    assert clip_contains(b, 10i32, 20i32, -9i32)  // centre (10.5,-8.5): dx 2.5, dz -0.5
+    assert !clip_contains(b, 4i32, 10i32, -8i32)  // dx -3.5
+    assert !clip_contains(b, 5i32, 10i32, -7i32)  // centre z -6.5 -> dz 1.5
+    assert !clip_contains(b, 5i32, 9i32, -8i32) && !clip_contains(b, 5i32, 21i32, -8i32)
+
+    // Degenerate clips are not active.
+    assert !clip_active(clip_region_make(true, CLIP_SHAPE_CYLINDER, 0.0f32, 0.0f32, 0.0f32, 5.0f32, 5.0f32, 0i32, 10i32))
+    assert !clip_active(clip_region_make(true, CLIP_SHAPE_BOX, 0.0f32, 0.0f32, 5.0f32, 5.0f32, 0.0f32, 0i32, 10i32))
+    assert !clip_active(clip_region_make(true, CLIP_SHAPE_CYLINDER, 0.0f32, 0.0f32, 5.0f32, 5.0f32, 5.0f32, 10i32, 0i32))
+
+    // Bounds (inclusive block coords; conservative square for the cylinder).
+    let cb = clip_bounds(clip_region_make(true, CLIP_SHAPE_CYLINDER, 0.0f32, 0.0f32, 5.0f32, 0.0f32, 0.0f32, 54i32, 102i32))
+    assert cb.min_x == -5i32 && cb.max_x == 4i32 && cb.min_z == -5i32 && cb.max_z == 4i32
+    assert cb.min_y == 54i32 && cb.max_y == 102i32
+    let bb = clip_bounds(clip_region_make(true, CLIP_SHAPE_BOX, 0.0f32, 0.0f32, 0.0f32, 1.5f32, 1.5f32, 0i32, 10i32))
+    assert bb.min_x == -2i32 && bb.max_x == 1i32 && bb.min_z == -2i32 && bb.max_z == 1i32
+
+    // Chunk XZ intersection (16-block chunks, conservative at the boundary).
+    let cc = clip_region_make(true, CLIP_SHAPE_CYLINDER, 8.0f32, 8.0f32, 2.0f32, 0.0f32, 0.0f32, 0i32, 10i32)
+    assert clip_chunk_maybe_intersects(cc, 0i32, 0i32)
+    assert !clip_chunk_maybe_intersects(cc, 1i32, 0i32)
+    assert !clip_chunk_maybe_intersects(cc, 0i32, 1i32)
+    assert !clip_chunk_maybe_intersects(cc, -1i32, 0i32)
+    // Box chunk check.
+    let cbx = clip_region_make(true, CLIP_SHAPE_BOX, 8.0f32, 8.0f32, 0.0f32, 4.0f32, 4.0f32, 0i32, 10i32)
+    assert clip_chunk_maybe_intersects(cbx, 0i32, 0i32)
+    assert !clip_chunk_maybe_intersects(cbx, 1i32, 0i32)
+    assert !clip_chunk_maybe_intersects(cbx, 0i32, -1i32)
+
+    // Default diorama framing: cylinder r=26, -14..+34 around the pivot block Y.
+    let d = clip_from_pivot(CLIP_SHAPE_CYLINDER, [122.7f32, 70.9f32, -33.1f32], CLIP_DEFAULT_RADIUS, 28.0f32, 22.0f32, CLIP_DEFAULT_BOTTOM_OFF, CLIP_DEFAULT_TOP_OFF)
+    assert d.enabled && d.shape == CLIP_SHAPE_CYLINDER && d.radius == 26.0f32
+    assert d.cx == 122.7f32 && d.cz == -33.1f32 && d.bottom_y == 56i32 && d.top_y == 104i32
+    // Custom offsets via clip_from_pivot.
+    let f = clip_from_pivot(CLIP_SHAPE_BOX, [1.0f32, 64.0f32, 2.0f32], 10.0f32, 8.0f32, 6.0f32, -16i32, 40i32)
+    assert f.bottom_y == 48i32 && f.top_y == 104i32 && f.half_w == 8.0f32 && f.half_d == 6.0f32
+
+    // clip_same: disabled clips are always equal (pivot moves never remesh); active clips
+    // compare shape / range / extents / center.
+    let d_other = clip_region_make(false, CLIP_SHAPE_BOX, 99.0f32, 99.0f32, 5.0f32, 5.0f32, 5.0f32, 0i32, 1i32)
+    assert clip_same(off, d_other)
+    assert !clip_same(off, d)
+    assert clip_same(d, d)
+    assert !clip_same(d, clip_region_make(true, CLIP_SHAPE_CYLINDER, 122.7f32, -33.1f32, 27.0f32, 28.0f32, 22.0f32, 56i32, 104i32))
+    assert !clip_same(d, clip_region_make(true, CLIP_SHAPE_CYLINDER, 122.7f32, -33.1f32, 26.0f32, 28.0f32, 22.0f32, 55i32, 104i32))
+    assert !clip_same(d, clip_region_make(true, CLIP_SHAPE_CYLINDER, 123.7f32, -33.1f32, 26.0f32, 28.0f32, 22.0f32, 56i32, 104i32))
+    assert !clip_same(d, clip_region_make(true, CLIP_SHAPE_BOX, 122.7f32, -33.1f32, 26.0f32, 28.0f32, 22.0f32, 56i32, 104i32))
+    let bx1 = clip_region_make(true, CLIP_SHAPE_BOX, 0.0f32, 0.0f32, 0.0f32, 28.0f32, 22.0f32, 0i32, 10i32)
+    let bx2 = clip_region_make(true, CLIP_SHAPE_BOX, 0.0f32, 0.0f32, 0.0f32, 28.0f32, 21.0f32, 0i32, 10i32)
+    assert !clip_same(bx1, bx2)
+
+    // MeshClip conversion: disabled clip -> MesClip.none (mesher fast path); active carries radius^2.
+    assert !clip_to_mesh(off).enabled
+    let mc = clip_to_mesh(d)
+    assert mc.enabled && mc.shape == CLIP_SHAPE_CYLINDER && mc.cx == 122.7f32 && mc.cz == -33.1f32
+    assert near(mc.radius_sq, 26.0f32 * 26.0f32) && mc.bottom_y == 56i32 && mc.top_y == 104i32
+    assert mesh.MeshClip.contains(mc, 122i32, 70i32, -34i32) == clip_contains(d, 122i32, 70i32, -34i32)
+    assert mesh.MeshClip.contains(mc, 150i32, 70i32, -34i32) == clip_contains(d, 150i32, 70i32, -34i32)
+
+    // Log / info description.
+    assert clip_describe(d) == "cylinder r=26 center=(122.7,-33.1) y=[56..104]"
+    assert clip_describe(b) == "box 3x1 center=(8,-8) y=[10..20]"
+}
+
+test "clip args: --clip, --clip-y, --clip-center parsing and validation" {
+    let c = parse_clip_arg("cylinder,26")
+    assert c is .Some(ca) && ca.shape == CLIP_SHAPE_CYLINDER && near(ca.radius, 26.0f32) && near(ca.half_w, 28.0f32)
+    let c2 = parse_clip_arg("Cylinder, 24.5")
+    assert c2 is .Some(ca2) && near(ca2.radius, 24.5f32)
+    let b = parse_clip_arg("box,28,22")
+    assert b is .Some(ba) && ba.shape == CLIP_SHAPE_BOX && near(ba.half_w, 28.0f32) && near(ba.half_d, 22.0f32)
+    // Bad syntax / out-of-range extents / wrong arity / unknown shape.
+    assert parse_clip_arg("cylinder").is_none()
+    assert parse_clip_arg("cylinder,0").is_none()
+    assert parse_clip_arg("cylinder,-4").is_none()
+    assert parse_clip_arg("cylinder,513").is_none()
+    assert parse_clip_arg("cylinder,26,4").is_none()
+    assert parse_clip_arg("box,28").is_none()
+    assert parse_clip_arg("box,28,x").is_none()
+    assert parse_clip_arg("box,28,0").is_none()
+    assert parse_clip_arg("sphere,12").is_none()
+    assert parse_clip_arg("").is_none()
+
+    let y = parse_clip_y_arg("-16,40")
+    assert y is .Some(yo) && yo.0 == -16i32 && yo.1 == 40i32
+    assert parse_clip_y_arg("0, 0") is .Some(yz) && yz.0 == 0i32 && yz.1 == 0i32
+    assert parse_clip_y_arg("40,-16").is_none()
+    assert parse_clip_y_arg("-201,10").is_none()
+    assert parse_clip_y_arg("-10,201").is_none()
+    assert parse_clip_y_arg("12").is_none()
+    assert parse_clip_y_arg("a,b").is_none()
+    assert parse_clip_y_arg("1.5,20").is_none()
+
+    let cen = parse_clip_center_arg("499.5,-900")
+    assert cen is .Some(xz) && near(xz.0, 499.5f32) && near(xz.1, -900.0f32)
+    assert parse_clip_center_arg("10,20") is .Some(xz2) && near(xz2.0, 10.0f32) && near(xz2.1, 20.0f32)
+    assert parse_clip_center_arg("10").is_none()
+    assert parse_clip_center_arg("x,20").is_none()
+
+    // Settings normalization helpers.
+    assert clip_normalize_extent(0.5f32, 26.0f32) == 26.0f32
+    assert clip_normalize_extent(600.0f32, 26.0f32) == 26.0f32
+    assert near(clip_normalize_extent(30.0f32, 26.0f32), 30.0f32)
+    assert clip_clamp_i(-999i32, -200i32, 200i32) == -200i32
+    assert clip_clamp_i(10i32, -200i32, 200i32) == 10i32
+}
+
+test "clip recipe + studio controls: diorama_card enables cylinder 24, others disable; toggle/cycle/sliders/center" {
+    let presets = scene.builtin_presets()
+    // Recipe specs: only diorama_card enables the clip (tuned cylinder r=24, -14..+30 framing).
+    let i: u64 = 0u64
+    while i < recipe_count() {
+        let r = recipe_spec(i)
+        if i == 0u64 {
+            assert r.clip_enabled && r.clip_shape == CLIP_SHAPE_CYLINDER
+            assert near(r.clip_radius, 24.0f32) && r.clip_bottom_off == -14i32 && r.clip_top_off == 30i32
+        } else {
+            assert !r.clip_enabled
+        }
+        i += 1u64
+    }
+    let q = QuickState.new()
+    assert !q.clip_enabled && q.clip_shape == CLIP_SHAPE_CYLINDER && near(q.clip_radius, 26.0f32)
+    assert q.clip_bottom_off == -14i32 && q.clip_top_off == 34i32 && q.clip_center_on_pivot
+    assert q.clip_label == "Off" && !clip_active(q.clip_region())
+    q.pivot = [100.4f32, 70.2f32, 200.6f32]
+    q.pivot_base_y = 70.2f32
+
+    // Applying diorama_card enables the clip centered on the pivot; dirty flag set for the loop.
+    q.apply_recipe(0u64, presets.view_of())
+    assert q.clip_enabled && q.clip_shape == CLIP_SHAPE_CYLINDER && near(q.clip_radius, 24.0f32)
+    assert q.clip_center_on_pivot && q.clip_dirty
+    let cr = q.clip_region()
+    assert cr.enabled && cr.cx == 100.4f32 && cr.cz == 200.6f32 && cr.bottom_y == 56i32 && cr.top_y == 100i32
+    assert q.clip_label == "cylinder r=24 center=(100.4,200.6) y=[56..100]"
+
+    // Manual preset switch keeps the clip (clip is a framing control; recipes set it explicitly).
+    q.clip_dirty = false
+    q.set_look("noir", presets.view_of())
+    assert q.clip_enabled && q.clip_dirty == false
+    // Switching to another recipe disables the clip (and marks dirty so the loop remeshes).
+    q.apply_recipe(1u64, presets.view_of())
+    assert !q.clip_enabled && !clip_active(q.clip_region()) && q.clip_dirty && q.clip_label == "Off"
+    q.clip_dirty = false
+
+    // Studio Camera tab: Clip region section rows (toggle, shape, radius, bottom, top, center, label).
+    q.set_studio_tab(2u64)
+    let panel = Rect.new(48.0f32, 48.0f32, 320.0f32, 660.0f32)
+    let view = Rect.new(49.0f32, 88.0f32, 318.0f32, 600.0f32)
+    let rows = studio_build_rows(q, panel, view)
+    let has_clip_toggle: bool = false
+    let has_clip_shape: bool = false
+    let has_radius: bool = false
+    let has_bottom: bool = false
+    let has_top: bool = false
+    let has_center: bool = false
+    let has_info: bool = false
+    let has_sec: bool = false
+    let ri: u64 = 0u64
+    while ri < rows.n {
+        let r = rows.items[ri]
+        if r.kind == RK_SECTION && r.id == SEC_CAM_CLIP { has_sec = true && studio_section_label(SEC_CAM_CLIP) == "Clip region" }
+        if r.kind == RK_TOGGLE && r.id == CID_G_CLIP { has_clip_toggle = true && studio_toggle_label(CID_G_CLIP) == "Clip region" }
+        if r.kind == RK_CYCLE && r.id == CID_C_CLIP_SHAPE { has_clip_shape = true && studio_cycle_label(CID_C_CLIP_SHAPE) == "Shape" && studio_cycle_value(q, CID_C_CLIP_SHAPE) == "Cylinder" }
+        if r.kind == RK_SLIDER && r.id == CID_T_CLIP_RADIUS { has_radius = true }
+        if r.kind == RK_SLIDER && r.id == CID_T_CLIP_BOTTOM { has_bottom = true }
+        if r.kind == RK_SLIDER && r.id == CID_T_CLIP_TOP { has_top = true }
+        if r.kind == RK_BUTTON && r.id == CID_B_CLIP_CENTER { has_center = true && studio_button_label(CID_B_CLIP_CENTER, 0u32) == "Center on pivot" }
+        if r.kind == RK_INFO && r.id == I_CLIP { has_info = true && studio_info_label(I_CLIP) == "Clip" && studio_info_value(q, StudioInfo.new(), I_CLIP) == "Off" }
+        ri += 1u64
+    }
+    assert has_sec && has_clip_toggle && has_clip_shape && has_radius && has_bottom && has_top && has_center && has_info
+
+    // Toggle on (click) -> enabled, dirty, label refreshed, settings rev bumped.
+    let rev0: u64 = q.settings_rev
+    studio_control_click(mut q, CID_G_CLIP, 0u32, false, presets.view_of())
+    assert q.clip_enabled && q.clip_dirty && q.clip_label == "cylinder r=26 center=(100.4,200.6) y=[56..104]"
+    assert q.settings_rev == rev0 + 1u64
+    assert studio_info_value(q, StudioInfo.new(), I_CLIP) == "cylinder r=26 center=(100.4,200.6) y=[56..104]"
+
+    // Shape cycle -> Box: row list swaps Radius for Half width / Half depth.
+    q.clip_dirty = false
+    studio_control_click(mut q, CID_C_CLIP_SHAPE, 0u32, false, presets.view_of())
+    assert q.clip_shape == CLIP_SHAPE_BOX && q.clip_dirty
+    assert studio_cycle_value(q, CID_C_CLIP_SHAPE) == "Box" && studio_cycle_active(q, CID_C_CLIP_SHAPE)
+    let rows2 = studio_build_rows(q, panel, view)
+    let box_w: bool = false
+    let box_d: bool = false
+    let box_r: bool = false
+    let rj: u64 = 0u64
+    while rj < rows2.n {
+        let r = rows2.items[rj]
+        if r.kind == RK_SLIDER && r.id == CID_T_CLIP_HALF_W { box_w = true }
+        if r.kind == RK_SLIDER && r.id == CID_T_CLIP_HALF_D { box_d = true }
+        if r.kind == RK_SLIDER && r.id == CID_T_CLIP_RADIUS { box_r = true }
+        rj += 1u64
+    }
+    assert box_w && box_d && !box_r
+    assert studio_slider_label(CID_T_CLIP_HALF_W) == "Half width" && studio_slider_label(CID_T_CLIP_HALF_D) == "Half depth"
+    assert near(studio_slider_value(q, CID_T_CLIP_HALF_W), 28.0f32) && near(studio_slider_min(CID_T_CLIP_HALF_W), 8.0f32) && near(studio_slider_max(CID_T_CLIP_HALF_W), 120.0f32)
+    // Cycle back to Cylinder (left-arrow/prev behaves the same for a two-state cycle).
+    studio_control_click(mut q, CID_C_CLIP_SHAPE, 0u32, true, presets.view_of())
+    assert q.clip_shape == CLIP_SHAPE_CYLINDER
+
+    // Clip sliders: sane ranges, whole-block values, no dirty flag while dragging.
+    q.clip_dirty = false
+    assert studio_slider_label(CID_T_CLIP_RADIUS) == "Radius" && studio_slider_suffix(CID_T_CLIP_RADIUS) == " b"
+    assert near(studio_slider_min(CID_T_CLIP_RADIUS), 8.0f32) && near(studio_slider_max(CID_T_CLIP_RADIUS), 120.0f32)
+    assert studio_slider_label(CID_T_CLIP_BOTTOM) == "Bottom offset" && studio_slider_label(CID_T_CLIP_TOP) == "Top offset"
+    assert near(studio_slider_min(CID_T_CLIP_BOTTOM), -80.0f32) && near(studio_slider_max(CID_T_CLIP_BOTTOM), 0.0f32)
+    assert near(studio_slider_min(CID_T_CLIP_TOP), 0.0f32) && near(studio_slider_max(CID_T_CLIP_TOP), 120.0f32)
+    let track = Rect.new(0.0f32, 0.0f32, 100.0f32, 30.0f32)
+    studio_slider_set(mut q, CID_T_CLIP_RADIUS, studio_slider_value_from_x(CID_T_CLIP_RADIUS, 50.0f32, track))
+    assert near(q.clip_radius, 64.0f32) && !q.clip_dirty && q.clip_label == "cylinder r=26 center=(100.4,200.6) y=[56..104]"
+    // Drag end (mouse up -> clip_drag_end) refreshes the label and marks dirty.
+    q.studio_drag_id = CID_T_CLIP_RADIUS
+    let rev1: u64 = q.settings_rev
+    q.clip_drag_end()
+    q.studio_drag_id = 0u32
+    assert q.clip_dirty && q.clip_label == "cylinder r=64 center=(100.4,200.6) y=[56..104]" && q.settings_rev == rev1 + 1u64
+    studio_slider_set(mut q, CID_T_CLIP_BOTTOM, -30.0f32)
+    studio_slider_set(mut q, CID_T_CLIP_TOP, 45.0f32)
+    q.studio_drag_id = CID_T_CLIP_BOTTOM
+    q.clip_drag_end()
+    q.clip_drag_end() // idempotent for non-clip sliders
+    q.studio_drag_id = 0u32
+    assert q.clip_bottom_off == -30i32 && q.clip_top_off == 45i32
+    assert q.clip_region().bottom_y == 40i32 && q.clip_region().top_y == 115i32
+    // Double-click reset restores default radius and marks dirty.
+    q.clip_dirty = false
+    studio_slider_reset(mut q, CID_T_CLIP_RADIUS)
+    assert near(q.clip_radius, 26.0f32) && q.clip_dirty
+    studio_slider_reset(mut q, CID_T_CLIP_BOTTOM)
+    studio_slider_reset(mut q, CID_T_CLIP_TOP)
+    assert q.clip_bottom_off == -14i32 && q.clip_top_off == 34i32
+    // Non-clip slider drag end is a no-op for the clip.
+    q.clip_dirty = false
+    q.studio_drag_id = CID_T_FOV
+    q.clip_drag_end()
+    q.studio_drag_id = 0u32
+    assert !q.clip_dirty
+
+    // Explicit center (--clip-center): clip_region uses clip_cx/cz; Center on pivot re-follows.
+    q.clip_center_on_pivot = false
+    q.clip_cx = 10.0f32
+    q.clip_cz = 20.0f32
+    assert q.clip_region().cx == 10.0f32 && q.clip_region().cz == 20.0f32
+    q.clip_dirty = false
+    q.refresh_clip_label()
+    assert q.clip_label == "cylinder r=26 center=(10,20) y=[56..104]"
+    studio_control_click(mut q, CID_B_CLIP_CENTER, 0u32, false, presets.view_of())
+    assert q.clip_center_on_pivot && q.clip_dirty
+    assert q.clip_region().cx == 100.4f32 && q.clip_region().cz == 200.6f32
+    assert q.clip_label == "cylinder r=26 center=(100.4,200.6) y=[56..104]"
+
+    // Apply shot: a pivot-following clip re-centers on the shot pivot (clip_dirty set).
+    q.shot_n = 1u64
+    q.shot_centers[0u64] = [150.0f32, 70.0f32, 220.0f32]
+    q.shot_counts[0u64] = 100u64
+    q.shot_labels[0u64] = "White Concrete · 100 blocks"
+    q.clip_dirty = false
+    q.apply_shot(0u64)
+    assert q.clip_dirty && q.clip_label == "cylinder r=26 center=(150,220) y=[56..104]"
+    assert q.clip_region().cx == 150.0f32 && q.clip_region().cz == 220.0f32
+    // With an explicit (non-following) center, a shot does not move the clip.
+    q.clip_center_on_pivot = false
+    q.clip_cx = 10.0f32
+    q.clip_cz = 20.0f32
+    q.clip_dirty = false
+    q.apply_shot(0u64)
+    assert !q.clip_dirty && q.clip_region().cx == 10.0f32
+
+    // Reset all settings clears the clip to its default (disabled cylinder r=26 -14..+34).
+    q.clip_enabled = true
+    studio_slider_set(mut q, CID_T_CLIP_RADIUS, 80.0f32)
+    q.reset_all_settings(presets.view_of())
+    assert !q.clip_enabled && q.clip_shape == CLIP_SHAPE_CYLINDER && near(q.clip_radius, 26.0f32)
+    assert q.clip_bottom_off == -14i32 && q.clip_top_off == 34i32 && q.clip_center_on_pivot && q.clip_label == "Off"
+}
+
+test "clip settings: persistence round-trip + normalization + QuickState snapshot" {
+    let s = AppSettings {
+        clip_enabled: true,
+        clip_shape: "box",
+        clip_radius: 30.0f32,
+        clip_half_w: 12.5f32,
+        clip_half_d: 9.0f32,
+        clip_bottom_off: -20i32,
+        clip_top_off: 40i32,
+    }
+    let back = decode_app_settings(encode_app_settings(s))
+    assert back == s
+    assert back.clip_enabled && back.clip_shape == "box" && near(back.clip_radius, 30.0f32)
+    assert near(back.clip_half_w, 12.5f32) && near(back.clip_half_d, 9.0f32)
+    assert back.clip_bottom_off == -20i32 && back.clip_top_off == 40i32
+    // Fresh install defaults: clip off, cylinder, 26 / 28 / 22, -14..34.
+    let d = AppSettings {}
+    assert !d.clip_enabled && d.clip_shape == "cylinder" && near(d.clip_radius, 26.0f32)
+    assert near(d.clip_half_w, 28.0f32) && near(d.clip_half_d, 22.0f32) && d.clip_bottom_off == -14i32 && d.clip_top_off == 34i32
+    assert decode_app_settings("{}") == d
+    // Missing clip keys in an older settings file keep the defaults.
+    let old = decode_app_settings("{\"theme\":\"light\",\"clip_enabled\":true}")
+    assert old.theme == "light" && old.clip_enabled && old.clip_shape == "cylinder" && near(old.clip_radius, 26.0f32)
+    // Normalization: unknown shape -> cylinder, out-of-range extents -> defaults, offsets clamp,
+    // inverted Y range -> defaults.
+    let bad = decode_app_settings("{\"clip_shape\":\"blob\",\"clip_radius\":9999,\"clip_half_w\":-3,\"clip_half_d\":0,\"clip_bottom_off\":-999,\"clip_top_off\":40}")
+    assert bad.clip_shape == "cylinder" && near(bad.clip_radius, 26.0f32)
+    assert near(bad.clip_half_w, 28.0f32) && near(bad.clip_half_d, 22.0f32)
+    assert bad.clip_bottom_off == -200i32 && bad.clip_top_off == 40i32
+    let inv = decode_app_settings("{\"clip_bottom_off\":20,\"clip_top_off\":-5}")
+    assert inv.clip_bottom_off == -14i32 && inv.clip_top_off == 34i32
+    let lenient = decode_app_settings("{\"clip_shape\":\"Cylinder\",\"clip_radius\":12.0,\"clip_bottom_off\":-10,\"clip_top_off\":20}")
+    assert lenient.clip_shape == "cylinder" && near(lenient.clip_radius, 12.0f32) && lenient.clip_bottom_off == -10i32 && lenient.clip_top_off == 20i32
+
+    // QuickState snapshot -> settings -> back (shape stored as a lowercase name).
+    let q = QuickState.new()
+    q.clip_enabled = true
+    q.clip_shape = CLIP_SHAPE_BOX
+    q.clip_half_w = 14.0f32
+    q.clip_half_d = 10.0f32
+    q.clip_bottom_off = -18i32
+    q.clip_top_off = 36i32
+    let snap: AppSettings = q.to_settings()
+    assert snap.clip_enabled && snap.clip_shape == "box" && near(snap.clip_half_w, 14.0f32) && near(snap.clip_half_d, 10.0f32)
+    assert snap.clip_bottom_off == -18i32 && snap.clip_top_off == 36i32
+    let rt = decode_app_settings(encode_app_settings(snap))
+    assert rt == snap
+    q.clip_shape = CLIP_SHAPE_CYLINDER
+    assert q.to_settings().clip_shape == "cylinder"
+}
+
+test "clip scans: emissive, water/metal, state counts and Find-a-shot ignore clipped-out blocks" {
+    let registry = mcdata.BlockStateRegistry.new()
+    let concrete_id = registry.intern("minecraft:white_concrete", Vec.new<mcdata.Property>())
+    let lantern_id = registry.intern("minecraft:lantern", Vec.new<mcdata.Property>())
+    let water_id = registry.intern("minecraft:water", Vec.new<mcdata.Property>())
+    let gold_id = registry.intern("minecraft:gold_block", Vec.new<mcdata.Property>())
+    // Chunk (0,0) placements (idx = y*256 + z*16 + x): near group at x=0, far group at x=10.
+    // Near: concrete (0,0,0), lantern (0,1,0), water (0,2,0), gold (0,3,0).
+    // Far:  concrete (10,0,0), lantern (10,1,0), water (10,9,0), gold (10,9,1).
+    let set = mat_synthetic_set(mut registry, [
+        (0u64, concrete_id), (256u64, lantern_id), (512u64, water_id), (768u64, gold_id),
+        (10u64, concrete_id), (266u64, lantern_id), (2314u64, water_id), (2325u64, gold_id),
+    ])
+    let coords: Vec<(i32, i32)> = []
+    coords.push((0i32, 0i32))
+    let pivot: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
+    // Cylinder around (1.0, 1.0) radius 3, Y 0..10: keeps x,z in 0..2 around the near group only.
+    let clip = clip_from_pivot(CLIP_SHAPE_CYLINDER, [0.5f32, 0.0f32, 0.5f32], 3.0f32, 0.0f32, 0.0f32, 0i32, 10i32)
+    assert clip_contains(clip, 0i32, 9i32, 0i32) && !clip_contains(clip, 10i32, 0i32, 0i32)
+
+    // Emissive: base 2 lanterns; clipped only the near lantern at (0,1,0).
+    let none_rules: [MaterialRule] = []
+    let e0 = collect_emissive_candidates_rules_clip(set, coords, registry, pivot, none_rules, ClipRegion.off())
+    assert e0.1 == 2u64 && e0.0.len() == 2u64 && e0.2.view_of()[0u64] == "lantern" && e0.3.view_of()[0u64] == 2u64
+    let e1 = collect_emissive_candidates_rules_clip(set, coords, registry, pivot, none_rules, clip)
+    assert e1.1 == 1u64 && e1.0.len() == 1u64 && e1.2.view_of()[0u64] == "lantern" && e1.3.view_of()[0u64] == 1u64
+    let lc = e1.0.view_of()[0u64]
+    assert near(lc.pos[0u64], 0.5f32) && near(lc.pos[1u64], 1.5f32) && near(lc.pos[2u64], 0.5f32)
+
+    // Water / metal: base counts 2 each, water level = far water top y=10; clipped -> 1 each, level 3.
+    let w0 = scan_water_metal_rules_clip(set, coords, registry, none_rules, ClipRegion.off())
+    assert w0.has_water && w0.water_blocks == 2u64 && w0.metal_blocks == 2u64 && near(w0.water_level, 10.0f32)
+    let w1 = scan_water_metal_rules_clip(set, coords, registry, none_rules, clip)
+    assert w1.has_water && w1.water_blocks == 1u64 && w1.metal_blocks == 1u64 && near(w1.water_level, 3.0f32)
+    // Y-range cut 0..1: near water (y=2) and gold (y=3) are cut away too -> no water, no metal.
+    let ycut = clip_from_pivot(CLIP_SHAPE_CYLINDER, [0.5f32, 0.0f32, 0.5f32], 3.0f32, 0.0f32, 0.0f32, 0i32, 1i32)
+    let w2 = scan_water_metal_rules_clip(set, coords, registry, none_rules, ycut)
+    assert !w2.has_water && w2.water_blocks == 0u64 && w2.metal_blocks == 0u64 && near(w2.water_level, -1000.0f32)
+
+    // State inventory: base 2 of each; clipped 1 of each; Y cut 0..1 leaves concrete + lantern.
+    let s0 = scan_state_counts_clip(set, coords, registry, ClipRegion.off())
+    assert s0.len() == 4u64
+    let s1 = scan_state_counts_clip(set, coords, registry, clip)
+    assert s1.len() == 4u64
+    let k: u64 = 0u64
+    while k < s1.len() {
+        assert s1.view_of()[k].count == 1u64
+        k += 1u64
+    }
+    let s2 = scan_state_counts_clip(set, coords, registry, ycut)
+    assert s2.len() == 2u64 && s2.view_of()[0u64].count == 1u64 && s2.view_of()[1u64].count == 1u64
+
+    // Find-a-shot: two chunks, each with an interesting white-concrete block; a clip covering
+    // only chunk (0,0) drops the far chunk's candidate (clipped-away builds are not offered).
+    let reg2 = mcdata.BlockStateRegistry.new()
+    let wc_id = reg2.intern("minecraft:white_concrete", Vec.new<mcdata.Property>())
+    let air2 = reg2.intern("minecraft:air", Vec.new<mcdata.Property>())
+    // Chunk (0,0): concrete at world (1,0,1); chunk (1,0): concrete at world (26,0,4).
+    let cells0: Vec<u32> = Vec.filled(4096u64, air2)
+    let c0v = cells0.slice_mut(0u64, 4096u64)
+    c0v[1u64 * 16u64 + 1u64] = wc_id
+    let cells1: Vec<u32> = Vec.filled(4096u64, air2)
+    let c1v = cells1.slice_mut(0u64, 4096u64)
+    c1v[4u64 * 16u64 + 10u64] = wc_id
+    let sec0 = mesh.SectionData {
+        y: 0i32, uniform: false, uniform_state: air2, cells: cells0,
+        biome_palette: Vec.new<str>(), biome_uniform: true, biome_cells: Vec.new<u16>(),
+    }
+    let sec1 = mesh.SectionData {
+        y: 0i32, uniform: false, uniform_state: air2, cells: cells1,
+        biome_palette: Vec.new<str>(), biome_uniform: true, biome_cells: Vec.new<u16>(),
+    }
+    let set2 = mesh.ChunkSet.new()
+    set2.insert(mesh.ChunkData { cx: 0i32, cz: 0i32, sections: [sec0] })
+    set2.insert(mesh.ChunkData { cx: 1i32, cz: 0i32, sections: [sec1] })
+    let coords2: Vec<(i32, i32)> = []
+    coords2.push((0i32, 0i32))
+    coords2.push((1i32, 0i32))
+    let out0: Vec<ShotCandidate> = Vec.with_capacity<ShotCandidate>(5u64)
+    scan_shots_into(set2, coords2, reg2, mut out0, ClipRegion.off())
+    let base_n: u64 = out0.len()
+    // Both candidates are in different chunks (centers ~ (1.5,0.5,1.5) and (26.5,0.5,4.5)) and
+    // their orbit eyes are in empty air, so both survive the clearance check.
+    assert base_n >= 1u64
+    let out1: Vec<ShotCandidate> = Vec.with_capacity<ShotCandidate>(5u64)
+    let far_clip = clip_region_make(true, CLIP_SHAPE_CYLINDER, 26.5f32, 4.5f32, 3.0f32, 0.0f32, 0.0f32, -10i32, 10i32)
+    scan_shots_into(set2, coords2, reg2, mut out1, far_clip)
+    assert out1.len() == 1u64
+    let sc = out1.view_of()[0u64]
+    assert sc.chunk_cx == 1i32 && near(sc.center[0u64], 26.5f32) && near(sc.center[2u64], 4.5f32)
+    assert sc.count == 1u64 && sc.dominant == "white_concrete"
+    // Clip covering only the near chunk: the only candidate is the near block at (1,0,1).
+    let near_clip = clip_region_make(true, CLIP_SHAPE_CYLINDER, 1.5f32, 1.5f32, 3.0f32, 0.0f32, 0.0f32, -10i32, 10i32)
+    let out2: Vec<ShotCandidate> = Vec.with_capacity<ShotCandidate>(5u64)
+    scan_shots_into(set2, coords2, reg2, mut out2, near_clip)
+    assert out2.len() == 1u64 && out2.view_of()[0u64].chunk_cx == 0i32
+    assert near(out2.view_of()[0u64].center[0u64], 1.5f32) && near(out2.view_of()[0u64].center[2u64], 1.5f32)
+    // Clip that cuts stationary world: empty output buffer when nothing interesting is inside.
+    let empty_clip = clip_region_make(true, CLIP_SHAPE_CYLINDER, 8.0f32, 8.0f32, 2.0f32, 0.0f32, 0.0f32, -10i32, 10i32)
+    let out3: Vec<ShotCandidate> = Vec.with_capacity<ShotCandidate>(5u64)
+    out3.push(ShotCandidate { center: [0.0f32, 0.0f32, 0.0f32], count: 9u64, dominant: "x", label: "x", chunk_cx: 0i32, chunk_cz: 0i32 })
+    scan_shots_into(set2, coords2, reg2, mut out3, empty_clip)
+    assert out3.len() == 0u64
 }

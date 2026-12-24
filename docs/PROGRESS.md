@@ -182,7 +182,32 @@ is left uncommitted:
       `camera_pick_ray`/`raycast_blocks` DDA, rules list, clear all); 110 mesh/gpu/app tests (+19),
       lint 0, captures `m15-*`. Still open: per-block emissive surface gain (needs vertex data), brush
       painting, per-world/scene rules, undo, rules list > 10 rows shown.
-- [ ] **Diorama clip region** (box/cylinder cut) + clip-region frame helper (needed for studio diorama cards).
+- [x] **Diorama clip region** (2026-12-23, M17): world cut to a cylinder or box with an inclusive
+      Y range, hard cut edges + closed underside. `app/clip.blood` (`ClipRegion`/`ClipShape`/`ClipArg`,
+      `clip_active`/`clip_contains` on block cells at centre +0.5, `clip_chunk_maybe_intersects`,
+      `clip_bounds`, `clip_from_pivot` (default cylinder r=26, −14..+34), `clip_same`,
+      `clip_to_mesh`, `clip_describe`, CLI parsers); `mesh/clip.blood` `MeshClip` + `mesh_chunk_clip`/
+      `mesh_chunk_at_clip` (clipped blocks are air for emission/culling/AO across section/chunk
+      borders + overrides; outside chunks/sections skip; existing signatures keep `MeshClip.none()`);
+      every region scan clip-aware (emissive lights, water/metal + water level, Find-a-shot stats +
+      camera clearance, Materials state inventory); clip remesh via `remesh_region` without chunk
+      re-decode (`clip: enabled cylinder r=24 center=(499.3,899.8) y=[54..98], 15 chunks (14
+      meshed), 18626 quads (157 ms)`; radius 5 remeshes 66–240 ms on, 433–540 ms off); Studio Camera
+      tab `Clip region` section (toggle, Shape cycle, Radius or Half width/depth 8..120, Bottom/Top
+      offset −80..0 / 0..120, `Center on pivot`, cached `Clip` info row; sliders apply on drag end);
+      `diorama_card` recipe = clip cylinder r=24 around the pivot, −14..+30, camera elev 22 / dist
+      68 (other recipes clip off; `set_look` keeps the clip); CLI `--clip cylinder,R|box,HW,HD`,
+      `--clip-y BOT,TOP`, `--clip-center X,Z`, `--no-clip` (`--clip` > recipe > settings > off);
+      settings `clip_enabled/clip_shape/clip_radius/clip_half_w/clip_half_d/clip_bottom_off/
+      clip_top_off` round-trip. 197 workspace tests (+9: 4 mesh, 5 app), lint 0, check ok, debug
+      layer clean, `--frames 60` with/without clip exit 0, demos exit 0, 20 s idle flat (316.5 MB),
+      3× clip toggles bounded (329→470s→345 MB after settle, exit 0), no-clip radius-4 geometry
+      unchanged (607,395 quads, still mean diff 2.54/255 vs `still-diorama-card.png`), PT clip still
+      works. Captures `m17-diorama-floating.png`, `m17-diorama-floating-pt.png`,
+      `m17-clip-golden.png`, `m17-clip-box.png`, `m17-ui-clip.png` (+ `-box`/`-radius`). Still open:
+      clip-region frame helpers ("frame clip region" / "fit clip region to frame" / "copy region
+      from selected bounds", P1), soft cut feather, viewport outline/gizmo + drag center, multi-region,
+      no mist in PT.
 - [ ] **Dimensions switcher**, mini-map, bookmarks.
 
 ### Output (M6 remainder)

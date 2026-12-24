@@ -954,19 +954,22 @@ priv fn neighbor_state(
 
 /// Neighbor state info at section-local block coords (may fall outside 0..15): fast per-section
 /// info grid inside the section, `state_at_local`/`ChunkSet` across section/chunk edges, and
-/// the sentinel 0 (air-like) for missing neighbors.
+/// the sentinel 0 (air-like) for missing neighbors. With an active clip (`clip_on`) a block
+/// outside the clip reads as information 0 (air) wherever it lives, and the per-section grid
+/// holds 0 for clipped cells inside the section too (built with the clip at section start).
 @inline(always)
 priv fn neighbor_info(
     sec: view SectionData, chunk: view ChunkData, world: ChunkSet,
     grid: [u32], uniform_info: u32, info_table: [u32],
     lx: i32, ly: i32, lz: i32,
     ov: view MatOverrides, ov_on: bool, table: view MeshTable,
+    clip: MeshClip, clip_on: bool,
     chunk_wx0: i32, sec_wy0: i32, chunk_wz0: i32,
 ) -> u32 {
     if lx >= 0i32 && lx < 16i32 && ly >= 0i32 && ly < 16i32 && lz >= 0i32 && lz < 16i32 {
-        // A 4096-entry grid holds effective (override-aware) info for every cell; uniform
-        // sections only build one when an override touches their state, otherwise they read
-        // the constant `uniform_info`.
+        // A 4096-entry grid holds effective (override/clip-aware) info for every cell; uniform
+        // sections only build one when an override or the clip touches them, otherwise they
+        // read the constant `uniform_info`.
         if grid.len() == 4096u64 {
             let idx = ly.to_u64() * 256u64 + lz.to_u64() * 16u64 + lx.to_u64()
             return grid[idx]
@@ -979,6 +982,9 @@ priv fn neighbor_info(
     let wx = chunk_wx0 + lx
     let wy = sec_wy0 + ly
     let wz = chunk_wz0 + lz
+    if clip_on && !MeshClip.contains(clip, wx, wy, wz) {
+        return 0u32
+    }
     match neighbor_state(chunk, world, wx, wy, wz) {
         .Some(nid) => {
             let bid: u32 = info_table[nid.to_u64()]
@@ -999,11 +1005,12 @@ priv fn sec_opaque_at(
     grid: [u32], uniform_info: u32, info_table: [u32],
     lx: i32, ly: i32, lz: i32,
     ov: view MatOverrides, ov_on: bool, table: view MeshTable,
+    clip: MeshClip, clip_on: bool,
     chunk_wx0: i32, sec_wy0: i32, chunk_wz0: i32,
 ) -> bool {
     let ni = neighbor_info(
         sec, chunk, world, grid, uniform_info, info_table, lx, ly, lz,
-        ov, ov_on, table, chunk_wx0, sec_wy0, chunk_wz0,
+        ov, ov_on, table, clip, clip_on, chunk_wx0, sec_wy0, chunk_wz0,
     )
     (ni & 1u32) != 0u32
 }
@@ -1032,6 +1039,7 @@ priv fn ao_level(
     grid: [u32], uniform_info: u32, info_table: [u32],
     lx: i32, ly: i32, lz: i32, dir: (i32, i32, i32), px: f32, py: f32, pz: f32,
     ov: view MatOverrides, ov_on: bool, table: view MeshTable,
+    clip: MeshClip, clip_on: bool,
     chunk_wx0: i32, sec_wy0: i32, chunk_wz0: i32,
 ) -> u8 {
     let (dx, dy, dz) = dir
@@ -1044,29 +1052,29 @@ priv fn ao_level(
     if dx != 0i32 {
         let sy: i32 = if py > 0.5f32 { 1i32 } else { -1i32 }
         let sz: i32 = if pz > 0.5f32 { 1i32 } else { -1i32 }
-        s1 = sec_opaque_at(sec, chunk, world, grid, uniform_info, info_table, bx, by + sy, bz, ov, ov_on, table, chunk_wx0, sec_wy0, chunk_wz0)
-        s2 = sec_opaque_at(sec, chunk, world, grid, uniform_info, info_table, bx, by, bz + sz, ov, ov_on, table, chunk_wx0, sec_wy0, chunk_wz0)
+        s1 = sec_opaque_at(sec, chunk, world, grid, uniform_info, info_table, bx, by + sy, bz, ov, ov_on, table, clip, clip_on, chunk_wx0, sec_wy0, chunk_wz0)
+        s2 = sec_opaque_at(sec, chunk, world, grid, uniform_info, info_table, bx, by, bz + sz, ov, ov_on, table, clip, clip_on, chunk_wx0, sec_wy0, chunk_wz0)
         co = sec_opaque_at(
             sec, chunk, world, grid, uniform_info, info_table, bx, by + sy, bz + sz,
-            ov, ov_on, table, chunk_wx0, sec_wy0, chunk_wz0,
+            ov, ov_on, table, clip, clip_on, chunk_wx0, sec_wy0, chunk_wz0,
         )
     } else if dy != 0i32 {
         let sx: i32 = if px > 0.5f32 { 1i32 } else { -1i32 }
         let sz: i32 = if pz > 0.5f32 { 1i32 } else { -1i32 }
-        s1 = sec_opaque_at(sec, chunk, world, grid, uniform_info, info_table, bx + sx, by, bz, ov, ov_on, table, chunk_wx0, sec_wy0, chunk_wz0)
-        s2 = sec_opaque_at(sec, chunk, world, grid, uniform_info, info_table, bx, by, bz + sz, ov, ov_on, table, chunk_wx0, sec_wy0, chunk_wz0)
+        s1 = sec_opaque_at(sec, chunk, world, grid, uniform_info, info_table, bx + sx, by, bz, ov, ov_on, table, clip, clip_on, chunk_wx0, sec_wy0, chunk_wz0)
+        s2 = sec_opaque_at(sec, chunk, world, grid, uniform_info, info_table, bx, by, bz + sz, ov, ov_on, table, clip, clip_on, chunk_wx0, sec_wy0, chunk_wz0)
         co = sec_opaque_at(
             sec, chunk, world, grid, uniform_info, info_table, bx + sx, by, bz + sz,
-            ov, ov_on, table, chunk_wx0, sec_wy0, chunk_wz0,
+            ov, ov_on, table, clip, clip_on, chunk_wx0, sec_wy0, chunk_wz0,
         )
     } else {
         let sx: i32 = if px > 0.5f32 { 1i32 } else { -1i32 }
         let sy: i32 = if py > 0.5f32 { 1i32 } else { -1i32 }
-        s1 = sec_opaque_at(sec, chunk, world, grid, uniform_info, info_table, bx + sx, by, bz, ov, ov_on, table, chunk_wx0, sec_wy0, chunk_wz0)
-        s2 = sec_opaque_at(sec, chunk, world, grid, uniform_info, info_table, bx, by + sy, bz, ov, ov_on, table, chunk_wx0, sec_wy0, chunk_wz0)
+        s1 = sec_opaque_at(sec, chunk, world, grid, uniform_info, info_table, bx + sx, by, bz, ov, ov_on, table, clip, clip_on, chunk_wx0, sec_wy0, chunk_wz0)
+        s2 = sec_opaque_at(sec, chunk, world, grid, uniform_info, info_table, bx, by + sy, bz, ov, ov_on, table, clip, clip_on, chunk_wx0, sec_wy0, chunk_wz0)
         co = sec_opaque_at(
             sec, chunk, world, grid, uniform_info, info_table, bx + sx, by + sy, bz,
-            ov, ov_on, table, chunk_wx0, sec_wy0, chunk_wz0,
+            ov, ov_on, table, clip, clip_on, chunk_wx0, sec_wy0, chunk_wz0,
         )
     }
     if s1 && s2 {
@@ -1075,6 +1083,15 @@ priv fn ao_level(
     let occ: i32 = (if s1 { 1i32 } else { 0i32 }) + (if s2 { 1i32 } else { 0i32 })
         + (if co { 1i32 } else { 0i32 })
     (3i32 - occ).to_u8()
+}
+
+/// Empty result buffers (absent chunk or a chunk fully outside the clip).
+priv fn empty_mesh_buffers() -> MeshBuffers {
+    MeshBuffers {
+        vertices: Vec.new<gpu.WorldVertex>(), indices: Vec.new<u32>(), quads: 0u64,
+        translucent_vertices: Vec.new<gpu.WorldVertex>(),
+        translucent_indices: Vec.new<u32>(), translucent_quads: 0u64,
+    }
 }
 
 /// Meshes one chunk into chunk-origin-relative vertices and triangle indices, split into an
@@ -1088,7 +1105,7 @@ pub fn mesh_chunk(
 ) -> MeshBuffers {
     let empty = MatOverrides.empty()
     let ev: view MatOverrides = empty
-    mesh_chunk_impl(chunk, world, table, tint, ev)
+    mesh_chunk_impl(chunk, world, table, tint, ev, MeshClip.none())
 }
 
 /// Low-level chunk mesher with material overrides: blocks matched by a rule are classified
@@ -1098,13 +1115,30 @@ pub fn mesh_chunk(
 pub fn mesh_chunk_ov(
     chunk: view ChunkData, world: ChunkSet, table: MeshTable, tint: TintLookup, ov: view MatOverrides,
 ) -> MeshBuffers {
-    mesh_chunk_impl(chunk, world, table, tint, ov)
+    mesh_chunk_impl(chunk, world, table, tint, ov, MeshClip.none())
+}
+
+/// Chunk mesher with material overrides AND a diorama clip: blocks outside `clip` behave exactly
+/// like air for emission, face culling and AO (including across section/chunk borders and on
+/// override-effective neighbours), so cut boundary blocks emit faces on the cut side. Fully
+/// outside chunks / sections skip early.
+pub fn mesh_chunk_clip(
+    chunk: view ChunkData, world: ChunkSet, table: MeshTable, tint: TintLookup, clip: MeshClip,
+    ov: view MatOverrides,
+) -> MeshBuffers {
+    mesh_chunk_impl(chunk, world, table, tint, ov, clip)
 }
 
 priv fn mesh_chunk_impl(
     chunk: view ChunkData, world: ChunkSet, table: MeshTable, tint: TintLookup,
-    ov: view MatOverrides,
+    ov: view MatOverrides, clip: MeshClip,
 ) -> MeshBuffers {
+    let clip_on: bool = clip.enabled
+    // Whole chunk outside the clip's XZ footprint: nothing can be emitted (and no scan inside
+    // this chunk should be visible to other chunks either, handled by neighbour_info).
+    if clip_on && !clip.chunk_intersects(chunk.cx, chunk.cz) {
+        return empty_mesh_buffers()
+    }
     let vertices: Vec<gpu.WorldVertex> = Vec.with_capacity<gpu.WorldVertex>(65536u64)
     let indices: Vec<u32> = Vec.with_capacity<u32>(98304u64)
     let quad_count: u64 = 0u64
@@ -1133,6 +1167,11 @@ priv fn mesh_chunk_impl(
     while si < chunk.sections.len() {
         let sec: view SectionData = secs[si]
         let world_y0 = sec.y * 16i32
+        // Section fully outside the clip's Y range: skip it without touching its cells.
+        if clip_on && (world_y0 + 15i32 < clip.bottom_y || world_y0 > clip.top_y) {
+            si += 1u64
+            continue
+        }
         let uid = sec.uniform_state.to_u64()
         if sec.uniform {
             if uid >= entry_count {
@@ -1156,7 +1195,7 @@ priv fn mesh_chunk_impl(
         let uniform_has_ov: bool = ov_on && sec.uniform && uid < entry_count
             && ov_start[uid] != ov_start[uid + 1u64]
         grid.clear()
-        let all_opaque: bool = if sec.uniform && !uniform_has_ov {
+        let all_opaque: bool = if sec.uniform && !uniform_has_ov && !clip_on {
             (uniform_info & 1u32) != 0u32
         } else {
             let cn: u64 = if sec.uniform { 4096u64 } else { sec.cells.len() }
@@ -1166,7 +1205,21 @@ priv fn mesh_chunk_impl(
                 let sid: u32 = if sec.uniform { sec.uniform_state } else { sec.cells.view_of()[ci] }
                 let su = sid.to_u64()
                 let info: u32 = if su < entry_count { info_table[su] } else { 0u32 }
-                let cinfo: u32 = if ov_on && su < entry_count && ov_start[su] != ov_start[su + 1u64] {
+                // Effective cell info: clipped-out cells are air (0); otherwise override-aware
+                // when a rule touches the state, else the base info word.
+                let cinfo: u32 = if clip_on {
+                    let cwx = chunk_wx0 + (ci & 15u64).to_i32()
+                    let cwy = world_y0 + ((ci >> 8u64) & 15u64).to_i32()
+                    let cwz = chunk_wz0 + ((ci >> 4u64) & 15u64).to_i32()
+                    if !MeshClip.contains(clip, cwx, cwy, cwz) {
+                        0u32
+                    } else if ov_on && su < entry_count && ov_start[su] != ov_start[su + 1u64] {
+                        let cev = mat_eval_block(ov, table, sid, info, cwx, cwy, cwz)
+                        mat_info_from_eval(cev, info)
+                    } else {
+                        info
+                    }
+                } else if ov_on && su < entry_count && ov_start[su] != ov_start[su + 1u64] {
                     let cwx = chunk_wx0 + (ci & 15u64).to_i32()
                     let cwy = world_y0 + ((ci >> 8u64) & 15u64).to_i32()
                     let cwz = chunk_wz0 + ((ci >> 4u64) & 15u64).to_i32()
@@ -1192,17 +1245,17 @@ priv fn mesh_chunk_impl(
             while a < 16i32 && enclosed {
                 let b2: i32 = 0i32
                 while b2 < 16i32 && enclosed {
-                    if (neighbor_info(sec, chunk, world, grid_slice, uniform_info, info_table, a, 16i32, b2, ov, ov_on, table, chunk_wx0, world_y0, chunk_wz0) & 1u32) == 0u32 {
+                    if (neighbor_info(sec, chunk, world, grid_slice, uniform_info, info_table, a, 16i32, b2, ov, ov_on, table, clip, clip_on, chunk_wx0, world_y0, chunk_wz0) & 1u32) == 0u32 {
                         enclosed = false
-                    } else if (neighbor_info(sec, chunk, world, grid_slice, uniform_info, info_table, a, -1i32, b2, ov, ov_on, table, chunk_wx0, world_y0, chunk_wz0) & 1u32) == 0u32 {
+                    } else if (neighbor_info(sec, chunk, world, grid_slice, uniform_info, info_table, a, -1i32, b2, ov, ov_on, table, clip, clip_on, chunk_wx0, world_y0, chunk_wz0) & 1u32) == 0u32 {
                         enclosed = false
-                    } else if (neighbor_info(sec, chunk, world, grid_slice, uniform_info, info_table, -1i32, a, b2, ov, ov_on, table, chunk_wx0, world_y0, chunk_wz0) & 1u32) == 0u32 {
+                    } else if (neighbor_info(sec, chunk, world, grid_slice, uniform_info, info_table, -1i32, a, b2, ov, ov_on, table, clip, clip_on, chunk_wx0, world_y0, chunk_wz0) & 1u32) == 0u32 {
                         enclosed = false
-                    } else if (neighbor_info(sec, chunk, world, grid_slice, uniform_info, info_table, 16i32, a, b2, ov, ov_on, table, chunk_wx0, world_y0, chunk_wz0) & 1u32) == 0u32 {
+                    } else if (neighbor_info(sec, chunk, world, grid_slice, uniform_info, info_table, 16i32, a, b2, ov, ov_on, table, clip, clip_on, chunk_wx0, world_y0, chunk_wz0) & 1u32) == 0u32 {
                         enclosed = false
-                    } else if (neighbor_info(sec, chunk, world, grid_slice, uniform_info, info_table, a, b2, -1i32, ov, ov_on, table, chunk_wx0, world_y0, chunk_wz0) & 1u32) == 0u32 {
+                    } else if (neighbor_info(sec, chunk, world, grid_slice, uniform_info, info_table, a, b2, -1i32, ov, ov_on, table, clip, clip_on, chunk_wx0, world_y0, chunk_wz0) & 1u32) == 0u32 {
                         enclosed = false
-                    } else if (neighbor_info(sec, chunk, world, grid_slice, uniform_info, info_table, a, b2, 16i32, ov, ov_on, table, chunk_wx0, world_y0, chunk_wz0) & 1u32) == 0u32 {
+                    } else if (neighbor_info(sec, chunk, world, grid_slice, uniform_info, info_table, a, b2, 16i32, ov, ov_on, table, clip, clip_on, chunk_wx0, world_y0, chunk_wz0) & 1u32) == 0u32 {
                         enclosed = false
                     }
                     b2 += 1i32
@@ -1249,6 +1302,12 @@ priv fn mesh_chunk_impl(
             let lx = (k & 15u64).to_i32()
             let lz = ((k >> 4u64) & 15u64).to_i32()
             let ly = ((k >> 8u64) & 15u64).to_i32()
+            // Clipped-out block: treated exactly like air (never emitted; its neighbours see
+            // cell info 0 through `neighbor_info`, so their faces toward the cut are kept).
+            if clip_on && !MeshClip.contains(clip, chunk_wx0 + lx, world_y0 + ly, chunk_wz0 + lz) {
+                k += 1u64
+                continue
+            }
             let sinfo: u32 = info_table[su]
             // Base classification of the state; material overrides re-evaluate it per block for
             // states with at least one selector-matching rule (MatEval starts from these base
@@ -1289,12 +1348,12 @@ priv fn mesh_chunk_impl(
             // Fully enclosed opaque cube (all 6 neighbors opaque): all 6 faces culled at once.
             if opaque_now {
                 let enclosed: bool =
-                    (neighbor_info(sec, chunk, world, grid_slice, uniform_info, info_table, lx, ly + 1i32, lz, ov, ov_on, table, chunk_wx0, world_y0, chunk_wz0) & 1u32) != 0u32
-                    && (neighbor_info(sec, chunk, world, grid_slice, uniform_info, info_table, lx, ly - 1i32, lz, ov, ov_on, table, chunk_wx0, world_y0, chunk_wz0) & 1u32) != 0u32
-                    && (neighbor_info(sec, chunk, world, grid_slice, uniform_info, info_table, lx - 1i32, ly, lz, ov, ov_on, table, chunk_wx0, world_y0, chunk_wz0) & 1u32) != 0u32
-                    && (neighbor_info(sec, chunk, world, grid_slice, uniform_info, info_table, lx + 1i32, ly, lz, ov, ov_on, table, chunk_wx0, world_y0, chunk_wz0) & 1u32) != 0u32
-                    && (neighbor_info(sec, chunk, world, grid_slice, uniform_info, info_table, lx, ly, lz - 1i32, ov, ov_on, table, chunk_wx0, world_y0, chunk_wz0) & 1u32) != 0u32
-                    && (neighbor_info(sec, chunk, world, grid_slice, uniform_info, info_table, lx, ly, lz + 1i32, ov, ov_on, table, chunk_wx0, world_y0, chunk_wz0) & 1u32) != 0u32
+                    (neighbor_info(sec, chunk, world, grid_slice, uniform_info, info_table, lx, ly + 1i32, lz, ov, ov_on, table, clip, clip_on, chunk_wx0, world_y0, chunk_wz0) & 1u32) != 0u32
+                    && (neighbor_info(sec, chunk, world, grid_slice, uniform_info, info_table, lx, ly - 1i32, lz, ov, ov_on, table, clip, clip_on, chunk_wx0, world_y0, chunk_wz0) & 1u32) != 0u32
+                    && (neighbor_info(sec, chunk, world, grid_slice, uniform_info, info_table, lx - 1i32, ly, lz, ov, ov_on, table, clip, clip_on, chunk_wx0, world_y0, chunk_wz0) & 1u32) != 0u32
+                    && (neighbor_info(sec, chunk, world, grid_slice, uniform_info, info_table, lx + 1i32, ly, lz, ov, ov_on, table, clip, clip_on, chunk_wx0, world_y0, chunk_wz0) & 1u32) != 0u32
+                    && (neighbor_info(sec, chunk, world, grid_slice, uniform_info, info_table, lx, ly, lz - 1i32, ov, ov_on, table, clip, clip_on, chunk_wx0, world_y0, chunk_wz0) & 1u32) != 0u32
+                    && (neighbor_info(sec, chunk, world, grid_slice, uniform_info, info_table, lx, ly, lz + 1i32, ov, ov_on, table, clip, clip_on, chunk_wx0, world_y0, chunk_wz0) & 1u32) != 0u32
                 if enclosed {
                     k += 1u64
                     continue
@@ -1316,7 +1375,7 @@ priv fn mesh_chunk_impl(
                     let ninfo = neighbor_info(
                         sec, chunk, world, grid_slice, uniform_info, info_table,
                         lx + dx, ly + dy, lz + dz,
-                        ov, ov_on, table, chunk_wx0, world_y0, chunk_wz0,
+                        ov, ov_on, table, clip, clip_on, chunk_wx0, world_y0, chunk_wz0,
                     )
                     if (ninfo & 1u32) != 0u32 {
                         emit = false
@@ -1416,7 +1475,7 @@ priv fn mesh_chunk_impl(
                                 .Some(d) => ao_level(
                                     sec, chunk, world, grid_slice, uniform_info, info_table,
                                     lx, ly, lz, d, lpx, lpy, lpz,
-                                    ov, ov_on, table, chunk_wx0, world_y0, chunk_wz0,
+                                    ov, ov_on, table, clip, clip_on, chunk_wx0, world_y0, chunk_wz0,
                                 ),
                                 .None => gpu.VERTEX_AO_MAX,
                             }
@@ -1454,7 +1513,7 @@ priv fn mesh_chunk_impl(
 pub fn mesh_chunk_at(
     world: ChunkSet, cx: i32, cz: i32, table: MeshTable, tint: TintLookup,
 ) -> MeshBuffers {
-    mesh_chunk_at_impl(world, cx, cz, table, tint, Option.None)
+    mesh_chunk_at_impl(world, cx, cz, table, tint, Option.None, MeshClip.none())
 }
 
 /// Meshes the chunk at `(cx, cz)` with material overrides bound to `table` (same contract as
@@ -1462,26 +1521,31 @@ pub fn mesh_chunk_at(
 pub fn mesh_chunk_at_ov(
     world: ChunkSet, cx: i32, cz: i32, table: MeshTable, tint: TintLookup, ov: view MatOverrides,
 ) -> MeshBuffers {
-    mesh_chunk_at_impl(world, cx, cz, table, tint, Option.Some(ov))
+    mesh_chunk_at_impl(world, cx, cz, table, tint, Option.Some(ov), MeshClip.none())
+}
+
+/// Meshes the chunk at `(cx, cz)` with a diorama clip AND material overrides (same contract as
+/// `mesh_chunk_clip`); returns empty buffers when the chunk is absent or fully outside the clip.
+pub fn mesh_chunk_at_clip(
+    world: ChunkSet, cx: i32, cz: i32, table: MeshTable, tint: TintLookup, clip: MeshClip,
+    ov: view MatOverrides,
+) -> MeshBuffers {
+    mesh_chunk_at_impl(world, cx, cz, table, tint, Option.Some(ov), clip)
 }
 
 priv fn mesh_chunk_at_impl(
     world: ChunkSet, cx: i32, cz: i32, table: MeshTable, tint: TintLookup,
-    ov_opt: Option<view MatOverrides>,
+    ov_opt: Option<view MatOverrides>, clip: MeshClip,
 ) -> MeshBuffers {
     let .Some(chunk) = world.chunks.get_view(ChunkKey { cx: cx, cz: cz }) else {
-        return MeshBuffers {
-            vertices: Vec.new<gpu.WorldVertex>(), indices: Vec.new<u32>(), quads: 0u64,
-            translucent_vertices: Vec.new<gpu.WorldVertex>(),
-            translucent_indices: Vec.new<u32>(), translucent_quads: 0u64,
-        }
+        return empty_mesh_buffers()
     }
     match ov_opt {
-        .Some(ov) => mesh_chunk_ov(chunk, world, table, tint, ov),
+        .Some(ov) => mesh_chunk_impl(chunk, world, table, tint, ov, clip),
         .None => {
             let empty = MatOverrides.empty()
             let ev: view MatOverrides = empty
-            mesh_chunk_impl(chunk, world, table, tint, ev)
+            mesh_chunk_impl(chunk, world, table, tint, ev, clip)
         },
     }
 }

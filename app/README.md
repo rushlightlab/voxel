@@ -12,6 +12,7 @@ the render loop, and from M5 the **Quick mode** UI shell over the live world. `m
 | `package.blood` | Deps: `gpu` (`allow_ffi`), `anvil`, `mcdata`, `mesh`, `scene`, `image` (logo decode; still encode PNG / JPG / WebP). Entry `app.main`. |
 | `app.blood` | CLI flags, DXGI adapter list, window/device creation, world loading (`RegionState` + `load_region`: chunks → registry → bake → mesh → upload; reusable across streaming reloads, old GPU meshes destroyed before re-upload), the render loop (camera tick + region re-center check → shadow → sky/world → translucent → UI), still triggers (Render 4K / F9 / `--render`), title bar, load report (`lights: ...`, `water: ...`, `metal: ...`, concise `region: center chunk (cx, cz), ...` line on every load/reload), summary, exit codes. Also owns the emissive light collection: `collect_emissive_into` scans loaded sections with `mcdata.emissive_for` (block centers, 512 nearest the camera focus, reusable buffer), `select_lights_into` picks the nearest 64 to the camera each frame and uploads via `gpu.App.set_lights`; `--lights off` uploads none and zeroes god rays. |
 | `camera.blood` | Pure camera model shared by the live loop and stills: `CameraMode` (Orbit / Fly / Iso, `next`, `label`, `hint`, `resolve_camera_arg`, `camera_chip_label`), Orbit/Iso pan + clamping (`orbit_pan`, `iso_pan`, `orbit_blocks_per_px`, `iso_blocks_per_px`, `clamp_pivot_y`), Fly look/move (`fly_forward`, `fly_right`, `fly_look`, `fly_look_at`, `fly_move_vector`, speed step, `fly_from_orbit`, `orbit_from_fly`), iso zoom, view-projections with explicit vertical FOV (`orbit_view_proj_fov`, `fly_view_proj_fov`, `iso_view_proj` ortho D3D 0..1 + aspect, `camera_view_proj_fov`, `camera_still_view_proj_fov`, `fov_rad_from_deg`; `FOV_MIN_DEG` 25 / `FOV_MAX_DEG` 80), `camera_shade_eye` / `camera_focus` / `camera_focus_dist`, Home focus cycle (`home_step`), time step (`time_step_hours`), region re-center (`recenter_threshold`, `recenter_chunk`), 256-bit held-key helpers (`key_set`, `key_is`, `keys_clear`) and the virtual-key constants (incl. `KEY_1`/`KEY_2` for Ctrl+1/Ctrl+2). |
+| `clip.blood` | Diorama clip region model (M17, pure/tested): `ClipShape` constants (`CLIP_SHAPE_CYLINDER`/`CLIP_SHAPE_BOX`), `ClipRegion` (`enabled`, `shape`, `cx`, `cz`, `radius`, `half_w`, `half_d`, `bottom_y`, `top_y`), `ClipBounds`, `ClipArg`, `clip_active`, `clip_contains` (block cell = centre `+0.5`), `clip_chunk_maybe_intersects`, `clip_bounds`, `clip_from_pivot` (Y = `[floor(pivot.y)+bottom_off, floor(pivot.y)+top_off]`), `clip_region_make`, `clip_same`, `clip_to_mesh` (→ `mesh.MeshClip`), `clip_describe`/`clip_fmt`, `resolve_clip_shape_arg`, settings normalizers and CLI parsers (`parse_clip_arg`, `parse_clip_y_arg`, `parse_clip_center_arg`). Default framing: cylinder r=26, −14/+34. |
 | `studio.blood` | Studio workspace shell + live overrides + panel widgets: `LookTweaks` (per-field `has_*` flags + absolute values, Exposure as a multiplier; `apply_tweaks`, `tweak_count`, `tweaks_any`), tab/section/control-id constants, `SIZE_PRESETS` (8: 1080p → 8K incl. 1024/2048/4096 squares + 2160×3840 vertical), `studio_build_rows` (fixed-size stack array of `StudioRow`s with screen rects + `vis` clip flag from the shared scroll offset — same list drives hit-testing and drawing; Look → Recipes grid `CID_B_RECIPE0..6`, World → Find a shot list `CID_B_SHOT0..4` + `CID_B_SHOT_NEXT`), `QuickState` Studio helpers (`set_studio`, `set_studio_tab`, `toggle_section`, `reset_tweaks`, `dof_on`, `focus_dist`, `effective_template`, `cycle_template`, `set_size_preset`, `size_preset_active`, `target_label`, `home_goto`, `reset_camera`, `reset_all_settings`, `to_settings`), slider specs/value mapping/clamping/reset (`studio_slider_*`, `slider_track_rect`), cycle/toggle/button logic (`studio_control_click` incl. recipes + shots, `studio_cycle_step` incl. prev/next aspect, `particle_kind_title`), slot-cached number formatting (`fmt_cached`, `studio_slider_text`, `studio_rig_text` — no per-frame string building), `StudioInfo`/`StudioStrings` read-only info strings, path/format helpers (`path_basename`, `brief_text`, `format_block_pos`, `round_dec`, `wrap_deg_180`), widgets (`panel_slider`, `panel_toggle`, `panel_cycle`, `panel_button`, `section_header`, `info_row`, `info_wide`, `studio_dot`), `draw_studio` + rail/row drawing, and interaction (`studio_on_mouse_down`, `studio_on_mouse_drag`, `studio_on_wheel`, `studio_scroll_clamped`, `studio_wheel_scroll`). |
 | `settings.blood` | App-level `settings.json` (`%LOCALAPPDATA%\Voxel\settings.json`): `AppSettings` (`@derive(std.Json)`: `theme` system/dark/light, `studio_on`, `look`, `filter`, `fx_layer`, `aspect`, `template` ("" = follow aspect), `still_w`/`still_h` (0 = default), `out_dir` override, `samples` 1..32, `format` png/jpg/webp, `quality` 1..100, `transparent`), `normalize_settings`, `normalize_appearance`, `resolve_theme_name` (System → dark today; no OS registry API in std), `appearance_summary`, `encode_app_settings`, `decode_app_settings` (corrupt / wrong-typed JSON → defaults), `app_data_dir`, `settings_file_path`, `load_app_settings`, `save_app_settings`. |
 | `materials.blood` | Material overrides (M15): `MaterialRule` (selector, `ScopeKind` World/Single/Box/Connected + positions, `MaterialClass` Auto/Water/Glass/Ice/Emissive/Metal/Foliage/Snow/Stone, texture layer, tint multiplier, emissive light colour/power/intensity/radius), `normalize_material_rule` / `normalize_material_rules`, `materials.json` codec (`encode_material_rules`, `decode_material_rules`, `material_file_path`, `load_material_rules`, `save_material_rules` — corrupt/missing → `[]`), `rule_matches_name` / `rule_scope_contains` / `rule_matches_block` (ordered rules, later wins per aspect), `extra_material_textures`, `compile_material_overrides` (`mesh.MatOverrides` bound to the table), `flood_connected` / `flood_connected_info` / `resolve_connected_rule` / `resolve_material_rules` (6-neighbour same-state fill, cap 100k, sorted positions), `material_light_for` / `rule_light_scan_flags` (light intensity/radius/colour, class Emissive on non-emissive blocks, Water/Glass/Ice/Snow/Stone switch emitters off), `rule_kind_touched` / `material_kind_for` (water/metal scan class overrides), `scan_state_counts` (block-name inventory sorted by count, preformatted labels), `raycast_blocks` (voxel DDA) + `apply_material_pick`, `parse_material_rule_arg` (`--mat` syntax), Studio editor state helpers on `QuickState` (`set_material_context`, `mat_select_state`, `mat_select_rule`, `mat_ensure_rule`, `mat_cycle_class`/`_texture`/`_color`, `mat_toggle_emissive`, `mat_choose_scope_world`, `mat_arm_pick`, `mat_slider_value`/`_set`/`_reset`, `mat_toggle_rule`, `mat_delete_rule`, `mat_clear_rules`, `refresh_material_view`, `mat_rule_summary`, `mat_pick_hint`). See "Material overrides (M15)". |
@@ -39,11 +40,25 @@ voxel [--world <folder>] [--jar <path>] [--radius N] [--demo mesh|gradient]
       [--samples N] [--format png|jpg|webp] [--quality Q] [--transparent]
       [--renderer raster|pathtrace] [--pathtrace] [--pt-samples N] [--pt-bounces N]
       [--batch <outdir>] [--batch-recipes a,b,c] [--batch-size WxH] [--headless] [--clock S]
+      [--clip cylinder,R|box,HW,HD] [--clip-y BOT,TOP] [--clip-center X,Z] [--no-clip]
       [--mat RULE ...]
 ```
 
 - `--world DIR` — render a Minecraft Java world around the player/spawn (the only mode with the
   Quick/Studio UI shell). `--jar`, `--radius` (0..8, default 4) as before.
+- `--clip SPEC` — diorama clip region (world mode; see "Diorama clip region (M17)"): `cylinder,R`
+  or `box,HW,HD` with extents 1..512 blocks (case-insensitive shape, e.g. `cylinder,26` or
+  `box,28,22`). Only blocks inside the clip are emitted/scanned (hard cut edges, closed
+  underside); centered on the orbit pivot (XZ) unless `--clip-center` is given, Y range from the
+  pivot block Y + offsets. Precedence: **`--clip` > `--recipe` (diorama_card enables it) >
+  settings.json > off**.
+- `--clip-y BOT,TOP` — clip Y range as integer offsets from the pivot block Y
+  (`[floor(pivot.y)+BOT, floor(pivot.y)+TOP]`), each −200..200 with `BOT <= TOP` (default
+  −14,34; the diorama_card recipe uses −14,30). E.g. `--clip-y -16,40`.
+- `--clip-center X,Z` — absolute world XZ clip center (continuous block coords, ±1e6; default:
+  follow the orbit pivot). The Y base still comes from the pivot. Studio "Center on pivot"
+  returns to pivot-following.
+- `--no-clip` — force the clip off (overrides settings.json and `--recipe diorama_card`).
 - `--studio` — start in Studio mode (48 px rail + 320 px panel over the world) instead of Quick.
 - `--no-settings` — skip loading and saving `%LOCALAPPDATA%\Voxel\settings.json` and
   `%LOCALAPPDATA%\Voxel\materials.json` (deterministic captures/smoke runs). Without it the app
@@ -357,12 +372,15 @@ Layout follows `docs/ui-drafts.md` "Draft 1 — Quick mode", scaled to the live 
   then the recipe's filter, FX layer, aspect, still template (explicit pick), optional custom
   time override, orbit framing (azimuth/elevation/distance), FOV, and its tweaks
   (`LookTweaks`: DOF on/aperture/max blur, tilt-shift, water reflection, particle kind/amount,
-  lens flare, exposure multiplier). One-shot bundle: manual look/filter/aspect edits afterwards
-  leave the remaining recipe bits alone. The 7 bundles:
+  lens flare, exposure multiplier) and the **clip region** (only `diorama_card` enables it:
+  cylinder r=24 around the pivot, bottom offset −14, top offset +30; every other recipe sets
+  clip off). One-shot bundle: manual look/filter/aspect edits afterwards leave the remaining
+  recipe bits alone (switching a look preset manually keeps the current clip — clip is a world
+  framing control; recipes set it explicitly). The 7 bundles:
 
   | # | id / chip | look | filter | FX | frame | template | camera / time | tweaks |
   |---|---|---|---|---|---|---|---|---|
-  | 0 | `diorama_card` Diorama Card | `diorama_white` | natural | off | 1:1 | Gallery | elev 24, az 41.25, dist 40, fov 45 | tilt-shift 0.35 |
+  | 0 | `diorama_card` Diorama Card | `diorama_white` | natural | off | 1:1 | Gallery | elev 22, az 41.25, dist 68, fov 45 | tilt-shift 0.35; clip cylinder r=24, Y −14..+30 (floating cut-out island) |
   | 1 | `cinematic_vista` Cinematic Vista | `golden_hour` | golden_warm | Flare | 2.39:1 | Cinema | time 17.8, az 184, elev 12, dist 42, fov 45 | lens flare 0.95 |
   | 2 | `close_up_portrait` Close-up Portrait | `clean_daylight` | portrait_400 | off | 16:9 | Clean | elev 16, dist 18, fov 38 | DOF on, aperture 0.85, max blur 8 |
   | 3 | `night_hub_poster` Night Hub Poster | `starry_night` | natural | Star | 1:1 | Gallery | elev 16, dist 40, fov 45 | dust kind 2, amount 0.30 |
@@ -500,8 +518,14 @@ F9, wheel zoom over the viewport, RMB orbit/pan). Stills and `--frames` work unc
 - **Camera:** section `Camera` — Orbit / Fly / Iso buttons (`set_camera_mode`, state-preserving),
   Field of view `25..80°` (applies to live `fov_y` and stills; default 45), Elevation `−5..85°`
   and Azimuth `−180..180°` (Orbit/Iso; drives the orbit camera), Iso size `20..200 b` (Iso),
-  Fly speed `2..120 b/s` + Fly yaw `−180..180°` + Fly pitch `−89..89°` (Fly). Section `Depth of
-  field` — DOF toggle, Focus distance `1..200 b` (shown while DOF is on; overrides the mode's
+  Fly speed `2..120 b/s` + Fly yaw `-180..180°` + Fly pitch `-89..89°` (Fly). Section `Clip
+  region` (M17) - `Clip region` toggle, `Shape` cycle (Cylinder/Box), `Radius` `8..120 b`
+  (cylinder) or `Half width` + `Half depth` `8..120 b` (box), `Bottom offset` `-80..0 b`, `Top
+  offset` `0..120 b`, `Center on pivot` button and a `Clip` info row (`Off` or e.g. `cylinder
+  r=24 center=(499.3,899.8) y=[54..98]`); values apply to the world on drag end (mouse up) /
+  toggle / cycle clicks, the info label refreshes then (pending value visible on the knob while
+  dragging), new rows live at rows inside the Camera tab. Section `Depth of
+  field` - DOF toggle, Focus distance `1..200 b` (shown while DOF is on; overrides the mode's
   default focus distance, `camera_focus_dist`), DOF aperture, Max blur `0..24 px`, Tilt-shift.
   Section `Navigation` — `Home: spawn`, `Home: player`, `Reset camera` (azimuth 0.72 rad,
   elevation 38°, distance 40, iso 60, fly speed 20, FOV 45, fly pose re-derived from the pivot).
@@ -584,9 +608,13 @@ F9, wheel zoom over the viewport, RMB orbit/pan). Stills and `--frames` work unc
   = follow aspect), `still_w`/`still_h` (0 = aspect default), `out_dir` (override; `--out` takes
   precedence and the effective folder is written), `samples` (1..32, clamped), `format`
   (`png|jpg|webp`, unknown → `png`), `quality` (1..100, out of range → 92), `transparent`
-  (bool), `renderer` (`raster|pathtrace`, unknown -> `raster`), `pt_samples` (1..512, clamped)
-  and `pt_bounces` (1..4, clamped). Live slider tweaks, time-of-day and last-saved path are not
-  persisted. CLI precedence: `--format` > `--render` extension > settings > `png`; `--samples` /
+  (bool), `renderer` (`raster|pathtrace`, unknown -> `raster`), `pt_samples` (1..512, clamped),
+  `pt_bounces` (1..4, clamped), `clip_enabled` (default false), `clip_shape`
+  (`cylinder|box`, unknown -> cylinder), `clip_radius` (1..512, out of range -> 26),
+  `clip_half_w` / `clip_half_d` (1..512, -> 28 / 22), `clip_bottom_off` / `clip_top_off`
+  (−200..200, inverted -> −14 / 34; default −14 / 34). Live slider tweaks, time-of-day,
+  clip center and last-saved path are not persisted (the clip re-centers on the pivot at start).
+  CLI precedence: `--format` > `--render` extension > settings > `png`; `--samples` /
   `--quality` / `--transparent` / `--renderer` / `--pt-samples` / `--pt-bounces` > settings >
   defaults (1 / 92 / false / raster / 32 / 2).
 - Saves happen on change (whenever a persisted control bumps `settings_rev`: Quick/Studio toggle,
@@ -1299,6 +1327,182 @@ The live viewport and the default still renderer stay raster; `--renderer pathtr
   studio cycles, settings, dxr label`) covering renderer arg parsing/titles/cycles, PT
   samples/bounces parsing/clamping/Studio cycles, DXR tier label, settings round-trip +
   normalization, Studio Render rows (PT rows only when PT selected) and reset defaults.
+
+## Diorama clip region (M17)
+
+Cuts the loaded world to a vertical cylinder or axis-aligned box with an inclusive world-Y range:
+blocks outside are treated exactly like air by the mesher and every region scan, so a build
+floats as an isolated diorama with hard cut walls, a closed underside, the studio backdrop +
+mist cloud sea below, and no terrain running out to the frame edge.
+
+### Model (`app/clip.blood`, pure, tested)
+
+- `ClipRegion { enabled, shape, cx, cz, radius, half_w, half_d, bottom_y, top_y }` — block
+  `(x, y, z)` is the cell whose centre is `(x+0.5, y+0.5, z+0.5)`. Cylinder:
+  `dx^2 + dz^2 <= radius^2` around `(cx, cz)`; box: `|dx| <= half_w && |dz| <= half_d`; Y range
+  `bottom_y <= y <= top_y` inclusive. A block on the boundary (`<=`) is kept.
+- `clip_active` (enabled, positive extents, `bottom_y <= top_y`), `clip_contains` (disabled →
+  true), `clip_chunk_maybe_intersects` (conservative chunk XZ overlap), `clip_bounds`
+  (inclusive AABB; conservative square for cylinders; private helper), `clip_from_pivot`
+  (center = pivot XZ, Y = `[floor(pivot.y)+bottom_off, floor(pivot.y)+top_off]`),
+  `clip_same` (disabled clips compare equal so pivot moves never remesh an off clip),
+  `clip_to_mesh` (→ `mesh.MeshClip`, disabled when not active), `clip_describe`/`clip_fmt`
+  (`cylinder r=24 center=(499.3,899.8) y=[54..98]` / `box 28x22 center=(499,899.8) y=[56..98]`),
+  `resolve_clip_shape_arg`, `parse_clip_arg` / `parse_clip_y_arg` / `parse_clip_center_arg`.
+- Default framing constants: cylinder r=26, box 28×22, bottom offset −14, top offset +34;
+  Studio slider ranges radius/half 8..120 b, bottom −80..0 b, top 0..120 b; settings/CLI accept
+  extents 1..512 and offsets −200..200.
+
+### Mesher clip support (`mesh/clip.blood`, `mesh/mesher.blood`)
+
+- `mesh.MeshClip { enabled, shape (0 cyl, 1 box), cx, cz, radius_sq, half_w, half_d, bottom_y,
+  top_y }` with `MeshClip.none()`, `MeshClip.contains(clip, x, y, z)` (world block coords,
+  integer compares + precomputed `radius_sq`; disabled clip returns true immediately) and
+  `MeshClip.chunk_intersects(cx, cz)`.
+- New entry points `mesh_chunk_clip(chunk, world, table, tint, clip, ov)` and
+  `mesh_chunk_at_clip(world, cx, cz, table, tint, clip, ov)`; existing `mesh_chunk*` /
+  `mesh_chunk_at*` signatures are unchanged (they pass `MeshClip.none()`).
+- Fully-outside chunks return empty buffers before allocating; sections whose Y range is
+  outside `[bottom_y, top_y]` are skipped; cells outside the clip are never emitted. When the
+  clip is enabled the per-section 4096-cell info grid is always built and holds `0` (air) for
+  clipped cells (even for uniform sections); `neighbor_info` returns `0` for any neighbour
+  cell outside the clip (across section/chunk borders), before material overrides are
+  evaluated. So cut-boundary blocks emit faces toward the cut side (sealed walls, bottom cut
+  face at `bottom_y`, top cut face at `top_y`), clipped-out blocks never occlude or darken AO,
+  and overrides still work on the remaining blocks. With `clip.enabled == false` every new
+  branch is gated off (no-clip meshing is unchanged: radius-4 geometry is still 607,395 quads /
+  2,429,580 verts, mesh tests 22 → 26).
+
+### Scans, remesh and the live loop (`app/app.blood`, `materials.blood`, `shots.blood`)
+
+- `RegionState.clip` holds the clip the current resources were built with. `build_region_resources`
+  takes the resolved `ClipRegion` and passes it to: `collect_emissive_into` (emissive candidates
+  only inside the clip; no uploads of lights from cut-away blocks), `scan_water_metal_rules_clip`
+  (water/metal counts + water level follow the clip), `scan_shots_into` (Find-a-shot stats and
+  camera clearance ignore clipped-out blocks) and `scan_state_counts_clip` (Materials inventory
+  counts only inside the clip); all keep their unclipped fast paths and old wrapper signatures.
+  Parallel meshing workers call `mesh_chunk_at_clip` with `clip_to_mesh(clip)`.
+- Clip changes rebuild scans + meshes + GPU upload **without re-decoding chunks** via
+  `remesh_region(..., rules, clip)` (same path as material-rule changes; camera/look/time stay
+  untouched). The loop compares `q.clip_region()` with `rs.clip` every frame and remeshes when
+  they differ and no drag is active (`orbit_drag` / slider drag / dock slider), so Studio slider
+  drags stay responsive and apply on mouse up; clicks (toggle, shape cycle, Center on pivot),
+  recipes, shot pivots (when pivot-following) and `--clip` apply immediately. Log line:
+  `clip: enabled cylinder r=24 center=(499.3,899.8) y=[54..98], 15 chunks (14 meshed), 18626
+  quads (157 ms)` (also printed at load when a clip is active; `clip: off, 121 chunks, 889845
+  quads (530 ms)` when toggled off). Remesh times at radius 5 (CardyCraft, 121 loaded chunks):
+  enable r=24 123–240 ms, r=36 82–114 ms, box 28×22 66–73 ms, disable (full world) 433–540 ms.
+  Batch render (`--batch` / in-app batch) remeshes per recipe when the recipe changes the clip
+  (diorama_card on, then off for the next recipe).
+- Recipe `diorama_card`: clip enabled, cylinder r=24 around the pivot, bottom −14, top +30;
+  camera tuned to elev 22 / distance 68 / az 41.25 / fov 45 so the whole island (compound +
+  cut spruce) floats with margins. Every other recipe disables the clip (`recipe_base` fields).
+  `set_look` does not touch the clip (preset switches keep it); `reset_all_settings` /
+  "Reset all settings" resets it to off/cylinder/26/−14/+34; `apply_shot` re-centers a
+  pivot-following clip; `Center on pivot` re-enables pivot-following.
+- CLI: `--clip cylinder,R` / `--clip box,HW,HD`, `--clip-y BOT,TOP`, `--clip-center X,Z`,
+  `--no-clip` (see Flags; bad syntax or missing `--world` exits 2). Precedence: `--clip` >
+  recipe > settings.json > off; `--no-clip` forces off. `--no-settings` skips persistence.
+
+### Studio UI (Camera tab → Clip region)
+
+- Section `Clip region` (control IDs 200+, section 13): `Clip region` toggle, `Shape` cycle
+  `Cylinder | Box`, `Radius` 8..120 b (cylinder) or `Half width` + `Half depth` 8..120 b
+  (box), `Bottom offset` −80..0 b, `Top offset` 0..120 b, `Center on pivot` button and a `Clip`
+  info row showing the cached summary (`q.clip_label`, rebuilt only on discrete changes / drag
+  end — no per-frame string building). Slider drags update the knob/value live and apply the
+  world rebuild on mouse up (`clip_drag_end` in `on_event` MouseUp / Esc / focus loss); double
+  click resets a slider to defaults (radius 26 / 28 / 22 / −14 / 34) and marks dirty;
+  toggle/cycle/button clicks mark dirty, bump `settings_rev` and refresh the label at once.
+- Settings: `clip_enabled`, `clip_shape`, `clip_radius`, `clip_half_w`, `clip_half_d`,
+  `clip_bottom_off`, `clip_top_off` persisted in `%LOCALAPPDATA%\Voxel\settings.json` (fresh
+  install default off; verified round-trip: `--clip cylinder,30 --clip-y -10,20` saved, next run
+  restored `clip: enabled cylinder r=30 center=(499.3,899.8) y=[58..88], 20 chunks (20 meshed),
+  32569 quads (111 ms)`; `--no-clip` forced off; `--no-settings` left settings.json
+  byte-identical). Clip center is
+  not persisted — it re-resolves on the pivot at start.
+
+### Verification (CardyCraft — "Christmas Island", radius 5 unless noted, RTX 3060 Laptop)
+
+- **Tests:** `blood test mesh app` 120 passed (26 mesh = 22 + 4 clip tests: predicate/chunk
+  intersect; cylinder cut walls sealed 2×2×3 prism with full AO on cut faces; Y-range bottom/top
+  cut faces + box extents; fully-outside chunk empty + cross-chunk cut face + overrides
+  combined); 94 app tests (+5: clip model helpers/describe/to-mesh; `--clip`/`--clip-y`/
+  `--clip-center` parsing; recipe clip values + Studio rows/controls/sliders/drag-end/reset/
+  center/shot follow; settings round-trip/normalization; clip-aware emissive/water-metal/state
+  inventory/Find-a-shot scans). Whole workspace: **197 passed, 0 failed** (was 188). `blood check
+  mesh gpu app` ok; `blood lint mesh gpu app` 0 findings; workspace build ok.
+- **Smoke:** `--frames 60` exit 0 without clip (radius 3: 363,090 quads, 132.8 fps) and with
+  `--recipe diorama_card` (18,626 quads, 14 meshes, 477.1 fps); `--no-clip` + recipe restores
+  full geometry; `--demo mesh` / `--demo gradient` exit 0; `VX_D3D12_DEBUG=1 --frames 20` with
+  clip: exit 0, zero stderr lines; `--camera fly` still with clip exit 0; `--mat` snow-emissive
+  box rule + clip: `lights: 29 emissive blocks (snow x25, soul_lantern x4)`, clip remains
+  `18,626 quads`; `--clip` bad syntax / missing `--world` exit 2; `--clip-center 500,900`
+  log `center=(500,900) y=[60..80], 11 chunks (9 meshed)`.
+- **Scripted Studio test** (`target\m17-ui-test.ps1`, `PostMessage`, `--no-settings --studio
+  --recipe diorama_card`, 1280×760 window at (80,60), 1264×721 client): Camera tab → toggle
+  OFF → toggle ON → radius click → shape Box; log:
+  `clip: off, 121 chunks, 889845 quads (540 ms)`,
+  `clip: enabled cylinder r=24 ... 15 chunks (14 meshed), 18626 quads (123 ms)`,
+  `clip: enabled cylinder r=36 ... 28 chunks (25 meshed), 54775 quads (82 ms)`,
+  `clip: enabled box 28x22 ... 16 chunks (16 meshed), 30235 quads (66 ms)`;
+  F9 saved `voxel-christmas-island-diorama-white-20261223-192748.png` (1280×720, 30 ms);
+  WM_CLOSE exit 0; no leftover `voxel` processes.
+- **Memory:** 20 s idle in Studio Camera tab with clip on: private bytes 321.6 → 316.5 MB
+  (flat from 5 s on; `--no-settings`, 121 chunks loaded, 18,626 quads). 3× clip toggle
+  OFF/ON in Studio (6 remeshes): 329.5 MB start → 469.3 / 473.6 / 470.4 / 471.1 / 468.7 / 470.4
+  MB across the cycles (bounded, flat) → 345.3 MB after 3 s settle; exit 0, zero stderr.
+- **No-clip still:** `--preset diorama_white --elev 24 --filter natural --aspect 1:1 --size
+  2048x2048 --clock 2.0` (no clip) vs the old `captures\still-diorama-card.png`: mean abs diff
+  2.54/255 (5.1 % pixels > 8; animated particles/clock), radius-4 geometry 607,395 quads /
+  2,429,580 verts identical to the documented baseline.
+- **Batch:** `--batch captures\m17-batch --batch-size 640x360 --batch-recipes
+  diorama_card,ocean_view --headless` → clip on remesh 77 ms, `1-diorama_card.png`; clip off
+  remesh 191 ms, `6-ocean_view.png`; `batch done: 2 files in 307 ms`, exit 0.
+
+### Captures (`captures\`)
+
+- `m17-diorama-floating.png` — 1536×1536 `--recipe diorama_card --no-settings --radius 5
+  --clock 2.0`: the money shot — a floating cut-out island on studio white: the compound sits
+  mid-island, a cut spruce on the right, the cylindrical cut edge (snow/dirt strata cliff) and
+  mist cloud sea fill the base, gallery border + `credits`/`logo` placeholders; no terrain to
+  the frame edge.
+- `m17-diorama-floating-pt.png` — same recipe at 1024×1024 `--renderer pathtrace --pt-samples
+  32`: path-traced floating island with crisp cut walls (snow/dirt/stone strata), no mist
+  (backdrop is flat white), soft sun shadows (PT has no mist band parity).
+- `m17-clip-golden.png` — 1600×900 `--preset golden_hour --time 17.8 --azimuth 184 --elev 16
+  --clip cylinder,24 --clip-y -16,40`: clip working in a normal look — backlit floating disc
+  against the sunset sky with visible cut walls, god rays, flare and snow; no horizon terrain.
+- `m17-clip-box.png` — 1600×900 `--preset clean_daylight --camera iso --clip box,28,22
+  --clip-y -12,30`: box-shaped cut in an ortho isometric still — square island block with cut
+  dirt/stone strata walls, a cut underground water channel at the front face, trees complete.
+- `m17-ui-clip.png` — live Studio Camera tab (1280×760 window capture, CopyFromScreen):
+  `Clip region` section with On toggle, Shape `Cylinder`, Radius `24 b`, Bottom offset `-14 b`,
+  Top offset `30 b`, `Center on pivot`, `Clip cylinder r=24 center=(499.3,899.8) y=[54..98]`;
+  the viewport shows the floating cut island on studio white with mist below.
+- `m17-ui-clip-box.png` (bonus) — same session after dragging Radius to 36 b and cycling Shape to
+  `Box`: `box 28x22 ... y=[54..98]`, viewport shows the box cut (more of the spruce grove inside).
+- `m17-ui-clip-radius.png` (bonus) — after the radius slider click (r=36, 28 intersecting chunks).
+
+### Known gaps
+
+- Hard cut edges only: no soft feather/dither at the cut, no per-face cut textures (cut faces
+  reuse the block's textures, so terrain strata show the block materials), no outline/gizmo in
+  the viewport (the cut is visible directly), no drag-to-move clip center (use
+  `--clip-center` or `Center on pivot`), no "frame clip region" / "fit clip region to frame" /
+  "copy region from selected bounds" helpers yet (P1).
+- Single region only (one cylinder or box); no column-only / multi-region presets; no live
+  resizing preview while dragging (the world re-cuts on mouse up; knob/info label update as
+  documented). Clip center is not persisted; Y offsets are relative to the orbit pivot Y.
+- Clip slider drags do not remesh until mouse up (future frames during a long drag show the old
+  cut); toggling clip off rebuilds the whole region (~0.4–0.55 s at radius 5, synchronous).
+- Find-a-shot candidates and the Materials state inventory are rescanned only with the clip
+  active at initial load (toggling the clip later does not refresh those lists); light
+  candidates respect the clip at every remesh.
+- Path-traced stills have no mist band/cloud sea, so the diorama card's cloud sea is raster-only
+  (PT shows a clean floating island on flat white); the batch queue remeshes per recipe, adding
+  ~2 remeshes (~0.1–0.5 s) for a full 7-recipe batch; cut trees can leave canopy slices at the
+  boundary (e.g. if a trunk sits just outside the radius its inner branches may remain).
 
 ## Material overrides (M15)
 

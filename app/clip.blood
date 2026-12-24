@@ -1,0 +1,430 @@
+/// `app.clip`: diorama clip region model (pure, unit-tested in `app/app_tests.blood`).
+///
+/// A clip cuts the loaded world to a vertical cylinder or an axis-aligned box with an inclusive
+/// world-Y range: blocks outside are treated exactly like air by the mesher and every region
+/// scan (lights, water/metal, Find-a-shot, state inventory), so a build floats as an isolated
+/// diorama with hard cut walls and a closed underside against the studio backdrop + mist.
+///
+/// **Block coordinates:** block `(x, y, z)` is the unit cell whose centre is
+/// `(x + 0.5, y + 0.5, z + 0.5)`.
+///   * Cylinder: `dx^2 + dz^2 <= radius^2` around `(cx, cz)` (dx = x + 0.5 - cx).
+///   * Box: `|dx| <= half_w && |dz| <= half_d`.
+///   * Y range: `bottom_y <= y <= top_y` (integer block Y, both ends inclusive).
+/// A disabled (or degenerate: non-positive extent / inverted Y range) clip contains every block
+/// and every chunk may intersect (`clip_active` is false).
+namespace app
+
+pub const CLIP_SHAPE_CYLINDER: u8 = 0u8;
+pub const CLIP_SHAPE_BOX: u8 = 1u8;
+pub const CLIP_DEFAULT_SHAPE: u8 = CLIP_SHAPE_CYLINDER;
+/// Default clip framing (diorama card: cylinder radius 26 around the pivot, 14 blocks below to
+/// 34 blocks above the pivot block Y).
+pub const CLIP_DEFAULT_RADIUS: f32 = 26.0f32;
+pub const CLIP_DEFAULT_HALF_W: f32 = 28.0f32;
+pub const CLIP_DEFAULT_HALF_D: f32 = 22.0f32;
+pub const CLIP_DEFAULT_BOTTOM_OFF: i32 = -14i32;
+pub const CLIP_DEFAULT_TOP_OFF: i32 = 34i32;
+/// Studio slider ranges.
+pub const CLIP_RADIUS_MIN: f32 = 8.0f32;
+pub const CLIP_RADIUS_MAX: f32 = 120.0f32;
+pub const CLIP_HALF_MIN: f32 = 8.0f32;
+pub const CLIP_HALF_MAX: f32 = 120.0f32;
+pub const CLIP_BOTTOM_MIN: i32 = -80i32;
+pub const CLIP_BOTTOM_MAX: i32 = 0i32;
+pub const CLIP_TOP_MIN: i32 = 0i32;
+pub const CLIP_TOP_MAX: i32 = 120i32;
+/// Accepted ranges for settings.json and CLI flags (wider than the Studio sliders).
+pub const CLIP_EXTENT_MIN: f32 = 1.0f32;
+pub const CLIP_EXTENT_MAX: f32 = 512.0f32;
+pub const CLIP_OFF_MIN: i32 = -200i32;
+pub const CLIP_OFF_MAX: i32 = 200i32;
+
+/// Absolute clip region in world block coordinates (see the module comment for cell semantics).
+@derive(Eq, Show, Copy)
+pub struct ClipRegion {
+    pub enabled: bool,
+    /// 0 = cylinder, 1 = box (`CLIP_SHAPE_*`).
+    pub shape: u8,
+    /// Clip centre in world XZ (continuous block coordinates).
+    pub cx: f32,
+    pub cz: f32,
+    /// Cylinder horizontal radius in blocks.
+    pub radius: f32,
+    /// Box half extents in blocks (centre -> +-half).
+    pub half_w: f32,
+    pub half_d: f32,
+    /// Inclusive world block-Y range.
+    pub bottom_y: i32,
+    pub top_y: i32,
+}
+
+/// Inclusive axis-aligned block bounds of a clip (conservative for cylinders: the square that
+/// encloses the circle).
+@derive(Eq, Show, Copy)
+pub struct ClipBounds {
+    pub min_x: i32,
+    pub min_y: i32,
+    pub min_z: i32,
+    pub max_x: i32,
+    pub max_y: i32,
+    pub max_z: i32,
+}
+
+/// Parsed `--clip` argument: shape + extents (unused extents keep their defaults).
+@derive(Eq, Show, Copy)
+pub struct ClipArg {
+    pub shape: u8,
+    pub radius: f32,
+    pub half_w: f32,
+    pub half_d: f32,
+}
+
+/// Floor of a (possibly negative) f32 into i32.
+pub fn clip_floor(v: f32) -> i32 {
+    let t: i32 = v.to_i32()
+    if v < 0.0f32 && t.to_f32() > v { t - 1i32 } else { t }
+}
+
+/// Ceil of a (possibly negative) f32 into i32 (`-floor(-v)`).
+priv fn clip_ceil(v: f32) -> i32 {
+    -clip_floor(-v)
+}
+
+pub fn clip_abs(v: f32) -> f32 {
+    if v < 0.0f32 { -v } else { v }
+}
+
+pub fn clip_clamp(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+pub fn clip_clamp_i(v: i32, lo: i32, hi: i32) -> i32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+/// Disabled clip with default extents.
+pub fn ClipRegion.off() -> ClipRegion {
+    ClipRegion {
+        enabled: false,
+        shape: CLIP_DEFAULT_SHAPE,
+        cx: 0.0f32,
+        cz: 0.0f32,
+        radius: CLIP_DEFAULT_RADIUS,
+        half_w: CLIP_DEFAULT_HALF_W,
+        half_d: CLIP_DEFAULT_HALF_D,
+        bottom_y: 0i32,
+        top_y: 0i32,
+    }
+}
+
+/// Builds a clip region from explicit fields (shape normalized to cylinder/box).
+pub fn clip_region_make(
+    enabled: bool, shape: u8, cx: f32, cz: f32, radius: f32, half_w: f32, half_d: f32,
+    bottom_y: i32, top_y: i32,
+) -> ClipRegion {
+    let sh: u8 = if shape == CLIP_SHAPE_BOX { CLIP_SHAPE_BOX } else { CLIP_SHAPE_CYLINDER }
+    ClipRegion {
+        enabled: enabled,
+        shape: sh,
+        cx: cx,
+        cz: cz,
+        radius: radius,
+        half_w: half_w,
+        half_d: half_d,
+        bottom_y: bottom_y,
+        top_y: top_y,
+    }
+}
+
+pub fn clip_shape_name(shape: u8) -> str {
+    if shape == CLIP_SHAPE_BOX { "box" } else { "cylinder" }
+}
+
+pub fn clip_shape_title(shape: u8) -> str {
+    if shape == CLIP_SHAPE_BOX { "Box" } else { "Cylinder" }
+}
+
+/// Resolves a clip shape name ("cylinder"/"box" plus a few lenient aliases), case-insensitive.
+pub fn resolve_clip_shape_arg(arg: str) -> Option<u8> {
+    let low = std.text.lower(clip_trim(arg))
+    if low == "cylinder" || low == "cyl" || low == "circle" || low == "column" || low == "round" {
+        return .Some(CLIP_SHAPE_CYLINDER)
+    }
+    if low == "box" || low == "cube" || low == "rect" || low == "rectangle" {
+        return .Some(CLIP_SHAPE_BOX)
+    }
+    .None
+}
+
+/// True when the clip actually cuts anything: enabled, positive extent(s) and bottom_y <= top_y.
+pub fn clip_active(c: ClipRegion) -> bool {
+    if !c.enabled { return false }
+    if c.bottom_y > c.top_y { return false }
+    if c.shape == CLIP_SHAPE_BOX {
+        return c.half_w > 0.0f32 && c.half_d > 0.0f32
+    }
+    c.radius > 0.0f32
+}
+
+/// True when block cell `(x, y, z)` (centre `(x + 0.5, y + 0.5, z + 0.5)`) is inside the clip.
+/// A disabled clip contains every block; an enabled clip with an inverted/zero extent contains
+/// nothing outside the shape (use `clip_active` to skip the test entirely).
+pub fn clip_contains(c: ClipRegion, x: i32, y: i32, z: i32) -> bool {
+    if !c.enabled { return true }
+    if y < c.bottom_y || y > c.top_y { return false }
+    let dx: f32 = (x.to_f32() + 0.5f32) - c.cx
+    let dz: f32 = (z.to_f32() + 0.5f32) - c.cz
+    if c.shape == CLIP_SHAPE_BOX {
+        return clip_abs(dx) <= c.half_w && clip_abs(dz) <= c.half_d
+    }
+    dx * dx + dz * dz <= c.radius * c.radius
+}
+
+/// True when the XZ footprint of chunk `(chunk_cx, chunk_cz)` (`[cx*16, cx*16 + 16]` square)
+/// overlaps the clip shape, so fully-outside chunks can be skipped. Disabled clips intersect
+/// every chunk; conservative (a boundary-touching chunk may still mesh zero blocks).
+pub fn clip_chunk_maybe_intersects(c: ClipRegion, chunk_cx: i32, chunk_cz: i32) -> bool {
+    if !c.enabled { return true }
+    let x0: f32 = (chunk_cx * 16i32).to_f32()
+    let z0: f32 = (chunk_cz * 16i32).to_f32()
+    let x1: f32 = x0 + 16.0f32
+    let z1: f32 = z0 + 16.0f32
+    if c.shape == CLIP_SHAPE_BOX {
+        let minx: f32 = c.cx - c.half_w
+        let maxx: f32 = c.cx + c.half_w
+        let minz: f32 = c.cz - c.half_d
+        let maxz: f32 = c.cz + c.half_d
+        if x1 < minx || x0 > maxx || z1 < minz || z0 > maxz { return false }
+        return true
+    }
+    if c.radius <= 0.0f32 { return false }
+    let qx: f32 = if c.cx < x0 { x0 - c.cx } else if c.cx > x1 { c.cx - x1 } else { 0.0f32 }
+    let qz: f32 = if c.cz < z0 { z0 - c.cz } else if c.cz > z1 { c.cz - z1 } else { 0.0f32 }
+    qx * qx + qz * qz <= c.radius * c.radius
+}
+
+/// Axis-aligned inclusive block bounds of the clip (conservative square for cylinders; Y range
+/// as-is, or the inverted range when bottom_y > top_y).
+priv fn clip_bounds(c: ClipRegion) -> ClipBounds {
+    if c.shape == CLIP_SHAPE_BOX {
+        return ClipBounds {
+            min_x: clip_ceil(c.cx - c.half_w - 0.5f32),
+            min_y: c.bottom_y,
+            min_z: clip_ceil(c.cz - c.half_d - 0.5f32),
+            max_x: clip_floor(c.cx + c.half_w - 0.5f32),
+            max_y: c.top_y,
+            max_z: clip_floor(c.cz + c.half_d - 0.5f32),
+        }
+    }
+    ClipBounds {
+        min_x: clip_ceil(c.cx - c.radius - 0.5f32),
+        min_y: c.bottom_y,
+        min_z: clip_ceil(c.cz - c.radius - 0.5f32),
+        max_x: clip_floor(c.cx + c.radius - 0.5f32),
+        max_y: c.top_y,
+        max_z: clip_floor(c.cz + c.radius - 0.5f32),
+    }
+}
+
+/// Builds an enabled clip centered on `pivot` (cx/cz = pivot X/Z) with Y range
+/// `[floor(pivot.y) + bottom_off, floor(pivot.y) + top_off]`.
+pub fn clip_from_pivot(
+    shape: u8, pivot: [f32; 3], radius: f32, half_w: f32, half_d: f32, bottom_off: i32, top_off: i32,
+) -> ClipRegion {
+    let y: i32 = clip_floor(pivot[1u64])
+    clip_region_make(
+        true, shape, pivot[0u64], pivot[2u64], radius, half_w, half_d, y + bottom_off, y + top_off,
+    )
+}
+
+/// True when two resolved clips describe the same cut (both disabled/inactive count as equal, so
+/// a disabled clip never triggers a remesh when the pivot moves). Used by the render loop to
+/// decide whether a clip change needs a rebuild.
+pub fn clip_same(a: ClipRegion, b: ClipRegion) -> bool {
+    let aa: bool = clip_active(a)
+    let ab: bool = clip_active(b)
+    if aa != ab { return false }
+    if !aa { return true }
+    if a.shape != b.shape || a.bottom_y != b.bottom_y || a.top_y != b.top_y { return false }
+    if clip_abs(a.cx - b.cx) > 0.01f32 || clip_abs(a.cz - b.cz) > 0.01f32 { return false }
+    if a.shape == CLIP_SHAPE_BOX {
+        return clip_abs(a.half_w - b.half_w) <= 0.001f32 && clip_abs(a.half_d - b.half_d) <= 0.001f32
+    }
+    clip_abs(a.radius - b.radius) <= 0.001f32
+}
+
+/// Converts the app clip model into the mesher's precomputed predicate (disabled when the clip
+/// is not active so the mesher takes its no-clip fast path).
+pub fn clip_to_mesh(c: ClipRegion) -> mesh.MeshClip {
+    if !clip_active(c) { return mesh.MeshClip.none() }
+    mesh.MeshClip {
+        enabled: true,
+        shape: c.shape,
+        cx: c.cx,
+        cz: c.cz,
+        radius_sq: c.radius * c.radius,
+        half_w: c.half_w,
+        half_d: c.half_d,
+        bottom_y: c.bottom_y,
+        top_y: c.top_y,
+    }
+}
+
+/// Formats a clip number for labels: whole values print without a decimal ("26", "-8"),
+/// fractional values keep one decimal ("100.4").
+pub fn clip_fmt(v: f32) -> str {
+    let r: f32 = round_dec(v, 1u8)
+    let iv: i32 = clip_floor(r + 0.5f32)
+    if r >= 0.0f32 && iv.to_f32() == r { return "${iv}" }
+    if r < 0.0f32 && (0i32 - iv).to_f32() == -r { return "${iv}" }
+    "${r}"
+}
+
+/// One-line clip description for logs / info rows, e.g.
+/// `cylinder r=26 center=(499.1,899.6) y=[54..102]` or `box 28x22 center=(499,900) y=[54..102]`.
+/// Callers prefix `enabled`/`off`.
+pub fn clip_describe(c: ClipRegion) -> str {
+    let cx: str = clip_fmt(c.cx)
+    let cz: str = clip_fmt(c.cz)
+    if c.shape == CLIP_SHAPE_BOX {
+        let hw: str = clip_fmt(c.half_w)
+        let hd: str = clip_fmt(c.half_d)
+        return "box ${hw}x${hd} center=(${cx},${cz}) y=[${c.bottom_y}..${c.top_y}]"
+    }
+    let r: str = clip_fmt(c.radius)
+    "cylinder r=${r} center=(${cx},${cz}) y=[${c.bottom_y}..${c.top_y}]"
+}
+
+// ---------------------------------------------------------------------------
+// Settings normalization + CLI parsing (pure, unit-tested)
+// ---------------------------------------------------------------------------
+
+/// Clamps persisted/CLI clip settings into their accepted ranges (shape unknown -> cylinder).
+pub fn clip_normalize_extent(v: f32, fallback: f32) -> f32 {
+    if v < CLIP_EXTENT_MIN || v > CLIP_EXTENT_MAX { fallback } else { v }
+}
+
+pub fn clip_trim(s: str) -> str {
+    let b: [u8] = s
+    let a: u64 = 0u64
+    let e: u64 = b.len
+    while a < e && (b[a] == 32u8 || b[a] == 9u8) { a += 1u64 }
+    while e > a && (b[e - 1u64] == 32u8 || b[e - 1u64] == 9u8) { e -= 1u64 }
+    if e <= a { return "" }
+    s[a..e].clone()
+}
+
+/// Parses an optional signed base-10 integer (bounded to keep arithmetic safe).
+pub fn clip_parse_i32(s: str) -> Option<i32> {
+    let t: str = clip_trim(s)
+    let b: [u8] = t
+    if b.len == 0u64 || b.len > 12u64 { return .None }
+    let i: u64 = 0u64
+    let neg: bool = false
+    if b[0u64] == 45u8 {
+        neg = true
+        i = 1u64
+    } else if b[0u64] == 43u8 {
+        i = 1u64
+    }
+    if i >= b.len { return .None }
+    let v: i64 = 0i64
+    while i < b.len {
+        let c: u8 = b[i]
+        if c < 48u8 || c > 57u8 { return .None }
+        v = v * 10i64 + (c - 48u8).to_i64()
+        if v > 10_000_000i64 { return .None }
+        i += 1u64
+    }
+    if neg { v = -v }
+    .Some(v.to_i32())
+}
+
+/// Parses an optional signed decimal number ("-12", "24.5", "+3") into f32; None on garbage.
+pub fn clip_parse_f32(s: str) -> Option<f32> {
+    let t: str = clip_trim(s)
+    let b: [u8] = t
+    if b.len == 0u64 || b.len > 16u64 { return .None }
+    let i: u64 = 0u64
+    let neg: bool = false
+    if b[0u64] == 45u8 {
+        neg = true
+        i = 1u64
+    } else if b[0u64] == 43u8 {
+        i = 1u64
+    }
+    if i >= b.len { return .None }
+    let v: f32 = 0.0f32
+    let scale: f32 = 0.1f32
+    let dot: bool = false
+    let digits: u64 = 0u64
+    while i < b.len {
+        let c: u8 = b[i]
+        if c == 46u8 && !dot {
+            dot = true
+            i += 1u64
+            continue
+        }
+        if c < 48u8 || c > 57u8 { return .None }
+        let d: f32 = (c - 48u8).to_f32()
+        if dot {
+            v = v + d * scale
+            scale = scale * 0.1f32
+        } else {
+            v = v * 10.0f32 + d
+        }
+        digits += 1u64
+        i += 1u64
+    }
+    if digits == 0u64 { return .None }
+    if neg { v = -v }
+    .Some(v)
+}
+
+/// Parses `--clip`: `cylinder,R` or `box,HW,HD` (extents 1..512 blocks, case-insensitive shape).
+pub fn parse_clip_arg(s: str) -> Option<ClipArg> {
+    let parts = std.text.split(s, ",")
+    if parts.len() == 2u64 {
+        let .Some(shape) = resolve_clip_shape_arg(parts[0u64]) else { return .None }
+        if shape != CLIP_SHAPE_CYLINDER { return .None }
+        let .Some(r) = clip_parse_f32(parts[1u64]) else { return .None }
+        if r < CLIP_EXTENT_MIN || r > CLIP_EXTENT_MAX { return .None }
+        return .Some(ClipArg {
+            shape: CLIP_SHAPE_CYLINDER, radius: r, half_w: CLIP_DEFAULT_HALF_W, half_d: CLIP_DEFAULT_HALF_D,
+        })
+    }
+    if parts.len() == 3u64 {
+        let .Some(shape) = resolve_clip_shape_arg(parts[0u64]) else { return .None }
+        if shape != CLIP_SHAPE_BOX { return .None }
+        let .Some(hw) = clip_parse_f32(parts[1u64]) else { return .None }
+        let .Some(hd) = clip_parse_f32(parts[2u64]) else { return .None }
+        if hw < CLIP_EXTENT_MIN || hw > CLIP_EXTENT_MAX || hd < CLIP_EXTENT_MIN || hd > CLIP_EXTENT_MAX {
+            return .None
+        }
+        return .Some(ClipArg {
+            shape: CLIP_SHAPE_BOX, radius: CLIP_DEFAULT_RADIUS, half_w: hw, half_d: hd,
+        })
+    }
+    .None
+}
+
+/// Parses `--clip-y BOT,TOP`: integer offsets relative to the pivot block Y (-200..200, BOT <= TOP).
+pub fn parse_clip_y_arg(s: str) -> Option<(i32, i32)> {
+    let parts = std.text.split(s, ",")
+    if parts.len() != 2u64 { return .None }
+    let .Some(bot) = clip_parse_i32(parts[0u64]) else { return .None }
+    let .Some(top) = clip_parse_i32(parts[1u64]) else { return .None }
+    if bot < CLIP_OFF_MIN || bot > CLIP_OFF_MAX || top < CLIP_OFF_MIN || top > CLIP_OFF_MAX { return .None }
+    if bot > top { return .None }
+    .Some((bot, top))
+}
+
+/// Parses `--clip-center X Z`: absolute world X/Z (continuous block coordinates, +-1e6).
+pub fn parse_clip_center_arg(s: str) -> Option<(f32, f32)> {
+    let parts = std.text.split(s, ",")
+    if parts.len() != 2u64 { return .None }
+    let .Some(x) = clip_parse_f32(parts[0u64]) else { return .None }
+    let .Some(z) = clip_parse_f32(parts[1u64]) else { return .None }
+    if x < -1_000_000.0f32 || x > 1_000_000.0f32 || z < -1_000_000.0f32 || z > 1_000_000.0f32 { return .None }
+    .Some((x, z))
+}

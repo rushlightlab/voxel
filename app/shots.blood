@@ -376,13 +376,14 @@ priv fn shot_floor_div16(v: i32) -> i32 {
 
 /// True when the integer cell containing `p` holds a non-air block in the loaded region
 /// (outside the loaded chunks counts as open air). Used to reject candidates whose 3/4 orbit
-/// eye would start inside a canopy or wall.
+/// eye would start inside a canopy or wall. Blocks outside an active diorama clip are air.
 priv fn shot_point_blocked(
-    set: mesh.ChunkSet, air_flags: [u8], state_len: u64, p: [f32; 3],
+    set: mesh.ChunkSet, air_flags: [u8], state_len: u64, p: [f32; 3], clip: ClipRegion,
 ) -> bool {
     let bx: i32 = shot_floor_i32(p[0u64])
     let by: i32 = shot_floor_i32(p[1u64])
     let bz: i32 = shot_floor_i32(p[2u64])
+    if clip_active(clip) && !clip_contains(clip, bx, by, bz) { return false }
     let cx: i32 = shot_floor_div16(bx)
     let cz: i32 = shot_floor_div16(bz)
     let sy: i32 = shot_floor_div16(by)
@@ -417,6 +418,7 @@ priv fn shot_point_blocked(
 /// The far end is not tested because the candidate's own build surrounds its center.
 priv fn shot_ray_blocked(
     set: mesh.ChunkSet, air_flags: [u8], state_len: u64, eye: [f32; 3], center: [f32; 3],
+    clip: ClipRegion,
 ) -> bool {
     let f: f32 = 0.10f32
     while f <= 0.401f32 {
@@ -425,7 +427,7 @@ priv fn shot_ray_blocked(
             eye[1u64] + (center[1u64] - eye[1u64]) * f,
             eye[2u64] + (center[2u64] - eye[2u64]) * f,
         ]
-        if shot_point_blocked(set, air_flags, state_len, p) { return true }
+        if shot_point_blocked(set, air_flags, state_len, p, clip) { return true }
         f += 0.10f32
     }
     false
@@ -435,11 +437,14 @@ priv fn shot_ray_blocked(
 /// them with `select_shot_indices` (24-block base horizontal separation + adaptive radius for
 /// big clusters) and fills `out` with up to 5 candidates whose 3/4 orbit eye is clear of blocks
 /// (cleared first: reusable across region reloads). Pure CPU, called during `load_region`.
+/// Blocks outside an active diorama `clip` (app/clip.blood) are ignored exactly like air, so
+/// Find-a-shot never picks a build that the clip cut away.
 pub fn scan_shots_into(
     set: mesh.ChunkSet, coords: Vec<(i32, i32)>, registry: mcdata.BlockStateRegistry,
-    mut out: Vec<ShotCandidate>,
+    mut out: Vec<ShotCandidate>, clip: ClipRegion,
 ) {
     out.clear()
+    let clip_on: bool = clip_active(clip)
     let state_len: u64 = mcdata.BlockStateRegistry.len(registry)
     let kinds: Vec<u8> = Vec.filled(state_len, 0u8)
     let airs: Vec<u8> = Vec.filled(state_len, 0u8)
@@ -479,17 +484,40 @@ pub fn scan_shots_into(
             .Some(chunk) => {
                 for sec in chunk.sections {
                     let wy0: i32 = sec.y * 16i32
+                    if clip_on && (wy0 + 15i32 < clip.bottom_y || wy0 > clip.top_y) { continue }
                     if sec.uniform {
                         let uid = sec.uniform_state.to_u64()
                         if uid < state_len {
                             let w: u64 = kview[uid].to_u64()
                             if w > 0u64 {
-                                // 4096 cells; mean block center for a uniform section is section
-                                // origin + 8 on each axis (block centers are +0.5, mean of 0..15).
-                                let bx: f64 = (wx0.to_f64() + 8.0f64) * 4096.0f64
-                                let by: f64 = (wy0.to_f64() + 8.0f64) * 4096.0f64
-                                let bz: f64 = (wz0.to_f64() + 8.0f64) * 4096.0f64
-                                add_shot_block(mut accs, ci, uid, 4096u64, bx, by, bz, w)
+                                if clip_on {
+                                    // Per-cell walk so only blocks inside the clip are counted.
+                                    let ly: i32 = 0i32
+                                    while ly < 16i32 {
+                                        let lz: i32 = 0i32
+                                        while lz < 16i32 {
+                                            let lx: i32 = 0i32
+                                            while lx < 16i32 {
+                                                if clip_contains(clip, wx0 + lx, wy0 + ly, wz0 + lz) {
+                                                    let bx: f64 = (wx0 + lx).to_f64() + 0.5f64
+                                                    let by: f64 = (wy0 + ly).to_f64() + 0.5f64
+                                                    let bz: f64 = (wz0 + lz).to_f64() + 0.5f64
+                                                    add_shot_block(mut accs, ci, uid, 1u64, bx, by, bz, w)
+                                                }
+                                                lx += 1i32
+                                            }
+                                            lz += 1i32
+                                        }
+                                        ly += 1i32
+                                    }
+                                } else {
+                                    // 4096 cells; mean block center for a uniform section is section
+                                    // origin + 8 on each axis (block centers are +0.5, mean of 0..15).
+                                    let bx: f64 = (wx0.to_f64() + 8.0f64) * 4096.0f64
+                                    let by: f64 = (wy0.to_f64() + 8.0f64) * 4096.0f64
+                                    let bz: f64 = (wz0.to_f64() + 8.0f64) * 4096.0f64
+                                    add_shot_block(mut accs, ci, uid, 4096u64, bx, by, bz, w)
+                                }
                             }
                         }
                     } else {
@@ -503,10 +531,12 @@ pub fn scan_shots_into(
                                     let lx = (k & 15u64).to_i32()
                                     let lz = ((k >> 4u64) & 15u64).to_i32()
                                     let ly = ((k >> 8u64) & 15u64).to_i32()
-                                    let bx: f64 = (wx0 + lx).to_f64() + 0.5f64
-                                    let by: f64 = (wy0 + ly).to_f64() + 0.5f64
-                                    let bz: f64 = (wz0 + lz).to_f64() + 0.5f64
-                                    add_shot_block(mut accs, ci, s, 1u64, bx, by, bz, w)
+                                    if !clip_on || clip_contains(clip, wx0 + lx, wy0 + ly, wz0 + lz) {
+                                        let bx: f64 = (wx0 + lx).to_f64() + 0.5f64
+                                        let by: f64 = (wy0 + ly).to_f64() + 0.5f64
+                                        let bz: f64 = (wz0 + lz).to_f64() + 0.5f64
+                                        add_shot_block(mut accs, ci, s, 1u64, bx, by, bz, w)
+                                    }
                                 }
                             }
                             k += 1u64
@@ -544,8 +574,8 @@ pub fn scan_shots_into(
         let a = av[idx].clone()
         let center: [f32; 3] = stats.view_of()[idx].center
         let eye: [f32; 3] = shot_eye(center, a.count)
-        if shot_point_blocked(set, air_flags, state_len, eye) { continue }
-        if shot_ray_blocked(set, air_flags, state_len, eye, center) { continue }
+        if shot_point_blocked(set, air_flags, state_len, eye, clip) { continue }
+        if shot_ray_blocked(set, air_flags, state_len, eye, center, clip) { continue }
         // Dominant state = top-list slot with the largest count.
         let dom_state: u64 = a.top_state[0u64]
         let dom_count: u64 = a.top_count[0u64]

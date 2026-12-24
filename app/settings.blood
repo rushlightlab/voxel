@@ -23,6 +23,12 @@ namespace app
 ///   renderer  still renderer: "raster" (default) | "pathtrace" (DXR 1.1 path-traced stills)
 ///   pt_samples path-trace accumulated samples per pixel 1..512 (default 32)
 ///   pt_bounces path-trace bounces 1..4 (default 2)
+///   clip_enabled  diorama clip region on/off (default off; restored centered on the pivot)
+///   clip_shape    "cylinder" (default) | "box"
+///   clip_radius   cylinder radius 1..512 blocks (default 26)
+///   clip_half_w / clip_half_d  box half extents 1..512 blocks (defaults 28 / 22)
+///   clip_bottom_off / clip_top_off  Y range offsets relative to the pivot block Y (-200..200,
+///                 bottom <= top; defaults -14 / 34)
 @derive(std.Json, std.Eq, std.Show)
 pub struct AppSettings {
     pub theme: str = "system",
@@ -42,6 +48,13 @@ pub struct AppSettings {
     pub renderer: str = "raster",
     pub pt_samples: u32 = 32u32,
     pub pt_bounces: u32 = 2u32,
+    pub clip_enabled: bool = false,
+    pub clip_shape: str = "cylinder",
+    pub clip_radius: f32 = 26.0f32,
+    pub clip_half_w: f32 = 28.0f32,
+    pub clip_half_d: f32 = 22.0f32,
+    pub clip_bottom_off: i32 = -14i32,
+    pub clip_top_off: i32 = 34i32,
 }
 
 /// Normalized appearance mode: "system", "dark" or "light" (anything else -> "system").
@@ -88,6 +101,13 @@ pub fn normalize_settings(s: AppSettings) -> AppSettings {
         renderer: s.renderer.clone(),
         pt_samples: s.pt_samples,
         pt_bounces: s.pt_bounces,
+        clip_enabled: s.clip_enabled,
+        clip_shape: s.clip_shape.clone(),
+        clip_radius: s.clip_radius,
+        clip_half_w: s.clip_half_w,
+        clip_half_d: s.clip_half_d,
+        clip_bottom_off: s.clip_bottom_off,
+        clip_top_off: s.clip_top_off,
     }
     out.theme = normalize_appearance(s.theme).clone()
     match resolve_look_arg(s.look) {
@@ -135,6 +155,22 @@ pub fn normalize_settings(s: AppSettings) -> AppSettings {
     }
     out.pt_samples = clamp_pt_samples(s.pt_samples)
     out.pt_bounces = clamp_pt_bounces(s.pt_bounces)
+    // Diorama clip region: unknown shape -> cylinder, extents outside 1..512 -> defaults, Y
+    // offsets clamped to -200..200 (inverted range -> defaults). Center is always re-resolved
+    // from the pivot on start (only framing parameters are persisted).
+    match resolve_clip_shape_arg(s.clip_shape) {
+        .Some(sh) => { out.clip_shape = clip_shape_name(sh).clone() },
+        .None => { out.clip_shape = clip_shape_name(CLIP_DEFAULT_SHAPE).clone() },
+    }
+    out.clip_radius = clip_normalize_extent(s.clip_radius, CLIP_DEFAULT_RADIUS)
+    out.clip_half_w = clip_normalize_extent(s.clip_half_w, CLIP_DEFAULT_HALF_W)
+    out.clip_half_d = clip_normalize_extent(s.clip_half_d, CLIP_DEFAULT_HALF_D)
+    out.clip_bottom_off = clip_clamp_i(s.clip_bottom_off, CLIP_OFF_MIN, CLIP_OFF_MAX)
+    out.clip_top_off = clip_clamp_i(s.clip_top_off, CLIP_OFF_MIN, CLIP_OFF_MAX)
+    if out.clip_bottom_off > out.clip_top_off {
+        out.clip_bottom_off = CLIP_DEFAULT_BOTTOM_OFF
+        out.clip_top_off = CLIP_DEFAULT_TOP_OFF
+    }
     out
 }
 

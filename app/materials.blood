@@ -896,11 +896,21 @@ pub struct MatStateCount {
 /// Counts every non-air block name in the loaded region (all property/state ids of the same
 /// block name are summed, so e.g. every `minecraft:snow` layer state counts under `snow`),
 /// sorted by count descending (ties by name). `label` = `<short path> · <count>` trimmed to
-/// 32 bytes.
-pub fn scan_state_counts(
+/// 32 bytes. Unclipped variant (kept for existing callers/tests).
+priv fn scan_state_counts(
     set: mesh.ChunkSet, coords: Vec<(i32, i32)>, registry: mcdata.BlockStateRegistry,
 ) -> Vec<MatStateCount> {
+    scan_state_counts_clip(set, coords, registry, ClipRegion.off())
+}
+
+/// Like `scan_state_counts`, but blocks outside an active diorama `clip` (app/clip.blood) are
+/// ignored exactly like air (unclipped fast paths are kept when the clip is off/inactive).
+pub fn scan_state_counts_clip(
+    set: mesh.ChunkSet, coords: Vec<(i32, i32)>, registry: mcdata.BlockStateRegistry,
+    clip: ClipRegion,
+) -> Vec<MatStateCount> {
     let state_len: u64 = mcdata.BlockStateRegistry.len(registry)
+    let clip_on: bool = clip_active(clip)
     let counts: Vec<u64> = Vec.filled(state_len, 0u64)
     let cv = counts.slice_mut(0u64, state_len)
     let ci: u64 = 0u64
@@ -908,16 +918,51 @@ pub fn scan_state_counts(
         let (cx, cz) = coords.view_of()[ci]
         match set.chunk_view(cx, cz) {
             .Some(chunk) => {
+                let wx0: i32 = cx * 16i32
+                let wz0: i32 = cz * 16i32
                 for sec in chunk.sections {
+                    let wy0: i32 = sec.y * 16i32
+                    if clip_on && (wy0 + 15i32 < clip.bottom_y || wy0 > clip.top_y) { continue }
                     if sec.uniform {
                         let u = sec.uniform_state.to_u64()
-                        if u < state_len { cv[u] = cv[u] + 4096u64 }
+                        if u < state_len {
+                            if clip_on {
+                                let n: u64 = 0u64
+                                let ly: i32 = 0i32
+                                while ly < 16i32 {
+                                    let lz: i32 = 0i32
+                                    while lz < 16i32 {
+                                        let lx: i32 = 0i32
+                                        while lx < 16i32 {
+                                            if clip_contains(clip, wx0 + lx, wy0 + ly, wz0 + lz) { n += 1u64 }
+                                            lx += 1i32
+                                        }
+                                        lz += 1i32
+                                    }
+                                    ly += 1i32
+                                }
+                                if n > 0u64 { cv[u] = cv[u] + n }
+                            } else {
+                                cv[u] = cv[u] + 4096u64
+                            }
+                        }
                     } else {
                         let cells = sec.cells.view_of()
                         let k: u64 = 0u64
                         while k < cells.len() {
                             let s = cells[k].to_u64()
-                            if s < state_len { cv[s] = cv[s] + 1u64 }
+                            if s < state_len {
+                                if clip_on {
+                                    let lx = (k & 15u64).to_i32()
+                                    let lz = ((k >> 4u64) & 15u64).to_i32()
+                                    let ly = ((k >> 8u64) & 15u64).to_i32()
+                                    if clip_contains(clip, wx0 + lx, wy0 + ly, wz0 + lz) {
+                                        cv[s] = cv[s] + 1u64
+                                    }
+                                } else {
+                                    cv[s] = cv[s] + 1u64
+                                }
+                            }
                             k += 1u64
                         }
                     }
