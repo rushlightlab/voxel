@@ -10,12 +10,19 @@ rebuild/debug: [docs/building.md](../docs/building.md).
 
 ## Modules
 
+The former `scene/` package was retired: the app owns the look rigs and the single 22-look
+time-of-day table (`look_rig` / `look_fallback_time` in `quick_mode.blood`), with `blue_hour`
+consistently at 19.2 h (matching its rig, Light slider and UI; the retired scene preset's 18.7
+was removed). Studio row building is split into compact per-tab helpers kept out of line, and
+cold paths (`usage`, run summary, JSON/settings/shots persistence, error labels and capture
+paths) carry `@cold` to reduce hot-loop I-cache pressure.
+
 | File | Responsibility |
 |---|---|
-| `package.blood` | Entry `app.main`; deps `gpu` (`allow_ffi`), `anvil`, `bedrock`, `mcdata`, `mesh`, `scene`, `image`. |
+| `package.blood` | Entry `app.main`; deps `gpu` (`allow_ffi`), `anvil`, `bedrock`, `mcdata`, `mesh`, `image`. |
 | `app.blood` | CLI/`--help`, window/adapters, world pipeline (`prepare_world` Java/Bedrock, `commit_world`, `load_region`, `load_region_bedrock`, `RegionState`, `remesh_region`), render loop, lights (512 candidates, nearest 64), still/anim/batch/DXR drivers, home/demo. |
 | `quick_mode.blood` | `QuickState`, 22 `LightRig` looks, 6 `FrameAspect`s, 7 recipes, Find-a-shot, mood suggestion, filter/FX/style/LUT/grade/branding/overlay/shot state, `QuickLayout`, draw/events. |
-| `studio.blood` | Studio shell: 8 tabs, `StudioRows`, `LookTweaks`, widgets, controls, text fields, draw/events. |
+| `studio.blood` | Studio shell: 8 tabs, `StudioRows`, per-tab row builders (`build_world_rows` … `build_materials_rows`), `LookTweaks`, widgets, controls, text fields, draw/events. |
 | `still.blood` | Templates, layout, aspect sizes, `still_view_proj`, naming, `StillFormat`, Halton accumulation, logo, overlay batch, encode. |
 | `settings.blood` | `AppSettings`, normalization, `choose_start_mode`, recents, theme resolve, JSON load/save. |
 | `materials.blood` | `MaterialRule` (glob, scope, class, texture, tint, light), `materials.json`, flood-fill (100k cap), override compile, scans, inventory, DDA pick, `--mat` parser, Studio helpers. |
@@ -31,7 +38,8 @@ rebuild/debug: [docs/building.md](../docs/building.md).
 | `home.blood` | Home card layout/draw/events (`Open folder…`, `Open .mcworld…`, demo, recents), recent helpers. |
 | `theme.blood` | Dark/light tokens (original UI design drafts), RGBA packing. |
 | `ui.blood` | 2D primitives over `gpu.UiBatch` + widgets (`chip`, `primary_button`, `slider`, `hit`). |
-| `app_tests.blood` | Pure-logic tests for `blood test`. |
+| `app_tests.blood` | Pure-logic tests for `blood test`, including `@budget(max_heap_allocs: 0)` hot-helper guards. |
+| `app_bench.blood` | Public `bench_*` microbenchmarks (`blood bench`): frustum cull, filter lookup, candidate cap, light selection. |
 | `luts/` | Sample 17³ `.cube`: `bleach_cool`, `teal_orange`, `warm_film`. |
 | `overlays/` | `sample_vignette.png` (1024x576). |
 | `vxshader_samples/` | `dream_glow`, `lomo_frame`, `neon_heat` `.vxshader` cards. |
@@ -183,7 +191,8 @@ path); missing recents are removed.
 
 **Look rigs/mood.** Each preset fills a full `LightRig` (sun/sky/ground/fog, exposure/ambient/
 shadow, bloom, grade/tint, clouds, particles, mist, backdrop, water, micro-PBR, emissive/leaf,
-god rays, DOF/tilt, flare/leak/phase/star, card fields, default filter). `time_rig` drives
+god rays, DOF/tilt, flare/leak/phase/star, card fields, default filter). `look_fallback_time` is
+the single source of truth for each look's preset time (`blue_hour` = 19.2). `time_rig` drives
 sun/sky/fog/exposure/moon/stars by hour keeping backdrop/mist/DOF/clouds/grade/filter
 (`time_in_rig`); `LookTweaks` apply after time, before filter/FX (exposure multiplier). Mood
 suggestion from surface palette: empty -> `golden_hour`; snow/ice >= 8 % -> `snow_spires`; water
@@ -327,6 +336,13 @@ Shot-render flags cannot combine with `--render`/`--batch`/`--anim`/`--video`/`-
 ## Testing & verification
 
 - `blood test` (pure logic: app_tests + packages), `blood check`, `blood lint gpu app`.
+- `blood test app` includes `@budget(max_heap_allocs: 0)` wrappers around the per-frame hot pure
+  helpers (`frustum_intersects_aabb`, `filter_at`, `push_candidate_capped`,
+  `select_lights_into` with preallocated buffers), so any accidental heap allocation traps.
+- `blood bench -k bench_frustum` (or `-k bench_filter_at`, `-k bench_push_candidate_capped`,
+  `-k bench_light_select_into`) runs the app microbenchmarks in `app_bench.blood`.
+- `blood profile app.main --static --release` reports per-function static code sizes; Studio row
+  builders and cold helpers should stay individually small.
 - Deterministic stills: `--no-settings --headless --clock 2.0`; windowed vs headless byte-
   identical; `--frames N` renders UI frames and exits 0.
 - Env hooks: `VOXEL_TEST_WORLD_PICK`, `VOXEL_TEST_FILE_PICK`, `VX_D3D12_DEBUG=1` (only

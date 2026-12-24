@@ -212,6 +212,7 @@ priv fn short_adapter(full: str) -> str {
     return out
 }
 
+@cold
 priv fn usage() -> str {
     let s: str = ""
     s.push("usage: voxel [--world <folder|file.mcworld>] [--jar <path>] [--radius N] [--demo mesh|gradient]\n")
@@ -421,6 +422,7 @@ priv fn usage() -> str {
     return s
 }
 
+@cold
 priv fn err_line(msg: str) -> bool needs { std.sys.Stdio } {
     let s: str = "error: "
     s.push(msg)
@@ -429,6 +431,7 @@ priv fn err_line(msg: str) -> bool needs { std.sys.Stdio } {
 }
 
 /// Human-readable label for a Bedrock world error.
+@cold
 pub fn bedrock_err_label(e: bedrock.WorldError) -> str {
     match e {
         .Container(ce) => match ce {
@@ -476,6 +479,7 @@ pub fn bedrock_clamp_target(
 }
 
 /// Human-readable label for an `anvil.Error` (surfaced on the home card / stdout "error: world: ...").
+@cold
 pub fn anvil_err_label(e: anvil.Error) -> str {
     match e {
         .Io => "I/O error",
@@ -5189,11 +5193,10 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     open_msg.push("\n")
     let _ = write_out(open_msg)
 
-    // UI state: scene look presets, then loaded settings.json (unless --no-settings), then CLI
+    // UI state: built-in look rigs, then loaded settings.json (unless --no-settings), then CLI
     // flags on top (CLI > settings > defaults). Look is applied first because set_look resets
     // the filter/FX/time/tweaks; filter, FX layer, aspect, template, still size, Studio mode,
     // appearance and the output-folder override follow.
-    let presets = scene.builtin_presets()
     let q = QuickState.new()
     // Saved named shots list (M27) + cached summaries for Studio → Render → Shots.
     q.shots = initial_shots.clone()
@@ -5202,19 +5205,19 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     // applied after the look/settings selection; explicit --preset/--filter/--fx/--aspect/
     // --template/--size flags then override the matching recipe facet.
     if has_preset_arg {
-        q.set_look(preset_arg, presets.view_of())
+        q.set_look(preset_arg)
     } else if saved_layer && !has_recipe_arg {
         match resolve_look_arg(loaded_settings.look) {
-            .Some(id) => { q.set_look(id, presets.view_of()) },
+            .Some(id) => { q.set_look(id) },
             .None => {},
         }
     }
     if has_recipe_arg {
-        q.apply_recipe(recipe_arg, presets.view_of())
+        q.apply_recipe(recipe_arg)
         if has_preset_arg {
             // An explicit --preset overrides the recipe's look (set_look also resets its filter,
             // FX layer, time and tweaks; the recipe's aspect/template stay unless flagged).
-            q.set_look(preset_arg, presets.view_of())
+            q.set_look(preset_arg)
         }
     }
     // The startup look selection above is not a user pick: let the first region load offer its
@@ -6172,7 +6175,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             }
             if running && world_mode {
                 match lo_events {
-                    .Some(lo_ev) => { q.on_event(app, ev, lo_ev, presets.view_of()) },
+                    .Some(lo_ev) => { q.on_event(app, ev, lo_ev) },
                     .None => {},
                 }
             }
@@ -7162,7 +7165,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             }
             let ridx: u64 = batch_recipes.view_of()[batch_cur]
             let rid: str = RECIPE_IDS[ridx % recipe_count()].clone()
-            q.apply_recipe(ridx, presets.view_of())
+            q.apply_recipe(ridx)
             // Recipes own the clip region (diorama_card enables it): rebuild scans + meshes when
             // the batch recipe changes the clip before rendering it.
             let bclip: ClipRegion = q.clip_region()
@@ -7345,7 +7348,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             } else {
                 let ridx: u64 = bpos
                 let rid: str = RECIPE_IDS[ridx % recipe_count()].clone()
-                q.apply_recipe(ridx, presets.view_of())
+                q.apply_recipe(ridx)
                 // Rebuild scans + meshes if the recipe changed the clip (no chunk re-decode).
                 let bclip: ClipRegion = q.clip_region()
                 if !clip_same(rs.clip, bclip) {
@@ -7579,6 +7582,25 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     }
     app.destroy()
 
+    write_run_summary(
+        frames_done, total_ns, st, world_mode, is_mesh, home_mode, world_name,
+        rs.chunks_loaded, rs.quads, rs.verts, rs.layers, rs.opaque_draws.len(),
+        rs.trans_draws.len(), rs.lights_uploaded, rs.clip, has_sky, has_shadows,
+        total_verts, total_indices, tearing, fail_msg,
+    )
+    return exit_code
+}
+
+/// Writes the end-of-run summary line (and any deferred error line) to stdout. Cold: runs once
+/// at exit; kept out of `run` so its formatting code stays off the hot loop's I-cache.
+@cold
+priv fn write_run_summary(
+    frames_done: u64, total_ns: u64, st: gpu.Stats, world_mode: bool, is_mesh: bool,
+    home_mode: bool, world_name: str, chunks_loaded: u64, quads: u64, verts: u64,
+    layers: u32, opaque_meshes: u64, trans_meshes: u64, lights_uploaded: u64,
+    clip: ClipRegion, has_sky: bool, has_shadows: bool, total_verts: u64,
+    total_indices: u64, tearing: bool, fail_msg: str,
+) needs { std.sys.Stdio } {
     let secs_cs: u64 = total_ns / 10_000_000u64
     let fps_ten: u64 = if frames_done > 0u64 { (frames_done * 10u64 * 1_000_000_000u64) / total_ns } else { 0u64 }
     let summary: str = "summary: "
@@ -7599,15 +7621,15 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         summary.push(", world \"")
         summary.push(world_name)
         summary.push("\", ")
-        summary.push_u64(rs.chunks_loaded)
+        summary.push_u64(chunks_loaded)
         summary.push(" chunks, ")
-        summary.push_u64(rs.quads)
+        summary.push_u64(quads)
         summary.push(" quads, ")
-        summary.push_u64(rs.verts)
+        summary.push_u64(verts)
         summary.push(" verts, ")
-        summary.push_u64(rs.layers.to_u64())
+        summary.push_u64(layers.to_u64())
         summary.push(" layers, ")
-        summary.push_u64(rs.opaque_draws.len())
+        summary.push_u64(opaque_meshes)
         summary.push(" meshes, world PSO")
         if st.world_blend { summary.push(", translucent PSO") }
         if has_sky { summary.push(", sky") }
@@ -7616,13 +7638,13 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         if st.bloom { summary.push(", bloom") }
         if st.ui { summary.push(", UI") }
         summary.push(", ")
-        summary.push_u64(rs.trans_draws.len())
+        summary.push_u64(trans_meshes)
         summary.push(" translucent meshes, ")
-        summary.push_u64(rs.lights_uploaded)
+        summary.push_u64(lights_uploaded)
         summary.push(" lights")
-        if clip_active(rs.clip) {
+        if clip_active(clip) {
             summary.push(", clip ")
-            summary.push(clip_describe(rs.clip))
+            summary.push(clip_describe(clip))
         }
         summary.push(", dxr: ")
         summary.push(dxr_tier_label(st.dxr, st.dxr_tier))
@@ -7648,7 +7670,6 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         let _ = write_out(em)
     }
     let _ = write_out(summary)
-    return exit_code
 }
 
 fn main() -> u8 {

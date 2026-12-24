@@ -290,7 +290,7 @@ pub fn time_rig(t: f32) -> LightRig {
 }
 
 /// All 22 built-in look ids in cycle / picker order: 12 Featured modern looks first, then the
-/// 10 Classics (2016–2018), matching `scene.builtin_presets()` and PLAN §6.4.
+/// 10 Classics (2016–2018), matching PLAN §6.4.
 pub const LOOK_COUNT: u64 = 22u64;
 /// Number of Featured looks at the head of `LOOK_IDS` (the remaining 10 are Classics).
 pub const LOOK_FEATURED_COUNT: u64 = 12u64;
@@ -431,7 +431,8 @@ pub fn resolve_look_arg(arg: str) -> Option<str> {
     .None
 }
 
-/// Fallback times for the Quick looks when the `scene` package has no matching preset.
+/// Time-of-day (hours) for each of the 22 built-in looks; the app's single source of truth
+/// for the Light slider/readout when a preset is selected (unknown ids fall back to Golden Hour).
 pub fn look_fallback_time(id: str) -> f32 {
     if id == "clean_daylight" { return 12.0f32 }
     if id == "blue_hour" { return 19.2f32 }
@@ -455,14 +456,6 @@ pub fn look_fallback_time(id: str) -> f32 {
     if id == "neon_city" { return 19.0f32 }
     if id == "noir" { return 21.0f32 }
     return 17.333f32
-}
-
-/// `time_hours` of the named look from the `scene` presets (falls back to the built-in table).
-pub fn look_time_hours(presets: [scene.LookPreset], id: str) -> f32 {
-    match scene.find_preset(presets, id) {
-        .Some(p) => p.time_hours,
-        .None => look_fallback_time(id),
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2346,12 +2339,12 @@ pub fn recipe_active(q: QuickState, idx: u64) -> bool {
 /// its DOF/tilt-shift/water/particle/flare tweaks. Does not change the camera mode (a Fly pose
 /// is re-derived from the recipe orbit so the view matches). One-shot bundle: later manual
 /// look/filter edits leave the remaining recipe bits alone.
-pub fn QuickState.apply_recipe(mut q: QuickState, idx: u64, presets: [scene.LookPreset]) {
+pub fn QuickState.apply_recipe(mut q: QuickState, idx: u64) {
     let i: u64 = idx % recipe_count()
     let r = recipe_spec(i)
     q.recipe_idx = i
     q.recipe_applied = true
-    q.set_look(r.look_id, presets)
+    q.set_look(r.look_id)
     // Recipes reset the stylised effect card to None (none bundle a card).
     q.style_reset()
     q.filter_idx = filter_index_of(r.filter_id)
@@ -2424,9 +2417,9 @@ pub fn QuickState.apply_recipe(mut q: QuickState, idx: u64, presets: [scene.Look
 }
 
 /// Recipe chip click (Quick dock): advances to the next recipe and applies its bundle.
-pub fn QuickState.next_recipe_apply(mut q: QuickState, presets: [scene.LookPreset]) {
+pub fn QuickState.next_recipe_apply(mut q: QuickState) {
     let i: u64 = next_recipe(q.recipe_idx)
-    q.apply_recipe(i, presets)
+    q.apply_recipe(i)
 }
 
 /// Parses `--batch-recipes a,b,c`: comma-separated recipe ids/labels (same lenient resolver as
@@ -3491,10 +3484,10 @@ pub fn QuickState.take_render_request(mut q: QuickState) -> bool {
 /// Applies a look: sets the chip id, moves the light slider/readout to the preset's time,
 /// switches lighting back to the preset rig, resets the camera filter and FX layer (off) and
 /// clears any world-mood suggestion (picking a look is an explicit choice).
-pub fn QuickState.set_look(mut q: QuickState, id: str, presets: [scene.LookPreset]) {
+pub fn QuickState.set_look(mut q: QuickState, id: str) {
     q.look_id = id.clone()
     q.time_mode_custom = false
-    q.time_hours = look_time_hours(presets, id)
+    q.time_hours = look_fallback_time(id)
     q.preset_time_hours = q.time_hours
     q.filter_idx = filter_index_of(look_default_filter(id))
     q.fx_layer = 0u64
@@ -3534,17 +3527,17 @@ pub fn QuickState.offer_suggestion(mut q: QuickState, id: str, gate: SuggestionG
 /// Applies the active world-mood suggestion (Quick suggestion chip click / Studio "Apply
 /// suggestion"): selects the suggested look (which clears the suggestion + marks look_picked)
 /// and shows a short confirmation toast.
-pub fn QuickState.apply_suggested_look(mut q: QuickState, presets: [scene.LookPreset]) {
+pub fn QuickState.apply_suggested_look(mut q: QuickState) {
     if !q.suggestion_active || q.suggested_look.len() == 0u64 { return }
     let id: str = q.suggested_look.clone()
-    q.set_look(id, presets)
+    q.set_look(id)
     q.show_toast("Look: ${look_title(q.look_id)}", true, 2.0f32)
 }
 
-/// Cycles the look chip through the 8 preset rigs (Golden Hour → … → Noir → Golden Hour).
-pub fn QuickState.next_look(mut q: QuickState, presets: [scene.LookPreset]) {
+/// Cycles the look chip through the 22 built-in looks (Golden Hour → … → Noir → Golden Hour).
+pub fn QuickState.next_look(mut q: QuickState) {
     let id = next_look_id(q.look_id)
-    q.set_look(id, presets)
+    q.set_look(id)
 }
 
 /// Cycles the camera filter chip through the 10 filters (leaves the preset rig unchanged).
@@ -4055,7 +4048,7 @@ pub fn QuickState.set_studio(mut q: QuickState, on: bool) {
 /// Shift drag pan, Fly mouse look, and the keyboard shortcuts (Ctrl+1/Ctrl+2 Quick/Studio, Tab/C
 /// mode, Home focus, `[`/`]` time, H hide UI).
 pub fn QuickState.on_event(
-    mut q: QuickState, app: gpu.App, ev: gpu.Event, lo: QuickLayout, presets: [scene.LookPreset],
+    mut q: QuickState, app: gpu.App, ev: gpu.Event, lo: QuickLayout,
 ) needs { std.mem.Arena, gpu.Vx, std.sys.Clock } {
     match ev {
         gpu.Event.KeyDown { vk, repeat } => {
@@ -4219,21 +4212,21 @@ pub fn QuickState.on_event(
                     // World chip (Quick & Studio): open the native folder picker -> live switch.
                     q.open_world_requested = true
                 } else if hit(lo.look_chip, q.mouse_x, q.mouse_y) {
-                    q.next_look(presets)
+                    q.next_look()
                 } else if hit(lo.render_btn, q.mouse_x, q.mouse_y) {
                     q.request_render()
                 } else if hit(lo.shot_chip, q.mouse_x, q.mouse_y) {
                     q.next_shot()
                 } else if q.suggestion_active && hit(lo.suggest_chip, q.mouse_x, q.mouse_y) {
-                    q.apply_suggested_look(presets)
+                    q.apply_suggested_look()
                 } else if q.studio && (hit(lo.rail, q.mouse_x, q.mouse_y) || hit(lo.panel, q.mouse_x, q.mouse_y)) {
                     let now_ms: u64 = std.sys.Clock.now() / 1_000_000u64
-                    let _ = studio_on_mouse_down(mut q, lo, q.mouse_x, q.mouse_y, presets, now_ms)
+                    let _ = studio_on_mouse_down(mut q, lo, q.mouse_x, q.mouse_y, now_ms)
                 } else if hit(lo.slider, q.mouse_x, q.mouse_y) && !q.studio {
                     q.dragging_slider = true
                     q.set_time_from_slider(q.mouse_x, lo.slider)
                 } else if hit(lo.recipe_chip, q.mouse_x, q.mouse_y) && !q.studio {
-                    q.next_recipe_apply(presets)
+                    q.next_recipe_apply()
                 } else if hit(lo.filter_chip, q.mouse_x, q.mouse_y) && !q.studio {
                     q.cycle_filter()
                 } else if hit(lo.aspect_chip, q.mouse_x, q.mouse_y) && !q.studio {

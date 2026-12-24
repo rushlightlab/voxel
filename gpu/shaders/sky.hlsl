@@ -18,35 +18,11 @@
 //
 // Compiled offline to signed SM 6.0 DXIL by gpu/shaders/build.ps1 -> gpu/native/sky_dxil.inc.
 
+// Shared scene cbuffer fields (the full 544-byte scene record, see scene_common.hlsli).
+#include "scene_common.hlsli"
+
 cbuffer SkyScene : register(b0) {
-    column_major float4x4 g_light_view_proj;
-    column_major float4x4 g_inv_view_proj;
-    float4 g_camera_pos;
-    float4 g_sun_dir;
-    float4 g_sun_color;
-    float4 g_sky_zenith;
-    float4 g_sky_horizon;
-    float4 g_ground_color;
-    float4 g_fog;       // rgb = fog color, w = fog start
-    float4 g_params;    // x exposure, y ambient_strength, z shadow_strength, w fog end
-    float4 g_post;      // x bloom_threshold, y bloom_intensity, z saturation, w contrast
-    float4 g_post2;     // x warmth, y vignette, z cloud_cover, w cloud_speed
-    float4 g_moon;      // xyz = unit vector toward the moon, w = moon_intensity
-    float4 g_sky_extra; // x stars, y time_seconds, z screen_w, w screen_h
-    float4 g_backdrop_a;  // rgb = backdrop colour A (linear HDR; Solid fill / Gradient top)
-    float4 g_backdrop_b;  // rgb = backdrop colour B (linear HDR; Gradient bottom)
-    float4 g_mist_color;  // rgb = mist band colour, w = mist density
-    float4 g_mist;        // x = mist base Y, y = mist falloff, z = backdrop kind, w = reserved
-    float4 g_filters;     // x mono, y lift, z gamma, w halation
-    float4 g_grade_tint;  // rgb = camera filter tint multiplier, w = grain
-    float4 g_dof;         // x dof_enabled, y dof_focus, z dof_aperture, w dof_max_blur
-    float4 g_tilt;        // x tilt_shift, yzw reserved
-    float4 g_extra;       // x emissive_gain, y leaf_translucency, z godray_intensity, w godray_decay
-    float4 g_light_info;  // x active light count (0..64)
-    float4 g_water;       // x micro_pbr, y water_wave, z water_reflection, w caustics
-    float4 g_water2;      // x foam, y water_level, z fxaa, w reserved
-    float4 g_clouds;      // x cloud_altitude, y cloud_thickness, z particle_kind, w particle_amount
-    float4 g_particles;   // x particle_size, y particle_speed, z particle_bokeh, w reserved
+    VX_SCENE_COMMON_CB_FIELDS
 };
 
 struct SkyVSOut {

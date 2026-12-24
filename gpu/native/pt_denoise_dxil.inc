@@ -1,6 +1,7 @@
 // Offline-compiled signed DXIL bytecode for gpu/shaders/pt_denoise.hlsl.
 // Regenerate with: pwsh -File gpu/shaders/build.ps1 (dxc -T cs_6_0 -O3 -WX -Qstrip_debug -Qstrip_reflect).
 // Source SHA-256: 34284fb8a4f9537725dd76bdbc016fb7b2278a14e8a13e860b84f6194ca80117
+// Shared .hlsli SHA-256: 70f58b5156bca9f55c860b116ba4af32f850b288b806674434ed021afcd93842
 // Runtime startup compiles 0 shaders and loads 0 external shader-compiler DLLs.
 #pragma once
 #include <stdint.h>

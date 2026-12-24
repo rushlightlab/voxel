@@ -1,6 +1,7 @@
 // Offline-compiled signed DXIL bytecode for gpu/shaders/ui2d.hlsl.
 // Regenerate with: pwsh -File gpu/shaders/build.ps1 (dxc -T vs_6_0 / ps_6_0 -O3 -WX -Qstrip_debug -Qstrip_reflect).
 // Source SHA-256: 82d04748d763b9d916fcea63b64f132b160254e61a90bf42049d2df96747b5ae
+// Shared .hlsli SHA-256: 70f58b5156bca9f55c860b116ba4af32f850b288b806674434ed021afcd93842
 // Runtime startup compiles 0 shaders and loads 0 external shader-compiler DLLs.
 #pragma once
 #include <stdint.h>

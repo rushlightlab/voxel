@@ -375,9 +375,10 @@ priv fn mushroom(name: str, meta: u8) -> Option<LegacyState> {
 // Lookup
 // ---------------------------------------------------------------------------
 
-/// Flattens legacy `(id, meta)` into a modern block state. Never panics; unknown ids return a
-/// `minecraft:legacy_<id>` placeholder with no properties.
-pub fn flatten_legacy(id: u16, meta: u8) -> Option<LegacyState> {
+// --- Range helpers for flatten_legacy (kept out of line so each stays I-cache sized) ---
+
+@inline(never)
+priv fn flatten_legacy_0_16(id: u16, meta: u8) -> Option<LegacyState> {
     // --- Basic terrain / ores / mineral blocks ---
     if id == 0u16 { return bare("minecraft:air") }
     if id == 1u16 {
@@ -422,6 +423,11 @@ pub fn flatten_legacy(id: u16, meta: u8) -> Option<LegacyState> {
     if id == 14u16 { return bare("minecraft:gold_ore") }
     if id == 15u16 { return bare("minecraft:iron_ore") }
     if id == 16u16 { return bare("minecraft:coal_ore") }
+    .None
+}
+
+@inline(never)
+priv fn flatten_legacy_17_44(id: u16, meta: u8) -> Option<LegacyState> {
     if id == 17u16 {
         let sp = wood4(meta)
         return log_state("minecraft:${sp}_log", meta)
@@ -546,6 +552,11 @@ pub fn flatten_legacy(id: u16, meta: u8) -> Option<LegacyState> {
             else { "quartz_slab" }
         return slab("minecraft:${base}", meta)
     }
+    .None
+}
+
+@inline(never)
+priv fn flatten_legacy_45_82(id: u16, meta: u8) -> Option<LegacyState> {
     if id == 45u16 { return bare("minecraft:bricks") }
     if id == 46u16 { return p1("minecraft:tnt", "unstable", if (meta & 1u8) != 0u8 { "true" } else { "false" }) }
     if id == 47u16 { return bare("minecraft:bookshelf") }
@@ -661,6 +672,11 @@ pub fn flatten_legacy(id: u16, meta: u8) -> Option<LegacyState> {
     if id == 80u16 { return bare("minecraft:snow_block") }
     if id == 81u16 { return p1("minecraft:cactus", "age", dec((meta & 15u8).to_u64())) }
     if id == 82u16 { return bare("minecraft:clay") }
+    .None
+}
+
+@inline(never)
+priv fn flatten_legacy_83_125(id: u16, meta: u8) -> Option<LegacyState> {
     if id == 83u16 { return p1("minecraft:sugar_cane", "age", dec((meta & 15u8).to_u64())) }
     if id == 84u16 { return p1("minecraft:jukebox", "has_record", bstr((meta & 1u8) != 0u8)) }
     if id == 85u16 { return fence("minecraft:oak_fence") }
@@ -753,6 +769,11 @@ pub fn flatten_legacy(id: u16, meta: u8) -> Option<LegacyState> {
         let sp = wood6(meta)
         return p2("minecraft:${sp}_slab", ("type", "double"), ("waterlogged", "false"))
     }
+    .None
+}
+
+@inline(never)
+priv fn flatten_legacy_126_151(id: u16, meta: u8) -> Option<LegacyState> {
     if id == 126u16 {
         let sp = wood6(meta)
         return slab("minecraft:${sp}_slab", meta)
@@ -795,14 +816,11 @@ pub fn flatten_legacy(id: u16, meta: u8) -> Option<LegacyState> {
     if id == 134u16 { return stairs("minecraft:spruce_stairs", meta) }
     if id == 135u16 { return stairs("minecraft:birch_stairs", meta) }
     if id == 136u16 { return stairs("minecraft:jungle_stairs", meta) }
-    if id == 137u16 || id == 210u16 || id == 211u16 {
-        let base: str = if id == 137u16 { "command_block" }
-            else if id == 210u16 { "repeating_command_block" }
-            else { "chain_command_block" }
+    if id == 137u16 {
         let ps: Vec<(str, str)> = []
         ps.push(("conditional", bstr((meta & 8u8) != 0u8)))
         ps.push(("facing", dir6(meta)))
-        return with("minecraft:${base}", ps)
+        return with("minecraft:command_block", ps)
     }
     if id == 138u16 { return bare("minecraft:beacon") }
     if id == 139u16 {
@@ -847,6 +865,11 @@ pub fn flatten_legacy(id: u16, meta: u8) -> Option<LegacyState> {
         ps.push(("power", dec((meta & 15u8).to_u64())))
         return with("minecraft:daylight_detector", ps)
     }
+    .None
+}
+
+@inline(never)
+priv fn flatten_legacy_152_182(id: u16, meta: u8) -> Option<LegacyState> {
     if id == 178u16 {
         let ps: Vec<(str, str)> = []
         ps.push(("inverted", "true"))
@@ -946,6 +969,11 @@ pub fn flatten_legacy(id: u16, meta: u8) -> Option<LegacyState> {
         return p2("minecraft:red_sandstone_slab", ("type", "double"), ("waterlogged", "false"))
     }
     if id == 182u16 { return slab("minecraft:red_sandstone_slab", meta) }
+    .None
+}
+
+@inline(never)
+priv fn flatten_legacy_183_218(id: u16, meta: u8) -> Option<LegacyState> {
     if id >= 183u16 && id <= 187u16 {
         let base: str = if id == 183u16 { "spruce_fence_gate" }
             else if id == 184u16 { "birch_fence_gate" }
@@ -1012,6 +1040,20 @@ pub fn flatten_legacy(id: u16, meta: u8) -> Option<LegacyState> {
         ps.push(("powered", "false"))
         return with("minecraft:observer", ps)
     }
+    // 210/211 live in the 137 command-block branch in the legacy table; this range dispatcher
+    // must cover them here since the 126..151 helper is only reached for ids <= 151.
+    if id == 210u16 || id == 211u16 {
+        let base: str = if id == 210u16 { "repeating_command_block" } else { "chain_command_block" }
+        let ps: Vec<(str, str)> = []
+        ps.push(("conditional", bstr((meta & 8u8) != 0u8)))
+        ps.push(("facing", dir6(meta)))
+        return with("minecraft:${base}", ps)
+    }
+    .None
+}
+
+@inline(never)
+priv fn flatten_legacy_219_255(id: u16, meta: u8) -> Option<LegacyState> {
     if id >= 219u16 && id <= 234u16 {
         let c = colour((id - 219u16).to_u8())
         return p1("minecraft:${c}_shulker_box", "facing", dir6(meta))
@@ -1030,6 +1072,33 @@ pub fn flatten_legacy(id: u16, meta: u8) -> Option<LegacyState> {
             else { "save" }
         return p1("minecraft:structure_block", "mode", mode)
     }
+    .None
+}
+
+/// Flattens legacy `(id, meta)` into a modern block state. Never panics; unknown ids return a
+/// `minecraft:legacy_<id>` placeholder with no properties.
+///
+/// Dispatches to per-id-range helpers (kept out of line) so the mapping table is split into
+/// I-cache-sized chunks instead of one monolithic chain.
+pub fn flatten_legacy(id: u16, meta: u8) -> Option<LegacyState> {
+    if id <= 16u16 {
+        match flatten_legacy_0_16(id, meta) { .Some(s) => return .Some(s), .None => {} }
+    } else if id <= 44u16 {
+        match flatten_legacy_17_44(id, meta) { .Some(s) => return .Some(s), .None => {} }
+    } else if id <= 82u16 {
+        match flatten_legacy_45_82(id, meta) { .Some(s) => return .Some(s), .None => {} }
+    } else if id <= 125u16 {
+        match flatten_legacy_83_125(id, meta) { .Some(s) => return .Some(s), .None => {} }
+    } else if id <= 151u16 {
+        match flatten_legacy_126_151(id, meta) { .Some(s) => return .Some(s), .None => {} }
+    } else if id <= 182u16 {
+        match flatten_legacy_152_182(id, meta) { .Some(s) => return .Some(s), .None => {} }
+    } else if id <= 218u16 {
+        match flatten_legacy_183_218(id, meta) { .Some(s) => return .Some(s), .None => {} }
+    } else if id <= 255u16 {
+        match flatten_legacy_219_255(id, meta) { .Some(s) => return .Some(s), .None => {} }
+    }
     let fb = legacy_fallback_name(id)
     .Some(LegacyState { name: fb, props: Vec.new<(str, str)>() })
 }
+

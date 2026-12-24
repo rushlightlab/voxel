@@ -19,21 +19,22 @@ compiles 0 shaders (custom `.vxshader` cards compile at app level).
 | `native/vx_text.c` | DirectWrite: Geist 400/500/600 (+ Segoe UI / Symbol), 4 subpixel bins, 1024x1024 RGBA8 atlas, 8192-entry cache. |
 | `native/vx_dwrite.h` | C23 DirectWrite COM vtables + IIDs. |
 | `native/*_dxil.inc` | Checked-in DXIL: `first_light`, `world`, `sky`, `shadow`, `ui2d`, `water`, `fx`, `post`, `pathtrace_resolve`, `pt_denoise`, `pathtrace`. |
-| `shaders/build.ps1` | Offline dxc build -> rewrites all `native/*_dxil.inc`. |
+| `shaders/build.ps1` | Offline dxc build (`-I gpu/shaders`) -> rewrites all `native/*_dxil.inc`. |
+| `shaders/scene_common.hlsli` | Shared scene shader block: `VX_SCENE_COMMON_CB_FIELDS` (the 34-float4 / 544 B scene cbuffer prefix of `VxSceneGpu`) + `srgb_to_linear`, `mist_hash`, `mist_noise`, `caustic_pattern`, optional `shadow_visibility` (`VX_SHADOW_COMMON`). Included by `world`/`water`/`sky`/`post`. |
 | `shaders/first_light.hlsl` | Fullscreen aurora gradient (demo / home backdrop); `b0` = time, w, h, aspect. |
-| `shaders/world.hlsl` | World PSO: PCF shadow, AO, cutout, tint, emissive, 64 lights, leaf, micro-PBR, metal, caustics, fog + mist. |
-| `shaders/water.hlsl` | Water/glass PSO: ripples, Fresnel, sky + SSR, refraction + Beer-Lambert, glints, caustics, foam; frosted glass. |
-| `shaders/sky.hlsl` | Sky: gradient, sun, moon, stars, 20-step cloud slab, backdrop overrides. |
+| `shaders/world.hlsl` | World PSO: PCF shadow, AO, cutout, tint, emissive, 64 lights, leaf, micro-PBR, metal, caustics, fog + mist. Includes `scene_common.hlsli`. |
+| `shaders/water.hlsl` | Water/glass PSO: ripples, Fresnel, sky + SSR, refraction + Beer-Lambert, glints, caustics, foam; frosted glass. Includes `scene_common.hlsli`. |
+| `shaders/sky.hlsl` | Sky: gradient, sun, moon, stars, 20-step cloud slab, backdrop overrides. Includes `scene_common.hlsli` for the scene cbuffer fields. |
 | `shaders/shadow.hlsl` | Depth-only caster VS (`b0` light view-proj, `b1` model). |
 | `shaders/fx.hlsl` | FX billboards: closed-form sparks/orbs, 52 root dwords, additive HDR, alpha 0. |
-| `shaders/post.hlsl` | `post_vs/custom_vs/bright_ps/down_ps/blur_ps/godray_ps/composite_ps/fxaa_ps/style_ps` (post + finishing chain). |
+| `shaders/post.hlsl` | `post_vs/custom_vs/bright_ps/down_ps/blur_ps/godray_ps/composite_ps/fxaa_ps/style_ps` (post + finishing chain). Includes `scene_common.hlsli` + the 11-float4 post tail. |
 | `shaders/ui2d.hlsl` | 2D UI batch: pixel -> NDC, sRGB vertex color x texture, premultiplied alpha. |
 | `shaders/pathtrace.hlsl` | DXR `lib_6_3`: iterative RayGen path loop + sample batching (payload 72 B, recursion 2), Miss (full primary sky/clouds/mist, cheap indirect sky), fast-path AnyHit (cutout/translucent shadows), ClosestHit hit decode + sample-0 guides, stochastic light NEE, 1/PI-calibrated diffuse, GGX metal bounce, dielectric water/glass. |
 | `shaders/pt_denoise.hlsl` | A-trous denoiser `cs_6_0`: 5x5 B3-spline, 5 passes (steps 1/2/4/8/16), normal/depth/albedo/luma/coverage edge stops, albedo demod/remod. |
 | `shaders/pathtrace_resolve.hlsl` | Resolve VS/PS: accumulated/samples or denoised -> still RGBA16F. |
 | `package.blood` | FFI manifest: `symbols: ["vx_*"]`, 3 C files (`-std=c23`), links `d3d12 dxgi dxguid dwmapi user32 gdi32 dwrite shell32 ole32 oleaut32 advapi32 uuid`. |
-| `abi.blood` | `@repr(C)` records (`AdapterRaw`, `EventRaw`, `StatsRaw`, `WorldVertex`, `SceneParamsRaw`, `LightRaw`, `FxEmitterRaw`, `UiVertexRaw`, `StillDrawRaw`) + `extern service Vx`. |
-| `gpu.blood` | Safe Blood API (`adapters`, `App`, `Event`, `Stats`, `SceneParams`, `FxEmitter`, `Light`, `UiBatch`, `StillInput`, constants, presets). |
+| `abi.blood` | `@repr(C)` records (`AdapterRaw`, `EventRaw`, `StatsRaw`, `WorldVertex`, `SceneParamsRaw`, `FxEmitterRaw`) + `extern service Vx` (takes the public `@repr(C)` `Light`/`UiVertex`/`StillDraw` directly where layouts match). |
+| `gpu.blood` | Safe Blood API (`adapters`, `App`, `Event`, `Stats`, `SceneParams`, `FxEmitter`, `Light`, `UiBatch`, `StillInput`, constants, presets). `Light` (32 B), `UiVertex` (20 B) and `StillDraw` (72 B) are `@repr(C)` zero-copy FFI records. |
 
 ## Conventions
 
@@ -92,7 +93,13 @@ Sampler `s0`: 8x anisotropic, WRAP UV / CLAMP W.
   `shadow_strength = 0`. **Lights CB:** 3 x 2048 B (64 x `VxLight` 32 B), root CBV `b3` in
   world/water; active count = min(pending, 64), capped by `SceneParams.light_count`.
 - **Scene CB:** `VxSceneGpu` 720 B zero-padded into 3 x 768 B 256-aligned mapped slots; root CBV
-  `b2` world/water, `b0` sky, `b1` post. `vx_frame_begin` waits on that slot's fence.
+  `b2` world/water, `b0` sky, `b1` post. `vx_frame_begin` waits on that slot's fence. The
+  HLSL layout comes from one place: `VX_SCENE_COMMON_CB_FIELDS` in `shaders/scene_common.hlsli`
+  is the shared 34-float4 (544 B) prefix (`g_light_view_proj` .. `g_particles`, offsets 0..543);
+  world/water/sky cbuffers declare only that prefix, post declares it followed by its 11-float4
+  (176 B) finishing tail (`g_lens_sun` .. `g_lens_dirt`) = 720 B total. Field names/order/offsets
+  are identical to `VxSceneGpu` (verified by the tables below and regenerated DXIL being
+  byte-identical to the pre-refactor shaders).
 - **Samplers:** world/water/PT albedo `s0` anisotropic (`MaxAnisotropy = 8`) wrap/clamp;
   `s1` shadow comparison `LESS_EQUAL`, `BORDER`, `OPAQUE_WHITE`, `COMPARISON_MIN_MAG_MIP_LINEAR`.
 
@@ -348,8 +355,19 @@ always non-NULL.
   `mesh_destroy`, `texarray_create(w,h,layers,rgba) -> Result<TexArrayId, GpuError>`,
   `texarray_destroy`, `shadow_begin/draw_mesh/end`, `begin_scene(tex,params)`, `draw_mesh`,
   `draw_mesh_blend`, `end_scene`, `set_lights([Light])`, `Light.new`,
-  `set_fx_emitters([FxEmitter])`, `draw_fx(time)` (72 B Blood `FxEmitter` view of 80 B native;
-  `FX_KIND_SPARKS=0`, `FX_KIND_ORBS=1`).
+  `set_fx_emitters([FxEmitter])`, `draw_fx(time)` (`FxEmitter` is the 72 B public 14-field
+  record; native `VxFxEmitter` adds `pad[2]` to 80 B; `set_fx_emitters` marshals up to 16
+  emitters through a stack array, no heap allocation; `FX_KIND_SPARKS=0`, `FX_KIND_ORBS=1`).
+  **Zero-copy FFI records:** `Light` (32 B), `UiVertex` (20 B) and `StillDraw` (72 B) are
+  `@repr(C)` and match `VxLight` / `VxUiVertex` / `VxStillDraw` byte-for-byte, so `set_lights`
+  passes the caller slice directly, `ui_draw` passes `batch.verts.view_of()[0..min(n,
+  UI_MAX_VERTICES)]` directly (no per-frame scratch `Vec` / copy), `batch_text` fills a stack
+  `[UiVertex; 256]` scratch straight into the batch, and `still_render` passes the opaque /
+  translucent `Vec<StillDraw>` and overlay / image `Vec<UiVertex>` slices straight to C (the four
+  scratch conversion Vecs are gone). Remaining per-call copies are stack-only: `FxEmitter` ->
+  `FxEmitterRaw` (<= 16 entries) and `SceneParams` -> `SceneParamsRaw` (one 688 B struct passed
+  by value to `scene_begin` / `still_render`; `SceneParams` keeps its public field set without
+  ABI padding fields so app-side struct literals stay source-compatible).
 - `register_custom_style(slot, dxil)` / `clear_custom_styles`, `set_lut(rgba, size)` /
   `clear_lut`, `set_overlay_image(rgba:[u8], w, h)` / `clear_overlay_image`; `StillDraw`,
   `StillInput`, `still_render(tex, input) -> Result<Vec<u8>, GpuError>`;
@@ -377,8 +395,11 @@ Locates dxc from `DXC`, `PATH`, or Windows Kits `bin\<ver>\x64\dxc.exe` (the app
 `.vxshader` compile uses `VOXEL_DXC`; this script reads `DXC`). Compiles all 11 sources
 (`post.hlsl` entries `post_vs`, `custom_vs`, `bright_ps`, `down_ps`, `blur_ps`, `godray_ps`,
 `composite_ps`, `fxaa_ps`, `style_ps`; `pt_denoise` `cs_6_0`; `pathtrace` `lib_6_3`) with `-O3
--WX -Qstrip_debug -Qstrip_reflect`, validates DXBC magic, rewrites all `native/*_dxil.inc` (LF,
-source SHA-256 header); commit regenerated `.inc`.
+-WX -Qstrip_debug -Qstrip_reflect -I gpu/shaders` (so `#include "scene_common.hlsli"`
+resolves), validates DXBC magic, rewrites all `native/*_dxil.inc` (LF; header records the source
+SHA-256 and a combined hash of all `shaders/*.hlsli` includes); commit regenerated `.inc`.
+`scene_common.hlsli` also lists the `VX_SCENE_COMMON_CB_FIELDS` byte-offset table for the shared
+544 B scene cbuffer prefix.
 
 ## Debugging
 

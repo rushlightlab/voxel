@@ -33,7 +33,7 @@
 // Root signature (see create_world_pipeline in vx_gpu.c):
 //   b0 root constants: 20 dwords = view_proj[16] + camera.xyz + reserve
 //   b1 root constants: 20 dwords = model[16] + tint RGBA (multiplied with vertex tint)
-//   b2 root CBV:       512 B SceneConstants (light/camera/sun/sky/ground/fog/post/sky extras)
+//   b2 root CBV:       544 B SceneConstants (light/camera/sun/sky/ground/fog/post/sky extras)
 //   t0 descriptor table: 1 SRV = Texture2DArray albedo (R8G8B8A8_UNORM_SRGB, full mip chain)
 //   t1 descriptor table: 1 SRV = shadow map (R32_FLOAT view of D32_FLOAT, fixed heap slot 0)
 //   b3 root CBV:       2048 B local light buffer = 64 x (float4 pos+radius, float4 color+intensity)
@@ -41,6 +41,9 @@
 //   s1 static sampler:  comparison (LESS_EQUAL), border OPAQUE_WHITE (outside map = lit), pixel
 //
 // Compiled offline to signed SM 6.0 DXIL by gpu/shaders/build.ps1 -> gpu/native/world_dxil.inc.
+
+// Shared scene cbuffer field list + helpers (srgb_to_linear, mist noise, caustics, shadow PCF).
+#include "scene_common.hlsli"
 
 cbuffer WorldCamera : register(b0) {
     column_major float4x4 g_view_proj;
@@ -52,36 +55,9 @@ cbuffer WorldModel : register(b1) {
     float4 g_tint; // per-draw linear tint multiplied with the vertex tint
 };
 
-// Must match VxSceneGpu in gpu/native/vx_internal.h (544 bytes, float4-aligned fields).
+// Must match VxSceneGpu in gpu/native/vx_internal.h (544 bytes used, float4-aligned fields).
 cbuffer WorldScene : register(b2) {
-    column_major float4x4 g_light_view_proj; // sun orthographic view-proj (light clip space)
-    column_major float4x4 g_inv_view_proj;   // inverse camera view-proj (sky/water rays)
-    float4 g_camera_pos;  // xyz = eye position (world)
-    float4 g_sun_dir;     // xyz = unit vector pointing TOWARD the sun
-    float4 g_sun_color;   // rgb = linear sun radiance (color * intensity)
-    float4 g_sky_zenith;  // rgb = linear zenith radiance
-    float4 g_sky_horizon; // rgb = linear horizon radiance
-    float4 g_ground_color;// rgb = linear ground-bounce ambient
-    float4 g_fog;         // rgb = linear fog color (pre-tonemap), w = fog start (world blocks)
-    float4 g_params;      // x exposure, y ambient_strength, z shadow_strength, w fog end
-    float4 g_post;        // x bloom_threshold, y bloom_intensity, z saturation, w contrast
-    float4 g_post2;       // x warmth, y vignette, z cloud_cover, w cloud_speed
-    float4 g_moon;        // xyz = unit vector toward the moon, w = moon_intensity
-    float4 g_sky_extra;   // x stars, y time_seconds, z screen_w, w screen_h
-    float4 g_backdrop_a;  // rgb = backdrop colour A (linear HDR)
-    float4 g_backdrop_b;  // rgb = backdrop colour B (linear HDR)
-    float4 g_mist_color;  // rgb = mist colour (linear HDR), w = mist density
-    float4 g_mist;        // x = mist base Y, y = mist falloff, z = backdrop kind, w = reserved
-    float4 g_filters;     // x mono, y lift, z gamma, w halation
-    float4 g_grade_tint;        // rgb = camera filter tint multiplier, w = grain
-    float4 g_dof;         // x dof_enabled, y dof_focus, z dof_aperture, w dof_max_blur
-    float4 g_tilt;        // x tilt_shift, yzw reserved
-    float4 g_extra;       // x emissive_gain, y leaf_translucency, z godray_intensity, w godray_decay
-    float4 g_light_info;  // x active light count (0..64)
-    float4 g_water;       // x micro_pbr, y water_wave, z water_reflection, w caustics
-    float4 g_water2;      // x foam, y water_level (<= -900 = none), z fxaa, w reserved
-    float4 g_clouds;      // x cloud_altitude, y cloud_thickness, z particle_kind, w particle_amount (unused here)
-    float4 g_particles;   // x particle_size, y particle_speed, z particle_bokeh, w reserved (unused here)
+    VX_SCENE_COMMON_CB_FIELDS
 };
 
 // 64 world-space local lights: each light is two float4s (pos.xyz + radius, color.rgb + intensity).
@@ -94,7 +70,10 @@ Texture2D<float> g_shadow : register(t1);
 SamplerState g_sampler : register(s0);
 SamplerComparisonState g_shadow_sampler : register(s1);
 
-static const float SHADOW_MAP_SIZE = 2048.0;
+// Emit the shared shadow_visibility helper (scene_common.hlsli) now that the scene cbuffer,
+// g_shadow and g_shadow_sampler are declared.
+#define VX_SHADOW_COMMON
+#include "scene_common.hlsli"
 
 static const uint FLAG_AO_MASK = 3u;
 static const uint FLAG_CUTOUT = 4u;
@@ -145,48 +124,6 @@ WorldVSOut world_vs(WorldVSIn i) {
     return o;
 }
 
-// 3x3 PCF shadow lookup (manual taps, hardware comparison filter via SampleCmpLevelZero).
-// Light-space depth is orthographic z in [0,1] (~520 world blocks deep), so bias is expressed
-// in those normalized depth units: a small constant plus a grazing-angle slope term; the
-// lookup point is also nudged along the normal ~half a texel to avoid self-shadow acne.
-float shadow_visibility(float3 world_pos, float3 n, float ndl) {
-    float3 offset_pos = world_pos + n * (0.04 + 0.04 * (1.0 - ndl));
-    float4 lp = mul(g_light_view_proj, float4(offset_pos, 1.0));
-    float3 ndc = lp.xyz / lp.w;
-    float2 uv = ndc.xy * float2(0.5, -0.5) + 0.5;
-    if (any(uv < 0.0) || any(uv > 1.0) || ndc.z < 0.0 || ndc.z > 1.0) {
-        return 1.0; // outside the shadow frustum: fully lit
-    }
-    float bias = 0.00022 + 0.00080 * (1.0 - ndl);
-    float ref_depth = ndc.z - bias;
-    float2 texel = 1.0 / SHADOW_MAP_SIZE;
-    float sum = 0.0;
-    [unroll] for (int y = -1; y <= 1; y++) {
-        [unroll] for (int x = -1; x <= 1; x++) {
-            sum += g_shadow.SampleCmpLevelZero(g_shadow_sampler, uv + float2((float)x, (float)y) * texel, ref_depth);
-        }
-    }
-    return sum * (1.0 / 9.0);
-}
-
-// Cheap 2D value noise for the mist band wisps (hash + smooth bilinear interpolation).
-float mist_hash(float2 p) {
-    float3 p3 = frac(float3(p.xyx) * 0.1031);
-    p3 += dot(p3, p3.yzx + 33.33);
-    return frac((p3.x + p3.y) * p3.z);
-}
-
-float mist_noise(float2 p) {
-    float2 i = floor(p);
-    float2 f = frac(p);
-    f = f * f * (3.0 - 2.0 * f);
-    float a = mist_hash(i);
-    float b = mist_hash(i + float2(1.0, 0.0));
-    float c = mist_hash(i + float2(0.0, 1.0));
-    float d = mist_hash(i + float2(1.0, 1.0));
-    return lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y);
-}
-
 // Height fog / cloud sea: exponential falloff above g_mist.x (base Y), density from g_mist_color.w,
 // scale height g_mist.y, with subtle drifting xz noise for wispiness. Applied pre-exposure.
 float3 apply_mist(float3 color, float3 world_pos, float density, float base_y, float falloff,
@@ -197,27 +134,6 @@ float3 apply_mist(float3 color, float3 world_pos, float density, float base_y, f
     float wisp = 0.78 + 0.44 * mist_noise(world_pos.xz * 0.11 + float2(time_s * 0.05, -time_s * 0.035));
     f = clamp(f * wisp, 0.0, 0.97);
     return lerp(color, mist_col, f);
-}
-
-// Shared procedural caustics (same function in water.hlsl): two domain-warped wave layers
-// whose near-zero contours form a bright web of light filaments on submerged surfaces.
-float caustic_pattern(float2 p, float t) {
-    float2 w1 = float2(sin(p.y * 1.7 + t * 0.85), cos(p.x * 1.5 - t * 0.70)) * 0.45;
-    float2 q1 = p * 1.10 + w1;
-    float a = sin(q1.x * 3.1 + t * 1.10) + sin(q1.y * 2.9 - t * 0.90) + sin((q1.x + q1.y) * 2.3 + t * 0.60);
-    float2 w2 = float2(cos(p.y * 1.9 - t * 0.60), sin(p.x * 2.1 + t * 0.75)) * 0.35;
-    float2 q2 = p * 1.70 + w2;
-    float b = sin(q2.x * 2.7 - t * 0.80) + sin(q2.y * 3.3 + t * 0.95) + sin((q2.x - q2.y) * 2.1 - t * 0.50);
-    float n1 = pow(saturate(1.0 - abs(a) * 0.42), 6.0);
-    float n2 = pow(saturate(1.0 - abs(b) * 0.42), 5.0);
-    return saturate(n1 * 0.9 + n2 * 0.5);
-}
-
-// Exact IEC 61966-2-1 sRGB -> linear decode for vertex biome tints.
-float3 srgb_to_linear(float3 c) {
-    float3 lo = c / 12.92;
-    float3 hi = pow((max(c, float3(0.0, 0.0, 0.0)) + 0.055) / 1.055, 2.4);
-    return lerp(hi, lo, step(c, float3(0.04045, 0.04045, 0.04045)));
 }
 
 float4 world_ps(WorldVSOut i) : SV_Target {

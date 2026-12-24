@@ -721,9 +721,9 @@ pub fn QuickState.reset_camera(mut q: QuickState) {
 /// Studio → Settings "Reset all settings": appearance back to System, default look (Golden
 /// Hour, which also clears tweaks/filter/fx/time), aspect 16:9, template follows aspect, still
 /// size default, output folder default. Studio mode itself stays as it is.
-pub fn QuickState.reset_all_settings(mut q: QuickState, presets: [scene.LookPreset]) {
+pub fn QuickState.reset_all_settings(mut q: QuickState) {
     q.appearance = "system"
-    q.set_look("golden_hour", presets)
+    q.set_look("golden_hour")
     q.recipe_applied = false
     q.recipe_idx = 0u64
     q.aspect = FrameAspect.Wide16x9
@@ -1855,10 +1855,8 @@ pub fn studio_button_active(q: QuickState, id: u32, arg: u32) -> bool {
 }
 
 /// Applies a Studio button/cycle/toggle click (pure state; no GPU). `prev` = left-arrow zone of
-/// a cycle chip. Presets are passed in so a look change can read the preset's time-of-day.
-pub fn studio_control_click(
-    mut q: QuickState, id: u32, arg: u32, prev: bool, presets: [scene.LookPreset],
-) {
+/// a cycle chip.
+pub fn studio_control_click(mut q: QuickState, id: u32, arg: u32, prev: bool) {
     if id == CID_B_RENDER_STILL {
         q.request_render()
         return
@@ -1900,15 +1898,15 @@ pub fn studio_control_click(
         return
     }
     if id >= CID_B_PRESET0 && id < CID_B_PRESET0 + LOOK_COUNT.to_u32() {
-        q.set_look(look_id_at(arg.to_u64()), presets)
+        q.set_look(look_id_at(arg.to_u64()))
         return
     }
     if id == CID_B_APPLY_SUGGEST {
-        q.apply_suggested_look(presets)
+        q.apply_suggested_look()
         return
     }
     if id >= CID_B_RECIPE0 && id < CID_B_RECIPE0 + 7u32 {
-        q.apply_recipe(arg.to_u64(), presets)
+        q.apply_recipe(arg.to_u64())
         return
     }
     if id >= CID_B_SHOT0 && id < CID_B_SHOT0 + 5u32 {
@@ -1952,7 +1950,7 @@ pub fn studio_control_click(
     if id == CID_B_THEME_SYS { q.appearance = "system"; q.settings_rev += 1u64; return }
     if id == CID_B_THEME_DARK { q.appearance = "dark"; q.settings_rev += 1u64; return }
     if id == CID_B_THEME_LIGHT { q.appearance = "light"; q.settings_rev += 1u64; return }
-    if id == CID_B_RESET_SETTINGS { q.reset_all_settings(presets); return }
+    if id == CID_B_RESET_SETTINGS { q.reset_all_settings(); return }
     if id == CID_B_BATCH { q.start_batch(); return }
     if id == CID_B_COPY_STILL { q.copy_requested = true; return }
     if id == CID_B_OPEN_FOLDER { q.open_folder_requested = true; return }
@@ -2684,8 +2682,598 @@ pub fn studio_riginfo_label(id: u32) -> str {
     "Effect"
 }
 
+/// World tab: open world + recent worlds, world info, actions, find-a-shot candidates.
+@inline(never)
+priv fn build_world_rows(q: QuickState, mut rb: RowBuilder) {
+    // ---- World -------------------------------------------------------
+    // Open world (native folder picker -> live switch) + up to 5 recent-world rows.
+    rb_section(mut rb, SEC_WORLD_OPEN)
+    if section_open(q, SEC_WORLD_OPEN) {
+        rb_row(mut rb, RK_PRIMARY, CID_B_OPEN_WORLD, 0u32, STUDIO_PRIMARY_H + 4.0f32)
+        rb.y += 6.0f32
+        let rn: u64 = q.recent_worlds.len()
+        rb_row(mut rb, RK_INFO, I_RECENT_WORLDS, 0u32, STUDIO_INFO_H)
+        if rn > 0u64 {
+            let rlim: u64 = if rn > 5u64 { 5u64 } else { rn }
+            let rj: u64 = 0u64
+            while rj < rlim {
+                rb_row(mut rb, RK_BUTTON, CID_B_RECENT0 + rj.to_u32(), rj.to_u32(), STUDIO_BTN_H + 2.0f32)
+                rb.y += 6.0f32
+                rj += 1u64
+            }
+        }
+        rb.y += 6.0f32
+    }
+    rb_section(mut rb, SEC_WORLD_INFO)
+    if section_open(q, SEC_WORLD_INFO) {
+        rb_row(mut rb, RK_INFO2, I_WORLD_TITLE, 0u32, STUDIO_INFO2_H)
+        rb_row(mut rb, RK_INFO, I_REGION, 0u32, STUDIO_INFO_H)
+        rb_row(mut rb, RK_INFO, I_RADIUS, 0u32, STUDIO_INFO_H)
+        rb_row(mut rb, RK_INFO, I_CHUNKS, 0u32, STUDIO_INFO_H)
+        rb_row(mut rb, RK_INFO, I_QUADS, 0u32, STUDIO_INFO_H)
+        rb_row(mut rb, RK_INFO, I_VERTS, 0u32, STUDIO_INFO_H)
+        rb_row(mut rb, RK_INFO, I_TRANSLUCENT, 0u32, STUDIO_INFO_H)
+        rb_row(mut rb, RK_INFO, I_LIGHTS, 0u32, STUDIO_INFO_H)
+        rb_row(mut rb, RK_INFO, I_METAL, 0u32, STUDIO_INFO_H)
+        rb_row(mut rb, RK_INFO, I_WATER, 0u32, STUDIO_INFO_H)
+        rb_row(mut rb, RK_INFO, I_CAMERA_POS, 0u32, STUDIO_INFO_H)
+        rb.y += 6.0f32
+    }
+    rb_section(mut rb, SEC_WORLD_ACTIONS)
+    if section_open(q, SEC_WORLD_ACTIONS) {
+        rb_row(mut rb, RK_BUTTON, CID_B_RELOAD_REGION, 0u32, STUDIO_BTN_H + 2.0f32)
+        rb.y += 6.0f32
+        rb_row(mut rb, RK_BUTTON, CID_B_BACK_PLAYER, 0u32, STUDIO_BTN_H + 2.0f32)
+        rb.y += 6.0f32
+        rb_row(mut rb, RK_BUTTON, CID_B_BACK_SPAWN, 0u32, STUDIO_BTN_H + 2.0f32)
+        rb.y += 6.0f32
+    }
+    rb_section(mut rb, SEC_WORLD_SHOTS)
+    if section_open(q, SEC_WORLD_SHOTS) {
+        if q.shot_n == 0u64 {
+            rb_row(mut rb, RK_INFO, I_SHOTS, 0u32, STUDIO_INFO_H)
+            rb.y += 6.0f32
+        } else {
+            let si: u64 = 0u64
+            while si < q.shot_n {
+                rb_row(mut rb, RK_BUTTON, CID_B_SHOT0 + si.to_u32(), si.to_u32(), STUDIO_BTN_H + 2.0f32)
+                rb.y += 6.0f32
+                si += 1u64
+            }
+            rb_row(mut rb, RK_BUTTON, CID_B_SHOT_NEXT, 0u32, STUDIO_BTN_H + 2.0f32)
+            rb.y += 6.0f32
+        }
+    }
+}
+
+/// Look tab: world-mood suggestion, 22 look presets, recipes, essential/advanced sliders.
+@inline(never)
+priv fn build_look_rows(q: QuickState, mut rb: RowBuilder) {
+    // ---- Look --------------------------------------------------------
+    rb_section(mut rb, SEC_LOOK_PRESET)
+    if section_open(q, SEC_LOOK_PRESET) {
+        // World-mood suggestion: "For this world: <Name>" + Apply suggestion (while live).
+        rb_row(mut rb, RK_INFO, I_SUGGEST_LOOK, 0u32, STUDIO_INFO_H)
+        if q.suggestion_active {
+            rb_row(mut rb, RK_BUTTON, CID_B_APPLY_SUGGEST, 0u32, STUDIO_BTN_H + 2.0f32)
+        }
+        rb.y += 6.0f32
+        // 22 looks in two rows: Featured (12, 2x6 grid) and Classics (10, 2x5 grid).
+        rb_row(mut rb, RK_INFO, I_PRESET_FEATURED, 0u32, STUDIO_INFO_H)
+        rb.y += 2.0f32
+        rb_grid(mut rb, RK_BUTTON, CID_B_PRESET0, 0u32, LOOK_FEATURED_COUNT, 2u64, 26.0f32, 6.0f32)
+        rb.y += 10.0f32
+        rb_row(mut rb, RK_INFO, I_PRESET_CLASSICS, 0u32, STUDIO_INFO_H)
+        rb.y += 2.0f32
+        rb_grid(
+            mut rb, RK_BUTTON, CID_B_PRESET0 + LOOK_FEATURED_COUNT.to_u32(), LOOK_FEATURED_COUNT.to_u32(),
+            LOOK_COUNT - LOOK_FEATURED_COUNT, 2u64, 26.0f32, 6.0f32,
+        )
+        rb.y += 10.0f32
+    }
+    rb_section(mut rb, SEC_LOOK_RECIPES)
+    if section_open(q, SEC_LOOK_RECIPES) {
+        rb_grid(mut rb, RK_BUTTON, CID_B_RECIPE0, 0u32, 7u64, 2u64, 26.0f32, 6.0f32)
+        rb.y += 10.0f32
+    }
+    rb_section(mut rb, SEC_LOOK_ESSENTIALS)
+    if section_open(q, SEC_LOOK_ESSENTIALS) {
+        rb_row(mut rb, RK_SLIDER, CID_T_LIGHT, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_CYCLE, CID_C_FILTER, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_SLIDER, CID_T_EXPOSURE, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_SLIDER, CID_T_BLOOM, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_SLIDER, CID_T_CLOUD_COVER, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_CYCLE, CID_C_PARTICLES, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_SLIDER, CID_T_PARTICLE_AMOUNT, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_SLIDER, CID_T_WATER_WAVE, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_SLIDER, CID_T_GODRAY, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_CYCLE, CID_C_FX, 0u32, STUDIO_ROW_H)
+        rb.y += 6.0f32
+    }
+    rb_section(mut rb, SEC_LOOK_ADVANCED)
+    if section_open(q, SEC_LOOK_ADVANCED) {
+        rb_row(mut rb, RK_SLIDER, CID_T_SATURATION, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_SLIDER, CID_T_CONTRAST, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_SLIDER, CID_T_WARMTH, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_SLIDER, CID_T_VIGNETTE, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_SLIDER, CID_T_GRAIN, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_SLIDER, CID_T_CLOUD_ALT, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_SLIDER, CID_T_CLOUD_THICK, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_SLIDER, CID_T_MIST, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_SLIDER, CID_T_EMISSIVE, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_SLIDER, CID_T_LEAF, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_SLIDER, CID_T_WATER_REFL, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_SLIDER, CID_T_CAUSTICS, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_SLIDER, CID_T_FOAM, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_SLIDER, CID_T_MICRO_PBR, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_TOGGLE, CID_G_DOF, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_SLIDER, CID_T_DOF_APERTURE, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_SLIDER, CID_T_TILT_SHIFT, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_SLIDER, CID_T_LENS_FLARE, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_SLIDER, CID_T_LEAK, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_SLIDER, CID_T_STAR, 0u32, STUDIO_ROW_H)
+        rb.y += 6.0f32
+    }
+    rb_row(mut rb, RK_BUTTON, CID_B_RESET_TWEAKS, 0u32, STUDIO_BTN_H + 2.0f32)
+    rb.y += 6.0f32
+}
+
+/// Camera tab: mode/FOV, camera path + animation, clip region, DOF, navigation.
+@inline(never)
+priv fn build_camera_rows(q: QuickState, mut rb: RowBuilder) {
+    // ---- Camera ------------------------------------------------------
+    rb_section(mut rb, SEC_CAM_CAMERA)
+    if section_open(q, SEC_CAM_CAMERA) {
+        rb_grid(mut rb, RK_BUTTON, CID_B_MODE_ORBIT, 0u32, 3u64, 3u64, 28.0f32, 6.0f32)
+        rb.y += 8.0f32
+        if q.camera_mode is .Iso {
+            rb_row(mut rb, RK_SLIDER, CID_T_ISO_SIZE, 0u32, STUDIO_ROW_H)
+        } else {
+            rb_row(mut rb, RK_SLIDER, CID_T_FOV, 0u32, STUDIO_ROW_H)
+        }
+        if q.camera_mode is .Fly {
+            rb_row(mut rb, RK_SLIDER, CID_T_FLY_SPEED, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_SLIDER, CID_T_FLY_YAW, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_SLIDER, CID_T_FLY_PITCH, 0u32, STUDIO_ROW_H)
+        } else {
+            rb_row(mut rb, RK_SLIDER, CID_T_ELEV, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_SLIDER, CID_T_AZIMUTH, 0u32, STUDIO_ROW_H)
+            if q.camera_mode is .Iso {
+                rb_row(mut rb, RK_SLIDER, CID_T_FOV, 0u32, STUDIO_ROW_H)
+            }
+        }
+        rb.y += 6.0f32
+    }
+    // Camera path & animation (M18): key capture, duration/easing/playhead/Preview, and the
+    // in-app animation export queue (FPS cycle + Render animation).
+    rb_section(mut rb, SEC_CAM_PATH)
+    if section_open(q, SEC_CAM_PATH) {
+        rb_row(mut rb, RK_INFO, I_PATH_KEYS, 0u32, STUDIO_INFO_H)
+        rb_grid(mut rb, RK_BUTTON, CID_B_PATH_ADD, 0u32, 2u64, 2u64, 26.0f32, 6.0f32)
+        rb.y += 6.0f32
+        rb_grid(mut rb, RK_BUTTON, CID_B_PATH_CLEAR, 0u32, 2u64, 2u64, 26.0f32, 6.0f32)
+        rb.y += 8.0f32
+        rb_row(mut rb, RK_CYCLE, CID_C_PATH_EASE, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_SLIDER, CID_T_PATH_DURATION, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_SLIDER, CID_T_PATH_PLAYHEAD, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_TOGGLE, CID_G_PATH_PREVIEW, 0u32, STUDIO_ROW_H)
+        rb.y += 4.0f32
+        rb_row(mut rb, RK_CYCLE, CID_C_ANIM_FPS, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_PRIMARY, CID_B_ANIM_RENDER, 0u32, STUDIO_PRIMARY_H + 4.0f32)
+        rb.y += 8.0f32
+        rb_row(mut rb, RK_INFO2, I_ANIM_DIR, 0u32, STUDIO_INFO2_H)
+        rb_row(mut rb, RK_INFO2, I_ANIM_LAST, 0u32, STUDIO_INFO2_H)
+        rb.y += 6.0f32
+    }
+    rb_section(mut rb, SEC_CAM_CLIP)
+    if section_open(q, SEC_CAM_CLIP) {
+        rb_row(mut rb, RK_TOGGLE, CID_G_CLIP, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_CYCLE, CID_C_CLIP_SHAPE, 0u32, STUDIO_ROW_H)
+        if q.clip_shape == CLIP_SHAPE_BOX {
+            rb_row(mut rb, RK_SLIDER, CID_T_CLIP_HALF_W, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_SLIDER, CID_T_CLIP_HALF_D, 0u32, STUDIO_ROW_H)
+        } else {
+            rb_row(mut rb, RK_SLIDER, CID_T_CLIP_RADIUS, 0u32, STUDIO_ROW_H)
+        }
+        rb_row(mut rb, RK_SLIDER, CID_T_CLIP_BOTTOM, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_SLIDER, CID_T_CLIP_TOP, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_BUTTON, CID_B_CLIP_CENTER, 0u32, STUDIO_BTN_H + 2.0f32)
+        rb.y += 6.0f32
+        rb_row(mut rb, RK_INFO, I_CLIP, 0u32, STUDIO_INFO_H)
+        rb.y += 6.0f32
+    }
+    rb_section(mut rb, SEC_CAM_DOF)
+    if section_open(q, SEC_CAM_DOF) {
+        rb_row(mut rb, RK_TOGGLE, CID_G_DOF, 0u32, STUDIO_ROW_H)
+        if q.dof_on() {
+            rb_row(mut rb, RK_SLIDER, CID_T_DOF_FOCUS, 0u32, STUDIO_ROW_H)
+        }
+        rb_row(mut rb, RK_SLIDER, CID_T_DOF_APERTURE, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_SLIDER, CID_T_DOF_MAX_BLUR, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_SLIDER, CID_T_TILT_SHIFT, 0u32, STUDIO_ROW_H)
+        rb.y += 6.0f32
+    }
+    rb_section(mut rb, SEC_CAM_NAV)
+    if section_open(q, SEC_CAM_NAV) {
+        rb_row(mut rb, RK_BUTTON, CID_B_HOME_SPAWN, 0u32, STUDIO_BTN_H + 2.0f32)
+        rb.y += 6.0f32
+        rb_row(mut rb, RK_BUTTON, CID_B_HOME_PLAYER, 0u32, STUDIO_BTN_H + 2.0f32)
+        rb.y += 6.0f32
+        rb_row(mut rb, RK_BUTTON, CID_B_RESET_CAMERA, 0u32, STUDIO_BTN_H + 2.0f32)
+        rb.y += 6.0f32
+    }
+}
+
+/// Finishing tab: stack overview, effect card, LUT, FX emitters, grade, dirt, overlay, filter/FX, active rig.
+@inline(never)
+priv fn build_finishing_rows(q: QuickState, mut rb: RowBuilder) {
+    // ---- Finishing ---------------------------------------------------
+    // Finishing stack overview (M26): fixed pipeline order, compact rows with a summary and
+    // an On/Off toggle (or "Clear" for FX emitters) on the layers that map to a control.
+    rb_section(mut rb, SEC_FIN_STACK)
+    if section_open(q, SEC_FIN_STACK) {
+        let sl: u64 = 0u64
+        while sl < STACK_COUNT {
+            rb_row(mut rb, RK_STACK, 800u32 + sl.to_u32(), sl.to_u32(), 24.0f32)
+            sl += 1u64
+        }
+        rb.y += 6.0f32
+    }
+    // Stylised effect card (M19): one active card; strength/param/outline rows appear when a
+    // card is selected (outline only for Cel / Toon and Sketch).
+    rb_section(mut rb, SEC_FIN_STYLE)
+    if section_open(q, SEC_FIN_STYLE) {
+        rb_row(mut rb, RK_CYCLE, CID_C_STYLE_CARD, 0u32, STUDIO_ROW_H)
+        let ca: bool = q.custom_card_active()
+        if ca || q.style_kind != 0u64 {
+            rb_row(mut rb, RK_SLIDER, CID_T_STYLE_AMOUNT, 0u32, STUDIO_ROW_H)
+            if ca {
+                let cc = q.custom_cards.view_of()[q.style_custom.to_u64()]
+                let pi: u64 = 0u64
+                while pi < cc.param_count && pi < 4u64 {
+                    rb_row(mut rb, RK_SLIDER, CID_T_STYLE_CUST0 + pi.to_u32(), 0u32, STUDIO_ROW_H)
+                    pi += 1u64
+                }
+            } else {
+                rb_row(mut rb, RK_SLIDER, CID_T_STYLE_PARAM, 0u32, STUDIO_ROW_H)
+            }
+            rb_row(mut rb, RK_INFO2, I_STYLE_HINT, 0u32, STUDIO_INFO2_H)
+            if !ca && style_has_outline(q.style_kind) {
+                rb_row(mut rb, RK_CYCLE, CID_C_STYLE_OUTLINE, 0u32, STUDIO_ROW_H)
+            }
+        }
+        rb_row(mut rb, RK_INFO, I_STYLE_SUMMARY, 0u32, STUDIO_INFO_H)
+        rb.y += 4.0f32
+        rb_row(mut rb, RK_BUTTON, CID_B_STYLE_RELOAD, 0u32, STUDIO_BTN_H + 2.0f32)
+        rb.y += 4.0f32
+        rb_row(mut rb, RK_INFO, I_CUSTOM_INFO, 0u32, STUDIO_INFO_H)
+        if q.custom_error_txt.len() > 0u64 {
+            rb_row(mut rb, RK_INFO2, I_CUSTOM_ERROR, 0u32, STUDIO_INFO2_H)
+        }
+        rb.y += 6.0f32
+    }
+    rb_section(mut rb, SEC_FIN_LUT)
+    if section_open(q, SEC_FIN_LUT) {
+        rb_row(mut rb, RK_CYCLE, CID_C_LUT, 0u32, STUDIO_ROW_H)
+        if q.lut_idx != 0u64 {
+            rb_row(mut rb, RK_SLIDER, CID_T_LUT_STRENGTH, 0u32, STUDIO_ROW_H)
+        }
+        rb.y += 4.0f32
+        rb_row(mut rb, RK_BUTTON, CID_B_LUT_RELOAD, 0u32, STUDIO_BTN_H + 2.0f32)
+        rb.y += 4.0f32
+        rb_row(mut rb, RK_INFO, I_LUT_INFO, 0u32, STUDIO_INFO_H)
+        rb.y += 6.0f32
+    }
+    // 3D FX emitters: add buttons at the focus, emitter list (up to 8 visible rows with
+    // select + delete), then the selected emitter's editor (place in viewport, preset /
+    // colour cycles and parameter sliders) + Clear emitters.
+    rb_section(mut rb, SEC_FIN_FX)
+    if section_open(q, SEC_FIN_FX) {
+        rb_row(mut rb, RK_INFO2, I_FX_INFO, 0u32, STUDIO_INFO2_H)
+        rb_grid(mut rb, RK_BUTTON, CID_B_FX_ADD0, 0u32, 4u64, 2u64, 26.0f32, 6.0f32)
+        rb.y += 8.0f32
+        let fxn: u64 = q.fx_emitters.len()
+        if fxn > 0u64 {
+            let vis_n: u64 = if fxn > FX_LIST_VISIBLE { FX_LIST_VISIBLE } else { fxn }
+            let fi: u64 = 0u64
+            while fi < vis_n {
+                let ry: f32 = rb.y
+                rb_push(mut rb, RK_BUTTON, CID_B_FX_ROW0 + fi.to_u32(), fi.to_u32(), rb.x, ry, rb.w - 30.0f32, 26.0f32)
+                rb_push(mut rb, RK_BUTTON, CID_B_FX_DEL0 + fi.to_u32(), fi.to_u32(), rb.x + rb.w - 26.0f32, ry, 26.0f32, 26.0f32)
+                rb.y = ry + 28.0f32
+                fi += 1u64
+            }
+            if fxn > FX_LIST_VISIBLE {
+                rb_row(mut rb, RK_INFO, I_FX_TIP, 0u32, STUDIO_INFO_H)
+            }
+            rb.y += 6.0f32
+        }
+        let fx_sel: i64 = fx_active(q)
+        if fx_sel >= 0i64 {
+            rb_row(mut rb, RK_INFO, I_FX_PICK, 0u32, STUDIO_INFO_H)
+            rb_row(mut rb, RK_BUTTON, CID_B_FX_PLACE, 0u32, STUDIO_BTN_H + 2.0f32)
+            rb.y += 6.0f32
+            rb_row(mut rb, RK_CYCLE, CID_C_FX_PRESET, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_CYCLE, CID_C_FX_COLOR, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_SLIDER, CID_T_FX_RADIUS, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_SLIDER, CID_T_FX_COUNT, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_SLIDER, CID_T_FX_SIZE, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_SLIDER, CID_T_FX_SPEED, 0u32, STUDIO_ROW_H)
+            if q.fx_emitters.view_of()[fx_sel.to_u64()].kind is .Sparks {
+                rb_row(mut rb, RK_SLIDER, CID_T_FX_GRAVITY, 0u32, STUDIO_ROW_H)
+                rb_row(mut rb, RK_SLIDER, CID_T_FX_LIFETIME, 0u32, STUDIO_ROW_H)
+            }
+            rb_row(mut rb, RK_SLIDER, CID_T_FX_INTENSITY, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_SLIDER, CID_T_FX_TWINKLE, 0u32, STUDIO_ROW_H)
+            rb.y += 6.0f32
+        }
+        if fxn > 0u64 {
+            rb_row(mut rb, RK_BUTTON, CID_B_FX_CLEAR, 0u32, STUDIO_BTN_H + 2.0f32)
+        }
+        rb.y += 6.0f32
+    }
+    rb_section(mut rb, SEC_FIN_GRADE)
+    if section_open(q, SEC_FIN_GRADE) {
+        rb_row(mut rb, RK_CYCLE, CID_C_SPLIT_SHADOW, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_CYCLE, CID_C_SPLIT_HIGHLIGHT, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_SLIDER, CID_T_SPLIT_BALANCE, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_SLIDER, CID_T_SPLIT_STRENGTH, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_SLIDER, CID_T_SHARPEN, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_SLIDER, CID_T_CLARITY, 0u32, STUDIO_ROW_H)
+        rb.y += 6.0f32
+    }
+    rb_section(mut rb, SEC_FIN_DIRT)
+    if section_open(q, SEC_FIN_DIRT) {
+        rb_row(mut rb, RK_SLIDER, CID_T_LENS_DIRT, 0u32, STUDIO_ROW_H)
+        rb.y += 6.0f32
+    }
+    rb_section(mut rb, SEC_FIN_OVERLAY)
+    if section_open(q, SEC_FIN_OVERLAY) {
+        rb_row(mut rb, RK_INFO, I_OVERLAY_IMG, 0u32, STUDIO_INFO_H)
+        rb_grid(mut rb, RK_BUTTON, CID_B_OVERLAY_LOAD, 0u32, 2u64, 2u64, 26.0f32, 6.0f32)
+        rb.y += 8.0f32
+        rb_row(mut rb, RK_SLIDER, CID_T_OVERLAY_OPACITY, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_CYCLE, CID_C_OVERLAY_BLEND, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_CYCLE, CID_C_OVERLAY_FIT, 0u32, STUDIO_ROW_H)
+        rb.y += 6.0f32
+    }
+    rb_section(mut rb, SEC_FIN_FILTER)
+    if section_open(q, SEC_FIN_FILTER) {
+        rb_row(mut rb, RK_CYCLE, CID_C_FILTER, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_CYCLE, CID_C_FX, 0u32, STUDIO_ROW_H)
+        rb.y += 4.0f32
+        rb_grid(mut rb, RK_BUTTON, CID_B_FX0, 0u32, 5u64, 5u64, 26.0f32, 6.0f32)
+        rb.y += 10.0f32
+        rb_row(mut rb, RK_SLIDER, CID_T_LENS_FLARE, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_SLIDER, CID_T_LEAK, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_SLIDER, CID_T_STAR, 0u32, STUDIO_ROW_H)
+        rb.y += 6.0f32
+    }
+    rb_section(mut rb, SEC_FIN_ACTIVE)
+    if section_open(q, SEC_FIN_ACTIVE) {
+        rb_row(mut rb, RK_RIGINFO, R_STYLE, 0u32, STUDIO_INFO_H)
+        rb_row(mut rb, RK_RIGINFO, R_FILTER, 0u32, STUDIO_INFO_H)
+        rb_row(mut rb, RK_RIGINFO, R_FX, 0u32, STUDIO_INFO_H)
+        rb_row(mut rb, RK_RIGINFO, R_GODRAY, 0u32, STUDIO_INFO_H)
+        rb_row(mut rb, RK_RIGINFO, R_LENS, 0u32, STUDIO_INFO_H)
+        rb_row(mut rb, RK_RIGINFO, R_LEAK, 0u32, STUDIO_INFO_H)
+        rb_row(mut rb, RK_RIGINFO, R_STAR, 0u32, STUDIO_INFO_H)
+        rb_row(mut rb, RK_RIGINFO, R_PARTICLES, 0u32, STUDIO_INFO_H)
+        rb_row(mut rb, RK_RIGINFO, R_GRAIN, 0u32, STUDIO_INFO_H)
+        rb_row(mut rb, RK_RIGINFO, R_VIGNETTE, 0u32, STUDIO_INFO_H)
+        rb.y += 6.0f32
+    }
+}
+
+/// Overlay tab: frame aspect/template and branding (credits/mark text, logo sliders).
+@inline(never)
+priv fn build_overlay_rows(q: QuickState, mut rb: RowBuilder) {
+    // ---- Overlay -----------------------------------------------------
+    rb_section(mut rb, SEC_OV_FRAME)
+    if section_open(q, SEC_OV_FRAME) {
+        rb_row(mut rb, RK_CYCLE, CID_C_ASPECT, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_CYCLE, CID_C_TEMPLATE, 0u32, STUDIO_ROW_H)
+        rb.y += 6.0f32
+    }
+    rb_section(mut rb, SEC_OV_BRAND)
+    if section_open(q, SEC_OV_BRAND) {
+        // Editable branding: Credits / Mark inline text fields (click to focus, type, Esc /
+        // Enter / click elsewhere blurs), logo image picker + sliders, placeholder info.
+        rb_row(mut rb, RK_TEXT, TEXT_FIELD_CREDITS, 0u32, 46.0f32)
+        rb_row(mut rb, RK_TEXT, TEXT_FIELD_MARK, 0u32, 46.0f32)
+        rb.y += 4.0f32
+        rb_grid(mut rb, RK_BUTTON, CID_B_LOGO_LOAD, 0u32, 2u64, 2u64, 26.0f32, 6.0f32)
+        rb.y += 8.0f32
+        rb_row(mut rb, RK_INFO, I_LOGO, 0u32, STUDIO_INFO_H)
+        rb_row(mut rb, RK_SLIDER, CID_T_LOGO_SCALE, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_SLIDER, CID_T_LOGO_OPACITY, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_SLIDER, CID_T_CREDITS_SCALE, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_SLIDER, CID_T_CREDITS_OPACITY, 0u32, STUDIO_ROW_H)
+        rb.y += 4.0f32
+        rb_row(mut rb, RK_INFO, I_PLACEHOLDER, 0u32, STUDIO_INFO_H)
+        rb.y += 6.0f32
+    }
+}
+
+/// Render tab: named shots list, output size, presentation, still/batch/copy/open-folder save actions.
+@inline(never)
+priv fn build_render_rows(q: QuickState, mut rb: RowBuilder) {
+    // ---- Render ------------------------------------------------------
+    rb_section(mut rb, SEC_REN_SHOTS)
+    if section_open(q, SEC_REN_SHOTS) {
+        // Named shots list: inline name field + Save shot, then one row per saved shot with
+        // Load / Update / Delete / Render buttons and Render all at the bottom.
+        rb_row(mut rb, RK_TEXT, TEXT_FIELD_SHOT_NAME, 0u32, 46.0f32)
+        rb.y += 2.0f32
+        rb_row(mut rb, RK_BUTTON, CID_B_SHOT_SAVE, 0u32, STUDIO_BTN_H + 2.0f32)
+        rb.y += 4.0f32
+        rb_row(mut rb, RK_INFO, I_SHOT_COUNT, 0u32, STUDIO_INFO_H)
+        let ns: u64 = q.shots.len()
+        if ns == 0u64 {
+            rb_row(mut rb, RK_INFO2, I_SHOT_EMPTY, 0u32, STUDIO_INFO2_H)
+        } else {
+            let vis: u64 = if ns < SHOT_LIST_VISIBLE { ns } else { SHOT_LIST_VISIBLE }
+            let si: u64 = 0u64
+            while si < vis {
+                rb_row(mut rb, RK_SHOTROW, si.to_u32(), si.to_u32(), 40.0f32)
+                rb.y += 2.0f32
+                rb_shot_buttons(mut rb, si.to_u32())
+                rb.y += 8.0f32
+                si += 1u64
+            }
+            if ns > vis {
+                rb_row(mut rb, RK_INFO, I_SHOT_MORE, 0u32, STUDIO_INFO_H)
+            }
+        }
+        rb.y += 4.0f32
+        rb_row(mut rb, RK_BUTTON, CID_B_SHOT_RENDER_ALL, 0u32, STUDIO_BTN_H + 2.0f32)
+        rb.y += 4.0f32
+        rb_row(mut rb, RK_INFO2, I_SHOT_LAST, 0u32, STUDIO_INFO2_H)
+        rb.y += 8.0f32
+    }
+    rb_section(mut rb, SEC_REN_SIZE)
+    if section_open(q, SEC_REN_SIZE) {
+        rb_grid(mut rb, RK_BUTTON, CID_B_SIZE0, 0u32, 8u64, 2u64, 26.0f32, 6.0f32)
+        rb.y += 8.0f32
+        rb_row(mut rb, RK_INFO, I_TARGET, 0u32, STUDIO_INFO_H)
+        rb.y += 4.0f32
+    }
+    rb_section(mut rb, SEC_REN_PRESENT)
+    if section_open(q, SEC_REN_PRESENT) {
+        rb_row(mut rb, RK_CYCLE, CID_C_TEMPLATE, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_CYCLE, CID_C_ASPECT, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_CYCLE, CID_C_FORMAT, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_CYCLE, CID_C_SAMPLES, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_TOGGLE, CID_G_TRANSPARENT, 0u32, STUDIO_ROW_H)
+        rb.y += 4.0f32
+        rb_row(mut rb, RK_CYCLE, CID_C_RENDERER, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_INFO, I_DXR, 0u32, STUDIO_INFO_H)
+        if q.renderer is .PathTrace {
+            rb_row(mut rb, RK_CYCLE, CID_C_PT_SAMPLES, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_CYCLE, CID_C_PT_BOUNCES, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_TOGGLE, CID_G_PT_DENOISE, 0u32, STUDIO_ROW_H)
+        }
+        rb.y += 4.0f32
+        rb_row(mut rb, RK_INFO2, I_OUT_DIR, 0u32, STUDIO_INFO2_H)
+        rb.y += 6.0f32
+    }
+    rb_section(mut rb, SEC_REN_SAVE)
+    if section_open(q, SEC_REN_SAVE) {
+        rb_row(mut rb, RK_PRIMARY, CID_B_RENDER_STILL, 0u32, STUDIO_PRIMARY_H + 4.0f32)
+        rb.y += 6.0f32
+        rb_row(mut rb, RK_BUTTON, CID_B_BATCH, 0u32, STUDIO_BTN_H + 2.0f32)
+        rb.y += 6.0f32
+        rb_row(mut rb, RK_BUTTON, CID_B_COPY_STILL, 0u32, STUDIO_BTN_H + 2.0f32)
+        rb.y += 6.0f32
+        rb_row(mut rb, RK_BUTTON, CID_B_OPEN_FOLDER, 0u32, STUDIO_BTN_H + 2.0f32)
+        rb.y += 8.0f32
+        rb_row(mut rb, RK_INFO2, I_LAST_SAVED, 0u32, STUDIO_INFO2_H)
+        rb.y += 6.0f32
+    }
+}
+
+/// Settings tab: appearance theme, app info, data folder/settings path, reset all settings.
+@inline(never)
+priv fn build_settings_rows(q: QuickState, mut rb: RowBuilder) {
+    // ---- Settings ----------------------------------------------------
+    rb_section(mut rb, SEC_SET_APPEARANCE)
+    if section_open(q, SEC_SET_APPEARANCE) {
+        rb_grid(mut rb, RK_BUTTON, CID_B_THEME_SYS, 0u32, 3u64, 3u64, 28.0f32, 6.0f32)
+        rb.y += 8.0f32
+        rb_row(mut rb, RK_INFO, I_THEME, 0u32, STUDIO_INFO_H)
+        rb.y += 6.0f32
+    }
+    rb_section(mut rb, SEC_SET_APP)
+    if section_open(q, SEC_SET_APP) {
+        rb_row(mut rb, RK_INFO, I_DEVICE, 0u32, STUDIO_INFO_H)
+        rb_row(mut rb, RK_INFO, I_QUALITY, 0u32, STUDIO_INFO_H)
+        rb_row(mut rb, RK_INFO, I_ACCENT, 0u32, STUDIO_INFO_H)
+        rb.y += 6.0f32
+    }
+    rb_section(mut rb, SEC_SET_DATA)
+    if section_open(q, SEC_SET_DATA) {
+        rb_row(mut rb, RK_INFO2, I_DATA_DIR, 0u32, STUDIO_INFO2_H)
+        rb_row(mut rb, RK_INFO2, I_SETTINGS_FILE, 0u32, STUDIO_INFO2_H)
+        rb.y += 8.0f32
+    }
+    rb_row(mut rb, RK_BUTTON, CID_B_RESET_SETTINGS, 0u32, STUDIO_BTN_H + 2.0f32)
+    rb.y += 6.0f32
+}
+
+/// Materials tab: block state inventory pages, override editor, scope, material rules.
+@inline(never)
+priv fn build_materials_rows(q: QuickState, mut rb: RowBuilder) {
+    // ---- Materials ---------------------------------------------------
+    rb_section(mut rb, SEC_MAT_STATES)
+    if section_open(q, SEC_MAT_STATES) {
+        let n: u64 = q.mat_states.len()
+        if n == 0u64 {
+            rb_row(mut rb, RK_INFO, I_MAT_PAGE, 0u32, STUDIO_INFO_H)
+        } else {
+            let pages: u64 = (n + MAT_STATES_PER_PAGE - 1u64) / MAT_STATES_PER_PAGE
+            let page: u64 = (q.mat_page % pages) * MAT_STATES_PER_PAGE
+            let k: u64 = 0u64
+            while k < MAT_STATES_PER_PAGE && page + k < n {
+                rb_row(mut rb, RK_MATSTATE, (page + k).to_u32(), (page + k).to_u32(), 26.0f32)
+                k += 1u64
+            }
+        }
+        rb.y += 4.0f32
+        if n > MAT_STATES_PER_PAGE {
+            rb_grid(mut rb, RK_BUTTON, CID_B_MAT_PREV, 0u32, 2u64, 2u64, 26.0f32, 6.0f32)
+            rb.y += 6.0f32
+        }
+        rb_row(mut rb, RK_INFO, I_MAT_PAGE, 0u32, STUDIO_INFO_H)
+        rb_row(mut rb, RK_BUTTON, CID_B_MAT_PICK_BLOCK, 0u32, STUDIO_BTN_H + 2.0f32)
+        rb.y += 8.0f32
+    }
+    rb_section(mut rb, SEC_MAT_EDIT)
+    if section_open(q, SEC_MAT_EDIT) {
+        rb_row(mut rb, RK_INFO, I_MAT_STATE, 0u32, STUDIO_INFO_H)
+        rb_row(mut rb, RK_CYCLE, CID_C_MAT_CLASS, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_CYCLE, CID_C_MAT_TEX, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_SLIDER, CID_T_MAT_TINT_R, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_SLIDER, CID_T_MAT_TINT_G, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_SLIDER, CID_T_MAT_TINT_B, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_TOGGLE, CID_G_MAT_EMISSIVE, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_SLIDER, CID_T_MAT_LIGHT, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_SLIDER, CID_T_MAT_RADIUS, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_CYCLE, CID_C_MAT_COLOR, 0u32, STUDIO_ROW_H)
+        rb.y += 6.0f32
+    }
+    rb_section(mut rb, SEC_MAT_SCOPE)
+    if section_open(q, SEC_MAT_SCOPE) {
+        // 2x2 scope buttons: World | Single / Connected | Box.
+        rb_grid(mut rb, RK_BUTTON, CID_B_MAT_SCOPE0, 0u32, 4u64, 2u64, 26.0f32, 6.0f32)
+        rb.y += 8.0f32
+        rb_row(mut rb, RK_INFO2, I_MAT_SCOPE, 0u32, STUDIO_INFO2_H)
+        rb_row(mut rb, RK_INFO2, I_MAT_PICK, 0u32, STUDIO_INFO2_H)
+        rb.y += 6.0f32
+    }
+    rb_section(mut rb, SEC_MAT_RULES)
+    if section_open(q, SEC_MAT_RULES) {
+        let rn: u64 = q.mat_rules.len()
+        if rn == 0u64 {
+            rb_row(mut rb, RK_INFO, I_MAT_RULES, 0u32, STUDIO_INFO_H)
+        } else {
+            let lim: u64 = if rn > 10u64 { 10u64 } else { rn }
+            let ri: u64 = 0u64
+            while ri < lim {
+                rb_row(mut rb, RK_MATRULE, ri.to_u32(), ri.to_u32(), STUDIO_ROW_H)
+                ri += 1u64
+            }
+            rb_row(mut rb, RK_INFO, I_MAT_RULES, 0u32, STUDIO_INFO_H)
+        }
+        rb.y += 6.0f32
+        rb_row(mut rb, RK_BUTTON, CID_B_MAT_CLEAR, 0u32, STUDIO_BTN_H + 2.0f32)
+        rb.y += 6.0f32
+    }
+}
+
 /// Builds the row list of the active Studio tab for panel `panel` and scroll viewport `view`.
 /// Pure and allocation-free: the same call is used for hit-testing (events) and drawing.
+/// Dispatches to one compact per-tab builder (kept out of line so each tab stays small
+/// enough for the L1I hot working set).
 pub fn studio_build_rows(q: QuickState, panel: Rect, view: Rect) -> StudioRows {
     let zero_row: StudioRow = StudioRow {
         kind: 0u32, id: 0u32, arg: 0u32, rect: Rect.new(0.0f32, 0.0f32, 0.0f32, 0.0f32), vis: false,
@@ -2701,561 +3289,21 @@ pub fn studio_build_rows(q: QuickState, panel: Rect, view: Rect) -> StudioRows {
     }
     let tab: u64 = q.studio_tab % STUDIO_TAB_COUNT
     if tab == 0u64 {
-        // ---- World -------------------------------------------------------
-        // Open world (native folder picker -> live switch) + up to 5 recent-world rows.
-        rb_section(mut rb, SEC_WORLD_OPEN)
-        if section_open(q, SEC_WORLD_OPEN) {
-            rb_row(mut rb, RK_PRIMARY, CID_B_OPEN_WORLD, 0u32, STUDIO_PRIMARY_H + 4.0f32)
-            rb.y += 6.0f32
-            let rn: u64 = q.recent_worlds.len()
-            rb_row(mut rb, RK_INFO, I_RECENT_WORLDS, 0u32, STUDIO_INFO_H)
-            if rn > 0u64 {
-                let rlim: u64 = if rn > 5u64 { 5u64 } else { rn }
-                let rj: u64 = 0u64
-                while rj < rlim {
-                    rb_row(mut rb, RK_BUTTON, CID_B_RECENT0 + rj.to_u32(), rj.to_u32(), STUDIO_BTN_H + 2.0f32)
-                    rb.y += 6.0f32
-                    rj += 1u64
-                }
-            }
-            rb.y += 6.0f32
-        }
-        rb_section(mut rb, SEC_WORLD_INFO)
-        if section_open(q, SEC_WORLD_INFO) {
-            rb_row(mut rb, RK_INFO2, I_WORLD_TITLE, 0u32, STUDIO_INFO2_H)
-            rb_row(mut rb, RK_INFO, I_REGION, 0u32, STUDIO_INFO_H)
-            rb_row(mut rb, RK_INFO, I_RADIUS, 0u32, STUDIO_INFO_H)
-            rb_row(mut rb, RK_INFO, I_CHUNKS, 0u32, STUDIO_INFO_H)
-            rb_row(mut rb, RK_INFO, I_QUADS, 0u32, STUDIO_INFO_H)
-            rb_row(mut rb, RK_INFO, I_VERTS, 0u32, STUDIO_INFO_H)
-            rb_row(mut rb, RK_INFO, I_TRANSLUCENT, 0u32, STUDIO_INFO_H)
-            rb_row(mut rb, RK_INFO, I_LIGHTS, 0u32, STUDIO_INFO_H)
-            rb_row(mut rb, RK_INFO, I_METAL, 0u32, STUDIO_INFO_H)
-            rb_row(mut rb, RK_INFO, I_WATER, 0u32, STUDIO_INFO_H)
-            rb_row(mut rb, RK_INFO, I_CAMERA_POS, 0u32, STUDIO_INFO_H)
-            rb.y += 6.0f32
-        }
-        rb_section(mut rb, SEC_WORLD_ACTIONS)
-        if section_open(q, SEC_WORLD_ACTIONS) {
-            rb_row(mut rb, RK_BUTTON, CID_B_RELOAD_REGION, 0u32, STUDIO_BTN_H + 2.0f32)
-            rb.y += 6.0f32
-            rb_row(mut rb, RK_BUTTON, CID_B_BACK_PLAYER, 0u32, STUDIO_BTN_H + 2.0f32)
-            rb.y += 6.0f32
-            rb_row(mut rb, RK_BUTTON, CID_B_BACK_SPAWN, 0u32, STUDIO_BTN_H + 2.0f32)
-            rb.y += 6.0f32
-        }
-        rb_section(mut rb, SEC_WORLD_SHOTS)
-        if section_open(q, SEC_WORLD_SHOTS) {
-            if q.shot_n == 0u64 {
-                rb_row(mut rb, RK_INFO, I_SHOTS, 0u32, STUDIO_INFO_H)
-                rb.y += 6.0f32
-            } else {
-                let si: u64 = 0u64
-                while si < q.shot_n {
-                    rb_row(mut rb, RK_BUTTON, CID_B_SHOT0 + si.to_u32(), si.to_u32(), STUDIO_BTN_H + 2.0f32)
-                    rb.y += 6.0f32
-                    si += 1u64
-                }
-                rb_row(mut rb, RK_BUTTON, CID_B_SHOT_NEXT, 0u32, STUDIO_BTN_H + 2.0f32)
-                rb.y += 6.0f32
-            }
-        }
+        build_world_rows(q, mut rb)
     } else if tab == 1u64 {
-        // ---- Look --------------------------------------------------------
-        rb_section(mut rb, SEC_LOOK_PRESET)
-        if section_open(q, SEC_LOOK_PRESET) {
-            // World-mood suggestion: "For this world: <Name>" + Apply suggestion (while live).
-            rb_row(mut rb, RK_INFO, I_SUGGEST_LOOK, 0u32, STUDIO_INFO_H)
-            if q.suggestion_active {
-                rb_row(mut rb, RK_BUTTON, CID_B_APPLY_SUGGEST, 0u32, STUDIO_BTN_H + 2.0f32)
-            }
-            rb.y += 6.0f32
-            // 22 looks in two rows: Featured (12, 2x6 grid) and Classics (10, 2x5 grid).
-            rb_row(mut rb, RK_INFO, I_PRESET_FEATURED, 0u32, STUDIO_INFO_H)
-            rb.y += 2.0f32
-            rb_grid(mut rb, RK_BUTTON, CID_B_PRESET0, 0u32, LOOK_FEATURED_COUNT, 2u64, 26.0f32, 6.0f32)
-            rb.y += 10.0f32
-            rb_row(mut rb, RK_INFO, I_PRESET_CLASSICS, 0u32, STUDIO_INFO_H)
-            rb.y += 2.0f32
-            rb_grid(
-                mut rb, RK_BUTTON, CID_B_PRESET0 + LOOK_FEATURED_COUNT.to_u32(), LOOK_FEATURED_COUNT.to_u32(),
-                LOOK_COUNT - LOOK_FEATURED_COUNT, 2u64, 26.0f32, 6.0f32,
-            )
-            rb.y += 10.0f32
-        }
-        rb_section(mut rb, SEC_LOOK_RECIPES)
-        if section_open(q, SEC_LOOK_RECIPES) {
-            rb_grid(mut rb, RK_BUTTON, CID_B_RECIPE0, 0u32, 7u64, 2u64, 26.0f32, 6.0f32)
-            rb.y += 10.0f32
-        }
-        rb_section(mut rb, SEC_LOOK_ESSENTIALS)
-        if section_open(q, SEC_LOOK_ESSENTIALS) {
-            rb_row(mut rb, RK_SLIDER, CID_T_LIGHT, 0u32, STUDIO_ROW_H)
-            rb_row(mut rb, RK_CYCLE, CID_C_FILTER, 0u32, STUDIO_ROW_H)
-            rb_row(mut rb, RK_SLIDER, CID_T_EXPOSURE, 0u32, STUDIO_ROW_H)
-            rb_row(mut rb, RK_SLIDER, CID_T_BLOOM, 0u32, STUDIO_ROW_H)
-            rb_row(mut rb, RK_SLIDER, CID_T_CLOUD_COVER, 0u32, STUDIO_ROW_H)
-            rb_row(mut rb, RK_CYCLE, CID_C_PARTICLES, 0u32, STUDIO_ROW_H)
-            rb_row(mut rb, RK_SLIDER, CID_T_PARTICLE_AMOUNT, 0u32, STUDIO_ROW_H)
-            rb_row(mut rb, RK_SLIDER, CID_T_WATER_WAVE, 0u32, STUDIO_ROW_H)
-            rb_row(mut rb, RK_SLIDER, CID_T_GODRAY, 0u32, STUDIO_ROW_H)
-            rb_row(mut rb, RK_CYCLE, CID_C_FX, 0u32, STUDIO_ROW_H)
-            rb.y += 6.0f32
-        }
-        rb_section(mut rb, SEC_LOOK_ADVANCED)
-        if section_open(q, SEC_LOOK_ADVANCED) {
-            rb_row(mut rb, RK_SLIDER, CID_T_SATURATION, 0u32, STUDIO_ROW_H)
-            rb_row(mut rb, RK_SLIDER, CID_T_CONTRAST, 0u32, STUDIO_ROW_H)
-            rb_row(mut rb, RK_SLIDER, CID_T_WARMTH, 0u32, STUDIO_ROW_H)
-            rb_row(mut rb, RK_SLIDER, CID_T_VIGNETTE, 0u32, STUDIO_ROW_H)
-            rb_row(mut rb, RK_SLIDER, CID_T_GRAIN, 0u32, STUDIO_ROW_H)
-            rb_row(mut rb, RK_SLIDER, CID_T_CLOUD_ALT, 0u32, STUDIO_ROW_H)
-            rb_row(mut rb, RK_SLIDER, CID_T_CLOUD_THICK, 0u32, STUDIO_ROW_H)
-            rb_row(mut rb, RK_SLIDER, CID_T_MIST, 0u32, STUDIO_ROW_H)
-            rb_row(mut rb, RK_SLIDER, CID_T_EMISSIVE, 0u32, STUDIO_ROW_H)
-            rb_row(mut rb, RK_SLIDER, CID_T_LEAF, 0u32, STUDIO_ROW_H)
-            rb_row(mut rb, RK_SLIDER, CID_T_WATER_REFL, 0u32, STUDIO_ROW_H)
-            rb_row(mut rb, RK_SLIDER, CID_T_CAUSTICS, 0u32, STUDIO_ROW_H)
-            rb_row(mut rb, RK_SLIDER, CID_T_FOAM, 0u32, STUDIO_ROW_H)
-            rb_row(mut rb, RK_SLIDER, CID_T_MICRO_PBR, 0u32, STUDIO_ROW_H)
-            rb_row(mut rb, RK_TOGGLE, CID_G_DOF, 0u32, STUDIO_ROW_H)
-            rb_row(mut rb, RK_SLIDER, CID_T_DOF_APERTURE, 0u32, STUDIO_ROW_H)
-            rb_row(mut rb, RK_SLIDER, CID_T_TILT_SHIFT, 0u32, STUDIO_ROW_H)
-            rb_row(mut rb, RK_SLIDER, CID_T_LENS_FLARE, 0u32, STUDIO_ROW_H)
-            rb_row(mut rb, RK_SLIDER, CID_T_LEAK, 0u32, STUDIO_ROW_H)
-            rb_row(mut rb, RK_SLIDER, CID_T_STAR, 0u32, STUDIO_ROW_H)
-            rb.y += 6.0f32
-        }
-        rb_row(mut rb, RK_BUTTON, CID_B_RESET_TWEAKS, 0u32, STUDIO_BTN_H + 2.0f32)
-        rb.y += 6.0f32
+        build_look_rows(q, mut rb)
     } else if tab == 2u64 {
-        // ---- Camera ------------------------------------------------------
-        rb_section(mut rb, SEC_CAM_CAMERA)
-        if section_open(q, SEC_CAM_CAMERA) {
-            rb_grid(mut rb, RK_BUTTON, CID_B_MODE_ORBIT, 0u32, 3u64, 3u64, 28.0f32, 6.0f32)
-            rb.y += 8.0f32
-            if q.camera_mode is .Iso {
-                rb_row(mut rb, RK_SLIDER, CID_T_ISO_SIZE, 0u32, STUDIO_ROW_H)
-            } else {
-                rb_row(mut rb, RK_SLIDER, CID_T_FOV, 0u32, STUDIO_ROW_H)
-            }
-            if q.camera_mode is .Fly {
-                rb_row(mut rb, RK_SLIDER, CID_T_FLY_SPEED, 0u32, STUDIO_ROW_H)
-                rb_row(mut rb, RK_SLIDER, CID_T_FLY_YAW, 0u32, STUDIO_ROW_H)
-                rb_row(mut rb, RK_SLIDER, CID_T_FLY_PITCH, 0u32, STUDIO_ROW_H)
-            } else {
-                rb_row(mut rb, RK_SLIDER, CID_T_ELEV, 0u32, STUDIO_ROW_H)
-                rb_row(mut rb, RK_SLIDER, CID_T_AZIMUTH, 0u32, STUDIO_ROW_H)
-                if q.camera_mode is .Iso {
-                    rb_row(mut rb, RK_SLIDER, CID_T_FOV, 0u32, STUDIO_ROW_H)
-                }
-            }
-            rb.y += 6.0f32
-        }
-        // Camera path & animation (M18): key capture, duration/easing/playhead/Preview, and the
-        // in-app animation export queue (FPS cycle + Render animation).
-        rb_section(mut rb, SEC_CAM_PATH)
-        if section_open(q, SEC_CAM_PATH) {
-            rb_row(mut rb, RK_INFO, I_PATH_KEYS, 0u32, STUDIO_INFO_H)
-            rb_grid(mut rb, RK_BUTTON, CID_B_PATH_ADD, 0u32, 2u64, 2u64, 26.0f32, 6.0f32)
-            rb.y += 6.0f32
-            rb_grid(mut rb, RK_BUTTON, CID_B_PATH_CLEAR, 0u32, 2u64, 2u64, 26.0f32, 6.0f32)
-            rb.y += 8.0f32
-            rb_row(mut rb, RK_CYCLE, CID_C_PATH_EASE, 0u32, STUDIO_ROW_H)
-            rb_row(mut rb, RK_SLIDER, CID_T_PATH_DURATION, 0u32, STUDIO_ROW_H)
-            rb_row(mut rb, RK_SLIDER, CID_T_PATH_PLAYHEAD, 0u32, STUDIO_ROW_H)
-            rb_row(mut rb, RK_TOGGLE, CID_G_PATH_PREVIEW, 0u32, STUDIO_ROW_H)
-            rb.y += 4.0f32
-            rb_row(mut rb, RK_CYCLE, CID_C_ANIM_FPS, 0u32, STUDIO_ROW_H)
-            rb_row(mut rb, RK_PRIMARY, CID_B_ANIM_RENDER, 0u32, STUDIO_PRIMARY_H + 4.0f32)
-            rb.y += 8.0f32
-            rb_row(mut rb, RK_INFO2, I_ANIM_DIR, 0u32, STUDIO_INFO2_H)
-            rb_row(mut rb, RK_INFO2, I_ANIM_LAST, 0u32, STUDIO_INFO2_H)
-            rb.y += 6.0f32
-        }
-        rb_section(mut rb, SEC_CAM_CLIP)
-        if section_open(q, SEC_CAM_CLIP) {
-            rb_row(mut rb, RK_TOGGLE, CID_G_CLIP, 0u32, STUDIO_ROW_H)
-            rb_row(mut rb, RK_CYCLE, CID_C_CLIP_SHAPE, 0u32, STUDIO_ROW_H)
-            if q.clip_shape == CLIP_SHAPE_BOX {
-                rb_row(mut rb, RK_SLIDER, CID_T_CLIP_HALF_W, 0u32, STUDIO_ROW_H)
-                rb_row(mut rb, RK_SLIDER, CID_T_CLIP_HALF_D, 0u32, STUDIO_ROW_H)
-            } else {
-                rb_row(mut rb, RK_SLIDER, CID_T_CLIP_RADIUS, 0u32, STUDIO_ROW_H)
-            }
-            rb_row(mut rb, RK_SLIDER, CID_T_CLIP_BOTTOM, 0u32, STUDIO_ROW_H)
-            rb_row(mut rb, RK_SLIDER, CID_T_CLIP_TOP, 0u32, STUDIO_ROW_H)
-            rb_row(mut rb, RK_BUTTON, CID_B_CLIP_CENTER, 0u32, STUDIO_BTN_H + 2.0f32)
-            rb.y += 6.0f32
-            rb_row(mut rb, RK_INFO, I_CLIP, 0u32, STUDIO_INFO_H)
-            rb.y += 6.0f32
-        }
-        rb_section(mut rb, SEC_CAM_DOF)
-        if section_open(q, SEC_CAM_DOF) {
-            rb_row(mut rb, RK_TOGGLE, CID_G_DOF, 0u32, STUDIO_ROW_H)
-            if q.dof_on() {
-                rb_row(mut rb, RK_SLIDER, CID_T_DOF_FOCUS, 0u32, STUDIO_ROW_H)
-            }
-            rb_row(mut rb, RK_SLIDER, CID_T_DOF_APERTURE, 0u32, STUDIO_ROW_H)
-            rb_row(mut rb, RK_SLIDER, CID_T_DOF_MAX_BLUR, 0u32, STUDIO_ROW_H)
-            rb_row(mut rb, RK_SLIDER, CID_T_TILT_SHIFT, 0u32, STUDIO_ROW_H)
-            rb.y += 6.0f32
-        }
-        rb_section(mut rb, SEC_CAM_NAV)
-        if section_open(q, SEC_CAM_NAV) {
-            rb_row(mut rb, RK_BUTTON, CID_B_HOME_SPAWN, 0u32, STUDIO_BTN_H + 2.0f32)
-            rb.y += 6.0f32
-            rb_row(mut rb, RK_BUTTON, CID_B_HOME_PLAYER, 0u32, STUDIO_BTN_H + 2.0f32)
-            rb.y += 6.0f32
-            rb_row(mut rb, RK_BUTTON, CID_B_RESET_CAMERA, 0u32, STUDIO_BTN_H + 2.0f32)
-            rb.y += 6.0f32
-        }
+        build_camera_rows(q, mut rb)
     } else if tab == 3u64 {
-        // ---- Finishing ---------------------------------------------------
-        // Finishing stack overview (M26): fixed pipeline order, compact rows with a summary and
-        // an On/Off toggle (or "Clear" for FX emitters) on the layers that map to a control.
-        rb_section(mut rb, SEC_FIN_STACK)
-        if section_open(q, SEC_FIN_STACK) {
-            let sl: u64 = 0u64
-            while sl < STACK_COUNT {
-                rb_row(mut rb, RK_STACK, 800u32 + sl.to_u32(), sl.to_u32(), 24.0f32)
-                sl += 1u64
-            }
-            rb.y += 6.0f32
-        }
-        // Stylised effect card (M19): one active card; strength/param/outline rows appear when a
-        // card is selected (outline only for Cel / Toon and Sketch).
-        rb_section(mut rb, SEC_FIN_STYLE)
-        if section_open(q, SEC_FIN_STYLE) {
-            rb_row(mut rb, RK_CYCLE, CID_C_STYLE_CARD, 0u32, STUDIO_ROW_H)
-            let ca: bool = q.custom_card_active()
-            if ca || q.style_kind != 0u64 {
-                rb_row(mut rb, RK_SLIDER, CID_T_STYLE_AMOUNT, 0u32, STUDIO_ROW_H)
-                if ca {
-                    let cc = q.custom_cards.view_of()[q.style_custom.to_u64()]
-                    let pi: u64 = 0u64
-                    while pi < cc.param_count && pi < 4u64 {
-                        rb_row(mut rb, RK_SLIDER, CID_T_STYLE_CUST0 + pi.to_u32(), 0u32, STUDIO_ROW_H)
-                        pi += 1u64
-                    }
-                } else {
-                    rb_row(mut rb, RK_SLIDER, CID_T_STYLE_PARAM, 0u32, STUDIO_ROW_H)
-                }
-                rb_row(mut rb, RK_INFO2, I_STYLE_HINT, 0u32, STUDIO_INFO2_H)
-                if !ca && style_has_outline(q.style_kind) {
-                    rb_row(mut rb, RK_CYCLE, CID_C_STYLE_OUTLINE, 0u32, STUDIO_ROW_H)
-                }
-            }
-            rb_row(mut rb, RK_INFO, I_STYLE_SUMMARY, 0u32, STUDIO_INFO_H)
-            rb.y += 4.0f32
-            rb_row(mut rb, RK_BUTTON, CID_B_STYLE_RELOAD, 0u32, STUDIO_BTN_H + 2.0f32)
-            rb.y += 4.0f32
-            rb_row(mut rb, RK_INFO, I_CUSTOM_INFO, 0u32, STUDIO_INFO_H)
-            if q.custom_error_txt.len() > 0u64 {
-                rb_row(mut rb, RK_INFO2, I_CUSTOM_ERROR, 0u32, STUDIO_INFO2_H)
-            }
-            rb.y += 6.0f32
-        }
-        rb_section(mut rb, SEC_FIN_LUT)
-        if section_open(q, SEC_FIN_LUT) {
-            rb_row(mut rb, RK_CYCLE, CID_C_LUT, 0u32, STUDIO_ROW_H)
-            if q.lut_idx != 0u64 {
-                rb_row(mut rb, RK_SLIDER, CID_T_LUT_STRENGTH, 0u32, STUDIO_ROW_H)
-            }
-            rb.y += 4.0f32
-            rb_row(mut rb, RK_BUTTON, CID_B_LUT_RELOAD, 0u32, STUDIO_BTN_H + 2.0f32)
-            rb.y += 4.0f32
-            rb_row(mut rb, RK_INFO, I_LUT_INFO, 0u32, STUDIO_INFO_H)
-            rb.y += 6.0f32
-        }
-        // 3D FX emitters: add buttons at the focus, emitter list (up to 8 visible rows with
-        // select + delete), then the selected emitter's editor (place in viewport, preset /
-        // colour cycles and parameter sliders) + Clear emitters.
-        rb_section(mut rb, SEC_FIN_FX)
-        if section_open(q, SEC_FIN_FX) {
-            rb_row(mut rb, RK_INFO2, I_FX_INFO, 0u32, STUDIO_INFO2_H)
-            rb_grid(mut rb, RK_BUTTON, CID_B_FX_ADD0, 0u32, 4u64, 2u64, 26.0f32, 6.0f32)
-            rb.y += 8.0f32
-            let fxn: u64 = q.fx_emitters.len()
-            if fxn > 0u64 {
-                let vis_n: u64 = if fxn > FX_LIST_VISIBLE { FX_LIST_VISIBLE } else { fxn }
-                let fi: u64 = 0u64
-                while fi < vis_n {
-                    let ry: f32 = rb.y
-                    rb_push(mut rb, RK_BUTTON, CID_B_FX_ROW0 + fi.to_u32(), fi.to_u32(), rb.x, ry, rb.w - 30.0f32, 26.0f32)
-                    rb_push(mut rb, RK_BUTTON, CID_B_FX_DEL0 + fi.to_u32(), fi.to_u32(), rb.x + rb.w - 26.0f32, ry, 26.0f32, 26.0f32)
-                    rb.y = ry + 28.0f32
-                    fi += 1u64
-                }
-                if fxn > FX_LIST_VISIBLE {
-                    rb_row(mut rb, RK_INFO, I_FX_TIP, 0u32, STUDIO_INFO_H)
-                }
-                rb.y += 6.0f32
-            }
-            let fx_sel: i64 = fx_active(q)
-            if fx_sel >= 0i64 {
-                rb_row(mut rb, RK_INFO, I_FX_PICK, 0u32, STUDIO_INFO_H)
-                rb_row(mut rb, RK_BUTTON, CID_B_FX_PLACE, 0u32, STUDIO_BTN_H + 2.0f32)
-                rb.y += 6.0f32
-                rb_row(mut rb, RK_CYCLE, CID_C_FX_PRESET, 0u32, STUDIO_ROW_H)
-                rb_row(mut rb, RK_CYCLE, CID_C_FX_COLOR, 0u32, STUDIO_ROW_H)
-                rb_row(mut rb, RK_SLIDER, CID_T_FX_RADIUS, 0u32, STUDIO_ROW_H)
-                rb_row(mut rb, RK_SLIDER, CID_T_FX_COUNT, 0u32, STUDIO_ROW_H)
-                rb_row(mut rb, RK_SLIDER, CID_T_FX_SIZE, 0u32, STUDIO_ROW_H)
-                rb_row(mut rb, RK_SLIDER, CID_T_FX_SPEED, 0u32, STUDIO_ROW_H)
-                if q.fx_emitters.view_of()[fx_sel.to_u64()].kind is .Sparks {
-                    rb_row(mut rb, RK_SLIDER, CID_T_FX_GRAVITY, 0u32, STUDIO_ROW_H)
-                    rb_row(mut rb, RK_SLIDER, CID_T_FX_LIFETIME, 0u32, STUDIO_ROW_H)
-                }
-                rb_row(mut rb, RK_SLIDER, CID_T_FX_INTENSITY, 0u32, STUDIO_ROW_H)
-                rb_row(mut rb, RK_SLIDER, CID_T_FX_TWINKLE, 0u32, STUDIO_ROW_H)
-                rb.y += 6.0f32
-            }
-            if fxn > 0u64 {
-                rb_row(mut rb, RK_BUTTON, CID_B_FX_CLEAR, 0u32, STUDIO_BTN_H + 2.0f32)
-            }
-            rb.y += 6.0f32
-        }
-        rb_section(mut rb, SEC_FIN_GRADE)
-        if section_open(q, SEC_FIN_GRADE) {
-            rb_row(mut rb, RK_CYCLE, CID_C_SPLIT_SHADOW, 0u32, STUDIO_ROW_H)
-            rb_row(mut rb, RK_CYCLE, CID_C_SPLIT_HIGHLIGHT, 0u32, STUDIO_ROW_H)
-            rb_row(mut rb, RK_SLIDER, CID_T_SPLIT_BALANCE, 0u32, STUDIO_ROW_H)
-            rb_row(mut rb, RK_SLIDER, CID_T_SPLIT_STRENGTH, 0u32, STUDIO_ROW_H)
-            rb_row(mut rb, RK_SLIDER, CID_T_SHARPEN, 0u32, STUDIO_ROW_H)
-            rb_row(mut rb, RK_SLIDER, CID_T_CLARITY, 0u32, STUDIO_ROW_H)
-            rb.y += 6.0f32
-        }
-        rb_section(mut rb, SEC_FIN_DIRT)
-        if section_open(q, SEC_FIN_DIRT) {
-            rb_row(mut rb, RK_SLIDER, CID_T_LENS_DIRT, 0u32, STUDIO_ROW_H)
-            rb.y += 6.0f32
-        }
-        rb_section(mut rb, SEC_FIN_OVERLAY)
-        if section_open(q, SEC_FIN_OVERLAY) {
-            rb_row(mut rb, RK_INFO, I_OVERLAY_IMG, 0u32, STUDIO_INFO_H)
-            rb_grid(mut rb, RK_BUTTON, CID_B_OVERLAY_LOAD, 0u32, 2u64, 2u64, 26.0f32, 6.0f32)
-            rb.y += 8.0f32
-            rb_row(mut rb, RK_SLIDER, CID_T_OVERLAY_OPACITY, 0u32, STUDIO_ROW_H)
-            rb_row(mut rb, RK_CYCLE, CID_C_OVERLAY_BLEND, 0u32, STUDIO_ROW_H)
-            rb_row(mut rb, RK_CYCLE, CID_C_OVERLAY_FIT, 0u32, STUDIO_ROW_H)
-            rb.y += 6.0f32
-        }
-        rb_section(mut rb, SEC_FIN_FILTER)
-        if section_open(q, SEC_FIN_FILTER) {
-            rb_row(mut rb, RK_CYCLE, CID_C_FILTER, 0u32, STUDIO_ROW_H)
-            rb_row(mut rb, RK_CYCLE, CID_C_FX, 0u32, STUDIO_ROW_H)
-            rb.y += 4.0f32
-            rb_grid(mut rb, RK_BUTTON, CID_B_FX0, 0u32, 5u64, 5u64, 26.0f32, 6.0f32)
-            rb.y += 10.0f32
-            rb_row(mut rb, RK_SLIDER, CID_T_LENS_FLARE, 0u32, STUDIO_ROW_H)
-            rb_row(mut rb, RK_SLIDER, CID_T_LEAK, 0u32, STUDIO_ROW_H)
-            rb_row(mut rb, RK_SLIDER, CID_T_STAR, 0u32, STUDIO_ROW_H)
-            rb.y += 6.0f32
-        }
-        rb_section(mut rb, SEC_FIN_ACTIVE)
-        if section_open(q, SEC_FIN_ACTIVE) {
-            rb_row(mut rb, RK_RIGINFO, R_STYLE, 0u32, STUDIO_INFO_H)
-            rb_row(mut rb, RK_RIGINFO, R_FILTER, 0u32, STUDIO_INFO_H)
-            rb_row(mut rb, RK_RIGINFO, R_FX, 0u32, STUDIO_INFO_H)
-            rb_row(mut rb, RK_RIGINFO, R_GODRAY, 0u32, STUDIO_INFO_H)
-            rb_row(mut rb, RK_RIGINFO, R_LENS, 0u32, STUDIO_INFO_H)
-            rb_row(mut rb, RK_RIGINFO, R_LEAK, 0u32, STUDIO_INFO_H)
-            rb_row(mut rb, RK_RIGINFO, R_STAR, 0u32, STUDIO_INFO_H)
-            rb_row(mut rb, RK_RIGINFO, R_PARTICLES, 0u32, STUDIO_INFO_H)
-            rb_row(mut rb, RK_RIGINFO, R_GRAIN, 0u32, STUDIO_INFO_H)
-            rb_row(mut rb, RK_RIGINFO, R_VIGNETTE, 0u32, STUDIO_INFO_H)
-            rb.y += 6.0f32
-        }
+        build_finishing_rows(q, mut rb)
     } else if tab == 4u64 {
-        // ---- Overlay -----------------------------------------------------
-        rb_section(mut rb, SEC_OV_FRAME)
-        if section_open(q, SEC_OV_FRAME) {
-            rb_row(mut rb, RK_CYCLE, CID_C_ASPECT, 0u32, STUDIO_ROW_H)
-            rb_row(mut rb, RK_CYCLE, CID_C_TEMPLATE, 0u32, STUDIO_ROW_H)
-            rb.y += 6.0f32
-        }
-        rb_section(mut rb, SEC_OV_BRAND)
-        if section_open(q, SEC_OV_BRAND) {
-            // Editable branding: Credits / Mark inline text fields (click to focus, type, Esc /
-            // Enter / click elsewhere blurs), logo image picker + sliders, placeholder info.
-            rb_row(mut rb, RK_TEXT, TEXT_FIELD_CREDITS, 0u32, 46.0f32)
-            rb_row(mut rb, RK_TEXT, TEXT_FIELD_MARK, 0u32, 46.0f32)
-            rb.y += 4.0f32
-            rb_grid(mut rb, RK_BUTTON, CID_B_LOGO_LOAD, 0u32, 2u64, 2u64, 26.0f32, 6.0f32)
-            rb.y += 8.0f32
-            rb_row(mut rb, RK_INFO, I_LOGO, 0u32, STUDIO_INFO_H)
-            rb_row(mut rb, RK_SLIDER, CID_T_LOGO_SCALE, 0u32, STUDIO_ROW_H)
-            rb_row(mut rb, RK_SLIDER, CID_T_LOGO_OPACITY, 0u32, STUDIO_ROW_H)
-            rb_row(mut rb, RK_SLIDER, CID_T_CREDITS_SCALE, 0u32, STUDIO_ROW_H)
-            rb_row(mut rb, RK_SLIDER, CID_T_CREDITS_OPACITY, 0u32, STUDIO_ROW_H)
-            rb.y += 4.0f32
-            rb_row(mut rb, RK_INFO, I_PLACEHOLDER, 0u32, STUDIO_INFO_H)
-            rb.y += 6.0f32
-        }
+        build_overlay_rows(q, mut rb)
     } else if tab == 5u64 {
-        // ---- Render ------------------------------------------------------
-        rb_section(mut rb, SEC_REN_SHOTS)
-        if section_open(q, SEC_REN_SHOTS) {
-            // Named shots list: inline name field + Save shot, then one row per saved shot with
-            // Load / Update / Delete / Render buttons and Render all at the bottom.
-            rb_row(mut rb, RK_TEXT, TEXT_FIELD_SHOT_NAME, 0u32, 46.0f32)
-            rb.y += 2.0f32
-            rb_row(mut rb, RK_BUTTON, CID_B_SHOT_SAVE, 0u32, STUDIO_BTN_H + 2.0f32)
-            rb.y += 4.0f32
-            rb_row(mut rb, RK_INFO, I_SHOT_COUNT, 0u32, STUDIO_INFO_H)
-            let ns: u64 = q.shots.len()
-            if ns == 0u64 {
-                rb_row(mut rb, RK_INFO2, I_SHOT_EMPTY, 0u32, STUDIO_INFO2_H)
-            } else {
-                let vis: u64 = if ns < SHOT_LIST_VISIBLE { ns } else { SHOT_LIST_VISIBLE }
-                let si: u64 = 0u64
-                while si < vis {
-                    rb_row(mut rb, RK_SHOTROW, si.to_u32(), si.to_u32(), 40.0f32)
-                    rb.y += 2.0f32
-                    rb_shot_buttons(mut rb, si.to_u32())
-                    rb.y += 8.0f32
-                    si += 1u64
-                }
-                if ns > vis {
-                    rb_row(mut rb, RK_INFO, I_SHOT_MORE, 0u32, STUDIO_INFO_H)
-                }
-            }
-            rb.y += 4.0f32
-            rb_row(mut rb, RK_BUTTON, CID_B_SHOT_RENDER_ALL, 0u32, STUDIO_BTN_H + 2.0f32)
-            rb.y += 4.0f32
-            rb_row(mut rb, RK_INFO2, I_SHOT_LAST, 0u32, STUDIO_INFO2_H)
-            rb.y += 8.0f32
-        }
-        rb_section(mut rb, SEC_REN_SIZE)
-        if section_open(q, SEC_REN_SIZE) {
-            rb_grid(mut rb, RK_BUTTON, CID_B_SIZE0, 0u32, 8u64, 2u64, 26.0f32, 6.0f32)
-            rb.y += 8.0f32
-            rb_row(mut rb, RK_INFO, I_TARGET, 0u32, STUDIO_INFO_H)
-            rb.y += 4.0f32
-        }
-        rb_section(mut rb, SEC_REN_PRESENT)
-        if section_open(q, SEC_REN_PRESENT) {
-            rb_row(mut rb, RK_CYCLE, CID_C_TEMPLATE, 0u32, STUDIO_ROW_H)
-            rb_row(mut rb, RK_CYCLE, CID_C_ASPECT, 0u32, STUDIO_ROW_H)
-            rb_row(mut rb, RK_CYCLE, CID_C_FORMAT, 0u32, STUDIO_ROW_H)
-            rb_row(mut rb, RK_CYCLE, CID_C_SAMPLES, 0u32, STUDIO_ROW_H)
-            rb_row(mut rb, RK_TOGGLE, CID_G_TRANSPARENT, 0u32, STUDIO_ROW_H)
-            rb.y += 4.0f32
-            rb_row(mut rb, RK_CYCLE, CID_C_RENDERER, 0u32, STUDIO_ROW_H)
-            rb_row(mut rb, RK_INFO, I_DXR, 0u32, STUDIO_INFO_H)
-            if q.renderer is .PathTrace {
-                rb_row(mut rb, RK_CYCLE, CID_C_PT_SAMPLES, 0u32, STUDIO_ROW_H)
-                rb_row(mut rb, RK_CYCLE, CID_C_PT_BOUNCES, 0u32, STUDIO_ROW_H)
-                rb_row(mut rb, RK_TOGGLE, CID_G_PT_DENOISE, 0u32, STUDIO_ROW_H)
-            }
-            rb.y += 4.0f32
-            rb_row(mut rb, RK_INFO2, I_OUT_DIR, 0u32, STUDIO_INFO2_H)
-            rb.y += 6.0f32
-        }
-        rb_section(mut rb, SEC_REN_SAVE)
-        if section_open(q, SEC_REN_SAVE) {
-            rb_row(mut rb, RK_PRIMARY, CID_B_RENDER_STILL, 0u32, STUDIO_PRIMARY_H + 4.0f32)
-            rb.y += 6.0f32
-            rb_row(mut rb, RK_BUTTON, CID_B_BATCH, 0u32, STUDIO_BTN_H + 2.0f32)
-            rb.y += 6.0f32
-            rb_row(mut rb, RK_BUTTON, CID_B_COPY_STILL, 0u32, STUDIO_BTN_H + 2.0f32)
-            rb.y += 6.0f32
-            rb_row(mut rb, RK_BUTTON, CID_B_OPEN_FOLDER, 0u32, STUDIO_BTN_H + 2.0f32)
-            rb.y += 8.0f32
-            rb_row(mut rb, RK_INFO2, I_LAST_SAVED, 0u32, STUDIO_INFO2_H)
-            rb.y += 6.0f32
-        }
+        build_render_rows(q, mut rb)
     } else if tab == 6u64 {
-        // ---- Settings ----------------------------------------------------
-        rb_section(mut rb, SEC_SET_APPEARANCE)
-        if section_open(q, SEC_SET_APPEARANCE) {
-            rb_grid(mut rb, RK_BUTTON, CID_B_THEME_SYS, 0u32, 3u64, 3u64, 28.0f32, 6.0f32)
-            rb.y += 8.0f32
-            rb_row(mut rb, RK_INFO, I_THEME, 0u32, STUDIO_INFO_H)
-            rb.y += 6.0f32
-        }
-        rb_section(mut rb, SEC_SET_APP)
-        if section_open(q, SEC_SET_APP) {
-            rb_row(mut rb, RK_INFO, I_DEVICE, 0u32, STUDIO_INFO_H)
-            rb_row(mut rb, RK_INFO, I_QUALITY, 0u32, STUDIO_INFO_H)
-            rb_row(mut rb, RK_INFO, I_ACCENT, 0u32, STUDIO_INFO_H)
-            rb.y += 6.0f32
-        }
-        rb_section(mut rb, SEC_SET_DATA)
-        if section_open(q, SEC_SET_DATA) {
-            rb_row(mut rb, RK_INFO2, I_DATA_DIR, 0u32, STUDIO_INFO2_H)
-            rb_row(mut rb, RK_INFO2, I_SETTINGS_FILE, 0u32, STUDIO_INFO2_H)
-            rb.y += 8.0f32
-        }
-        rb_row(mut rb, RK_BUTTON, CID_B_RESET_SETTINGS, 0u32, STUDIO_BTN_H + 2.0f32)
-        rb.y += 6.0f32
+        build_settings_rows(q, mut rb)
     } else {
-        // ---- Materials ---------------------------------------------------
-        rb_section(mut rb, SEC_MAT_STATES)
-        if section_open(q, SEC_MAT_STATES) {
-            let n: u64 = q.mat_states.len()
-            if n == 0u64 {
-                rb_row(mut rb, RK_INFO, I_MAT_PAGE, 0u32, STUDIO_INFO_H)
-            } else {
-                let pages: u64 = (n + MAT_STATES_PER_PAGE - 1u64) / MAT_STATES_PER_PAGE
-                let page: u64 = (q.mat_page % pages) * MAT_STATES_PER_PAGE
-                let k: u64 = 0u64
-                while k < MAT_STATES_PER_PAGE && page + k < n {
-                    rb_row(mut rb, RK_MATSTATE, (page + k).to_u32(), (page + k).to_u32(), 26.0f32)
-                    k += 1u64
-                }
-            }
-            rb.y += 4.0f32
-            if n > MAT_STATES_PER_PAGE {
-                rb_grid(mut rb, RK_BUTTON, CID_B_MAT_PREV, 0u32, 2u64, 2u64, 26.0f32, 6.0f32)
-                rb.y += 6.0f32
-            }
-            rb_row(mut rb, RK_INFO, I_MAT_PAGE, 0u32, STUDIO_INFO_H)
-            rb_row(mut rb, RK_BUTTON, CID_B_MAT_PICK_BLOCK, 0u32, STUDIO_BTN_H + 2.0f32)
-            rb.y += 8.0f32
-        }
-        rb_section(mut rb, SEC_MAT_EDIT)
-        if section_open(q, SEC_MAT_EDIT) {
-            rb_row(mut rb, RK_INFO, I_MAT_STATE, 0u32, STUDIO_INFO_H)
-            rb_row(mut rb, RK_CYCLE, CID_C_MAT_CLASS, 0u32, STUDIO_ROW_H)
-            rb_row(mut rb, RK_CYCLE, CID_C_MAT_TEX, 0u32, STUDIO_ROW_H)
-            rb_row(mut rb, RK_SLIDER, CID_T_MAT_TINT_R, 0u32, STUDIO_ROW_H)
-            rb_row(mut rb, RK_SLIDER, CID_T_MAT_TINT_G, 0u32, STUDIO_ROW_H)
-            rb_row(mut rb, RK_SLIDER, CID_T_MAT_TINT_B, 0u32, STUDIO_ROW_H)
-            rb_row(mut rb, RK_TOGGLE, CID_G_MAT_EMISSIVE, 0u32, STUDIO_ROW_H)
-            rb_row(mut rb, RK_SLIDER, CID_T_MAT_LIGHT, 0u32, STUDIO_ROW_H)
-            rb_row(mut rb, RK_SLIDER, CID_T_MAT_RADIUS, 0u32, STUDIO_ROW_H)
-            rb_row(mut rb, RK_CYCLE, CID_C_MAT_COLOR, 0u32, STUDIO_ROW_H)
-            rb.y += 6.0f32
-        }
-        rb_section(mut rb, SEC_MAT_SCOPE)
-        if section_open(q, SEC_MAT_SCOPE) {
-            // 2x2 scope buttons: World | Single / Connected | Box.
-            rb_grid(mut rb, RK_BUTTON, CID_B_MAT_SCOPE0, 0u32, 4u64, 2u64, 26.0f32, 6.0f32)
-            rb.y += 8.0f32
-            rb_row(mut rb, RK_INFO2, I_MAT_SCOPE, 0u32, STUDIO_INFO2_H)
-            rb_row(mut rb, RK_INFO2, I_MAT_PICK, 0u32, STUDIO_INFO2_H)
-            rb.y += 6.0f32
-        }
-        rb_section(mut rb, SEC_MAT_RULES)
-        if section_open(q, SEC_MAT_RULES) {
-            let rn: u64 = q.mat_rules.len()
-            if rn == 0u64 {
-                rb_row(mut rb, RK_INFO, I_MAT_RULES, 0u32, STUDIO_INFO_H)
-            } else {
-                let lim: u64 = if rn > 10u64 { 10u64 } else { rn }
-                let ri: u64 = 0u64
-                while ri < lim {
-                    rb_row(mut rb, RK_MATRULE, ri.to_u32(), ri.to_u32(), STUDIO_ROW_H)
-                    ri += 1u64
-                }
-                rb_row(mut rb, RK_INFO, I_MAT_RULES, 0u32, STUDIO_INFO_H)
-            }
-            rb.y += 6.0f32
-            rb_row(mut rb, RK_BUTTON, CID_B_MAT_CLEAR, 0u32, STUDIO_BTN_H + 2.0f32)
-            rb.y += 6.0f32
-        }
+        build_materials_rows(q, mut rb)
     }
     let content_h: f32 = rb.y + 12.0f32
     let max_scroll: f32 = if content_h > view.h { content_h - view.h } else { 0.0f32 }
@@ -3678,7 +3726,7 @@ pub fn draw_studio(
 /// buttons. Clicks outside the rail/panel are ignored (top-bar chips are handled by the
 /// caller before this).
 pub fn studio_on_mouse_down(
-    mut q: QuickState, lo: QuickLayout, mx: f32, my: f32, presets: [scene.LookPreset], now_ms: u64,
+    mut q: QuickState, lo: QuickLayout, mx: f32, my: f32, now_ms: u64,
 ) {
     if hit(lo.rail, mx, my) {
         q.text_focus = TEXT_FIELD_NONE
@@ -3741,15 +3789,15 @@ pub fn studio_on_mouse_down(
         } else if r.kind == RK_TOGGLE {
             q.press_id = r.id
             q.press_flash = 0.16f32
-            studio_control_click(mut q, r.id, r.arg, false, presets)
+            studio_control_click(mut q, r.id, r.arg, false)
         } else if r.kind == RK_CYCLE {
             let cx: f32 = r.rect.right() - 140.0f32
             let prev: bool = mx >= cx && mx < cx + 22.0f32
-            studio_control_click(mut q, r.id, r.arg, prev, presets)
+            studio_control_click(mut q, r.id, r.arg, prev)
         } else if r.kind == RK_BUTTON || r.kind == RK_PRIMARY {
             q.press_id = r.id
             q.press_flash = 0.18f32
-            studio_control_click(mut q, r.id, r.arg, false, presets)
+            studio_control_click(mut q, r.id, r.arg, false)
         } else if r.kind == RK_MATSTATE {
             q.press_id = r.id
             q.press_flash = 0.12f32

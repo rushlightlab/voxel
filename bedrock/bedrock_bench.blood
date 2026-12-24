@@ -1,0 +1,416 @@
+namespace bedrock
+
+// Microbenchmarks for bedrock's pure-CPU decoders: LE-NBT palette parsing, v9 paletted
+// subchunk decoding, chunk key parsing and Snappy block decoding. All payloads are synthetic
+// and built in memory.
+
+@overflow(wrap)
+priv fn b_hash_str(acc_in: u64, s: str) -> u64 {
+    let b = std.bytes.of_str(s)
+    let v = b.view_of()
+    let acc = acc_in
+    let i: u64 = 0u64
+    while i < v.len() {
+        acc = acc * 131u64 + v[i].to_u64()
+        i += 1u64
+    }
+    acc
+}
+
+priv fn b_u8(mut out: Vec<u8>, v: u8) {
+    out.push(v)
+}
+
+priv fn b_u16_le(mut out: Vec<u8>, v: u16) {
+    out.push((v & 0xFFu16).to_u8())
+    out.push((v >> 8u16).to_u8())
+}
+
+priv fn b_u32_le(mut out: Vec<u8>, v: u32) {
+    out.push((v & 0xFFu32).to_u8())
+    out.push(((v >> 8u32) & 0xFFu32).to_u8())
+    out.push(((v >> 16u32) & 0xFFu32).to_u8())
+    out.push(((v >> 24u32) & 0xFFu32).to_u8())
+}
+
+priv fn b_str_le(mut out: Vec<u8>, s: str) {
+    let b = std.bytes.of_str(s)
+    b_u16_le(mut out, s.len().to_u16())
+    out.push_bytes(b.view_of())
+}
+
+priv fn b_named_int(mut out: Vec<u8>, name: str, v: i32) {
+    b_u8(mut out, LE_TAG_INT)
+    b_str_le(mut out, name)
+    b_u32_le(mut out, v.to_u32())
+}
+
+priv fn b_named_str(mut out: Vec<u8>, name: str, v: str) {
+    b_u8(mut out, LE_TAG_STRING)
+    b_str_le(mut out, name)
+    b_str_le(mut out, v)
+}
+
+priv fn b_named_byte(mut out: Vec<u8>, name: str, v: i8) {
+    b_u8(mut out, LE_TAG_BYTE)
+    b_str_le(mut out, name)
+    b_u8(mut out, v.to_u8())
+}
+
+priv fn b_named_long(mut out: Vec<u8>, name: str, v: i64) {
+    b_u8(mut out, LE_TAG_LONG)
+    b_str_le(mut out, name)
+    b_u32_le(mut out, v.to_u32())
+    b_u32_le(mut out, (v >> 32i64).to_u32())
+}
+
+/// Synthetic palette compound resembling a Bedrock block-state entry with nested `states`,
+/// scalar version/long fields, a list of ints and an int array.
+priv fn b_palette_chunk() -> Vec<u8> {
+    let out: Vec<u8> = []
+    b_u8(mut out, LE_TAG_COMPOUND)
+    b_str_le(mut out, "")
+    b_named_str(mut out, "name", "minecraft:oak_stairs")
+    b_u8(mut out, LE_TAG_COMPOUND)
+    b_str_le(mut out, "states")
+    b_named_str(mut out, "facing", "north")
+    b_named_str(mut out, "half", "bottom")
+    b_named_str(mut out, "shape", "straight")
+    b_named_str(mut out, "waterlogged", "false")
+    b_named_byte(mut out, "powered", 0i8)
+    b_named_int(mut out, "stage", 3i32)
+    b_u8(mut out, LE_TAG_END)
+    b_named_int(mut out, "version", 17959425i32)
+    let ids: Vec<i32> = [11i32, 22i32, 33i32, 44i32, 55i32, 66i32, 77i32, 88i32]
+    b_u8(mut out, LE_TAG_LIST)
+    b_str_le(mut out, "block_ids")
+    b_u8(mut out, LE_TAG_INT)
+    b_u32_le(mut out, ids.len().to_u32())
+    for id in ids {
+        b_u32_le(mut out, id.to_u32())
+    }
+    b_u8(mut out, LE_TAG_INT_ARRAY)
+    b_str_le(mut out, "temp")
+    b_u32_le(mut out, 4u32)
+    b_u32_le(mut out, 1u32)
+    b_u32_le(mut out, 2u32)
+    b_u32_le(mut out, 3u32)
+    b_u32_le(mut out, 4u32)
+    b_named_long(mut out, "world", 0x123456789ABCDEF0i64)
+    b_u8(mut out, LE_TAG_END)
+    out
+}
+
+/// Parses a synthetic LE-NBT palette compound (nested states, strings, ints, long, list, array)
+/// and checksums the extracted fields.
+@overflow(wrap)
+pub fn bench_bedrock_le_nbt_parse(mut b: std.perf.Bencher) -> u64 {
+    let data = b_palette_chunk()
+    let acc: u64 = 0u64
+    while b.step() {
+        let res: Result<bedrock.LeRoot, bedrock.LeNbtError> = try {
+            .Ok(bedrock.parse_root(data.view_of())?)
+        } catch {
+            e => .Err(e)
+        }
+        match res {
+            .Ok(root) => {
+                match root.get("name") {
+                    .Some(v) => {
+                        if v.as_str_view() is .Some(s) {
+                            acc = b_hash_str(acc, s)
+                        } else {
+                            acc = acc * 131u64 + 7u64
+                        }
+                    },
+                    .None => {
+                        acc = acc * 131u64 + 5u64
+                    },
+                }
+                match root.get("states") {
+                    .Some(states) => {
+                        match states.compound_get("facing") {
+                            .Some(v) => if v.as_str_view() is .Some(s) {
+                                acc = b_hash_str(acc, s)
+                            },
+                            .None => {}
+                        }
+                        match states.compound_get("stage") {
+                            .Some(v) => acc = acc * 131u64 + (v.as_i64() ?? 0i64).to_u64(),
+                            .None => {}
+                        }
+                        if states.compound_get("powered").is_some() {
+                            acc = acc ^ 1u64
+                        }
+                    },
+                    .None => {}
+                }
+                match root.get("version") {
+                    .Some(v) => acc = acc * 131u64 + (v.as_i64() ?? 0i64).to_u64(),
+                    .None => {}
+                }
+                match root.get("block_ids") {
+                    .Some(v) => {
+                        if v is .List(list) {
+                            acc = acc * 131u64 + list.items.len()
+                            if list.items.len() > 0u64 {
+                                acc = acc + (list.items.view_of()[list.items.len() - 1u64].as_i64() ?? 0i64).to_u64()
+                            }
+                        }
+                    },
+                    .None => {}
+                }
+                match root.get("temp") {
+                    .Some(v) => {
+                        if v is .IntArray(items) {
+                            acc = acc * 131u64 + items.len()
+                            if items.len() > 0u64 {
+                                acc = acc + items.view_of()[0u64].to_u64()
+                            }
+                        }
+                    },
+                    .None => {}
+                }
+                match root.get("world") {
+                    .Some(v) => acc = acc ^ (v.as_i64() ?? 0i64).to_u64(),
+                    .None => {}
+                }
+            },
+            .Err(_) => {
+                acc = acc ^ 0xDEADBEEFu64
+            },
+        }
+    }
+    acc
+}
+
+priv fn b_pack_indices(indices: [u32], bits: u8) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let per = 32u64 / bits.to_u64()
+    let words = (SUBCHUNK_CELLS + per - 1u64) / per
+    let w: u64 = 0u64
+    while w < words {
+        let word: u32 = 0u32
+        let j: u64 = 0u64
+        while j < per {
+            let cell = w * per + j
+            if cell < SUBCHUNK_CELLS {
+                let sh = (j * bits.to_u64()).to_u32()
+                let v = if cell < indices.len() { indices[cell] } else { 0u32 }
+                word = word | (v << sh)
+            }
+            j += 1u64
+        }
+        b_u32_le(mut out, word)
+        w += 1u64
+    }
+    out
+}
+
+priv fn b_block_nbt(name: str, props: Vec<(str, str)>, version: i32) -> Vec<u8> {
+    let out: Vec<u8> = []
+    b_u8(mut out, LE_TAG_COMPOUND)
+    b_str_le(mut out, "")
+    b_named_str(mut out, "name", name)
+    if props.len() > 0u64 {
+        b_u8(mut out, LE_TAG_COMPOUND)
+        b_str_le(mut out, "states")
+        for p in props {
+            b_u8(mut out, LE_TAG_STRING)
+            b_str_le(mut out, p.0)
+            b_str_le(mut out, p.1)
+        }
+        b_u8(mut out, LE_TAG_END)
+    }
+    b_named_int(mut out, "version", version)
+    b_u8(mut out, LE_TAG_END)
+    out
+}
+
+priv fn b_subchunk_payload() -> Vec<u8> {
+    let indices: Vec<u32> = Vec.with_capacity<u32>(SUBCHUNK_CELLS)
+    let c: u64 = 0u64
+    while c < SUBCHUNK_CELLS {
+        indices.push(((c * 13u64 + 5u64) % 3u64).to_u32())
+        c += 1u64
+    }
+    let bits: u8 = 2u8
+    let entries: Vec<Vec<u8>> = []
+    entries.push(b_block_nbt("minecraft:stone", Vec.new<(str, str)>(), 7i32))
+    let log_props: Vec<(str, str)> = [("waterlogged", "false"), ("axis", "y")]
+    entries.push(b_block_nbt("minecraft:oak_log", log_props, 9i32))
+    let stair_props: Vec<(str, str)> = [
+        ("facing", "north"),
+        ("half", "bottom"),
+        ("waterlogged", "false"),
+    ]
+    entries.push(b_block_nbt("minecraft:oak_stairs", stair_props, 12i32))
+
+    let payload: Vec<u8> = [9u8, 1u8, 3u8]
+    payload.push((bits << 1u8))
+    payload.push_bytes(b_pack_indices(indices.view_of(), bits).view_of())
+    b_u32_le(mut payload, entries.len().to_u32())
+    for e in entries {
+        payload.push_bytes(e.view_of())
+    }
+    payload
+}
+
+/// Decodes a synthetic v9 paletted subchunk (3 NBT palette entries, 2-bit indices over 4096
+/// cells) and checksums palette metadata and sampled/transposed cell indices.
+@overflow(wrap)
+pub fn bench_bedrock_subchunk_decode(mut b: std.perf.Bencher) -> u64 {
+    let payload = b_subchunk_payload()
+    let acc: u64 = 0u64
+    while b.step() {
+        let res: Result<bedrock.SubChunk, bedrock.SubChunkError> = try {
+            .Ok(bedrock.decode_subchunk(payload.view_of())?)
+        } catch {
+            e => .Err(e)
+        }
+        match res {
+            .Ok(sc) => {
+                acc = acc * 131u64 + sc.version.to_u64()
+                acc = acc * 131u64 + sc.y.to_u64()
+                acc = acc * 131u64 + sc.layers.len()
+                if sc.layers.len() > 0u64 {
+                    let l = sc.layers[0u64]
+                    acc = acc * 131u64 + l.bits.to_u64()
+                    acc = acc * 131u64 + l.palette.len()
+                    acc = acc * 131u64 + l.indices.len()
+                    let pi: u64 = 0u64
+                    while pi < l.palette.len() {
+                        let d = l.palette.view_of()[pi]
+                        acc = b_hash_str(acc, d.name)
+                        acc = acc * 131u64 + d.props.len()
+                        pi += 1u64
+                    }
+                    acc = acc * 131u64 + l.cell(0u64).to_u64()
+                    acc = acc ^ (l.cell(1023u64).to_u64() << 3u64)
+                    acc = acc ^ (l.cell(4095u64).to_u64() << 5u64)
+                    acc = acc ^ (l.cell(1395u64).to_u64() << 7u64)
+                }
+            },
+            .Err(_) => {
+                acc = acc ^ 0xBAD5u64
+            },
+        }
+    }
+    acc
+}
+
+priv fn b_make_key(x: i32, z: i32, dim: i32, tag: u8, has_y: bool, y: i32) -> Vec<u8> {
+    let out: Vec<u8> = []
+    b_u32_le(mut out, x.to_u32())
+    b_u32_le(mut out, z.to_u32())
+    if dim != 0i32 {
+        b_u32_le(mut out, dim.to_u32())
+    }
+    out.push(tag)
+    if has_y {
+        out.push(y.to_i8().to_u8())
+    }
+    out
+}
+
+/// Parses a batch of 9/10/13/14-byte chunk keys plus non-chunk string keys and checksums the
+/// decoded coordinates/dimension/tag/y fields.
+@overflow(wrap)
+pub fn bench_bedrock_key_parse(mut b: std.perf.Bencher) -> u64 {
+    let keys: Vec<Vec<u8>> = []
+    let i: u64 = 0u64
+    while i < 32u64 {
+        let x = (i.to_i32() * 37i32) - 400i32
+        let z = (i.to_i32() * 19i32) + 123i32
+        keys.push(b_make_key(x, z, 0i32, KEY_DATA3D, false, 0i32))
+        keys.push(b_make_key(x, z, 0i32, KEY_SUBCHUNK, true, (i % 20u64).to_i32() - 4i32))
+        let dim = 1i32 + (i % 3u64).to_i32()
+        keys.push(b_make_key(x, z, dim, KEY_DATA2D, false, 0i32))
+        keys.push(b_make_key(x, z, dim, KEY_SUBCHUNK, true, (i % 17u64).to_i32()))
+        i += 1u64
+    }
+    keys.push(std.bytes.of_str("~local_player"))
+    keys.push(std.bytes.of_str("map_4294967296"))
+    keys.push(std.bytes.of_str("Overworld"))
+    keys.push(std.bytes.of_str("structuretemplate_mystructure:B"))
+
+    let acc: u64 = 0u64
+    while b.step() {
+        let j: u64 = 0u64
+        let n = keys.len()
+        while j < n {
+            let k = keys.view_of()[j]
+            let info = bedrock.parse_key(k.view_of())
+            acc = acc * 131u64 + (if info.is_chunk { 1u64 } else { 0u64 })
+            acc = acc * 131u64 + info.x.to_u64()
+            acc = acc * 131u64 + info.z.to_u64()
+            acc = acc * 131u64 + info.dim.to_u64()
+            acc = acc * 131u64 + info.tag.to_u64()
+            acc = acc * 131u64 + (if info.has_y { 1u64 } else { 0u64 })
+            acc = acc * 131u64 + info.y.to_u64()
+            j += 1u64
+        }
+    }
+    acc
+}
+
+priv fn b_varint(mut out: Vec<u8>, v_in: u64) {
+    let v = v_in
+    while v >= 128u64 {
+        out.push(((v & 127u64) | 128u64).to_u8())
+        v = v >> 7u64
+    }
+    out.push(v.to_u8())
+}
+
+/// Synthetic raw Snappy block: 4096-byte output from a 64-byte literal followed by 63
+/// overlapping-safe kind-2 copies of length 64 at offset 64.
+priv fn b_snappy_block() -> Vec<u8> {
+    let out: Vec<u8> = []
+    b_varint(mut out, 4096u64)
+    // Literal length 64 needs the extended form: tag 60<<2 (one extra length byte = raw-1).
+    out.push(60u8 << 2u8)
+    out.push(63u8)
+    let i: u64 = 0u64
+    while i < 64u64 {
+        out.push(((i * 7u64 + 3u64) & 255u64).to_u8())
+        i += 1u64
+    }
+    let k: u64 = 0u64
+    while k < 63u64 {
+        out.push((((64u64 - 1u64) << 2u64) | 2u64).to_u8())
+        b_u16_le(mut out, 64u16)
+        k += 1u64
+    }
+    out
+}
+
+/// Decodes a synthetic 4096-byte Snappy block (literal + kind-2 copies) and checksums the
+/// decoded output length and bytes.
+@overflow(wrap)
+pub fn bench_bedrock_snappy_decode(mut b: std.perf.Bencher) -> u64 {
+    let enc = b_snappy_block()
+    let acc: u64 = 0u64
+    while b.step() {
+        let res: Result<Vec<u8>, bedrock.SnappyError> = try {
+            .Ok(bedrock.decode_snappy(enc.view_of(), 8192u64)?)
+        } catch {
+            e => .Err(e)
+        }
+        match res {
+            .Ok(out) => {
+                let v = out.view_of()
+                acc = acc * 131u64 + v.len()
+                let i: u64 = 0u64
+                while i < v.len() {
+                    acc = acc * 131u64 + v[i].to_u64()
+                    i += 1u64
+                }
+            },
+            .Err(_) => {
+                acc = acc ^ 0x5A5A5A5Au64
+            },
+        }
+    }
+    acc
+}

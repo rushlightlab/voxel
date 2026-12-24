@@ -1262,3 +1262,43 @@ test "legacy_biome_name maps classic and mutated Java biome IDs accurately" {
     assert legacy_biome_name(165i64) == "minecraft:eroded_badlands"
     assert legacy_biome_name(168i64) == "minecraft:bamboo_jungle"
 }
+
+@overflow(wrap)
+priv fn t_flatten_hash_mix(h: u64, s: str) -> u64 {
+    let b: [u8] = s
+    let x = h
+    let i: u64 = 0u64
+    while i < b.len {
+        x = (x ^ b[i].to_u64()) * 1099511628211u64
+        i += 1u64
+    }
+    (x ^ 255u64) * 1099511628211u64
+}
+
+@overflow(wrap)
+priv fn t_flatten_hash_mark(h: u64, v: u64) -> u64 {
+    (h ^ v) * 1099511628211u64
+}
+
+test "flatten_legacy golden hash over all ids and metas (characterization)" {
+    let h: u64 = 14695981039346656037u64
+    let idv: u16 = 0u16
+    while idv < 256u16 {
+        let mv: u8 = 0u8
+        while mv < 16u8 {
+            let st = flatten_legacy(idv, mv) ?? LegacyState { name: "", props: Vec.new<(str, str)>() }
+            h = t_flatten_hash_mix(h, st.name)
+            for pr in st.props.view_of() {
+                h = t_flatten_hash_mix(h, pr.0)
+                h = t_flatten_hash_mix(h, pr.1)
+            }
+            h = t_flatten_hash_mark(h, 254u64)
+            mv += 1u8
+        }
+        h = t_flatten_hash_mark(h, 253u64)
+        idv += 1u16
+    }
+    // Characterization hash of every (id 0..255, meta 0..15) flattened name/props; locks the
+    // mapping table across the range-dispatch split.
+    assert h == 18401683076472792451u64
+}

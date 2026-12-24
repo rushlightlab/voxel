@@ -1,6 +1,7 @@
 // Offline-compiled signed DXIL bytecode for gpu/shaders/world.hlsl.
 // Regenerate with: pwsh -File gpu/shaders/build.ps1 (dxc -T vs_6_0 / ps_6_0 -O3 -WX -Qstrip_debug -Qstrip_reflect).
-// Source SHA-256: 4c3d81be67f70921fcd1ca3e6f377c66da0261f2f28c2012c47341d7764bf2e7
+// Source SHA-256: 3c10bec27d33842d035ca2cc7017abb48b7cfea4971969d739b6799cce1c4502
+// Shared .hlsli SHA-256: 70f58b5156bca9f55c860b116ba4af32f850b288b806674434ed021afcd93842
 // Runtime startup compiles 0 shaders and loads 0 external shader-compiler DLLs.
 #pragma once
 #include <stdint.h>

@@ -419,12 +419,14 @@ pub fn normalize_settings(s: AppSettings) -> AppSettings {
 }
 
 /// Encodes settings as compact JSON text (`settings.json`).
+@cold
 pub fn encode_app_settings(s: AppSettings) -> str {
     std.json.encode<AppSettings>(s)
 }
 
 /// Decodes `settings.json` text and reports whether decoding failed (`corrupt == true`).
 /// Valid documents are normalized; malformed documents return `(AppSettings {}, true)`.
+@cold
 pub fn decode_app_settings_checked(text: str) -> (AppSettings, bool) {
     let res: Result<AppSettings, bool> = try {
         .Ok(std.json.decode<AppSettings>(text)?)
@@ -439,6 +441,7 @@ pub fn decode_app_settings_checked(text: str) -> (AppSettings, bool) {
 
 /// Decodes `settings.json` text: malformed documents (or wrong field types) return the
 /// defaults; valid documents are normalized. Never fails.
+@cold
 priv fn decode_app_settings(text: str) -> AppSettings {
     let (s, _) = decode_app_settings_checked(text)
     s
@@ -463,6 +466,7 @@ pub fn settings_file_path() -> str needs { std.sys.Env } {
 /// Loads settings from `path` and reports whether an existing file was corrupt (`corrupt == true`).
 /// Missing/unreadable files return `(defaults, false)`; invalid UTF-8 or malformed JSON return
 /// `(defaults, true)`.
+@cold
 pub fn load_app_settings_checked(path: str) -> (AppSettings, bool) needs { std.sys.Fs } {
     if path.len() == 0u64 { return (AppSettings {}, false) }
     let text: str = std.sys.Fs.read_text(path) catch {
@@ -473,6 +477,7 @@ pub fn load_app_settings_checked(path: str) -> (AppSettings, bool) needs { std.s
 }
 
 /// Loads settings from `path`: missing/unreadable files and corrupt JSON give the defaults.
+@cold
 pub fn load_app_settings(path: str) -> AppSettings needs { std.sys.Fs } {
     let (s, _) = load_app_settings_checked(path)
     s
@@ -480,6 +485,7 @@ pub fn load_app_settings(path: str) -> AppSettings needs { std.sys.Fs } {
 
 /// Writes settings to `path` (creating `%LOCALAPPDATA%\Voxel` when needed). Returns false
 /// when `path` is empty or the write fails.
+@cold
 pub fn save_app_settings(path: str, s: AppSettings) -> bool needs { std.sys.Fs } {
     if path.len() == 0u64 { return false }
     let dir: str = path_dir(path)

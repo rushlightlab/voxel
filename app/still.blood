@@ -724,6 +724,7 @@ pub fn still_view_proj(
 
 /// True when lowercase ASCII `slug` is a Windows reserved DOS device name
 /// (`con`, `prn`, `aux`, `nul`, `com1`..`com9`, `lpt1`..`lpt9`).
+@cold
 pub fn is_windows_reserved_name(slug: str) -> bool {
     if slug == "con" || slug == "prn" || slug == "aux" || slug == "nul" {
         return true
@@ -739,6 +740,7 @@ pub fn is_windows_reserved_name(slug: str) -> bool {
 /// Lowercase file-name slug: ASCII letters/digits kept (letters lowercased), every other run
 /// collapsed to a single '-', leading/trailing '-' trimmed. Falls back to "world" when empty;
 /// Windows reserved device names get a trailing '_' so file writes never silently fail.
+@cold
 pub fn sanitize_slug(s: str) -> str {
     let b = std.text.Builder.new()
     let bytes: [u8] = s
@@ -783,6 +785,7 @@ pub fn StillName.new(world: str, preset: str, stamp: str) -> StillName {
 
 /// Still file name for `format`: `voxel-<world>-<preset>-<stamp>.<ext>` (index 0) or
 /// `voxel-<world>-<preset>-<stamp>-<index+1>.<ext>` for collision suffixes.
+@cold
 pub fn still_file_name_fmt(name: view StillName, index: u64, format: StillFormat) -> str {
     let w = sanitize_slug(name.world)
     let p = sanitize_slug(name.preset)
@@ -795,6 +798,7 @@ pub fn still_file_name_fmt(name: view StillName, index: u64, format: StillFormat
 }
 
 /// Full still output path inside `dir` for `format`.
+@cold
 pub fn still_output_path_fmt(dir: str, name: view StillName, index: u64, format: StillFormat) -> str {
     std.path.join(dir, still_file_name_fmt(name, index, format))
 }
@@ -802,11 +806,13 @@ pub fn still_output_path_fmt(dir: str, name: view StillName, index: u64, format:
 /// Batch output file name: `<index>-<recipe-id>.<ext>` (1-based canonical recipe index) inside
 /// the batch folder, e.g. `5-ocean_view.png`. A `--batch-recipes` subset keeps the canonical
 /// index, so subset files have the same names as the full batch.
+@cold
 pub fn batch_file_name(index: u64, recipe_id: str, format: StillFormat) -> str {
     "${index}-${recipe_id}.${format_ext(format)}"
 }
 
 /// Full batch output path inside `dir`.
+@cold
 pub fn batch_output_path(dir: str, index: u64, recipe_id: str, format: StillFormat) -> str {
     std.path.join(dir, batch_file_name(index, recipe_id, format))
 }
@@ -828,6 +834,7 @@ pub fn batch_preview_size(aspect: FrameAspect, long_edge: u32) -> (u32, u32) {
 
 /// Directory part of `path` (everything before the last '/' or '\'), or "" when there is none.
 /// Handles both separators so Windows paths like `captures\still.png` resolve.
+@cold
 pub fn path_dir(path: str) -> str {
     let bytes: [u8] = path
     let cut: i64 = -1i64
@@ -842,6 +849,7 @@ pub fn path_dir(path: str) -> str {
 }
 
 /// Default still output directory: `%USERPROFILE%\Pictures\Voxel` (falls back to `captures`).
+@cold
 pub fn default_out_dir() -> str needs { std.sys.Env } {
     match std.sys.Env.var("USERPROFILE") {
         .Some(up) => "${up}\\Pictures\\Voxel",
@@ -851,6 +859,7 @@ pub fn default_out_dir() -> str needs { std.sys.Env } {
 
 /// Local wall-clock stamp for still file names: `YYYYMMDD-HHMMSS` (UTC when the local zone
 /// can't be read).
+@cold
 pub fn wall_stamp() -> str needs { std.sys.Clock } {
     let t = std.sys.Clock.wall()
     let dt = std.time.local(t) catch { std.sys.IoError { .. } => { std.time.utc(t) } }
@@ -859,6 +868,7 @@ pub fn wall_stamp() -> str needs { std.sys.Clock } {
 
 /// First non-existing still path in `dir` for `name` and `format`: tries index 0, then numeric
 /// suffixes `-2`, `-3`, ... up to 100.
+@cold
 pub fn unique_output_path_fmt(dir: str, name: view StillName, format: StillFormat) -> str needs { std.sys.Fs } {
     let i: u64 = 0u64
     while i < 100u64 {
@@ -891,6 +901,7 @@ pub fn empty_logo() -> LogoImage {
 
 /// Reads and decodes a logo image from `path` (PNG/JPEG/etc. via `image.decode`), downscaling
 /// so the longest edge is at most LOGO_MAX_EDGE. Returns a readable error on failure.
+@cold
 pub fn load_logo(path: str) -> Result<LogoImage, str> needs { std.sys.Fs } {
     let bytes = std.sys.Fs.read(path) catch {
         std.sys.IoError { .. } => { return .Err("could not read logo: ${path}") },

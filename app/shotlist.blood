@@ -386,12 +386,14 @@ pub fn normalize_named_shots(list: [NamedShot]) -> Vec<NamedShot> {
 // ---------------------------------------------------------------------------
 
 /// Encodes shots as compact JSON text (`shots.json`).
+@cold
 pub fn encode_named_shots(shots: [NamedShot]) -> str {
     let f = NamedShotFile { version: SHOT_FILE_VERSION, shots: normalize_named_shots(shots) }
     std.json.encode<NamedShotFile>(f)
 }
 
 /// Decodes `shots.json` text; corrupt/wrong-typed documents give an empty list.
+@cold
 pub fn decode_named_shots(text: str) -> Vec<NamedShot> {
     let parsed: NamedShotFile = std.json.decode<NamedShotFile>(text) ?? NamedShotFile {}
     normalize_named_shots(parsed.shots.view_of())
@@ -417,6 +419,7 @@ pub fn shots_file_path() -> str needs { std.sys.Env } {
 
 /// Loads shots from `path`: missing/unreadable files and corrupt JSON give an empty list (the
 /// file is not touched).
+@cold
 pub fn load_named_shots(path: str) -> Vec<NamedShot> needs { std.sys.Fs } {
     if path.len() == 0u64 { return Vec.new<NamedShot>() }
     let text: str = std.sys.Fs.read_text(path) catch {
@@ -428,6 +431,7 @@ pub fn load_named_shots(path: str) -> Vec<NamedShot> needs { std.sys.Fs } {
 
 /// Writes shots to `path` (creating the parent folder when needed). Returns false when `path`
 /// is empty or the write fails.
+@cold
 pub fn save_named_shots(path: str, shots: [NamedShot]) -> bool needs { std.sys.Fs } {
     if path.len() == 0u64 { return false }
     let dir: str = path_dir(path)

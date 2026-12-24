@@ -1,6 +1,7 @@
 // Offline-compiled signed DXIL bytecode for gpu/shaders/pathtrace.hlsl.
 // Regenerate with: pwsh -File gpu/shaders/build.ps1 (dxc -T lib_6_3 -O3 -WX -Qstrip_debug -Qstrip_reflect).
 // Source SHA-256: 71223ff01e1b0ef29176e2eb693e84a95a35d3cc8b4ef008bcc1a0926f3065a9
+// Shared .hlsli SHA-256: 70f58b5156bca9f55c860b116ba4af32f850b288b806674434ed021afcd93842
 // Runtime startup compiles 0 shaders and loads 0 external shader-compiler DLLs.
 #pragma once
 #include <stdint.h>

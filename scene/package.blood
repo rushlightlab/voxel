@@ -1,7 +1,0 @@
-/// `scene`: Voxel scene model — look presets, camera, watermark layers, output frame,
-/// shots, global settings and `.voxel` JSON with validation/clamping. Pure Blood, no FFI.
-Package {
-    name: "scene"
-    src: "."
-    caps: []
-}

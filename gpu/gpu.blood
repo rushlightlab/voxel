@@ -238,7 +238,7 @@ pub struct Stats {
 /// center), influence radius in blocks, linear RGB colour and HDR diffuse intensity at the
 /// light center. The world (and water) shader adds `albedo * color * intensity * att * ndl`
 /// where `att = saturate(1 - d^2 / radius^2)^2`. Up to `MAX_LIGHTS` (64) lights are active.
-@derive(Eq, Show, Copy)
+@repr(C) @derive(Eq, Show, Copy, abi.C)
 pub struct Light {
     pub pos: [f32; 3]
     pub radius: f32
@@ -300,7 +300,7 @@ pub fn FxEmitter.new(
 /// One 2D UI vertex (20 bytes): pixel position (origin top-left, +y down), atlas uv, packed
 /// RGBA8 color (R low byte .. A high byte; RGB is sRGB-encoded, A linear coverage). Quads are
 /// four consecutive vertices in order top-left, top-right, bottom-right, bottom-left.
-@derive(Eq, Show, Copy)
+@repr(C) @derive(Eq, Show, Copy, abi.C)
 pub struct UiVertex {
     pub x: f32,
     pub y: f32,
@@ -1143,7 +1143,7 @@ pub enum GpuError {
 
 /// One mesh draw in an offscreen still: an uploaded mesh id plus its column-major 4x4 model
 /// matrix (the same matrix `App.draw_mesh` takes). Build with `StillDraw.new(mesh, model)`.
-@derive(Eq, Show)
+@repr(C) @derive(Eq, Show, abi.C)
 pub struct StillDraw {
     pub mesh_id: u64,
     pub model: [f32; 16],
@@ -1180,47 +1180,14 @@ pub struct StillInput {
 /// (glyphs/fills); `input.image_*` + `input.image_quads` draw a logo image (straight RGBA8,
 /// top-down) with the same UI PSO. Call between frames. Requires `gpu.Vx`.
 pub fn App.still_render(a: App, tex: TexArrayId, input: StillInput) -> Result<Vec<u8>, GpuError> needs { Vx } {
-    let on: u64 = input.opaque.len()
-    let raw_opaque: Vec<StillDrawRaw> = Vec.with_capacity<StillDrawRaw>(on)
-    let oi: u64 = 0u64
-    while oi < on {
-        raw_opaque.push(StillDrawRaw {
-            mesh_id: input.opaque.view_of()[oi].mesh_id,
-            model: input.opaque.view_of()[oi].model,
-        })
-        oi += 1u64
-    }
-    let tn: u64 = input.translucent.len()
-    let raw_trans: Vec<StillDrawRaw> = Vec.with_capacity<StillDrawRaw>(tn)
-    let ti: u64 = 0u64
-    while ti < tn {
-        raw_trans.push(StillDrawRaw {
-            mesh_id: input.translucent.view_of()[ti].mesh_id,
-            model: input.translucent.view_of()[ti].model,
-        })
-        ti += 1u64
-    }
-    let ovn: u64 = input.overlay.verts.len()
-    let raw_overlay: Vec<UiVertexRaw> = Vec.with_capacity<UiVertexRaw>(ovn)
-    let vi: u64 = 0u64
-    while vi < ovn {
-        let v = input.overlay.verts.view_of()[vi]
-        raw_overlay.push(UiVertexRaw { x: v.x, y: v.y, u: v.u, v: v.v, rgba: v.rgba })
-        vi += 1u64
-    }
-    let iqn: u64 = input.image_quads.verts.len()
-    let raw_image: Vec<UiVertexRaw> = Vec.with_capacity<UiVertexRaw>(iqn)
-    let ii: u64 = 0u64
-    while ii < iqn {
-        let v = input.image_quads.verts.view_of()[ii]
-        raw_image.push(UiVertexRaw { x: v.x, y: v.y, u: v.u, v: v.v, rgba: v.rgba })
-        ii += 1u64
-    }
+    // StillDraw / UiVertex are @repr(C) and match VxStillDraw / VxUiVertex byte-for-byte:
+    // the Vec slices pass straight to the shim (no conversion copies or scratch Vecs).
     let out_len: u64 = input.width.to_u64() * input.height.to_u64() * 4u64
     let out: Vec<u8> = Vec.filled(out_len, 0u8)
     let written = Vx.still_render(
         a.handle, tex.raw, input.width, input.height, scene_params_raw(input.params),
-        raw_opaque.view_of(), raw_trans.view_of(), raw_overlay.view_of(), raw_image.view_of(),
+        input.opaque.view_of(), input.translucent.view_of(), input.overlay.verts.view_of(),
+        input.image_quads.verts.view_of(),
         input.image_w, input.image_h, input.image_rgba.view_of(),
         mut out.slice_mut(0u64, out_len), out_len,
     )
@@ -1251,6 +1218,14 @@ priv fn raw_stats_zero() -> StatsRaw {
 
 priv fn raw_adapter_zero() -> AdapterRaw {
     AdapterRaw { index: 0u32, flags: 0u32, dedicated_vram: 0u64, name: [0u8; 128] }
+}
+
+priv fn raw_fx_zero() -> FxEmitterRaw {
+    FxEmitterRaw {
+        kind: 0u32, count: 0u32, pos: [0.0f32; 3], spread: 0.0f32, size: 0.0f32, speed: 0.0f32,
+        gravity: 0.0f32, lifetime: 0.0f32, wander: 0.0f32, twinkle: 0.0f32, color: [0.0f32; 3],
+        intensity: 0.0f32, seed: 0.0f32, streak: 0.0f32, pad: [0.0f32; 2],
+    }
 }
 
 /// Decodes a NUL-terminated fixed name buffer as UTF-8 (falls back to `"?"` on malformed bytes).
@@ -1536,16 +1511,8 @@ pub fn App.set_lights(a: App, lights: [Light]) -> Result<(), GpuError> needs { V
     if n > MAX_LIGHTS.to_u64() {
         return .Err(GpuError.LightFailed("too many lights"))
     }
-    let raw: Vec<LightRaw> = Vec.with_capacity<LightRaw>(n)
-    let i: u64 = 0u64
-    while i < n {
-        let l = lights[i]
-        raw.push(LightRaw {
-            pos: l.pos, radius: l.radius, color: l.color, intensity: l.intensity,
-        })
-        i += 1u64
-    }
-    if !Vx.set_lights(a.handle, raw.view_of()) {
+    // `Light` is @repr(C) and identical to VxLight: pass the slice directly (zero copy).
+    if !Vx.set_lights(a.handle, lights) {
         return .Err(GpuError.LightFailed(last_error_msg()))
     }
     .Ok(())
@@ -1562,18 +1529,25 @@ pub fn App.set_fx_emitters(a: App, emitters: [FxEmitter]) -> Result<(), GpuError
     if n > MAX_FX_EMITTERS.to_u64() {
         return .Err(GpuError.FxFailed("too many FX emitters"))
     }
-    let raw: Vec<FxEmitterRaw> = Vec.with_capacity<FxEmitterRaw>(n)
+    // VxFxEmitter is 80 B (the public FxEmitter plus a reserved pad[2]); marshal into a fixed
+    // stack array (max 16 emitters) so this never allocates on the heap.
+    let raw: [FxEmitterRaw; 16] = [
+        raw_fx_zero(), raw_fx_zero(), raw_fx_zero(), raw_fx_zero(),
+        raw_fx_zero(), raw_fx_zero(), raw_fx_zero(), raw_fx_zero(),
+        raw_fx_zero(), raw_fx_zero(), raw_fx_zero(), raw_fx_zero(),
+        raw_fx_zero(), raw_fx_zero(), raw_fx_zero(), raw_fx_zero(),
+    ]
     let i: u64 = 0u64
     while i < n {
         let e = emitters[i]
-        raw.push(FxEmitterRaw {
+        raw[i] = FxEmitterRaw {
             kind: e.kind, count: e.count, pos: e.pos, spread: e.spread, size: e.size, speed: e.speed,
             gravity: e.gravity, lifetime: e.lifetime, wander: e.wander, twinkle: e.twinkle,
             color: e.color, intensity: e.intensity, seed: e.seed, streak: e.streak, pad: [0.0f32; 2],
-        })
+        }
         i += 1u64
     }
-    if !Vx.set_fx_emitters(a.handle, raw.view_of()) {
+    if !Vx.set_fx_emitters(a.handle, raw[0u64..n]) {
         return .Err(GpuError.FxFailed(last_error_msg()))
     }
     .Ok(())
@@ -1603,14 +1577,9 @@ pub fn App.ui_draw(a: App, batch: UiBatch) -> bool needs { Vx } {
     // budget (the Quick shell used under 4096).
     let max_v: u64 = UI_MAX_VERTICES.to_u64()
     let m: u64 = if n < max_v { n } else { max_v }
-    let raw: Vec<UiVertexRaw> = Vec.with_capacity<UiVertexRaw>(m)
-    let i: u64 = 0u64
-    while i < m {
-        let v = batch.verts.view_of()[i]
-        raw.push(UiVertexRaw { x: v.x, y: v.y, u: v.u, v: v.v, rgba: v.rgba })
-        i += 1u64
-    }
-    Vx.ui_draw(a.handle, raw.view_of())
+    // UiVertex is @repr(C) and matches VxUiVertex byte-for-byte: draw the batch's vertex slice
+    // directly (no per-frame scratch Vec, no copy).
+    Vx.ui_draw(a.handle, batch.verts.view_of()[0u64..m])
 }
 
 /// Measures one line of text at `size_px` and `weight` (TEXT_REGULAR / TEXT_MEDIUM /
@@ -1634,13 +1603,12 @@ pub fn App.batch_text(
 ) needs { std.mem.Arena, Vx } {
     if text.len() == 0u64 { return }
     let b: [u8] = text
-    let zero = UiVertexRaw { x: 0.0f32, y: 0.0f32, u: 0.0f32, v: 0.0f32, rgba: 0u32 }
-    let scratch: [UiVertexRaw; 256] = [zero; 256]
+    let zero = UiVertex { x: 0.0f32, y: 0.0f32, u: 0.0f32, v: 0.0f32, rgba: 0u32 }
+    let scratch: [UiVertex; 256] = [zero; 256]
     let n = Vx.text_emit_n(a.handle, x, y, b, size_px, weight, rgba, mut scratch, 256u32)
     let i: u64 = 0u64
     while i < n.to_u64() {
-        let v = scratch[i]
-        batch.verts.push(UiVertex.new(v.x, v.y, v.u, v.v, v.rgba))
+        batch.verts.push(scratch[i])
         i += 1u64
     }
 }

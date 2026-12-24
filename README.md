@@ -89,8 +89,10 @@ setup, toolchain upgrade notes, shader rebuild and debug variables.
 . .\.toolchain\env.ps1            # local helper: VS x64 env, LLVM, Blood on PATH
 blood load .
 blood check                       # ok
-blood lint nbt anvil mcdata mesh scene gpu app bedrock tools/scan tools/bedscan   # 0 findings
+blood lint nbt anvil mcdata mesh gpu app bedrock tools/scan tools/bedscan   # 0 findings
 blood test                        # workspace tests
+blood bench                       # microbenchmarks (public bench_* functions)
+blood profile app.main --static --release   # static code-size/L1I profile
 blood build app.main --release --opt 3 --lto thin -o target\voxel.exe   # optimized build
 ```
 
@@ -161,7 +163,6 @@ Settings, material rules, saved shots and caches live in `%LOCALAPPDATA%\Voxel\`
 | `anvil/` | World folder resolution, `level.dat`, region index, chunk/section decode (1.8 → 26.x) |
 | `mcdata/` | Pack sources (jar/zip/folder), block-state registry, model baker, tints, emissive table, legacy asset synthesis |
 | `mesh/` | Texture array bank, chunk/section meshing (culling, AO, tints, cutouts, translucent split), overrides, clip |
-| `scene/` | Pure scene model: presets, camera, frames, watermark layout, settings, `.voxel` JSON (`scene`, `scene_tests`) |
 | `gpu/` | Blood wrapper over the native D3D12/Win32 shim; HLSL shaders in `gpu/shaders/` ([gpu/README.md](gpu/README.md)) |
 | `app/` | `voxel.exe`: CLI, world/stream runtime, Quick mode + Studio UI, stills, DXR driver, animations, shots, settings ([app/README.md](app/README.md)) |
 | `bedrock/` | Bedrock Edition world access (read-only): `.mcworld`/folder container, little-endian NBT, LevelDB (SSTable/WAL/MANIFEST), chunk/subchunk palettes, Bedrock→Java state/alias mapping + coverage report, chunk→`RawSection` bridge ([bedrock/README.md](bedrock/README.md)) |
@@ -169,17 +170,44 @@ Settings, material rules, saved shots and caches live in `%LOCALAPPDATA%\Voxel\`
 | `tools/bedscan/` | CLI inspector for Bedrock worlds (`.mcworld` or folder): versions, chunks, subchunk formats, block inventory, `--map` Java-asset coverage report |
 | `design/` | App icon assets (`design/icon/`) and curated screenshots (`design/screens/`) |
 | `docs/` | [docs/building.md](docs/building.md) — toolchain, build, shader rebuild, debugging |
+| `benchmarks/` | Before/after benchmark summaries, microbenchmark output and static-profile notes ([benchmarks/README.md](benchmarks/README.md)) |
+| `tools/bench/` | Repeatable end-to-end benchmark script (`run_bench.ps1`) |
 
 Package-level docs: [gpu/README.md](gpu/README.md), [app/README.md](app/README.md),
-[mcdata/README.md](mcdata/README.md), [scene/README.md](scene/README.md), [design/icon/README.md](design/icon/README.md).
+[mcdata/README.md](mcdata/README.md), [mesh/README.md](mesh/README.md), [bedrock/README.md](bedrock/README.md),
+[design/icon/README.md](design/icon/README.md).
 
 ## Tests
 
 `blood test` runs the workspace suite: NBT reader, Anvil/flattening/legacy fixtures, pack/model/tint/emissive
-resolution, meshing/AO/overrides, scene model, settings/materials/shots persistence, still layout/branding,
-overlay/text-edit helpers, CLI parsers, and UI state logic. GPU/render behaviour is verified separately with
-headless stills (`--clock 2.0` for deterministic output), the D3D12 debug layer (`VX_D3D12_DEBUG=1`), and
-scripted UI runs.
+resolution, meshing/AO/overrides, look rigs/Studio UI state, settings/materials/shots persistence, still
+layout/branding, overlay/text-edit helpers, CLI parsers, and zero-allocation `@budget` guards. `blood bench`
+runs the microbenchmarks; `blood profile app.main --static --release` reports per-function code size/L1I
+pressure. GPU/render behaviour is verified separately with headless stills (`--clock 2.0` for deterministic
+output), the D3D12 debug layer (`VX_D3D12_DEBUG=1`), and scripted UI runs.
+
+## Performance
+
+Optimized release builds (`--release --opt 3 --lto thin`) on an RTX 3060 Laptop, measured before/after
+the optimization pass (full tables, microbenchmarks and static-profile notes in
+[benchmarks/README.md](benchmarks/README.md)):
+
+- **DXR path-traced still** (32 spp + denoise, 1280×720): GPU **682 → 343 ms** (−50%); 16 spp
+  438 → 260 ms, 64 spp 1292 → 722 ms.
+- **Java world stills:** radius-6 1080p wall **1578 → 1191 ms** (−25%); upload phase 359 → 108 ms
+  with arena-batched GPU uploads; bake 15 → 8 ms.
+- **Live Studio loop:** **129 → 184 fps** (+43%), last CPU frame 0.88 → 0.54 ms (frustum culling,
+  parallel decode, cached light/sort, batched uploads).
+- **Bedrock worlds:** Cheese wall **1140 → 809 ms**; 66 MB Zelda wall **2460 → 1664 ms**
+  (chunk index 839 → 484 ms, region decode 183 → 16 ms via SSTable prefix scans).
+- **Greedy meshing:** opaque quads −19% Java r4, −57% Bedrock Cheese; solid terrain collapses
+  1536 → 6 quads.
+- **Code size/L1I:** `studio_build_rows` 57.5 KiB → 704 B dispatcher, `bedrock.map_block`
+  76.9 KiB → 3 KiB, `anvil.flatten_legacy` 34.9 KiB → 726 B; unused `scene` package retired;
+  shared `scene_common.hlsli`; zero-copy FFI structs.
+
+Reproduce with `tools\bench\run_bench.ps1 -Tag after`, `blood bench -k bench_`, and
+`blood profile app.main --static --release`.
 
 ## Known gaps
 

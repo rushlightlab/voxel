@@ -47,8 +47,10 @@ source (LLVM, Blood source checkout, IR, old install backup). Only `.toolchain/l
 . .\.toolchain\env.ps1
 blood load .                           # resolve packages into the local store (first run / after lock changes)
 blood check                            # type/borrow check every package
-blood lint nbt anvil mcdata mesh scene gpu app bedrock tools/scan tools/bedscan
+blood lint nbt anvil mcdata mesh gpu app bedrock tools/scan tools/bedscan
 blood test                             # workspace tests
+blood bench                            # public bench_* microbenchmarks (filter with -k SUBSTR)
+blood profile app.main --static --release   # static code-size/L1I profile
 blood build app.main -o target\voxel.exe          # fast dev build
 
 # Optimized release build (what benchmarks/shipping use)

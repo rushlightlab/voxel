@@ -165,9 +165,9 @@ foreach ($target in $targets) {
         $dxil = Join-Path $tmp "$entry.dxil"
         if ($target.Lib) {
             # Raytracing library: all exports (RayGen/Miss/ClosestHit/AnyHit) compiled in one blob.
-            & $dxc -T $profile -O3 -WX -Qstrip_debug -Qstrip_reflect -Fo $dxil $src
+            & $dxc -T $profile -O3 -WX -Qstrip_debug -Qstrip_reflect -I $here -Fo $dxil $src
         } else {
-            & $dxc -T $profile -E $entry -O3 -WX -Qstrip_debug -Qstrip_reflect -Fo $dxil $src
+            & $dxc -T $profile -E $entry -O3 -WX -Qstrip_debug -Qstrip_reflect -I $here -Fo $dxil $src
         }
         if ($LASTEXITCODE -ne 0) { throw "dxc failed for $entry ($profile), exit $LASTEXITCODE" }
         $bytes = [IO.File]::ReadAllBytes($dxil)
@@ -177,12 +177,22 @@ foreach ($target in $targets) {
         [void]$body.Append((Format-CSharpByteArray -Entry $entry -Bytes $bytes))
     }
     $srcHash = (Get-FileHash -LiteralPath $src -Algorithm SHA256).Hash.ToLowerInvariant()
+    $incFiles = Get-ChildItem -LiteralPath $here -Filter '*.hlsli' -File -ErrorAction SilentlyContinue | Sort-Object Name
+    $incHash = ''
+    if ($incFiles) {
+        $incLines = foreach ($inc in $incFiles) {
+            "$($inc.Name) $((Get-FileHash -LiteralPath $inc.FullName -Algorithm SHA256).Hash.ToLowerInvariant())"
+        }
+        $incHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData(
+            [Text.Encoding]::UTF8.GetBytes(($incLines -join "`n")))).ToLowerInvariant()
+    }
     $bodyText = $body.ToString().Replace("`r`n", "`n")
     $profiles = ($target.Specs | ForEach-Object { $_.Profile }) -join ' / '
     $header = @(
         "// Offline-compiled signed DXIL bytecode for gpu/shaders/$($target.Src)."
         "// Regenerate with: pwsh -File gpu/shaders/build.ps1 (dxc -T $profiles -O3 -WX -Qstrip_debug -Qstrip_reflect)."
         "// Source SHA-256: $srcHash"
+        "// Shared .hlsli SHA-256: $incHash"
         '// Runtime startup compiles 0 shaders and loads 0 external shader-compiler DLLs.'
         '#pragma once'
         '#include <stdint.h>'

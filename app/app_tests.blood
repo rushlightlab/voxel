@@ -312,36 +312,31 @@ test "22 look presets: cycle order, categories, labels, time lookup and --preset
     assert resolve_look_arg("aerial") == .Some("golden_aerial")
     assert resolve_look_arg("nonsense").is_none()
 
-    // Times come from the scene package's built-in presets when present; fallbacks cover all 22.
-    let presets = scene.builtin_presets()
-    assert presets.len() == 22u64
-    assert near(look_time_hours(presets.view_of(), "golden_hour"), 17.333f32)
-    assert near(look_time_hours(presets.view_of(), "clean_daylight"), 12.0f32)
-    let blue_t = look_time_hours(presets.view_of(), "blue_hour")
-    let starry_t = look_time_hours(presets.view_of(), "starry_night")
-    assert blue_t > 17.0f32 && blue_t < 21.0f32
-    assert starry_t > 20.0f32 && starry_t <= 24.0f32
-    assert near(look_time_hours(presets.view_of(), "snowfall"), 10.5f32)
-    assert near(look_time_hours(presets.view_of(), "mirror_palace"), 17.8f32)
-    assert near(look_time_hours(presets.view_of(), "moonlit_hub"), 23.5f32)
-    assert near(look_time_hours(presets.view_of(), "neon_night"), 0.667f32)
-    assert near(look_time_hours(presets.view_of(), "neon_city"), 19.0f32)
-    assert near(look_time_hours(presets.view_of(), "does_not_exist"), 17.333f32)
+    // Times come from the app's single built-in look table (look_fallback_time); all 22 looks
+    // map to a valid time of day and blue_hour consistently uses 19.2 (matching its rig/UI).
+    assert near(look_fallback_time("golden_hour"), 17.333f32)
+    assert near(look_fallback_time("clean_daylight"), 12.0f32)
     assert near(look_fallback_time("blue_hour"), 19.2f32)
-    let empty: [scene.LookPreset] = []
+    assert near(look_fallback_time("starry_night"), 23.0f32)
+    assert near(look_fallback_time("snowfall"), 10.5f32)
+    assert near(look_fallback_time("mirror_palace"), 17.8f32)
+    assert near(look_fallback_time("moonlit_hub"), 23.5f32)
+    assert near(look_fallback_time("neon_night"), 0.667f32)
+    assert near(look_fallback_time("neon_city"), 19.0f32)
+    assert near(look_fallback_time("does_not_exist"), 17.333f32)
+    let seen_times: Vec<f32> = Vec.new<f32>()
     i = 0u64
     while i < 22u64 {
         let id: str = cycle.view_of()[i].clone()
         let t = look_fallback_time(id)
         assert t >= 0.0f32 && t <= 24.0f32
-        // Fallback table agrees with the scene presets for every built-in look (blue_hour keeps
-        // its historical 19.2 fallback while the scene preset says 18.7).
-        assert near(look_time_hours(empty, id), t)
-        if id != "blue_hour" {
-            assert near(look_time_hours(presets.view_of(), id), t)
-        }
+        seen_times.push(t)
+        // Every look also has a valid renderable rig.
+        let rig = look_rig(id)
+        assert rig.exposure > 0.0f32 && rig.sun_dir[1u64] >= -1.0f32 && rig.sun_dir[1u64] <= 1.0f32
         i += 1u64
     }
+    assert seen_times.len() == 22u64
 }
 
 test "look_rig presets map onto SceneParams" {
@@ -662,7 +657,6 @@ test "recipe and filter label cycles wrap" {
 }
 
 test "quick state: defaults, look cycling, slider and rig switching" {
-    let presets = scene.builtin_presets()
     let q = QuickState.new()
     assert q.look_id == "golden_hour"
     assert !q.time_mode_custom
@@ -678,7 +672,7 @@ test "quick state: defaults, look cycling, slider and rig switching" {
     assert q.current_rig().exposure == look_rig("golden_hour").exposure
 
     // Cycling the look chip walks all 22 presets (Featured 12 then Classics 10) and wraps.
-    q.next_look(presets.view_of())
+    q.next_look()
     assert q.look_id == "clean_daylight"
     assert look_chip_label(q) == "Clean Daylight ▾"
     assert near(q.time_hours, 12.0f32)
@@ -690,14 +684,14 @@ test "quick state: defaults, look cycling, slider and rig switching" {
     while step < all_ids.len() {
         assert q.look_id == all_ids.view_of()[step]
         assert look_chip_label(q) == "${look_title(q.look_id)} ▾"
-        assert near(q.time_hours, look_time_hours(presets.view_of(), q.look_id))
-        q.next_look(presets.view_of())
+        assert near(q.time_hours, look_fallback_time(q.look_id))
+        q.next_look()
         step += 1u64
     }
     assert q.look_id == "golden_hour"
 
     // set_look resets custom time mode.
-    q.set_look("blue_hour", presets.view_of())
+    q.set_look("blue_hour")
     assert q.look_id == "blue_hour"
     let blue_t = q.time_hours
     let track = Rect.new(100.0f32, 0.0f32, 240.0f32, 28.0f32)
@@ -711,7 +705,7 @@ test "quick state: defaults, look cycling, slider and rig switching" {
     assert near(q.time_hours, 24.0f32)
     q.set_time_from_slider(100.0f32, track)
     assert near(q.time_hours, 0.0f32)
-    q.set_look("blue_hour", presets.view_of())
+    q.set_look("blue_hour")
     assert !q.time_mode_custom
     assert near(q.time_hours, blue_t)
 
@@ -1296,7 +1290,6 @@ test "rig_to_params maps backdrop, mist, filter and DOF fields; DOF/mist params 
 }
 
 test "quick state: filter chip cycles all 10 filters, preset resets filter, time slider keeps rig defaults" {
-    let presets = scene.builtin_presets()
     let q = QuickState.new()
     assert q.filter_idx == 0u64
     assert filter_label(q.filter_idx) == "Natural"
@@ -1319,7 +1312,7 @@ test "quick state: filter chip cycles all 10 filters, preset resets filter, time
     q.cycle_filter()
     q.cycle_filter()
     assert q.filter_idx == 3u64
-    q.set_look("diorama_white", presets.view_of())
+    q.set_look("diorama_white")
     assert q.look_id == "diorama_white"
     assert q.filter_idx == 0u64
     assert q.current_rig().backdrop_kind == 1u32
@@ -1341,7 +1334,7 @@ test "quick state: filter chip cycles all 10 filters, preset resets filter, time
     assert custom.fog_color[0u64] == dio.fog_color[0u64] // studio fog colour kept
     // Switching preset leaves custom time mode and resets filter.
     q.cycle_filter()
-    q.set_look("noir", presets.view_of())
+    q.set_look("noir")
     assert !q.time_mode_custom && q.filter_idx == 0u64
     assert q.current_rig().mono == 1.0f32
     assert q.current_rig().backdrop_kind == 0u32
@@ -2368,7 +2361,6 @@ test "FX layer helpers: labels, cycle, --fx parsing and param merge floors" {
 }
 
 test "quick state: + Effect chip cycles FX layers, merges params, preset resets FX off" {
-    let presets = scene.builtin_presets()
     let q = QuickState.new()
     assert q.fx_layer == 0u64
     assert fx_layer_label(q.fx_layer) == "+ Effect"
@@ -2409,7 +2401,7 @@ test "quick state: + Effect chip cycles FX layers, merges params, preset resets 
     assert rl.lens_flare == base.lens_flare && near(rl.leak, 0.6f32) && rl.star_filter == base.star_filter
 
     // Selecting a preset resets the FX layer off (like the filter).
-    q.set_look("diorama_white", presets.view_of())
+    q.set_look("diorama_white")
     assert q.fx_layer == 0u64 && fx_layer_label(q.fx_layer) == "+ Effect"
     assert q.current_rig().lens_flare == 0.0f32 && q.current_rig().leak == 0.0f32
     assert q.current_rig().star_filter == 0.0f32
@@ -2533,9 +2525,8 @@ test "look tweaks: absolute/multiplier overrides apply to the rig and clamp" {
     assert near(r2.cloud_altitude, 200.0f32) && near(r2.dof_aperture, 1.5f32)
 
     // A particle kind override on a zero-particle rig lifts the amount (like --particles).
-    let presets = scene.builtin_presets()
     let qd = QuickState.new()
-    qd.set_look("diorama_white", presets.view_of())
+    qd.set_look("diorama_white")
     let td = LookTweaks.new()
     td.has_particle_kind = true
     td.particle_kind = 1u32
@@ -2545,7 +2536,6 @@ test "look tweaks: absolute/multiplier overrides apply to the rig and clamp" {
 }
 
 test "look tweaks reset on preset/reset, survive the Light slider, apply before filter/FX" {
-    let presets = scene.builtin_presets()
     let q = QuickState.new()
     q.filter_idx = 4u64 // Vivid
     q.fx_layer = 4u64 // All
@@ -2589,7 +2579,7 @@ test "look tweaks reset on preset/reset, survive the Light slider, apply before 
 
     // Selecting a preset clears tweaks (and resets filter/FX/time).
     q.tweaks = t.clone()
-    q.set_look("noir", presets.view_of())
+    q.set_look("noir")
     assert !tweaks_any(q.tweaks) && q.look_id == "noir" && q.filter_idx == 0u64 && q.fx_layer == 0u64
     assert !q.time_mode_custom
     let rn = q.current_rig()
@@ -2789,11 +2779,10 @@ test "studio slider mapping: value from x, set, reset, camera + Light sliders" {
 }
 
 test "studio controls: preset/fx/size/theme/template/particle/dof/home buttons" {
-    let presets = scene.builtin_presets()
     let q = QuickState.new()
     // Look preset buttons (22 rigs: Featured ids 300..311, Classics 312..321, arg = index).
     assert CID_B_PRESET0 == 300u32
-    studio_control_click(mut q, CID_B_PRESET0 + 21u32, 21u32, false, presets.view_of())
+    studio_control_click(mut q, CID_B_PRESET0 + 21u32, 21u32, false)
     assert q.look_id == "noir" && !tweaks_any(q.tweaks)
     assert studio_button_active(q, CID_B_PRESET0 + 21u32, 21u32)
     assert !studio_button_active(q, CID_B_PRESET0, 0u32)
@@ -2801,10 +2790,10 @@ test "studio controls: preset/fx/size/theme/template/particle/dof/home buttons" 
     assert studio_button_label(CID_B_PRESET0 + 21u32, 21u32) == "Noir"
     assert studio_button_label(CID_B_PRESET0 + 11u32, 11u32) == "Moonlit Hub"
     assert studio_button_label(CID_B_PRESET0 + 12u32, 12u32) == "Vanilla Morning"
-    studio_control_click(mut q, CID_B_PRESET0 + 19u32, 19u32, false, presets.view_of())
+    studio_control_click(mut q, CID_B_PRESET0 + 19u32, 19u32, false)
     assert q.look_id == "neon_night" && studio_button_active(q, CID_B_PRESET0 + 19u32, 19u32)
     assert q.filter_idx == 0u64
-    studio_control_click(mut q, CID_B_PRESET0 + 7u32, 7u32, false, presets.view_of())
+    studio_control_click(mut q, CID_B_PRESET0 + 7u32, 7u32, false)
     assert q.look_id == "mirror_palace" && q.filter_idx == 1u64 // golden_warm default filter
     // Look preset order helper is static (no allocation) and matches the cycle.
     assert look_id_at(0u64) == "golden_hour" && look_id_at(7u64) == "mirror_palace"
@@ -2814,18 +2803,18 @@ test "studio controls: preset/fx/size/theme/template/particle/dof/home buttons" 
     let qs = QuickState.new()
     assert qs.size_preset_active(2u64) // default 16:9 target is 3840x2160
     assert qs.target_label() == "3840 × 2160"
-    studio_control_click(mut qs, CID_B_SIZE0 + 3u32, 3u32, false, presets.view_of())
+    studio_control_click(mut qs, CID_B_SIZE0 + 3u32, 3u32, false)
     assert qs.still_w == 1024u32 && qs.still_h == 1024u32
     assert qs.size_preset_active(3u64) && !qs.size_preset_active(4u64)
     let (tw, th) = still_target_size(qs.aspect, qs.still_w > 0u32 && qs.still_h > 0u32, qs.still_w, qs.still_h)
     assert tw == 1024u32 && th == 1024u32
-    studio_control_click(mut qs, CID_B_SIZE0 + 6u32, 6u32, false, presets.view_of())
+    studio_control_click(mut qs, CID_B_SIZE0 + 6u32, 6u32, false)
     assert qs.still_w == 7680u32 && qs.still_h == 4320u32 && qs.target_label() == "7680 × 4320"
-    studio_control_click(mut qs, CID_B_SIZE0 + 2u32, 2u32, false, presets.view_of())
+    studio_control_click(mut qs, CID_B_SIZE0 + 2u32, 2u32, false)
     assert qs.still_w == 3840u32 && qs.still_h == 2160u32
     assert size_preset_count() == 8u64 && size_preset_label(0u64) == "1920 × 1080"
     assert size_preset_label(7u64) == "2160 × 3840"
-    studio_control_click(mut qs, CID_B_SIZE0 + 7u32, 7u32, false, presets.view_of())
+    studio_control_click(mut qs, CID_B_SIZE0 + 7u32, 7u32, false)
     assert qs.still_w == 2160u32 && qs.still_h == 3840u32 && qs.target_label() == "2160 × 3840"
     // Aspect-default targets outside the preset grid still report their true label.
     let q45 = QuickState.new()
@@ -2841,10 +2830,10 @@ test "studio controls: preset/fx/size/theme/template/particle/dof/home buttons" 
     assert q1.size_preset_active(3u64) == false
 
     // FX layer preset buttons (Off/Flare/Leak/Star/All) + cycle.
-    studio_control_click(mut qs, CID_B_FX0 + 4u32, 4u32, false, presets.view_of())
+    studio_control_click(mut qs, CID_B_FX0 + 4u32, 4u32, false)
     assert qs.fx_layer == 4u64 && studio_button_active(qs, CID_B_FX0 + 4u32, 4u32)
     assert studio_button_label(CID_B_FX0 + 2u32, 2u32) == "Leak"
-    studio_control_click(mut qs, CID_B_FX0, 0u32, false, presets.view_of())
+    studio_control_click(mut qs, CID_B_FX0, 0u32, false)
     assert qs.fx_layer == 0u64
     studio_cycle_step(mut qs, CID_C_FX, false)
     assert qs.fx_layer == 1u64
@@ -2854,11 +2843,11 @@ test "studio controls: preset/fx/size/theme/template/particle/dof/home buttons" 
     assert qs.fx_layer == 4u64 && qs.current_rig().lens_flare >= 0.75f32
 
     // Appearance buttons + resolved theme.
-    studio_control_click(mut qs, CID_B_THEME_LIGHT, 0u32, false, presets.view_of())
+    studio_control_click(mut qs, CID_B_THEME_LIGHT, 0u32, false)
     assert qs.appearance == "light" && studio_button_active(qs, CID_B_THEME_LIGHT, 0u32)
-    studio_control_click(mut qs, CID_B_THEME_DARK, 0u32, false, presets.view_of())
+    studio_control_click(mut qs, CID_B_THEME_DARK, 0u32, false)
     assert qs.appearance == "dark"
-    studio_control_click(mut qs, CID_B_THEME_SYS, 0u32, false, presets.view_of())
+    studio_control_click(mut qs, CID_B_THEME_SYS, 0u32, false)
     assert qs.appearance == "system"
 
     // Template cycle (Clean -> Gallery -> Cinema) marks an explicit pick; aspect toggles.
@@ -2913,31 +2902,31 @@ test "studio controls: preset/fx/size/theme/template/particle/dof/home buttons" 
     // DOF toggle flips the effective setting via the tweak override.
     let before = qs.dof_on()
     assert !before
-    studio_control_click(mut qs, CID_G_DOF, 0u32, false, presets.view_of())
+    studio_control_click(mut qs, CID_G_DOF, 0u32, false)
     assert qs.dof_on() && qs.tweaks.has_dof_enabled && qs.current_rig().dof_enabled > 0.5f32
-    studio_control_click(mut qs, CID_G_DOF, 0u32, false, presets.view_of())
+    studio_control_click(mut qs, CID_G_DOF, 0u32, false)
     assert !qs.dof_on()
 
     // Render still primary button, reload region, home focus buttons, link filter.
     assert !qs.render_requested
-    studio_control_click(mut qs, CID_B_RENDER_STILL, 0u32, false, presets.view_of())
+    studio_control_click(mut qs, CID_B_RENDER_STILL, 0u32, false)
     assert qs.take_render_request() && !qs.take_render_request()
-    studio_control_click(mut qs, CID_B_RELOAD_REGION, 0u32, false, presets.view_of())
+    studio_control_click(mut qs, CID_B_RELOAD_REGION, 0u32, false)
     assert qs.reload_requested
     qs.has_player = true
     qs.home_spawn = [10.0f32, 64.0f32, 20.0f32]
     qs.home_player = [100.0f32, 70.0f32, 200.0f32]
     qs.pivot_base_y = 64.0f32
-    studio_control_click(mut qs, CID_B_HOME_PLAYER, 0u32, false, presets.view_of())
+    studio_control_click(mut qs, CID_B_HOME_PLAYER, 0u32, false)
     assert near(qs.pivot[0u64], 100.0f32) && near(qs.pivot[1u64], 70.5f32) && near(qs.pivot[2u64], 200.0f32)
-    studio_control_click(mut qs, CID_B_HOME_SPAWN, 0u32, false, presets.view_of())
+    studio_control_click(mut qs, CID_B_HOME_SPAWN, 0u32, false)
     assert near(qs.pivot[0u64], 10.0f32) && near(qs.pivot[2u64], 20.0f32)
     // Camera mode buttons use the existing set_camera_mode path.
-    studio_control_click(mut qs, CID_B_MODE_FLY, 0u32, false, presets.view_of())
+    studio_control_click(mut qs, CID_B_MODE_FLY, 0u32, false)
     assert qs.camera_mode is .Fly
-    studio_control_click(mut qs, CID_B_MODE_ISO, 0u32, false, presets.view_of())
+    studio_control_click(mut qs, CID_B_MODE_ISO, 0u32, false)
     assert qs.camera_mode is .Iso
-    studio_control_click(mut qs, CID_B_MODE_ORBIT, 0u32, false, presets.view_of())
+    studio_control_click(mut qs, CID_B_MODE_ORBIT, 0u32, false)
     assert qs.camera_mode is .Orbit
 }
 
@@ -3124,18 +3113,17 @@ test "studio path helpers: basename, brief text, block position, reset all setti
     assert wrap_deg_180(270.0f32) == -90.0f32
     assert wrap_deg_180(-190.0f32) == 170.0f32
     // Reset all settings: System, Golden Hour, no tweaks, 16:9, follow template, default size/out.
-    let presets = scene.builtin_presets()
     let q = QuickState.new()
     q.appearance = "light"
     q.set_studio(true)
-    q.set_look("noir", presets.view_of())
+    q.set_look("noir")
     q.set_size_preset(6u64)
     studio_cycle_step(mut q, CID_C_TEMPLATE, false)
     q.toggle_aspect()
     q.out_dir = "D:\\shots"
     q.filter_idx = 2u64
     q.fx_layer = 4u64
-    studio_control_click(mut q, CID_B_RESET_SETTINGS, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_B_RESET_SETTINGS, 0u32, false)
     assert q.appearance == "system" && q.look_id == "golden_hour" && !tweaks_any(q.tweaks)
     assert q.aspect is .Wide16x9 && !q.has_template_pick && q.aspect is .Wide16x9
     assert q.still_w == 0u32 && q.still_h == 0u32 && q.out_dir == ""
@@ -3273,7 +3261,6 @@ test "recipes: 7 bundles with valid look/filter/fx/aspect/template and --recipe 
 }
 
 test "recipes: apply_recipe sets look/filter/fx/aspect/template/camera/fov/DOF and clears tweaks" {
-    let presets = scene.builtin_presets()
     let q = QuickState.new()
     q.set_camera_mode(CameraMode.Orbit)
     // Pre-existing tweak from a previous look is cleared by the bundle.
@@ -3281,7 +3268,7 @@ test "recipes: apply_recipe sets look/filter/fx/aspect/template/camera/fov/DOF a
     studio_slider_set(mut q, CID_T_SATURATION, 1.3f32)
     q.filter_idx = 5u64
     q.fx_layer = 4u64
-    q.apply_recipe(0u64, presets.view_of())
+    q.apply_recipe(0u64)
     assert q.recipe_applied && q.recipe_idx == 0u64 && recipe_active(q, 0u64)
     assert q.look_id == "diorama_white" && q.filter_idx == 0u64 && q.fx_layer == 0u64
     assert q.aspect is .Square1x1 && q.still_template is .Gallery && q.has_template_pick
@@ -3293,7 +3280,7 @@ test "recipes: apply_recipe sets look/filter/fx/aspect/template/camera/fov/DOF a
     assert near(q.current_rig().tilt_shift, 0.35f32)
 
     // Cinematic Vista: 2.39:1 + Cinema, time override 17.8, flare layer strong, golden filter.
-    q.apply_recipe(1u64, presets.view_of())
+    q.apply_recipe(1u64)
     assert q.look_id == "golden_hour" && q.filter_idx == filter_index_of("golden_warm")
     assert q.fx_layer == 1u64 && q.aspect is .Cinema239 && q.still_template is .Cinema
     assert q.time_mode_custom && near(q.time_hours, 17.8f32)
@@ -3303,7 +3290,7 @@ test "recipes: apply_recipe sets look/filter/fx/aspect/template/camera/fov/DOF a
     assert recipe_active(q, 1u64) && !recipe_active(q, 0u64)
 
     // Close-up Portrait: DOF on, aperture 0.85, max blur 8, fov 38, distance 18.
-    q.apply_recipe(2u64, presets.view_of())
+    q.apply_recipe(2u64)
     assert q.look_id == "clean_daylight" && q.filter_idx == filter_index_of("portrait_400")
     assert q.fx_layer == 0u64 && q.aspect is .Wide16x9 && q.still_template is .Clean
     assert near(q.fov_deg, 38.0f32) && near(q.distance, 18.0f32) && near(q.elevation_deg, 16.0f32)
@@ -3314,7 +3301,7 @@ test "recipes: apply_recipe sets look/filter/fx/aspect/template/camera/fov/DOF a
     assert rig.dof_enabled > 0.5f32 && near(rig.dof_aperture, 0.85f32) && near(rig.dof_max_blur, 8.0f32)
 
     // Night Hub Poster: starry night, star layer, 1:1 gallery, dust particles.
-    q.apply_recipe(3u64, presets.view_of())
+    q.apply_recipe(3u64)
     assert q.look_id == "starry_night" && q.fx_layer == 3u64 && q.aspect is .Square1x1
     assert q.still_template is .Gallery && near(q.elevation_deg, 16.0f32)
     assert q.tweaks.has_particle_kind && q.tweaks.particle_kind == 2u32
@@ -3322,18 +3309,18 @@ test "recipes: apply_recipe sets look/filter/fx/aspect/template/camera/fov/DOF a
     assert q.current_rig().star_filter >= 0.7f32
 
     // Snow Postcard: snow spires, 3:2 clean, elev 14.
-    q.apply_recipe(4u64, presets.view_of())
+    q.apply_recipe(4u64)
     assert q.look_id == "snow_spires" && q.aspect is .Landscape3x2 && q.still_template is .Clean
     assert near(q.elevation_deg, 14.0f32) && !tweaks_any(q.tweaks)
 
     // Ocean View: clean daylight, low elev 9, az 65, strong water reflection tweak.
-    q.apply_recipe(5u64, presets.view_of())
+    q.apply_recipe(5u64)
     assert q.look_id == "clean_daylight" && q.aspect is .Wide16x9
     assert near(q.elevation_deg, 9.0f32) && near(q.azimuth, 65.0f32 * std.f32.PI / 180.0f32) && q.tweaks.has_water_reflection
     assert near(q.current_rig().water_reflection, 1.45f32)
 
     // Vertical Story: pastel dream, 9:16 clean, elev 18, distance 28, subtle DOF, exposure 0.86x.
-    q.apply_recipe(6u64, presets.view_of())
+    q.apply_recipe(6u64)
     assert q.look_id == "pastel_dream" && q.aspect is .Tall9x16 && q.still_template is .Clean
     assert near(q.elevation_deg, 18.0f32) && near(q.distance, 28.0f32)
     assert q.dof_on() && near(q.current_rig().dof_aperture, 0.32f32)
@@ -3343,11 +3330,11 @@ test "recipes: apply_recipe sets look/filter/fx/aspect/template/camera/fov/DOF a
 
     // Quick chip click: cycles from the current recipe to the next and applies it.
     q.recipe_idx = 0u64
-    q.next_recipe_apply(presets.view_of())
+    q.next_recipe_apply()
     assert q.recipe_idx == 1u64 && q.look_id == "golden_hour" && q.aspect is .Cinema239
     assert recipe_label(q.recipe_idx) == "Cinematic Vista"
     // One-shot: changing look/filter manually leaves the remaining recipe bits.
-    q.set_look("noir", presets.view_of())
+    q.set_look("noir")
     assert q.aspect is .Cinema239 && q.still_template is .Cinema && q.recipe_applied
     assert !recipe_active(q, 1u64)
 }
@@ -3522,7 +3509,6 @@ test "find a shot: candidate ranking with score order and 24-block horizontal NM
 }
 
 test "find a shot: set_shots, apply_shot framing, cycling, clamp and Fly/Iso switch" {
-    let presets = scene.builtin_presets()
     let q = QuickState.new()
     assert q.shot_chip_txt == "Find a shot" && q.shot_n == 0u64 && !q.shot_applied
     q.next_shot() // no candidates: no-op
@@ -3594,11 +3580,11 @@ test "find a shot: set_shots, apply_shot framing, cycling, clamp and Fly/Iso swi
     q.set_shots(fewer.view_of())
     q.apply_shot(0u64)
     assert studio_button_active(q, CID_B_SHOT0, 0u32) && !studio_button_active(q, CID_B_SHOT0, 1u32)
-    studio_control_click(mut q, CID_B_SHOT_NEXT, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_B_SHOT_NEXT, 0u32, false)
     assert q.shot_idx == 1u64 && q.shot_applied
-    studio_control_click(mut q, CID_B_SHOT0, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_B_SHOT0, 0u32, false)
     assert q.shot_idx == 0u64
-    studio_control_click(mut q, CID_B_RECIPE0 + 1u32, 1u32, false, presets.view_of())
+    studio_control_click(mut q, CID_B_RECIPE0 + 1u32, 1u32, false)
     assert q.recipe_idx == 1u64 && q.look_id == "golden_hour" && q.aspect is .Cinema239
     assert studio_button_active(q, CID_B_RECIPE0 + 1u32, 1u32) && !studio_button_active(q, CID_B_RECIPE0, 0u32)
     assert studio_button_label(CID_B_RECIPE0 + 3u32, 3u32) == "Night Hub Poster"
@@ -3708,21 +3694,20 @@ test "pathtrace renderer: parsing, clamping, studio cycles, settings, dxr label"
     assert dxr_tier_label(true, 11u32) == "tier 1.1" && dxr_tier_label(true, 12u32) == "tier 1.2"
     assert dxr_tier_label(false, 10u32) == "unavailable" && dxr_tier_label(false, 0u32) == "unavailable"
     // QuickState defaults, Studio controls and settings round-trip.
-    let presets = scene.builtin_presets()
     let q = QuickState.new()
     assert q.renderer is .Raster && q.pt_samples == 32u32 && q.pt_bounces == 2u32
     assert studio_cycle_label(CID_C_RENDERER) == "Renderer"
     assert studio_cycle_value(q, CID_C_RENDERER) == "Raster" && !studio_cycle_active(q, CID_C_RENDERER)
     assert studio_cycle_label(CID_C_PT_SAMPLES) == "PT samples" && studio_cycle_label(CID_C_PT_BOUNCES) == "PT bounces"
     let rev0: u64 = q.settings_rev
-    studio_control_click(mut q, CID_C_RENDERER, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_C_RENDERER, 0u32, false)
     assert q.renderer is .PathTrace && studio_cycle_value(q, CID_C_RENDERER) == "Path traced (DXR)"
     assert studio_cycle_active(q, CID_C_RENDERER)
-    studio_control_click(mut q, CID_C_PT_SAMPLES, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_C_PT_SAMPLES, 0u32, false)
     assert q.pt_samples == 64u32 && studio_cycle_value(q, CID_C_PT_SAMPLES) == "64"
-    studio_control_click(mut q, CID_C_PT_SAMPLES, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_C_PT_SAMPLES, 0u32, false)
     assert q.pt_samples == 8u32 && studio_cycle_active(q, CID_C_PT_SAMPLES)
-    studio_control_click(mut q, CID_C_PT_BOUNCES, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_C_PT_BOUNCES, 0u32, false)
     assert q.pt_bounces == 3u32 && studio_cycle_value(q, CID_C_PT_BOUNCES) == "3" && studio_cycle_active(q, CID_C_PT_BOUNCES)
     assert q.settings_rev > rev0
     let snap = q.to_settings()
@@ -3754,7 +3739,7 @@ test "pathtrace renderer: parsing, clamping, studio cycles, settings, dxr label"
         ri += 1u64
     }
     assert has_renderer && has_dxr && has_pts && has_ptb
-    studio_control_click(mut q, CID_C_RENDERER, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_C_RENDERER, 0u32, false)
     assert q.renderer is .Raster
     let rows2 = studio_build_rows(q, panel, view)
     let has_pts2: bool = false
@@ -3766,7 +3751,7 @@ test "pathtrace renderer: parsing, clamping, studio cycles, settings, dxr label"
     }
     assert !has_pts2
     // Reset all settings restores Raster / 32 / 2.
-    q.reset_all_settings(presets.view_of())
+    q.reset_all_settings()
     assert q.renderer is .Raster && q.pt_samples == 32u32 && q.pt_bounces == 2u32
 }
 
@@ -3781,13 +3766,12 @@ test "pathtrace denoise: parsing, clamping, studio toggle, settings" {
     assert clamp_pt_denoise(0.49f32) == 0.0f32 && clamp_pt_denoise(0.5f32) == 1.0f32
     assert clamp_pt_denoise(1.0f32) == 1.0f32 && clamp_pt_denoise(4.0f32) == 1.0f32
     assert PT_DENOISE_DEFAULT && gpu.PT_DENOISE_DEFAULT == 1.0f32
-    let presets = scene.builtin_presets()
     let q = QuickState.new()
     assert q.pt_denoise
     assert studio_toggle_label(CID_G_PT_DENOISE) == "PT denoise"
     // Studio toggle flips + bumps settings_rev; settings round-trip keeps false.
     let rev0: u64 = q.settings_rev
-    studio_control_click(mut q, CID_G_PT_DENOISE, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_G_PT_DENOISE, 0u32, false)
     assert !q.pt_denoise && q.settings_rev > rev0
     let snap = q.to_settings()
     assert !snap.pt_denoise
@@ -3810,7 +3794,7 @@ test "pathtrace denoise: parsing, clamping, studio toggle, settings" {
         ri += 1u64
     }
     assert !has_dn
-    studio_control_click(mut q, CID_C_RENDERER, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_C_RENDERER, 0u32, false)
     let rows2 = studio_build_rows(q, panel, view)
     let has_dn2: bool = false
     let ri2: u64 = 0u64
@@ -3819,11 +3803,11 @@ test "pathtrace denoise: parsing, clamping, studio toggle, settings" {
         ri2 += 1u64
     }
     assert has_dn2
-    studio_control_click(mut q, CID_G_PT_DENOISE, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_G_PT_DENOISE, 0u32, false)
     assert q.pt_denoise
     // Reset all settings restores the denoiser on.
     q.pt_denoise = false
-    q.reset_all_settings(presets.view_of())
+    q.reset_all_settings()
     assert q.pt_denoise
 }
 
@@ -4007,56 +3991,55 @@ test "batch naming, recipe order and preview sizes" {
 }
 
 test "studio render tab: format/samples/transparent/batch/copy/open controls" {
-    let presets = scene.builtin_presets()
     let q = QuickState.new()
     // Format cycle: PNG -> JPG -> WebP -> PNG (left-arrow = previous).
     assert studio_cycle_label(CID_C_FORMAT) == "Format"
     assert studio_cycle_value(q, CID_C_FORMAT) == "PNG" && !studio_cycle_active(q, CID_C_FORMAT)
-    studio_control_click(mut q, CID_C_FORMAT, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_C_FORMAT, 0u32, false)
     assert q.still_format is .Jpg && studio_cycle_value(q, CID_C_FORMAT) == "JPG" && studio_cycle_active(q, CID_C_FORMAT)
-    studio_control_click(mut q, CID_C_FORMAT, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_C_FORMAT, 0u32, false)
     assert q.still_format is .Webp && studio_cycle_value(q, CID_C_FORMAT) == "WebP"
-    studio_control_click(mut q, CID_C_FORMAT, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_C_FORMAT, 0u32, false)
     assert q.still_format is .Png
-    studio_control_click(mut q, CID_C_FORMAT, 0u32, true, presets.view_of())
+    studio_control_click(mut q, CID_C_FORMAT, 0u32, true)
     assert q.still_format is .Webp
     q.still_format = StillFormat.Png
     // Samples cycle: 1 -> 4 -> 8 -> 16 -> 1; previous goes back; settings_rev bumps.
     let rev0: u64 = q.settings_rev
     assert studio_cycle_label(CID_C_SAMPLES) == "Samples"
     assert studio_cycle_value(q, CID_C_SAMPLES) == "1" && !studio_cycle_active(q, CID_C_SAMPLES)
-    studio_control_click(mut q, CID_C_SAMPLES, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_C_SAMPLES, 0u32, false)
     assert q.samples == 4u32 && studio_cycle_value(q, CID_C_SAMPLES) == "4" && studio_cycle_active(q, CID_C_SAMPLES)
-    studio_control_click(mut q, CID_C_SAMPLES, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_C_SAMPLES, 0u32, false)
     assert q.samples == 8u32
-    studio_control_click(mut q, CID_C_SAMPLES, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_C_SAMPLES, 0u32, false)
     assert q.samples == 16u32
-    studio_control_click(mut q, CID_C_SAMPLES, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_C_SAMPLES, 0u32, false)
     assert q.samples == 1u32
-    studio_control_click(mut q, CID_C_SAMPLES, 0u32, true, presets.view_of())
+    studio_control_click(mut q, CID_C_SAMPLES, 0u32, true)
     assert q.samples == 16u32
     assert q.settings_rev > rev0
     // Transparent bg toggle + labels.
     assert studio_toggle_label(CID_G_TRANSPARENT) == "Transparent bg"
     assert !q.transparent
-    studio_control_click(mut q, CID_G_TRANSPARENT, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_G_TRANSPARENT, 0u32, false)
     assert q.transparent
-    studio_control_click(mut q, CID_G_TRANSPARENT, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_G_TRANSPARENT, 0u32, false)
     assert !q.transparent
     // Copy / open-folder buttons set drain flags; Copy is highlighted only when PNG bytes exist.
     assert studio_button_label(CID_B_BATCH, 0u32) == "Render batch"
     assert studio_button_label(CID_B_COPY_STILL, 0u32) == "Copy last still"
     assert studio_button_label(CID_B_OPEN_FOLDER, 0u32) == "Open folder"
-    studio_control_click(mut q, CID_B_COPY_STILL, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_B_COPY_STILL, 0u32, false)
     assert q.copy_requested
-    studio_control_click(mut q, CID_B_OPEN_FOLDER, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_B_OPEN_FOLDER, 0u32, false)
     assert q.open_folder_requested
     assert !studio_button_active(q, CID_B_COPY_STILL, 0u32)
     q.can_copy_png = true
     assert studio_button_active(q, CID_B_COPY_STILL, 0u32)
     // Render batch starts the queue.
     assert !q.batch_active && !studio_button_active(q, CID_B_BATCH, 0u32)
-    studio_control_click(mut q, CID_B_BATCH, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_B_BATCH, 0u32, false)
     assert q.batch_active && q.batch_pos == 0u64 && q.batch_saved == 0u64 && studio_button_active(q, CID_B_BATCH, 0u32)
     // Render tab rows include all new controls (full 605 px viewport).
     q.studio_tab = 5u64
@@ -4092,7 +4075,7 @@ test "studio render tab: format/samples/transparent/batch/copy/open controls" {
     let back = decode_app_settings(encode_app_settings(snap))
     assert back.format == "webp" && back.samples == 8u32 && back.quality == 88u32 && back.transparent
     // Reset all settings restores PNG / 1 sample / quality 92 / opaque.
-    q.reset_all_settings(presets.view_of())
+    q.reset_all_settings()
     assert q.still_format is .Png && q.samples == 1u32 && q.quality == 92u32 && !q.transparent
     // Settings normalization: samples clamp, unknown format -> png, bad quality -> 92.
     let bad = decode_app_settings("{\"samples\":999,\"format\":\"bmp\",\"quality\":0,\"transparent\":true}")
@@ -4943,14 +4926,13 @@ test "studio Materials editor: state selection, live rule edits, scopes, delete/
     assert q.mat_rules_label == "No material rules"
 
     // Scope buttons through studio_control_click (pure state, no GPU).
-    let presets = scene.builtin_presets()
-    studio_control_click(mut q, CID_C_MAT_CLASS, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_C_MAT_CLASS, 0u32, false)
     assert q.mat_rules.len() == 1u64 && q.mat_rules.view_of()[0u64].class is .Water
-    studio_control_click(mut q, CID_B_MAT_SCOPE0 + 2u32, 0u32, false, presets.view_of()) // Connected
+    studio_control_click(mut q, CID_B_MAT_SCOPE0 + 2u32, 0u32, false) // Connected
     assert q.mat_pick_mode == MAT_PICK_CONNECTED
-    studio_control_click(mut q, CID_G_MAT_EMISSIVE, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_G_MAT_EMISSIVE, 0u32, false)
     assert q.mat_rules.view_of()[0u64].class is .Emissive
-    studio_control_click(mut q, CID_B_MAT_CLEAR, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_B_MAT_CLEAR, 0u32, false)
     assert q.mat_rules.len() == 0u64 && q.mat_pick_mode == MAT_PICK_NONE
 
     // Row layout of the Materials tab: 8 rows of inventory first (paged), editor + scope + rules.
@@ -4981,7 +4963,7 @@ test "studio Materials editor: state selection, live rule edits, scopes, delete/
         k += 1u64
     }
     q2.set_material_context(many.view_of(), tex.view_of())
-    studio_control_click(mut q2, CID_B_MAT_NEXT, 0u32, false, presets.view_of())
+    studio_control_click(mut q2, CID_B_MAT_NEXT, 0u32, false)
     assert q2.mat_page == 1u64
     let rows_p2 = studio_build_rows(q2, panel, view)
     let first_state_arg: i64 = -1i64
@@ -5245,7 +5227,6 @@ test "clip args: --clip, --clip-y, --clip-center parsing and validation" {
 }
 
 test "clip recipe + studio controls: diorama_card enables cylinder 24, others disable; toggle/cycle/sliders/center" {
-    let presets = scene.builtin_presets()
     // Recipe specs: only diorama_card enables the clip (tuned cylinder r=24, -14..+30 framing).
     let i: u64 = 0u64
     while i < recipe_count() {
@@ -5266,7 +5247,7 @@ test "clip recipe + studio controls: diorama_card enables cylinder 24, others di
     q.pivot_base_y = 70.2f32
 
     // Applying diorama_card enables the clip centered on the pivot; dirty flag set for the loop.
-    q.apply_recipe(0u64, presets.view_of())
+    q.apply_recipe(0u64)
     assert q.clip_enabled && q.clip_shape == CLIP_SHAPE_CYLINDER && near(q.clip_radius, 24.0f32)
     assert q.clip_center_on_pivot && q.clip_dirty
     let cr = q.clip_region()
@@ -5275,10 +5256,10 @@ test "clip recipe + studio controls: diorama_card enables cylinder 24, others di
 
     // Manual preset switch keeps the clip (clip is a framing control; recipes set it explicitly).
     q.clip_dirty = false
-    q.set_look("noir", presets.view_of())
+    q.set_look("noir")
     assert q.clip_enabled && q.clip_dirty == false
     // Switching to another recipe disables the clip (and marks dirty so the loop remeshes).
-    q.apply_recipe(1u64, presets.view_of())
+    q.apply_recipe(1u64)
     assert !q.clip_enabled && !clip_active(q.clip_region()) && q.clip_dirty && q.clip_label == "Off"
     q.clip_dirty = false
 
@@ -5312,14 +5293,14 @@ test "clip recipe + studio controls: diorama_card enables cylinder 24, others di
 
     // Toggle on (click) -> enabled, dirty, label refreshed, settings rev bumped.
     let rev0: u64 = q.settings_rev
-    studio_control_click(mut q, CID_G_CLIP, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_G_CLIP, 0u32, false)
     assert q.clip_enabled && q.clip_dirty && q.clip_label == "cylinder r=26 center=(100.4,200.6) y=[56..104]"
     assert q.settings_rev == rev0 + 1u64
     assert studio_info_value(q, StudioInfo.new(), I_CLIP) == "cylinder r=26 center=(100.4,200.6) y=[56..104]"
 
     // Shape cycle -> Box: row list swaps Radius for Half width / Half depth.
     q.clip_dirty = false
-    studio_control_click(mut q, CID_C_CLIP_SHAPE, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_C_CLIP_SHAPE, 0u32, false)
     assert q.clip_shape == CLIP_SHAPE_BOX && q.clip_dirty
     assert studio_cycle_value(q, CID_C_CLIP_SHAPE) == "Box" && studio_cycle_active(q, CID_C_CLIP_SHAPE)
     let rows2 = studio_build_rows(q, panel, view)
@@ -5338,7 +5319,7 @@ test "clip recipe + studio controls: diorama_card enables cylinder 24, others di
     assert studio_slider_label(CID_T_CLIP_HALF_W) == "Half width" && studio_slider_label(CID_T_CLIP_HALF_D) == "Half depth"
     assert near(studio_slider_value(q, CID_T_CLIP_HALF_W), 28.0f32) && near(studio_slider_min(CID_T_CLIP_HALF_W), 8.0f32) && near(studio_slider_max(CID_T_CLIP_HALF_W), 120.0f32)
     // Cycle back to Cylinder (left-arrow/prev behaves the same for a two-state cycle).
-    studio_control_click(mut q, CID_C_CLIP_SHAPE, 0u32, true, presets.view_of())
+    studio_control_click(mut q, CID_C_CLIP_SHAPE, 0u32, true)
     assert q.clip_shape == CLIP_SHAPE_CYLINDER
 
     // Clip sliders: sane ranges, whole-block values, no dirty flag while dragging.
@@ -5387,7 +5368,7 @@ test "clip recipe + studio controls: diorama_card enables cylinder 24, others di
     q.clip_dirty = false
     q.refresh_clip_label()
     assert q.clip_label == "cylinder r=26 center=(10,20) y=[56..104]"
-    studio_control_click(mut q, CID_B_CLIP_CENTER, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_B_CLIP_CENTER, 0u32, false)
     assert q.clip_center_on_pivot && q.clip_dirty
     assert q.clip_region().cx == 100.4f32 && q.clip_region().cz == 200.6f32
     assert q.clip_label == "cylinder r=26 center=(100.4,200.6) y=[56..104]"
@@ -5412,7 +5393,7 @@ test "clip recipe + studio controls: diorama_card enables cylinder 24, others di
     // Reset all settings clears the clip to its default (disabled cylinder r=26 -14..+34).
     q.clip_enabled = true
     studio_slider_set(mut q, CID_T_CLIP_RADIUS, 80.0f32)
-    q.reset_all_settings(presets.view_of())
+    q.reset_all_settings()
     assert !q.clip_enabled && q.clip_shape == CLIP_SHAPE_CYLINDER && near(q.clip_radius, 26.0f32)
     assert q.clip_bottom_off == -14i32 && q.clip_top_off == 34i32 && q.clip_center_on_pivot && q.clip_label == "Off"
 }
@@ -5957,7 +5938,6 @@ test "timeline: path-keys parser, duration rescale, animation frame plan and ffm
 }
 
 test "timeline: Studio camera-path controls, rows and button/cycle/slider wiring" {
-    let presets = scene.builtin_presets()
     let q = QuickState.new()
     q.set_studio_tab(2u64)
     q.studio_scroll = 0.0f32
@@ -6010,7 +5990,7 @@ test "timeline: Studio camera-path controls, rows and button/cycle/slider wiring
     assert studio_toggle_label(CID_G_PATH_PREVIEW) == "Preview path"
 
     // Button: Add key here captures the current camera at the playhead.
-    studio_control_click(mut q, CID_B_PATH_ADD, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_B_PATH_ADD, 0u32, false)
     assert q.path.keys.len() == 1u64 && q.path_keys_n == 1u64
     assert studio_info_value(q, StudioInfo.new(), I_PATH_KEYS) == "1 key"
     // Duration slider: snaps to whole seconds, 2..120.
@@ -6036,39 +6016,39 @@ test "timeline: Studio camera-path controls, rows and button/cycle/slider wiring
 
     // Easing cycle: Smooth (default, inactive) -> Linear (active) -> Smooth.
     assert studio_cycle_value(q, CID_C_PATH_EASE) == "Smooth" && studio_cycle_active(q, CID_C_PATH_EASE) == false
-    studio_control_click(mut q, CID_C_PATH_EASE, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_C_PATH_EASE, 0u32, false)
     assert q.path.easing is .Linear && studio_cycle_value(q, CID_C_PATH_EASE) == "Linear"
     assert studio_cycle_active(q, CID_C_PATH_EASE) == true
-    studio_control_click(mut q, CID_C_PATH_EASE, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_C_PATH_EASE, 0u32, false)
     assert q.path.easing is .Smooth
     // FPS cycle: 24 (default) -> 30 -> 60 -> 30 (prev); active when not default.
     assert studio_cycle_value(q, CID_C_ANIM_FPS) == "24" && studio_cycle_active(q, CID_C_ANIM_FPS) == false
-    studio_control_click(mut q, CID_C_ANIM_FPS, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_C_ANIM_FPS, 0u32, false)
     assert q.anim_fps == 30u32 && studio_cycle_value(q, CID_C_ANIM_FPS) == "30" && studio_cycle_active(q, CID_C_ANIM_FPS) == true
-    studio_control_click(mut q, CID_C_ANIM_FPS, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_C_ANIM_FPS, 0u32, false)
     assert q.anim_fps == 60u32
-    studio_control_click(mut q, CID_C_ANIM_FPS, 0u32, true, presets.view_of()) // left arrow: prev
+    studio_control_click(mut q, CID_C_ANIM_FPS, 0u32, true) // left arrow: prev
     assert q.anim_fps == 30u32
 
     // Preview toggle + Play/Pause wiring.
-    studio_control_click(mut q, CID_G_PATH_PREVIEW, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_G_PATH_PREVIEW, 0u32, false)
     assert q.path_preview == false // was on from scrubbing -> off
-    studio_control_click(mut q, CID_G_PATH_PREVIEW, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_G_PATH_PREVIEW, 0u32, false)
     assert q.path_preview == true && q.path_camera_on() == true
-    studio_control_click(mut q, CID_B_PATH_PLAY, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_B_PATH_PLAY, 0u32, false)
     assert q.path_playing == true && studio_button_active(q, CID_B_PATH_PLAY, 0u32) == true
-    studio_control_click(mut q, CID_B_PATH_PLAY, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_B_PATH_PLAY, 0u32, false)
     assert q.path_playing == false && q.path_preview == false
     // Render animation button only raises anim_requested (the app loop plans + runs the queue).
-    studio_control_click(mut q, CID_B_ANIM_RENDER, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_B_ANIM_RENDER, 0u32, false)
     assert q.anim_requested == true && q.anim_active == false
     // Remove last / Clear path: add a key at a new time (3 s), then remove it again.
     q.path_scrub(3.0f32)
-    studio_control_click(mut q, CID_B_PATH_ADD, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_B_PATH_ADD, 0u32, false)
     assert q.path.keys.len() == 2u64
-    studio_control_click(mut q, CID_B_PATH_REMOVE, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_B_PATH_REMOVE, 0u32, false)
     assert q.path.keys.len() == 1u64
-    studio_control_click(mut q, CID_B_PATH_CLEAR, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_B_PATH_CLEAR, 0u32, false)
     assert q.path.keys.len() == 0u64 && q.path_preview == false
     assert studio_info_value(q, StudioInfo.new(), I_PATH_KEYS) == "0 keys"
     assert studio_info_value(q, StudioInfo.new(), I_ANIM_DIR) == "—"
@@ -6200,7 +6180,6 @@ test "style args: --style KIND[,AMOUNT[,PARAM]] and --style-color parsing, clamp
 }
 
 test "style state: studio controls, rows, filter pass-through, recipes, settings round-trip" {
-    let presets = scene.builtin_presets()
     let q = QuickState.new()
     assert q.style_kind == 0u64 && near(q.style_amount, 0.8f32) && near(q.style_param, 0.5f32)
     assert q.style_outline == 0u64 && q.style_rgb == [0.0f32, 0.0f32, 0.0f32]
@@ -6240,7 +6219,7 @@ test "style state: studio controls, rows, filter pass-through, recipes, settings
     // Cycle None -> Cel / Toon: strength keeps 0.8, param takes the card default (0.5); rows gain
     // strength, param, hint info and the outline colour cycle for Cel.
     let rev0: u64 = q.settings_rev
-    studio_control_click(mut q, CID_C_STYLE_CARD, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_C_STYLE_CARD, 0u32, false)
     assert q.style_kind == 1u64 && near(q.style_amount, 0.8f32) && near(q.style_param, 0.5f32)
     assert q.settings_rev > rev0 && studio_cycle_value(q, CID_C_STYLE_CARD) == "Cel / Toon"
     assert studio_cycle_active(q, CID_C_STYLE_CARD) && !studio_cycle_active(q, CID_C_STYLE_OUTLINE)
@@ -6277,16 +6256,16 @@ test "style state: studio controls, rows, filter pass-through, recipes, settings
     studio_slider_reset(mut q, CID_T_STYLE_PARAM)
     assert near(q.style_amount, 0.8f32) && near(q.style_param, 0.5f32)
     // Outline colour cycle: Black -> Ink navy -> Neon amber -> White -> Black; rgb resolved.
-    studio_control_click(mut q, CID_C_STYLE_OUTLINE, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_C_STYLE_OUTLINE, 0u32, false)
     assert q.style_outline == 1u64 && q.style_rgb == [0.06f32, 0.09f32, 0.20f32]
     assert studio_cycle_value(q, CID_C_STYLE_OUTLINE) == "Ink navy" && studio_cycle_active(q, CID_C_STYLE_OUTLINE)
-    studio_control_click(mut q, CID_C_STYLE_OUTLINE, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_C_STYLE_OUTLINE, 0u32, false)
     assert q.style_outline == 2u64 && studio_cycle_value(q, CID_C_STYLE_OUTLINE) == "Neon amber"
-    studio_control_click(mut q, CID_C_STYLE_OUTLINE, 0u32, true, presets.view_of())
+    studio_control_click(mut q, CID_C_STYLE_OUTLINE, 0u32, true)
     assert q.style_outline == 1u64
 
     // Pixelate: param resets to 0.20, outline row hidden (only Cel / Sketch), summary omits colour.
-    studio_control_click(mut q, CID_C_STYLE_CARD, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_C_STYLE_CARD, 0u32, false)
     assert q.style_kind == 2u64 && near(q.style_param, 0.20f32)
     let rows2 = studio_build_rows(q, panel, view)
     let o2: bool = false
@@ -6304,17 +6283,17 @@ test "style state: studio controls, rows, filter pass-through, recipes, settings
     assert !o2 && hint2
     assert studio_info_value(q, StudioInfo.new(), I_STYLE_SUMMARY) == "Pixelate · 0.80"
     // Previous card wraps back to Cel; cycling to None keeps strength and hides sliders again.
-    studio_control_click(mut q, CID_C_STYLE_CARD, 0u32, true, presets.view_of())
+    studio_control_click(mut q, CID_C_STYLE_CARD, 0u32, true)
     assert q.style_kind == 1u64
     q.style_set_kind(0u64)
     assert q.style_kind == 0u64 && near(q.style_amount, 0.8f32)
 
     // Active effects rig-info row shows the card summary.
     assert studio_riginfo_label(R_STYLE) == "Effect card"
-    studio_control_click(mut q, CID_C_STYLE_CARD, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_C_STYLE_CARD, 0u32, false)
     q.style_outline = 0u64
     q.style_rgb = style_outline_rgb(0u64)
-    studio_control_click(mut q, CID_C_STYLE_OUTLINE, 0u32, false, presets.view_of()) // Ink navy
+    studio_control_click(mut q, CID_C_STYLE_OUTLINE, 0u32, false) // Ink navy
     studio_slider_set(mut q, CID_T_STYLE_AMOUNT, 0.9f32)
     studio_slider_set(mut q, CID_T_STYLE_PARAM, 0.25f32)
     let rig0 = q.current_rig()
@@ -6335,17 +6314,17 @@ test "style state: studio controls, rows, filter pass-through, recipes, settings
     assert near(sp.style_kind, gpu.STYLE_CEL) && near(sp.style_amount, 0.9f32) && near(sp.style_param, 0.25f32)
     assert sp.style_rgb == rig0.style_rgb
     // A look change keeps the card (independent modifier like the FX layer).
-    q.set_look("noir", presets.view_of())
+    q.set_look("noir")
     assert q.style_kind == 1u64 && near(q.style_amount, 0.9f32) && near(q.style_param, 0.25f32)
     let rig_noir = q.current_rig()
     assert rig_noir.style_kind == 1u32 && near(rig_noir.style_amount, 0.9f32)
     // Recipes reset the card to None; reset-all does too.
-    q.apply_recipe(1u64, presets.view_of())
+    q.apply_recipe(1u64)
     assert q.style_kind == 0u64 && near(q.style_amount, 0.8f32) && q.style_rgb == [0.0f32, 0.0f32, 0.0f32]
-    studio_control_click(mut q, CID_C_STYLE_CARD, 0u32, false, presets.view_of())
-    studio_control_click(mut q, CID_C_STYLE_CARD, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_C_STYLE_CARD, 0u32, false)
+    studio_control_click(mut q, CID_C_STYLE_CARD, 0u32, false)
     assert q.style_kind == 2u64
-    q.reset_all_settings(presets.view_of())
+    q.reset_all_settings()
     assert q.style_kind == 0u64 && q.style_outline == 0u64 && q.style_rgb == [0.0f32, 0.0f32, 0.0f32]
 
     // Settings round-trip + normalization: kind/amount/param/outline clamped/wrapped.
@@ -6413,7 +6392,6 @@ test "world-mood suggestion: thresholds, reasons and gate" {
 }
 
 test "world-mood suggestion: QuickState offer/apply/gate, Studio rows and 22-preset grid" {
-    let presets = scene.builtin_presets()
     let q = QuickState.new()
     assert q.suggested_look == "" && !q.suggestion_active && q.suggestion_txt == ""
     assert q.suggest_enabled && !q.look_picked
@@ -6432,7 +6410,7 @@ test "world-mood suggestion: QuickState offer/apply/gate, Studio rows and 22-pre
     // Clicking the chip applies the suggestion (look/time/filter), clears it and toasts.
     let q2 = QuickState.new()
     q2.offer_suggestion("mirror_palace", gate_on)
-    q2.apply_suggested_look(presets.view_of())
+    q2.apply_suggested_look()
     assert q2.look_id == "mirror_palace" && q2.look_picked
     assert !q2.suggestion_active && q2.suggested_look == "" && q2.suggestion_txt == ""
     assert q2.filter_idx == 1u64 && near(q2.time_hours, 17.8f32)
@@ -6440,11 +6418,11 @@ test "world-mood suggestion: QuickState offer/apply/gate, Studio rows and 22-pre
     // Selecting any look/preset clears a live suggestion; later reloads do not re-show it.
     let q3 = QuickState.new()
     q3.offer_suggestion("snow_spires", gate_on)
-    q3.next_look(presets.view_of())
+    q3.next_look()
     assert !q3.suggestion_active && q3.suggested_look == "" && q3.look_picked
     q3.offer_suggestion("snow_spires", gate_on)
     assert q3.suggested_look == "snow_spires" && !q3.suggestion_active && q3.suggestion_txt == ""
-    q3.apply_suggested_look(presets.view_of()) // inactive: no-op
+    q3.apply_suggested_look() // inactive: no-op
     assert q3.look_id == "clean_daylight"
 
     // Studio → Look → Preset: 22 buttons in 12 Featured + 10 Classics, "For this world" row,
@@ -6485,7 +6463,7 @@ test "world-mood suggestion: QuickState offer/apply/gate, Studio rows and 22-pre
     assert studio_button_label(CID_B_PRESET0 + 20u32, 20u32) == "Neon City"
     assert studio_button_label(CID_B_APPLY_SUGGEST, 0u32) == "Apply suggestion"
     assert !studio_button_active(qs, CID_B_PRESET0 + 21u32, 21u32)
-    studio_control_click(mut qs, CID_B_PRESET0 + 19u32, 19u32, false, presets.view_of())
+    studio_control_click(mut qs, CID_B_PRESET0 + 19u32, 19u32, false)
     assert qs.look_id == "neon_night" && studio_button_active(qs, CID_B_PRESET0 + 19u32, 19u32)
     // Fresh state (no look picked this session): a live suggestion adds the Apply suggestion row.
     let qs2 = QuickState.new()
@@ -6506,7 +6484,7 @@ test "world-mood suggestion: QuickState offer/apply/gate, Studio rows and 22-pre
     assert studio_info_value(qs2, info, I_SUGGEST_LOOK) == "Snow Spires"
     assert studio_info_value(qs2, StudioInfo.new(), I_SUGGEST_LOOK) == "—"
     assert studio_info_label(I_PRESET_FEATURED) == "Featured" && studio_info_label(I_PRESET_CLASSICS) == "Classics"
-    studio_control_click(mut qs2, CID_B_APPLY_SUGGEST, 0u32, false, presets.view_of())
+    studio_control_click(mut qs2, CID_B_APPLY_SUGGEST, 0u32, false)
     assert qs2.look_id == "snow_spires" && !qs2.suggestion_active && qs2.suggested_look == ""
     assert qs2.filter_idx == 0u64 // natural default filter for Snow Spires
     // After the user picked a look, offering again stores the id but shows neither chip nor button.
@@ -6581,18 +6559,17 @@ test "new look rigs keep backdrop/mist/water/particle/FX fields through time_in_
     }
     // set_look on a new preset resets filter/FX/time like the original 8, and the warm showcase
     // presets pick the Golden Warm filter while keeping their baked rig defaults.
-    let presets = scene.builtin_presets()
     let q = QuickState.new()
     q.cycle_filter()
     q.cycle_filter()
     q.fx_layer = 3u64
-    q.set_look("golden_aerial", presets.view_of())
+    q.set_look("golden_aerial")
     assert q.look_id == "golden_aerial" && q.filter_idx == 1u64 && q.fx_layer == 0u64
     assert near(q.time_hours, 17.5f32) && !q.time_mode_custom
     let cur = q.current_rig()
     assert cur.tilt_shift == 0.45f32 && cur.backdrop_kind == 0u32
     assert cur.warmth > look_rig("golden_aerial").warmth // golden_warm filter adds warmth on top
-    q.set_look("snowfall", presets.view_of())
+    q.set_look("snowfall")
     assert q.filter_idx == 0u64 && near(q.time_hours, 10.5f32)
     assert q.current_rig().particle_kind == 1u32 && q.current_rig().particle_amount >= 0.9f32
     assert q.current_rig().mist_density == look_rig("snowfall").mist_density
@@ -6830,7 +6807,6 @@ test "m22 home layout + events: centered card, buttons/recent/Enter actions, inl
 test "m22 Studio World tab: Open world button + recent rows + click routing" {
     let panel = Rect.new(48.0f32, 48.0f32, 320.0f32, 644.0f32)
     let view = Rect.new(48.0f32, 88.0f32, 320.0f32, 604.0f32)
-    let presets = scene.builtin_presets()
     let q = QuickState.new()
     q.studio_tab = 0u64
     let rows0 = studio_build_rows(q, panel, view)
@@ -6845,7 +6821,7 @@ test "m22 Studio World tab: Open world button + recent rows + click routing" {
     assert studio_button_label(CID_B_OPEN_WORLD, 0u32) == "Open world…"
     assert studio_section_label(SEC_WORLD_OPEN) == "Open world"
     assert studio_button_label(CID_B_RECENT0, 0u32) == "Recent world"
-    studio_control_click(mut q, CID_B_OPEN_WORLD, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_B_OPEN_WORLD, 0u32, false)
     assert q.open_world_requested
     let init_paths: Vec<str> = ["C:\\worlds\\A", "C:\\worlds\\B"]
     q.set_recents(init_paths.view_of())
@@ -6860,11 +6836,11 @@ test "m22 Studio World tab: Open world button + recent rows + click routing" {
         ri += 1u64
     }
     assert rec0 == 1u64 && rec1 == 1u64
-    studio_control_click(mut q, CID_B_RECENT0 + 1u32, 1u32, false, presets.view_of())
+    studio_control_click(mut q, CID_B_RECENT0 + 1u32, 1u32, false)
     assert q.pending_world_path == "C:\\worlds\\B"
     // Out-of-range recent index is ignored; empty list shows the "none yet" info value.
     let q0 = QuickState.new()
-    studio_control_click(mut q0, CID_B_RECENT0, 0u32, false, presets.view_of())
+    studio_control_click(mut q0, CID_B_RECENT0, 0u32, false)
     assert q0.pending_world_path == ""
     let i0 = StudioInfo.new()
     assert studio_info_label(I_RECENT_WORLDS) == "Recent worlds"
@@ -6990,7 +6966,6 @@ test "custom vxshader CLI args: --style hlsl:/custom: parsing, clamping, bad inp
 }
 
 test "custom effect cards: selection cycle, rig stamping, Studio rows/sliders, info and summaries" {
-    let presets = scene.builtin_presets()
     let q = QuickState.new()
     let q0 = QuickState.new()
     let c0 = test_custom_card("Neon Heat", "neon_heat", true, "", 0u32)
@@ -7011,13 +6986,13 @@ test "custom effect cards: selection cycle, rig stamping, Studio rows/sliders, i
     assert studio_info_label(I_LUT_INFO) == "LUT files" && studio_info_value(q0, StudioInfo.new(), I_LUT_INFO) == "—"
     // Cycle: built-ins 0..8 then custom 0..2, wrapping. Prev from None wraps to the last custom card;
     // Next returns to None; Sketch (8) advances to custom card 0.
-    studio_control_click(mut q, CID_C_STYLE_CARD, 0u32, true, presets.view_of())
+    studio_control_click(mut q, CID_C_STYLE_CARD, 0u32, true)
     assert q.style_custom == 2i64 && q.style_kind == 0u64 && q.style_card_pos() == 11u64
     assert studio_cycle_value(q, CID_C_STYLE_CARD) == "Custom: Broken One (error)"
-    studio_control_click(mut q, CID_C_STYLE_CARD, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_C_STYLE_CARD, 0u32, false)
     assert q.style_custom == -1i64 && q.style_kind == 0u64 && q.style_card_pos() == 0u64
     q.style_set_kind(8u64)
-    studio_control_click(mut q, CID_C_STYLE_CARD, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_C_STYLE_CARD, 0u32, false)
     assert q.style_custom == 0i64 && q.style_kind == 0u64 && q.style_card_pos() == 9u64
     assert studio_cycle_value(q, CID_C_STYLE_CARD) == "Custom: Neon Heat" && studio_cycle_active(q, CID_C_STYLE_CARD)
     // Selecting a custom card loads its param defaults (0.6, 0.5) and lifts amount to 0.8.
@@ -7082,19 +7057,19 @@ test "custom effect cards: selection cycle, rig stamping, Studio rows/sliders, i
     let sp2 = rig_to_params(q.current_rig(), identity, [0.0f32, 0.0f32, 0.0f32], identity, 64.0f32, 1.0f32, 0.0f32, 40.0f32)
     assert near(sp2.style_param2, -1.5f32)
     // Cycle continues to the second custom card, the failed one (error label), then wraps to None.
-    studio_control_click(mut q, CID_C_STYLE_CARD, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_C_STYLE_CARD, 0u32, false)
     assert q.style_custom == 1i64 && near(q.style_param, 0.6f32)
-    studio_control_click(mut q, CID_C_STYLE_CARD, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_C_STYLE_CARD, 0u32, false)
     assert q.style_custom == 2i64 && studio_cycle_value(q, CID_C_STYLE_CARD) == "Custom: Broken One (error)"
     assert studio_info_value(q, StudioInfo.new(), I_STYLE_SUMMARY) == "Broken One · 0.80 (error)"
-    studio_control_click(mut q, CID_C_STYLE_CARD, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_C_STYLE_CARD, 0u32, false)
     assert q.style_custom == -1i64 && q.style_kind == 0u64
     // Selecting a built-in card clears the custom selection; style_set_custom selects directly.
     q.style_set_custom(1i64)
     assert q.style_custom == 1i64 && q.style_kind == 0u64
     q.style_set_kind(3u64)
     assert q.style_custom == -1i64 && q.style_kind == 3u64
-    studio_control_click(mut q, CID_B_STYLE_RELOAD, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_B_STYLE_RELOAD, 0u32, false)
     assert q.custom_reload_requested
     q.style_set_custom(7i64)
     assert q.style_custom == -1i64
@@ -7108,12 +7083,12 @@ test "custom effect cards: selection cycle, rig stamping, Studio rows/sliders, i
     assert custom_card_names_summary(cards) == "neon_heat (Neon Heat), dream_glow (Dream Glow), broken (Broken One)"
     // Recipe resets the card (custom selection cleared too); custom cards are not persisted.
     q.style_set_custom(0i64)
-    q.apply_recipe(0u64, presets.view_of())
+    q.apply_recipe(0u64)
     assert q.style_custom == -1i64 && q.style_kind == 0u64
     q.style_set_custom(0i64)
     assert q.to_settings().style_kind == 0u32
     // Fresh state with no custom cards: the cycle stays built-in.
-    studio_control_click(mut q0, CID_C_STYLE_CARD, 0u32, false, presets.view_of())
+    studio_control_click(mut q0, CID_C_STYLE_CARD, 0u32, false)
     assert q0.style_kind == 1u64 && q0.style_custom == -1i64
 }
 
@@ -7162,7 +7137,6 @@ test "cube LUT parser: valid 2^3, domains, comments, errors, RGBA8 strip convers
 }
 
 test "LUT + split tone + sharpen/clarity: cycles, sliders, rig stamping, settings" {
-    let presets = scene.builtin_presets()
     let q = QuickState.new()
     assert near(q.lut_strength, 1.0f32) && q.lut_idx == 0u64 && q.lut_files.len() == 0u64
     assert near(q.split_strength, split_strength_default()) && near(q.split_balance, 0.5f32)
@@ -7203,12 +7177,12 @@ test "LUT + split tone + sharpen/clarity: cycles, sliders, rig stamping, setting
     assert has_split_sh && has_split_hi && has_bal && has_sstr && has_sharp && has_clar
     assert studio_section_label(SEC_FIN_LUT) == "LUT" && studio_section_label(SEC_FIN_GRADE) == "Split toning & detail"
     // LUT cycle: None -> teal_orange -> warm_film -> None (prev steps back).
-    studio_control_click(mut q, CID_C_LUT, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_C_LUT, 0u32, false)
     assert q.lut_idx == 1u64 && studio_cycle_value(q, CID_C_LUT) == "teal_orange" && studio_cycle_active(q, CID_C_LUT)
     assert q.lut_info_txt == "teal_orange.cube · 2 file(s)"
-    studio_control_click(mut q, CID_C_LUT, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_C_LUT, 0u32, false)
     assert q.lut_idx == 2u64 && studio_cycle_value(q, CID_C_LUT) == "warm_film"
-    studio_control_click(mut q, CID_C_LUT, 0u32, true, presets.view_of())
+    studio_control_click(mut q, CID_C_LUT, 0u32, true)
     assert q.lut_idx == 1u64
     // With a LUT selected the strength slider row appears and clamps / resets.
     let rows1 = studio_build_rows(q, panel, view)
@@ -7227,7 +7201,7 @@ test "LUT + split tone + sharpen/clarity: cycles, sliders, rig stamping, setting
     assert near(q.lut_strength, 0.4f32) && studio_slider_text(mut q, CID_T_LUT_STRENGTH) == "0.40"
     studio_slider_reset(mut q, CID_T_LUT_STRENGTH)
     assert near(q.lut_strength, 1.0f32)
-    studio_control_click(mut q, CID_B_LUT_RELOAD, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_B_LUT_RELOAD, 0u32, false)
     assert q.lut_reload_requested
     // Split tone cycles: shadow Off/Teal/Blue/Purple/Warm brown; highlight Off/Warm/Cream/Cool.
     assert split_shadow_count() == 5u64 && split_highlight_count() == 4u64
@@ -7237,12 +7211,12 @@ test "LUT + split tone + sharpen/clarity: cycles, sliders, rig stamping, setting
     assert split_shadow_rgb(0u64) == [0.5f32, 0.5f32, 0.5f32] && split_highlight_rgb(0u64) == [0.5f32, 0.5f32, 0.5f32]
     assert next_split_shadow(4u64) == 0u64 && prev_split_shadow(0u64) == 4u64
     assert next_split_highlight(3u64) == 0u64 && prev_split_highlight(0u64) == 3u64
-    studio_control_click(mut q, CID_C_SPLIT_SHADOW, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_C_SPLIT_SHADOW, 0u32, false)
     assert q.split_shadow == 1u64 && q.shadow_tint == split_shadow_rgb(1u64) && studio_cycle_active(q, CID_C_SPLIT_SHADOW)
     assert studio_cycle_value(q, CID_C_SPLIT_SHADOW) == "Teal"
-    studio_control_click(mut q, CID_C_SPLIT_HIGHLIGHT, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_C_SPLIT_HIGHLIGHT, 0u32, false)
     assert q.split_highlight == 1u64 && q.highlight_tint == split_highlight_rgb(1u64) && studio_cycle_value(q, CID_C_SPLIT_HIGHLIGHT) == "Warm"
-    studio_control_click(mut q, CID_C_SPLIT_SHADOW, 0u32, true, presets.view_of())
+    studio_control_click(mut q, CID_C_SPLIT_SHADOW, 0u32, true)
     assert q.split_shadow == 0u64 && q.shadow_tint == [0.5f32, 0.5f32, 0.5f32]
     // Sliders: split balance 0.2..0.8, strength/sharpen/clarity 0..1 with resets.
     assert near(studio_slider_min(CID_T_SPLIT_BALANCE), 0.2f32) && near(studio_slider_max(CID_T_SPLIT_BALANCE), 0.8f32)
@@ -7297,7 +7271,7 @@ test "LUT + split tone + sharpen/clarity: cycles, sliders, rig stamping, setting
     assert bad.lut_name == "warm_film.cube" && near(bad.lut_strength, 1.0f32) && bad.split_shadow == 4u32 && bad.split_highlight == 2u32
     assert near(bad.split_strength, 0.0f32) && near(bad.split_balance, 0.8f32) && near(bad.sharpen, 1.0f32) && near(bad.clarity, 0.0f32)
     // reset-all settings clears the grade tail to defaults.
-    q.reset_all_settings(presets.view_of())
+    q.reset_all_settings()
     assert q.lut_idx == 0u64 && near(q.lut_strength, 1.0f32) && q.split_shadow == 0u64 && q.split_highlight == 0u64
     assert near(q.split_strength, split_strength_default()) && near(q.split_balance, 0.5f32) && near(q.sharpen, 0.0f32) && near(q.clarity, 0.0f32)
     assert q.shadow_tint == [0.5f32, 0.5f32, 0.5f32] && q.highlight_tint == [0.5f32, 0.5f32, 0.5f32]
@@ -7508,7 +7482,6 @@ test "m25 fx CLI parser: --fx-emitter SPEC valid and invalid cases" {
 }
 
 test "m25 fx list editing, Studio FX emitters section, rows, cycles and sliders" {
-    let presets = scene.builtin_presets()
     let q = QuickState.new()
     q.set_studio_tab(3u64)
     q.pivot = [10.5f32, 64.5f32, 20.5f32]
@@ -7550,7 +7523,7 @@ test "m25 fx list editing, Studio FX emitters section, rows, cycles and sliders"
     assert near(studio_slider_min(CID_T_FX_INTENSITY), 0.5f32) && near(studio_slider_max(CID_T_FX_INTENSITY), 20.0f32)
     // "+ Sparks" adds Ember burst at the focus (orbit pivot), selects it and refreshes labels.
     let rev0: u64 = q.settings_rev
-    studio_control_click(mut q, CID_B_FX_ADD0, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_B_FX_ADD0, 0u32, false)
     assert q.fx_emitters.len() == 1u64 && q.fx_sel == 0i64 && q.settings_rev > rev0
     assert q.fx_emitters.view_of()[0u64].preset_id == "ember_burst"
     assert q.fx_emitters.view_of()[0u64].pos == [10.5f32, 64.5f32, 20.5f32]
@@ -7580,17 +7553,17 @@ test "m25 fx list editing, Studio FX emitters section, rows, cycles and sliders"
     assert row_sel && row_del && has_preset_c && has_color_c && sl_mask == 255u32
     assert rows1.n < STUDIO_MAX_ROWS
     // Preset cycle (sparks): Ember burst -> Campfire sparks -> ... -> Welding spray -> Ember burst.
-    studio_control_click(mut q, CID_C_FX_PRESET, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_C_FX_PRESET, 0u32, false)
     assert q.fx_emitters.view_of()[0u64].preset_id == "campfire_sparks"
     assert q.fx_labels.view_of()[0u64] == "Campfire sparks · 10,64,20"
     assert near(q.fx_emitters.view_of()[0u64].count.to_f32(), 140.0f32)
-    studio_control_click(mut q, CID_C_FX_PRESET, 0u32, true, presets.view_of())
+    studio_control_click(mut q, CID_C_FX_PRESET, 0u32, true)
     assert q.fx_emitters.view_of()[0u64].preset_id == "ember_burst"
     // Colour cycle: Warm embers (0) -> White-hot (1) -> ... and back; colour rgb follows.
-    studio_control_click(mut q, CID_C_FX_COLOR, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_C_FX_COLOR, 0u32, false)
     assert studio_cycle_value(q, CID_C_FX_COLOR) == "White-hot"
     assert q.fx_emitters.view_of()[0u64].color == FX_COLOR_RGB[1u64]
-    studio_control_click(mut q, CID_C_FX_COLOR, 0u32, true, presets.view_of())
+    studio_control_click(mut q, CID_C_FX_COLOR, 0u32, true)
     assert studio_cycle_value(q, CID_C_FX_COLOR) == "Warm embers" && q.fx_emitters.view_of()[0u64].color_preset == 0i64
     // Sliders: read preset values, clamp on set, round Count, double-click resets to the preset.
     assert near(studio_slider_value(q, CID_T_FX_RADIUS), 0.40f32)
@@ -7621,19 +7594,19 @@ test "m25 fx list editing, Studio FX emitters section, rows, cycles and sliders"
     studio_slider_set(mut q, CID_T_FX_SPEED, 6.0f32)
     assert near(q.fx_emitters.view_of()[0u64].speed, 6.0f32)
     // Place in viewport: arms (hint label + active button), second click cancels.
-    studio_control_click(mut q, CID_B_FX_PLACE, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_B_FX_PLACE, 0u32, false)
     assert q.fx_place_armed && studio_button_active(q, CID_B_FX_PLACE, 0u32)
     assert q.fx_pick_label == "Click a block in the viewport (Esc cancels)"
-    studio_control_click(mut q, CID_B_FX_PLACE, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_B_FX_PLACE, 0u32, false)
     assert !q.fx_place_armed && !studio_button_active(q, CID_B_FX_PLACE, 0u32)
     assert q.fx_pick_label == "Ember burst at (10, 64, 20)"
     // "+ Fireflies" adds an orbs emitter at the focus, selected; orbs hide Gravity + Lifetime.
-    studio_control_click(mut q, CID_B_FX_ADD0 + 1u32, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_B_FX_ADD0 + 1u32, 0u32, false)
     assert q.fx_emitters.len() == 2u64 && q.fx_sel == 1i64
     assert q.fx_emitters.view_of()[1u64].kind is .Orbs && q.fx_labels.view_of()[1u64] == "Fireflies · 10,64,20"
     assert q.fx_info_label == "2 emitters · 290 particles (max 16 / 4096)"
     assert studio_cycle_value(q, CID_C_FX_PRESET) == "Fireflies"
-    studio_control_click(mut q, CID_C_FX_PRESET, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_C_FX_PRESET, 0u32, false)
     assert q.fx_emitters.view_of()[1u64].preset_id == "floating_orbs" && studio_cycle_value(q, CID_C_FX_PRESET) == "Floating orbs"
     let rows2 = studio_build_rows(q, panel, view)
     let orb_mask: u32 = 0u32
@@ -7646,9 +7619,9 @@ test "m25 fx list editing, Studio FX emitters section, rows, cycles and sliders"
     // radius, count, size, speed, intensity, twinkle (bits 0,1,2,3,6,7) — no gravity/lifetime.
     assert orb_mask == 207u32
     // Select the first row, then delete row 1 -> selection stays on the surviving emitter.
-    studio_control_click(mut q, CID_B_FX_ROW0, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_B_FX_ROW0, 0u32, false)
     assert q.fx_sel == 0i64 && studio_button_active(q, CID_B_FX_ROW0, 0u32) && !studio_button_active(q, CID_B_FX_ROW0, 1u32)
-    studio_control_click(mut q, CID_B_FX_DEL0 + 1u32, 1u32, false, presets.view_of())
+    studio_control_click(mut q, CID_B_FX_DEL0 + 1u32, 1u32, false)
     assert q.fx_emitters.len() == 1u64 && q.fx_sel == 0i64 && q.fx_emitters.view_of()[0u64].kind is .Sparks
     // 16-emitter cap: adding past 16 returns -1 and shows a toast; the row list shows the first 8
     // with the "Showing" info row and stays under the Studio row cap.
@@ -7677,14 +7650,14 @@ test "m25 fx list editing, Studio FX emitters section, rows, cycles and sliders"
     assert fx_rows == 8u64 && has_tip && max_del_id == CID_B_FX_DEL0 + 7u32
     assert rows3.n < STUDIO_MAX_ROWS
     // Clear emitters empties the list and resets selection / info.
-    studio_control_click(mut q, CID_B_FX_CLEAR, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_B_FX_CLEAR, 0u32, false)
     assert q.fx_emitters.len() == 0u64 && q.fx_sel == -1i64
     assert q.fx_info_label == "0 emitters · 0 particles (max 16 / 4096)" && q.fx_pick_label == "—"
     // + Orbs / + Magic add Floating orbs / Magic sparkle at the focus.
     q.pivot = [500.0f32, 70.0f32, 900.0f32]
-    studio_control_click(mut q, CID_B_FX_ADD0 + 2u32, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_B_FX_ADD0 + 2u32, 0u32, false)
     assert q.fx_emitters.view_of()[0u64].preset_id == "floating_orbs" && q.fx_emitters.view_of()[0u64].pos == [500.0f32, 70.0f32, 900.0f32]
-    studio_control_click(mut q, CID_B_FX_ADD0 + 3u32, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_B_FX_ADD0 + 3u32, 0u32, false)
     assert q.fx_emitters.view_of()[1u64].preset_id == "magic_sparkle" && q.fx_sel == 1i64
     // Arm place with no selection shows a toast and stays disarmed.
     fx_clear(mut q)
@@ -8103,7 +8076,6 @@ test "settings: branding + display-effects fields round-trip and normalize" {
 }
 
 test "studio overlay editor + finishing stack overview (M26): rows, state, toggles, params" {
-    let presets = scene.builtin_presets()
     let panel = Rect.new(48.0f32, 48.0f32, 320.0f32, 644.0f32)
     let view = Rect.new(48.0f32, 88.0f32, 320.0f32, 604.0f32)
     let q = QuickState.new()
@@ -8164,13 +8136,13 @@ test "studio overlay editor + finishing stack overview (M26): rows, state, toggl
     assert q.credits_text == "TITLE | BY AUTHO" && q.credits_disp == "TITLE | BY AUTHO"
 
     // Logo picker request + state transitions.
-    studio_control_click(mut q, CID_B_LOGO_LOAD, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_B_LOGO_LOAD, 0u32, false)
     assert q.logo_pick_requested
     q.logo_pick_requested = false
     q.set_logo_image(LogoImage { w: 64u32, h: 32u32, rgba: [] }, "C:\\art\\logo.png")
     assert q.logo.w == 64u32 && q.logo_info == "loaded 64x32" && q.logo_path == "C:\\art\\logo.png"
     assert studio_button_active(q, CID_B_LOGO_CLEAR, 0u32)
-    studio_control_click(mut q, CID_B_LOGO_CLEAR, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_B_LOGO_CLEAR, 0u32, false)
     assert q.logo.w == 0u32 && q.logo_info == "none" && q.logo_path == "" && !studio_button_active(q, CID_B_LOGO_CLEAR, 0u32)
 
     // Branding sliders: range, clamps, double-click reset.
@@ -8241,20 +8213,20 @@ test "studio overlay editor + finishing stack overview (M26): rows, state, toggl
     assert q.overlay.w == 320u32 && q.overlay_info == "loaded 320x180" && q.overlay_dirty && q.overlay_on
     assert q.overlay_name == "sample_vignette.png" && studio_button_active(q, CID_B_OVERLAY_CLEAR, 0u32)
     q.overlay_dirty = false
-    studio_control_click(mut q, CID_B_OVERLAY_LOAD, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_B_OVERLAY_LOAD, 0u32, false)
     assert q.overlay_pick_requested
     q.overlay_pick_requested = false
-    studio_control_click(mut q, CID_C_OVERLAY_BLEND, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_C_OVERLAY_BLEND, 0u32, false)
     assert q.overlay_blend == OVERLAY_BLEND_SCREEN && studio_cycle_value(q, CID_C_OVERLAY_BLEND) == "Screen"
     assert studio_cycle_active(q, CID_C_OVERLAY_BLEND)
     studio_cycle_step(mut q, CID_C_OVERLAY_BLEND, false)
     assert q.overlay_blend == OVERLAY_BLEND_ADD
     studio_cycle_step(mut q, CID_C_OVERLAY_BLEND, true)
     assert q.overlay_blend == OVERLAY_BLEND_SCREEN
-    studio_control_click(mut q, CID_C_OVERLAY_FIT, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_C_OVERLAY_FIT, 0u32, false)
     assert q.overlay_fit == OVERLAY_FIT_COVER && studio_cycle_value(q, CID_C_OVERLAY_FIT) == "Fill"
     q.set_studio_tab(4u64)
-    studio_control_click(mut q, CID_B_OVERLAY_CLEAR, 0u32, false, presets.view_of())
+    studio_control_click(mut q, CID_B_OVERLAY_CLEAR, 0u32, false)
     assert q.overlay.w == 0u32 && q.overlay_info == "none" && q.overlay_dirty && q.overlay_image == ""
 
     // Stack overview: labels, values and toggles.
@@ -8634,22 +8606,22 @@ test "named shots: list ops, names, truncation, cap and Studio helpers" {
     // Studio button dispatch: Save shot / Update / Delete through studio_control_click.
     q.shot_name_text = "Second"
     q.look_id = "noir"
-    studio_control_click(mut q, CID_B_SHOT_SAVE, 0u32, false, scene.builtin_presets().view_of())
+    studio_control_click(mut q, CID_B_SHOT_SAVE, 0u32, false)
     assert q.shots.len() == 2u64 && q.shots.view_of()[1u64].name == "Second"
     q.look_id = "golden_hour"
-    studio_control_click(mut q, CID_B_SHOT_UPD0 + 1u32, 1u32, false, scene.builtin_presets().view_of())
+    studio_control_click(mut q, CID_B_SHOT_UPD0 + 1u32, 1u32, false)
     assert q.shots.view_of()[1u64].look == "golden_hour"
     // Selecting a row copies its name to the field; Render queues the index; Delete removes it.
     shot_ui_select(mut q, 0u64)
     assert q.shot_name_text == "first shot" && q.shot_sel == 0i64
-    studio_control_click(mut q, CID_B_SHOT_REN0 + 1u32, 1u32, false, scene.builtin_presets().view_of())
+    studio_control_click(mut q, CID_B_SHOT_REN0 + 1u32, 1u32, false)
     assert q.shot_render_idx == 1i64
-    studio_control_click(mut q, CID_B_SHOT_LOAD0 + 0u32, 0u32, false, scene.builtin_presets().view_of())
+    studio_control_click(mut q, CID_B_SHOT_LOAD0 + 0u32, 0u32, false)
     assert q.shot_load_idx == 0i64
-    studio_control_click(mut q, CID_B_SHOT_DEL0 + 0u32, 0u32, false, scene.builtin_presets().view_of())
+    studio_control_click(mut q, CID_B_SHOT_DEL0 + 0u32, 0u32, false)
     assert q.shots.len() == 1u64 && q.shots.view_of()[0u64].name == "Second"
     assert q.shot_sel == -1i64
-    studio_control_click(mut q, CID_B_SHOT_RENDER_ALL, 0u32, false, scene.builtin_presets().view_of())
+    studio_control_click(mut q, CID_B_SHOT_RENDER_ALL, 0u32, false)
     assert q.shot_render_all
 }
 
@@ -8800,7 +8772,6 @@ test "bedrock home button: layout, hit-testing and action" {
 }
 
 test "studio_on_mouse_down: RK_CYCLE hits left arrow zone on the right-aligned chip" {
-    let presets = scene.builtin_presets()
     let z = Rect.new(0.0f32, 0.0f32, 0.0f32, 0.0f32)
     let panel = Rect.new(48.0f32, 48.0f32, 320.0f32, 1200.0f32)
     let view = Rect.new(48.0f32, 88.0f32, 320.0f32, 1160.0f32)
@@ -8836,17 +8807,17 @@ test "studio_on_mouse_down: RK_CYCLE hits left arrow zone on the right-aligned c
     let cy: f32 = r_rect.y + r_rect.h * 0.5f32
     let cx: f32 = r_rect.right() - 140.0f32
     // Clicking the ‹ arrow zone on the right-aligned chip steps backward (prev = true).
-    studio_on_mouse_down(mut q, lo, cx + 10.0f32, cy, presets.view_of(), 100u64)
+    studio_on_mouse_down(mut q, lo, cx + 10.0f32, cy, 100u64)
     assert q.aspect == a0.prev() && q.aspect != a0
     // Clicking the center of the chip steps forward back to a0.
-    studio_on_mouse_down(mut q, lo, cx + 70.0f32, cy, presets.view_of(), 200u64)
+    studio_on_mouse_down(mut q, lo, cx + 70.0f32, cy, 200u64)
     assert q.aspect == a0
     // Clicking the › arrow zone steps forward past a0.
-    studio_on_mouse_down(mut q, lo, cx + 130.0f32, cy, presets.view_of(), 300u64)
+    studio_on_mouse_down(mut q, lo, cx + 130.0f32, cy, 300u64)
     let a1 = q.aspect
     assert a1 != a0 && a1 != a0.prev()
     // Clicking the left label area of the row (old buggy prev zone) steps forward, not backward.
-    studio_on_mouse_down(mut q, lo, r_rect.x + 10.0f32, cy, presets.view_of(), 400u64)
+    studio_on_mouse_down(mut q, lo, r_rect.x + 10.0f32, cy, 400u64)
     assert q.aspect != a0 && q.aspect != a1
 }
 
@@ -9123,4 +9094,96 @@ test "QuickLayout key reuses cached layout until size or state inputs change" {
     let k5 = layout_key_of(q, 1280.0f32, 720.0f32)
     q.time_hours = 6.5f32
     assert !layout_key_matches(q, k5, 1280.0f32, 720.0f32)
+}
+
+// ---------------------------------------------------------------------------
+// Zero-allocation guards for per-frame hot pure helpers
+// ---------------------------------------------------------------------------
+
+@budget(max_heap_allocs: 0)
+priv fn budget_frustum_cull(
+    f: Frustum, min_x: f32, min_y: f32, min_z: f32, max_x: f32, max_y: f32, max_z: f32,
+) -> bool {
+    frustum_intersects_aabb(f, min_x, min_y, min_z, max_x, max_y, max_z)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn budget_filter_at(idx: u64) -> f32 {
+    let f = filter_at(idx)
+    f.saturation + f.contrast + f.warmth + f.mono
+}
+
+@budget(max_heap_allocs: 0)
+priv fn budget_push_candidate_capped(
+    mut cands: Vec<EmissiveCandidate>, mut top: LightTopState, cand: EmissiveCandidate,
+    pivot: [f32; 3],
+) -> u64 {
+    push_candidate_capped(mut cands, mut top, cand, pivot)
+    cands.len()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn budget_select_lights_into(
+    cands: Vec<EmissiveCandidate>, eye: [f32; 3], mut picks: Vec<LightPick>,
+    mut out: Vec<gpu.Light>,
+) -> u64 {
+    select_lights_into(cands, eye, mut picks, mut out)
+    out.len()
+}
+
+test "hot-path helpers stay heap-allocation free (@budget max_heap_allocs 0)" {
+    // Frustum culling: the box ahead of the Fly camera passes, the box behind it is culled.
+    let vp = fly_view_proj_fov([24.0f32, 68.0f32, 40.0f32], 0.0f32, 0.0f32, 45.0f32, 16.0f32 / 9.0f32)
+    let fr = frustum_from_vp(vp)
+    assert budget_frustum_cull(fr, 40.0f32, 60.0f32, 32.0f32, 56.0f32, 76.0f32, 48.0f32)
+    assert !budget_frustum_cull(fr, -200.0f32, 60.0f32, 32.0f32, -184.0f32, 76.0f32, 48.0f32)
+
+    // Filter table lookup: all 10 filters return valid values with no heap allocation.
+    let fi: u64 = 0u64
+    while fi < filter_count() {
+        let s = budget_filter_at(fi)
+        assert s > 0.0f32
+        fi += 1u64
+    }
+    assert near(budget_filter_at(1u64), filter_at(1u64).saturation + filter_at(1u64).contrast + filter_at(1u64).warmth + filter_at(1u64).mono)
+
+    // Candidate cap: 600 inserts into a preallocated 512-slot Vec retain exactly the nearest 512.
+    let cands: Vec<EmissiveCandidate> = Vec.with_capacity<EmissiveCandidate>(LIGHT_CANDIDATE_CAP)
+    let top = LightTopState { max_d2: 0.0f32, max_idx: 0u64 }
+    let pivot: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
+    let k: u64 = 0u64
+    while k < 600u64 {
+        let dist: f32 = (600u64 - k).to_f32()
+        let c = EmissiveCandidate {
+            pos: [dist, 0.0f32, 0.0f32], color: [1.0f32, 1.0f32, 1.0f32], radius: 10.0f32,
+            intensity: 1.0f32,
+        }
+        let n = budget_push_candidate_capped(mut cands, mut top, c, pivot)
+        assert n == if k < LIGHT_CANDIDATE_CAP { k + 1u64 } else { LIGHT_CANDIDATE_CAP }
+        k += 1u64
+    }
+    assert cands.len() == LIGHT_CANDIDATE_CAP
+    let ci: u64 = 0u64
+    while ci < cands.len() {
+        assert cands.view_of()[ci].pos[0u64] <= 512.0f32
+        ci += 1u64
+    }
+
+    // Nearest-64 selection into preallocated picks/out Vecs sorts nearest-first, no allocation.
+    let lc: Vec<EmissiveCandidate> = Vec.with_capacity<EmissiveCandidate>(128u64)
+    let li: u64 = 0u64
+    while li < 128u64 {
+        lc.push(EmissiveCandidate {
+            pos: [(li + 1u64).to_f32(), 0.0f32, 0.0f32], color: [1.0f32, 1.0f32, 1.0f32],
+            radius: 10.0f32, intensity: 1.0f32,
+        })
+        li += 1u64
+    }
+    let picks: Vec<LightPick> = Vec.with_capacity<LightPick>(lc.len())
+    let out: Vec<gpu.Light> = Vec.with_capacity<gpu.Light>(LIGHT_UPLOAD_MAX)
+    let eye: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
+    let m = budget_select_lights_into(lc, eye, mut picks, mut out)
+    assert m == LIGHT_UPLOAD_MAX && out.len() == LIGHT_UPLOAD_MAX && picks.len() == 128u64
+    assert near(out.view_of()[0u64].pos[0u64], 1.0f32)
+    assert near(out.view_of()[63u64].pos[0u64], 64.0f32)
 }

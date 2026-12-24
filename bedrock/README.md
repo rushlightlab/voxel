@@ -19,7 +19,7 @@ Java client jar's textures/models via alias mapping (Slice B2/B3).
 | `world.blood` | `level.dat` info, key parsing, subchunk storage decode, compact chunk index, inventory, `is_bedrock_path` |
 | `map.blood` | Bedrock block/state -> Java block-state alias + property mapping, biome ids, coverage report |
 | `bridge.blood` | Chunk decode: subchunks -> `anvil.RawSection` (layers, ordering, biomes, connections), index helpers |
-| `bedrock_tests.blood` | 36 tests: synthetic decoder + mapping/bridge/prefix tests + env-gated (`VOXEL_BEDROCK_DIR`) real-world tests |
+| `bedrock_tests.blood` | 37 tests: synthetic decoder + mapping/bridge/prefix tests + env-gated (`VOXEL_BEDROCK_DIR`) real-world tests |
 | `../tools/bedscan/` | `bedscan` CLI inspector (`--map` coverage report) |
 
 ## Format notes (verified on the five sample worlds)
@@ -188,6 +188,14 @@ as `Store.get` and skip tables outside the prefix using per-table min/max key bo
 entry into a canonical Java block state (`minecraft:<path>` + sorted `(key, value)` properties)
 that `mcdata.BlockStateRegistry` / `mesh.bake_state_compat` can bake. Unknown names pass through
 unchanged (so missing assets show as fallback cubes and are reported); no assets are bundled.
+
+`map_block` is a small dispatcher over out-of-line family helpers (`map_colour_family`,
+`map_old_wood`, `map_old_stone`, `map_plants`, `map_simple_aliases_a/b`, `map_snow_water`,
+`map_pale_oak`, `map_modern_patterns`, `map_axis`, `map_functional_*`), each with a first-byte
+prefilter and `@inline(never)` (rare utility/`pale_oak`/suffix-alias paths are `@cold`). This keeps
+the hot mapping path split into I-cache-sized chunks (static profile: `bedrock.map_block` went from
+76.9 KiB / 12,912 insns to ~3 KiB / ~627 insns; largest helper ~11.3 KiB). The same split approach
+is used by `anvil.flatten_legacy` (per-legacy-id-range helpers).
 
 - **Old-name aliases** (Bedrock pre-flattening / renames): `grass` -> `grass_block`, `planks` ->
   `oak_planks` (by `wood_type`), `log`/`log2` -> `<wood>_log`, `leaves`/`leaves2` ->

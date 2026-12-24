@@ -2143,3 +2143,160 @@ test "is_bedrock_path detects .mcworld files and level.dat+db folders, ignores J
         assert !is_bedrock_path(missing)
     }
 }
+
+@overflow(wrap)
+priv fn t_map_hash_mix(h: u64, s: str) -> u64 {
+    let b: [u8] = s
+    let x = h
+    let i: u64 = 0u64
+    while i < b.len {
+        x = (x ^ b[i].to_u64()) * 1099511628211u64
+        i += 1u64
+    }
+    (x ^ 255u64) * 1099511628211u64
+}
+
+@overflow(wrap)
+priv fn t_map_hash_mark(h: u64, v: u64) -> u64 {
+    (h ^ v) * 1099511628211u64
+}
+
+test "map_block golden hash over branch names and props (characterization)" {
+    let names: [str; 330] = [
+        "barrier", "allow", "deny", "border_block", "structure_void", "chemical_heat",
+        "compound_creator", "lab_table", "material_reducer", "element_constructor", "frame", "glow_frame",
+        "invisible_bedrock", "client_request_placeholder_block", "light_block", "wool", "carpet", "concrete",
+        "concrete_powder", "concretePowder", "stained_glass", "stained_glass_pane", "stained_hardened_clay", "hardened_clay",
+        "planks", "log", "log2", "leaves", "leaves2", "sapling",
+        "wood", "fence", "fence_gate", "wooden_slab", "double_wooden_slab", "wooden_door",
+        "trapdoor", "wooden_button", "wooden_pressure_plate", "grass", "dirt", "sand",
+        "stone", "stonebrick", "monster_egg", "stone_block_slab", "stone_slab", "stone_block_slab2",
+        "stone_slab2", "stone_block_slab3", "stone_slab3", "stone_block_slab4", "stone_slab4", "double_stone_block_slab",
+        "double_stone_slab", "double_stone_block_slab2", "double_stone_slab2", "double_stone_block_slab3", "double_stone_block_slab4", "cobblestone_wall",
+        "sandstone", "red_sandstone", "quartz_block", "purpur_block", "prismarine", "sponge",
+        "yellow_flower", "red_flower", "double_plant", "tallgrass", "double_plant_type", "deadbush",
+        "waterlily", "reeds", "beetroot", "carrots", "potatoes", "wheat",
+        "seagrass", "coral_block", "coral", "coral_fan", "coral_fan_hang2", "coral_fan_hang",
+        "brick_block", "end_bricks", "nether_brick", "red_nether_brick", "end_brick_stairs", "normal_stone_stairs",
+        "normal_stone_slab", "grass_path", "mob_spawner", "noteblock", "melon_block", "lit_pumpkin",
+        "magma", "slime", "web", "seaLantern", "silver_glazed_terracotta", "stonecutter_block",
+        "lit_redstone_lamp", "redstone_lamp", "copper_bulb", "dirt_with_roots", "portal", "tripWire",
+        "trip_wire", "lit_deepslate_redstone_ore", "lit_redstone_ore", "azalea_leaves_flowered", "waxed_copper", "prismarine_bricks_stairs",
+        "undyed_shulker_box", "normal_stone_double_slab", "skull", "standing_sign", "wall_sign", "standing_banner",
+        "wall_banner", "darkoak_wall_sign", "iron_chain", "piston_arm_collision", "sticky_piston_arm_collision", "moving_block",
+        "mangrove_roots", "muddy_mangrove_roots", "pale_moss_block", "pale_moss_carpet", "snow_layer", "snow",
+        "water", "flowing_water", "lava", "flowing_lava", "pale_oak_double_slab", "quartz_pillar",
+        "purpur_pillar", "chain", "basalt", "polished_basalt", "bone_block", "hay_block",
+        "deepslate", "infested_deepslate", "ochre_froglight", "verdant_froglight", "pearlescent_froglight", "oak_log",
+        "spruce_log", "birch_log", "jungle_log", "acacia_log", "dark_oak_log", "mangrove_log",
+        "cherry_log", "stripped_oak_log", "stripped_spruce_log", "stripped_birch_log", "stripped_jungle_log", "stripped_acacia_log",
+        "stripped_dark_oak_log", "stripped_mangrove_log", "stripped_cherry_log", "stripped_bamboo_block", "oak_wood", "spruce_wood",
+        "birch_wood", "jungle_wood", "acacia_wood", "dark_oak_wood", "mangrove_wood", "cherry_wood",
+        "crimson_stem", "warped_stem", "crimson_hyphae", "warped_hyphae", "stripped_crimson_stem", "stripped_warped_stem",
+        "stripped_crimson_hyphae", "stripped_warped_hyphae", "stripped_oak_wood", "stripped_spruce_wood", "stripped_birch_wood", "stripped_jungle_wood",
+        "stripped_acacia_wood", "stripped_dark_oak_wood", "stripped_mangrove_wood", "stripped_cherry_wood", "furnace", "lit_furnace",
+        "blast_furnace", "smoker", "barrel", "bee_nest", "beehive", "chest",
+        "trapped_chest", "ender_chest", "lectern", "loom", "composter", "cauldron",
+        "campfire", "soul_campfire", "lantern", "soul_lantern", "observer", "piston",
+        "sticky_piston", "dispenser", "dropper", "hopper", "end_rod", "ladder",
+        "torch", "soul_torch", "redstone_torch", "unlit_redstone_torch", "powered_repeater", "unpowered_repeater",
+        "powered_comparator", "unpowered_comparator", "redstone_wire", "daylight_detector", "daylight_detector_inverted", "lever",
+        "tripwire", "tripwire_hook", "rail", "detector_rail", "activator_rail", "golden_rail",
+        "anvil", "chipped_anvil", "damaged_anvil", "bell", "grindstone", "big_dripleaf",
+        "small_dripleaf_block", "candle", "chiseled_bookshelf", "sculk_catalyst", "sculk_sensor", "sculk_shrieker",
+        "trial_spawner", "vault", "farmland", "cocoa", "sweet_berry_bush", "bamboo",
+        "bamboo_sapling", "cactus", "sugar_cane", "fire", "soul_fire", "tnt",
+        "scaffolding", "bubble_column", "bed", "mushroom_stem", "brown_mushroom_block", "red_mushroom_block",
+        "command_block", "chain_command_block", "repeating_command_block", "structure_block", "flower_pot", "glow_lichen",
+        "sculk_vein", "vine", "amethyst_cluster", "large_amethyst_bud", "medium_amethyst_bud", "small_amethyst_bud",
+        "budding_amethyst", "pointed_dripstone", "pink_petals", "tall_grass", "large_fern", "sunflower",
+        "lilac", "rose_bush", "peony", "pitcher_plant", "element_42", "light_block_15",
+        "colored_torch_red", "oak_shelf", "pale_oak_shelf", "oak_slab", "oak_double_slab", "stone_bricks_double_slab",
+        "smooth_stone_double_slab", "oak_stairs", "cobblestone_stairs", "oak_fence", "oak_fence_gate", "oak_trapdoor",
+        "oak_door", "stone_button", "stone_pressure_plate", "light_weighted_pressure_plate", "oak_wall", "oak_wall_sign",
+        "oak_wall_banner", "oak_standing_sign", "pale_oak_slab", "pale_oak_stairs", "pale_oak_trapdoor", "pale_oak_fence",
+        "pale_oak_fence_gate", "pale_oak_button", "pale_oak_pressure_plate", "pale_oak_door", "pale_oak_log", "pale_oak_wood",
+        "pale_oak_leaves", "pale_oak_sapling", "pale_oak_planks", "pale_oak_unknown_thing", "red_candle", "blue_candle",
+        "waxed_copper_bulb", "exposed_copper_bulb", "red_nether_bricks_double_slab", "", "not_a_block", "minecraft:",
+    ]
+    let gp: Vec<(str, str)> = []
+    let kv: [str; 184] = [
+        "color", "silver", "wood_type", "spruce", "old_log_type", "birch",
+        "new_log_type", "dark_oak", "old_leaf_type", "jungle", "new_leaf_type", "acacia",
+        "sapling_type", "spruce", "pillar_axis", "x", "stripped_bit", "true",
+        "weirdo_direction", "1", "upside_down_bit", "true", "direction", "2",
+        "minecraft:cardinal_direction", "west", "facing_direction", "4",
+        "minecraft:facing_direction", "up", "minecraft:block_face", "down",
+        "minecraft:vertical_half", "top", "top_slot_bit", "true", "upper_block_bit", "true",
+        "door_hinge_bit", "true", "open_bit", "true", "in_wall_bit", "true",
+        "wall_post_bit", "true", "wall_connection_type_north", "short",
+        "wall_connection_type_east", "tall", "wall_connection_type_south", "short",
+        "wall_connection_type_west", "tall", "button_pressed_bit", "true",
+        "lever_direction", "up_east_west", "redstone_signal", "7", "rail_direction", "3",
+        "rail_data_bit", "true", "multi_face_direction_bits", "37", "vine_direction_bits", "5",
+        "flower_type", "tulip_red", "double_plant_type", "rose", "tall_grass_type", "tall",
+        "growth", "5", "age", "2", "sea_grass_type", "double_top", "coral_color", "red",
+        "dead_bit", "true", "stone_slab_type", "cobblestone", "stone_slab_type_2", "prismarine_dark",
+        "stone_slab_type_3", "end_stone_brick", "stone_slab_type_4", "smooth_quartz",
+        "dirt_type", "coarse", "sand_type", "red", "stone_type", "granite_smooth",
+        "stone_brick_type", "mossy", "monster_egg_stone_type", "cracked_stone_brick",
+        "wall_block_type", "end_brick", "sand_stone_type", "chiseled", "chisel_type", "lines",
+        "prismarine_block_type", "bricks", "sponge_type", "wet", "liquid_depth", "5",
+        "height", "3", "torch_facing_direction", "north", "repeater_delay", "2",
+        "attachment", "hanging", "damage", "very_damaged", "output_subtract_bit", "true",
+        "output_lit_bit", "true", "attached_bit", "true", "powered_bit", "true",
+        "extinguished", "true", "hanging", "true", "lit", "true", "open", "true",
+        "honey_level", "3", "cauldron_liquid", "water", "fill_level", "2",
+        "composter_fill_level", "4", "candles", "2", "big_dripleaf_tilt", "full",
+        "books_stored", "21", "bloom", "true", "can_summon", "true",
+        "trial_spawner_state", "waiting", "moisturized_amount", "5",
+        "bamboo_leaf_size", "large_leaves", "age_bit", "true", "explode_bit", "true",
+        "drag_down", "true", "head_piece_bit", "true", "conditional_bit", "true",
+        "structure_block_type", "load", "dripstone_thickness", "middle",
+        "vertical_direction", "down", "sculk_sensor_phase", "active", "portal_axis", "x",
+    ]
+    let j: u64 = 0u64
+    while j < 184u64 {
+        gp.push((kv[j].clone(), kv[j + 1u64].clone()))
+        j += 2u64
+    }
+    let empty: Vec<(str, str)> = []
+    let h: u64 = 14695981039346656037u64
+    let i: u64 = 0u64
+    while i < 330u64 {
+        let full = "minecraft:${names[i]}"
+        let m0 = map_block(full, empty.view_of())
+        h = t_map_hash_mix(h, m0.name)
+        h = t_map_hash_mark(h, if m0.approx { 1u64 } else { 0u64 })
+        h = t_map_hash_mark(h, if m0.aliased { 1u64 } else { 0u64 })
+        let m1 = map_block(full, gp.view_of())
+        h = t_map_hash_mix(h, m1.name)
+        h = t_map_hash_mark(h, if m1.approx { 1u64 } else { 0u64 })
+        h = t_map_hash_mark(h, if m1.aliased { 1u64 } else { 0u64 })
+        for pr in m1.props.view_of() {
+            h = t_map_hash_mix(h, pr.0)
+            h = t_map_hash_mix(h, pr.1)
+        }
+        h = t_map_hash_mark(h, 251u64)
+        i += 1u64
+    }
+    let odd = [
+        "custom:future_block", "minecraft:air", "minecraft:cave_air", "minecraft:void_air",
+        "minecraft:", "custom:", "minecraft:oak_stairs[weirdo_direction=2]",
+    ]
+    for nm in odd {
+        let m = map_block(nm, gp.view_of())
+        h = t_map_hash_mix(h, m.name)
+        h = t_map_hash_mark(h, if m.approx { 1u64 } else { 0u64 })
+        h = t_map_hash_mark(h, if m.aliased { 1u64 } else { 0u64 })
+        for pr in m.props.view_of() {
+            h = t_map_hash_mix(h, pr.0)
+            h = t_map_hash_mix(h, pr.1)
+        }
+        h = t_map_hash_mark(h, 250u64)
+    }
+    // Characterization hash of every branch name in map.blood with empty and dense property sets;
+    // locks the alias/property table across the helper-split refactor.
+    assert h == 7414538107822381161u64
+}
+

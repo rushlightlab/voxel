@@ -1,2 +1,0 @@
-/// `scene`: scene model — look presets, camera, watermark layers, output frame, shots and .voxel JSON.
-namespace scene

@@ -51,7 +51,7 @@
 //     p1 = (warmth, vignette, aspect, exposure)
 //     p2 = (blur dir x, blur dir y, src texel x, src texel y) for bloom passes; for godray_ps:
 //          p2 = (sun_uv.x, sun_uv.y, sun_visible, screen_aspect)
-//   b1 root CBV: 688 B SceneConstants (inv_view_proj, camera_pos, g_filters, g_grade_tint, g_dof,
+//   b1 root CBV: 720 B SceneConstants (inv_view_proj, camera_pos, g_filters, g_grade_tint, g_dof,
 //                g_tilt, g_extra = emissive/leaf/godray params, g_sky_extra.zw = screen size,
 //                g_water2.y = water_level for the underwater tint, g_clouds/g_particles for the
 //                particles pass, g_lens_sun = sun_uv.x/sun_uv.y/sun_visible/aspect,
@@ -69,42 +69,19 @@
 //
 // Compiled offline to signed SM 6.0 DXIL by gpu/shaders/build.ps1 -> gpu/native/post_dxil.inc.
 
+// Shared scene cbuffer field list + helpers (srgb_to_linear, mist noise, caustics).
+#include "scene_common.hlsli"
+
 cbuffer PostConstants : register(b0) {
     float4 p0; // threshold, intensity, saturation, contrast
     float4 p1; // warmth, vignette, aspect, exposure
     float4 p2; // blur dir x/y, source texel x/y
 };
 
-// Must match VxSceneGpu in gpu/native/vx_internal.h (576 bytes, float4-aligned fields).
+// Must match VxSceneGpu in gpu/native/vx_internal.h (720 bytes, float4-aligned fields):
+// the 544-byte shared prefix (scene_common.hlsli) followed by the post-only 176-byte tail.
 cbuffer PostScene : register(b1) {
-    column_major float4x4 g_light_view_proj;
-    column_major float4x4 g_inv_view_proj;
-    float4 g_camera_pos;
-    float4 g_sun_dir;
-    float4 g_sun_color;
-    float4 g_sky_zenith;
-    float4 g_sky_horizon;
-    float4 g_ground_color;
-    float4 g_fog;
-    float4 g_params;
-    float4 g_post;
-    float4 g_post2;
-    float4 g_moon;
-    float4 g_sky_extra; // x stars, y time_seconds, z screen_w, w screen_h
-    float4 g_backdrop_a;
-    float4 g_backdrop_b;
-    float4 g_mist_color;
-    float4 g_mist;
-    float4 g_filters; // x mono, y lift, z gamma, w halation
-    float4 g_grade_tint;    // rgb = tint multiplier, w = grain
-    float4 g_dof;     // x dof_enabled, y dof_focus, z dof_aperture, w dof_max_blur (px @720p)
-    float4 g_tilt;    // x tilt_shift, yzw reserved
-    float4 g_extra;   // x emissive_gain, y leaf_translucency, z godray_intensity, w godray_decay
-    float4 g_light_info; // x active light count (unused here)
-    float4 g_water;   // x micro_pbr, y water_wave, z water_reflection, w caustics (unused here)
-    float4 g_water2;  // x foam, y water_level (camera below => underwater tint), z fxaa, w reserved
-    float4 g_clouds;  // x cloud_altitude, y cloud_thickness, z particle_kind, w particle_amount
-    float4 g_particles; // x particle_size, y particle_speed, z particle_bokeh, w reserved
+    VX_SCENE_COMMON_CB_FIELDS
     float4 g_lens_sun; // x sun_uv.x, y sun_uv.y, z sun_visible (above horizon/in front/in frame), w aspect
     float4 g_fx;       // x lens_flare, y leak, z leak_phase, w star_filter
     float4 g_pt;       // x pt_samples, y pt_bounces, z path_traced flag, w reserved (layout spacer; post ignores it)
@@ -168,13 +145,8 @@ float3 aces_narkowicz(float3 x) {
     return saturate((x * (a * x + b)) / (x * (c * x + d) + e));
 }
 
-// sRGB OETF / EOTF (used by the display-referred LUT pass and by fxaa_ps).
-float3 srgb_to_linear(float3 c) {
-    float3 lo = c / 12.92;
-    float3 hi = pow((max(c, float3(0.0, 0.0, 0.0)) + 0.055) / 1.055, 2.4);
-    return lerp(hi, lo, step(c, float3(0.04045, 0.04045, 0.04045)));
-}
-
+// sRGB OETF (inverse of the shared srgb_to_linear EOTF; used by the display-referred LUT
+// pass and by fxaa_ps).
 float3 linear_to_srgb(float3 c) {
     float3 x = saturate(c);
     float3 lo = x * 12.92;

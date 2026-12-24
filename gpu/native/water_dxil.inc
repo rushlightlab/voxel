@@ -1,6 +1,7 @@
 // Offline-compiled signed DXIL bytecode for gpu/shaders/water.hlsl.
 // Regenerate with: pwsh -File gpu/shaders/build.ps1 (dxc -T vs_6_0 / ps_6_0 -O3 -WX -Qstrip_debug -Qstrip_reflect).
-// Source SHA-256: dd8ccf5518a59e95a45cc26db455039f517052dcc21f89d315532ed48ba6df0a
+// Source SHA-256: 83ac5c007b7463a87a8734a5ca6b9356189b8717b4eb00785d906fa210a48f8e
+// Shared .hlsli SHA-256: 70f58b5156bca9f55c860b116ba4af32f850b288b806674434ed021afcd93842
 // Runtime startup compiles 0 shaders and loads 0 external shader-compiler DLLs.
 #pragma once
 #include <stdint.h>

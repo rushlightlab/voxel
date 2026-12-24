@@ -1,0 +1,101 @@
+namespace app
+
+// Microbenchmarks for the hot pure app frame-loop helpers: frustum culling, filter table
+// lookup, capped light-candidate insertion and nearest-64 light selection with reusable buffers.
+
+/// 256 AABB-vs-frustum tests per step over a 16x16 grid of chunk-sized boxes around the origin
+/// from a Fly camera looking along +X; counts boxes that pass the cull.
+@overflow(wrap)
+pub fn bench_frustum_cull(mut b: std.perf.Bencher) -> u64 {
+    let vp: [f32; 16] = fly_view_proj_fov([24.0f32, 68.0f32, 40.0f32], 0.0f32, 0.0f32, 45.0f32, 16.0f32 / 9.0f32)
+    let fr: Frustum = frustum_from_vp(vp)
+    let acc: u64 = 0u64
+    while b.step() {
+        let hits: u64 = 0u64
+        let gx: i64 = -8i64
+        while gx < 8i64 {
+            let gz: i64 = -8i64
+            while gz < 8i64 {
+                let x: f32 = gx.to_f32() * 16.0f32
+                let z: f32 = gz.to_f32() * 16.0f32
+                if frustum_intersects_aabb(fr, x, 60.0f32, z, x + 16.0f32, 76.0f32, z + 16.0f32) {
+                    hits = hits + 1u64
+                }
+                gz += 1i64
+            }
+            gx += 1i64
+        }
+        acc = acc.wrapping_add(hits)
+    }
+    acc
+}
+
+/// 1000 filter-table lookups per step (wrapping the 10 built-in filters) with a small numeric
+/// checksum so the table reads stay live.
+@overflow(wrap)
+pub fn bench_filter_at(mut b: std.perf.Bencher) -> u64 {
+    let acc: u64 = 0u64
+    while b.step() {
+        let i: u64 = 0u64
+        while i < 1000u64 {
+            let f = filter_at(i)
+            let v: u64 = ((f.saturation + f.contrast + f.warmth + f.mono) * 1000.0f32).to_u64()
+            acc = acc.wrapping_add(v)
+            i += 1u64
+        }
+    }
+    acc
+}
+
+/// Fills a preallocated 512-slot candidate buffer from 600 block lights nearest-first per step
+/// through `push_candidate_capped` (cap eviction + farthest-candidate rescan).
+@overflow(wrap)
+pub fn bench_push_candidate_capped(mut b: std.perf.Bencher) -> u64 {
+    let cands: Vec<EmissiveCandidate> = Vec.with_capacity<EmissiveCandidate>(LIGHT_CANDIDATE_CAP)
+    let pivot: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
+    let acc: u64 = 0u64
+    while b.step() {
+        cands.clear()
+        let top = LightTopState { max_d2: 0.0f32, max_idx: 0u64 }
+        let k: u64 = 0u64
+        while k < 600u64 {
+            let dist: f32 = (600u64 - k).to_f32()
+            let c = EmissiveCandidate {
+                pos: [dist, 0.0f32, 0.0f32], color: [1.0f32, 1.0f32, 1.0f32], radius: 10.0f32,
+                intensity: 1.0f32,
+            }
+            push_candidate_capped(mut cands, mut top, c, pivot)
+            k += 1u64
+        }
+        acc = acc.wrapping_add(cands.len())
+    }
+    acc
+}
+
+/// Selects the nearest 64 lights out of 512 candidates per step through `select_lights_into`
+/// with preallocated picks/out buffers (sort + 64 light records). The eye shifts each step so
+/// the nearest-set ordering changes.
+@overflow(wrap)
+pub fn bench_light_select_into(mut b: std.perf.Bencher) -> u64 {
+    let cands: Vec<EmissiveCandidate> = Vec.with_capacity<EmissiveCandidate>(LIGHT_CANDIDATE_CAP)
+    let i: u64 = 0u64
+    while i < LIGHT_CANDIDATE_CAP {
+        let a: f32 = i.to_f32() * 0.35f32
+        cands.push(EmissiveCandidate {
+            pos: [std.f32.cos(a) * 40.0f32, 64.0f32 + (i % 5u64).to_f32() * 2.0f32, std.f32.sin(a) * 40.0f32],
+            color: [1.0f32, 0.85f32, 0.6f32], radius: 12.0f32, intensity: 1.0f32,
+        })
+        i += 1u64
+    }
+    let picks: Vec<LightPick> = Vec.with_capacity<LightPick>(cands.len())
+    let out: Vec<gpu.Light> = Vec.with_capacity<gpu.Light>(LIGHT_UPLOAD_MAX)
+    let acc: u64 = 0u64
+    let s: u64 = 0u64
+    while b.step() {
+        let eye: [f32; 3] = [(s % 9u64).to_f32() - 4.0f32, 64.0f32, 0.0f32]
+        select_lights_into(cands, eye, mut picks, mut out)
+        acc = acc.wrapping_add(out.len())
+        s += 1u64
+    }
+    acc
+}
