@@ -345,3 +345,11 @@ test "chunk scan counts blocks, biomes, block entities and versions" {
     assert count(block_entities, "minecraft:sign") == 1u64
     assert (versions.lookup(3465i32) ?? 0u64) == 1u64
 }
+
+test "clean_level_name strips formatting codes and control bytes" {
+    assert clean_level_name("§2§lMosslorn §8- Abandoned City") == "Mosslorn - Abandoned City"
+    assert clean_level_name("  Christmas Island  ") == "Christmas Island"
+    assert clean_level_name("§c§l") == ""
+    assert clean_level_name("Plain name") == "Plain name"
+    assert clean_level_name("Café · Spawn") == "Café · Spawn"
+}

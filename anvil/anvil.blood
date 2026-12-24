@@ -152,6 +152,122 @@ priv fn player_pos(data: nbt.Value) -> (bool, f64, f64, f64) {
     (false, 0.0f64, 0.0f64, 0.0f64)
 }
 
+/// Spawn block position: `SpawnX/Y/Z` at `Data` root (classic), else `spawn.pos[3]` (26.x+).
+priv fn spawn_position(data: nbt.Value) -> [i32; 3] {
+    if data.compound_get("SpawnX") is .Some(_) {
+        return [
+            sub_i64(data, "SpawnX", 0i64).to_i32(),
+            sub_i64(data, "SpawnY", 0i64).to_i32(),
+            sub_i64(data, "SpawnZ", 0i64).to_i32(),
+        ]
+    }
+    let .Some(sp) = data.compound_get("spawn") else {
+        return [0i32, 0i32, 0i32]
+    }
+    let .Some(pos_v) = sp.compound_get("pos") else {
+        return [0i32, 0i32, 0i32]
+    }
+    if pos_v is .List(list) {
+        if list.items.len() >= 3u64 {
+            let x = list.items[0u64].as_f64() ?? 0.0f64
+            let y = list.items[1u64].as_f64() ?? 0.0f64
+            let z = list.items[2u64].as_f64() ?? 0.0f64
+            return [x.to_i32(), y.to_i32(), z.to_i32()]
+        }
+    }
+    if pos_v is .IntArray(arr) {
+        if arr.len() >= 3u64 {
+            return [arr[0u64], arr[1u64], arr[2u64]]
+        }
+    }
+    [0i32, 0i32, 0i32]
+}
+
+/// Player position from the newer `players/data/<uuid>.dat` layout (26.x+), used when the level
+/// has no embedded `Player` tag. Reads the first `.dat` file found there.
+priv fn player_pos_from_dir(world_dir: str) -> Option<(f64, f64, f64)> needs { std.sys.Fs } {
+    let d1 = std.path.join(world_dir, "players")
+    let d2 = std.path.join(d1, "data")
+    let entries = list_dir(d2) catch {
+        e => { let _ = e; return Option.None },
+    }
+    for e in entries {
+        if e.kind is .File {
+            let nm = e.name
+            let len = nm.len()
+            if len > 4u64 && nm[len - 4u64..len] == ".dat" {
+                let raw = read_file(std.path.join(d2, nm)) catch {
+                    e => { let _ = e; Vec.new<u8>() },
+                }
+                if raw.len() == 0u64 { continue }
+                let root = nbt.open(raw, MAX_CHUNK_NBT_BYTES) catch {
+                    e => { let _ = e; continue },
+                }
+                if root.get("Pos") is .Some(pos_v) {
+                    if pos_v is .List(list) {
+                        if list.items.len() >= 3u64 {
+                            let x = list.items[0u64].as_f64() ?? 0.0f64
+                            let y = list.items[1u64].as_f64() ?? 0.0f64
+                            let z = list.items[2u64].as_f64() ?? 0.0f64
+                            return Option.Some((x, y, z))
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Option.None
+}
+
+/// Cleans a `LevelName` for display: strips Minecraft formatting codes (`§` + the code point
+/// that follows, where `§` is U+00A7 = C2 A7 in UTF-8) and ASCII control bytes, then trims
+/// surrounding spaces. Returns "" when nothing printable remains (caller falls back to "World").
+pub fn clean_level_name(s: str) -> str {
+    let bytes: [u8] = s
+    let out: str = ""
+    let n: u64 = bytes.len
+    let i: u64 = 0u64
+    while i < n {
+        let b: u8 = bytes[i]
+        if b == 0xC2u8 && i + 1u64 < n && bytes[i + 1u64] == 0xA7u8 {
+            // Formatting code: skip the two § bytes plus the next UTF-8 code point.
+            i += 2u64
+            if i < n {
+                let c: u8 = bytes[i]
+                let skip: u64 = if (c & 0xF0u8) == 0xF0u8 {
+                    4u64
+                } else if (c & 0xE0u8) == 0xE0u8 {
+                    3u64
+                } else if (c & 0xC0u8) == 0xC0u8 {
+                    2u64
+                } else {
+                    1u64
+                }
+                i += skip
+                if i > n { i = n }
+            }
+            continue
+        }
+        if b < 0x20u8 || b == 0x7Fu8 {
+            i += 1u64
+            continue
+        }
+        let clen: u64 = if (b & 0xF0u8) == 0xF0u8 {
+            4u64
+        } else if (b & 0xE0u8) == 0xE0u8 {
+            3u64
+        } else if (b & 0xC0u8) == 0xC0u8 {
+            2u64
+        } else {
+            1u64
+        }
+        let end: u64 = if i + clen > n { n } else { i + clen }
+        out.push(s[i..end])
+        i = end
+    }
+    std.text.trim(out)
+}
+
 pub fn read_level_info(world_dir: str) -> LevelInfo needs { std.sys.Fs } fails { Error } {
     let raw = read_file(std.path.join(world_dir, "level.dat"))?
     let root = nbt.open(raw, MAX_CHUNK_NBT_BYTES) catch {
@@ -160,15 +276,34 @@ pub fn read_level_info(world_dir: str) -> LevelInfo needs { std.sys.Fs } fails {
     let .Some(data) = root.get("Data") else {
         fail .NotAWorld
     }
-    let (has_player, px, py, pz) = player_pos(data)
+    let (has_player_base, px_base, py_base, pz_base) = player_pos(data)
+    let has_player: bool = has_player_base
+    let px: f64 = px_base
+    let py: f64 = py_base
+    let pz: f64 = pz_base
+    if !has_player_base {
+        // 26.x worlds keep player state in players/data/<uuid>.dat instead of level.dat.
+        if player_pos_from_dir(world_dir) is .Some(p) {
+            let (nx, ny, nz) = p
+            has_player = true
+            px = nx
+            py = ny
+            pz = nz
+        }
+    }
+    let level_name: str = clean_level_name(sub_str(data, "LevelName", ""))
+    if level_name.len() == 0u64 { level_name = "World" }
+    // Classic worlds store SpawnX/Y/Z ints at Data root; the newer world layout (26.x) stores
+    // the spawn as a `spawn` compound with a `pos` double list instead.
+    let spawn_xyz: [i32; 3] = spawn_position(data)
     LevelInfo {
-        name: sub_str(data, "LevelName", ""),
+        name: level_name,
         version_name: version_str(data, "Name", "unknown"),
         data_version: version_id(data),
         seed: seed_of(data),
-        spawn_x: sub_i64(data, "SpawnX", 0i64).to_i32(),
-        spawn_y: sub_i64(data, "SpawnY", 0i64).to_i32(),
-        spawn_z: sub_i64(data, "SpawnZ", 0i64).to_i32(),
+        spawn_x: spawn_xyz[0u64],
+        spawn_y: spawn_xyz[1u64],
+        spawn_z: spawn_xyz[2u64],
         has_player: has_player,
         player_x: px,
         player_y: py,
@@ -222,11 +357,12 @@ pub fn parse_region_name(file_name: str) -> Option<(i32, i32)> {
     .Some((rx.to_i32(), rz.to_i32()))
 }
 
-/// Lists `world_dir/region/*.mca` as region entries (sorted by name via Fs.list).
-pub fn find_regions(world_dir: str) -> Vec<RegionFile> needs { std.sys.Fs } fails { Error } {
-    let dir = std.path.join(world_dir, "region")
-    let entries = list_dir(dir)?
+/// Lists `dir/*.mca` as region entries (empty when the directory is missing or unreadable).
+priv fn collect_regions(dir: str) -> Vec<RegionFile> needs { std.sys.Fs } {
     let out: Vec<RegionFile> = []
+    let entries = std.sys.Fs.list(dir) catch {
+        std.sys.IoError { .. } => { return out },
+    }
     for e in entries {
         if e.kind is .File {
             if parse_region_name(e.name) is .Some(pair) {
@@ -236,6 +372,39 @@ pub fn find_regions(world_dir: str) -> Vec<RegionFile> needs { std.sys.Fs } fail
         }
     }
     out
+}
+
+/// Lists the overworld region entries: `world_dir/region/*.mca` as before, or for the newer
+/// world folder layout (1.21.9+ / 26.x snapshots, where dimensions live in subfolders) under
+/// `world_dir/dimensions/minecraft/overworld/region/*.mca`. Fails with `.Io` when neither
+/// folder can be listed and the classic `region/` folder is absent.
+pub fn find_regions(world_dir: str) -> Vec<RegionFile> needs { std.sys.Fs } fails { Error } {
+    let out = collect_regions(std.path.join(world_dir, "region"))
+    if out.len() > 0u64 { return out }
+    let d1 = std.path.join(world_dir, "dimensions")
+    let d2 = std.path.join(d1, "minecraft")
+    let d3 = std.path.join(d2, "overworld")
+    let d4 = std.path.join(d3, "region")
+    let dims = collect_regions(d4)
+    if dims.len() > 0u64 { return dims }
+    // Preserve the original error when the classic region folder is missing entirely.
+    let dir = std.path.join(world_dir, "region")
+    let _ = list_dir(dir)?
+    out
+}
+
+/// Directory holding the overworld region files: `<world>/region` when it contains any `.mca`
+/// files, else the newer `<world>/dimensions/minecraft/overworld/region`; defaults to the
+/// classic `<world>/region` path.
+pub fn region_dir_of(world_dir: str) -> str needs { std.sys.Fs } {
+    let classic = std.path.join(world_dir, "region")
+    if collect_regions(classic).len() > 0u64 { return classic }
+    let d1 = std.path.join(world_dir, "dimensions")
+    let d2 = std.path.join(d1, "minecraft")
+    let d3 = std.path.join(d2, "overworld")
+    let dims = std.path.join(d3, "region")
+    if collect_regions(dims).len() > 0u64 { return dims }
+    classic
 }
 
 /// One present chunk location inside a region file, in world chunk and byte coordinates.

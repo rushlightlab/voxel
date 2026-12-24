@@ -10,6 +10,20 @@ table in `anvil/flatten.blood`). **187 workspace tests green**, check ok, lint 0
 memory flat (394 MB), RTX 3060 Laptop via own D3D12 device. Legacy worlds still lack `mcdata` legacy asset layout
 (1.8–1.12 jars have no blockstate JSON) — follow-up. Next flagship: DXR path-traced stills.
 
+## Test worlds (community downloads, `C:\Users\Abraham\Downloads\worlds\_extracted\`)
+
+| World | Version | Status (2026-12-23) |
+|---|---|---|
+| CardyCraft Winter Wonderland | 1.20.1 | Primary test world (radius 4/5 = 81/121 chunks, 1.20.4 jar). |
+| Mosslorn v4.0 "Abandoned City" | 1.20.1 | Loads (81 chunks, 803 states, 7 missing models vs 1.20.4 jar, 281 emissive); `§` formatting codes stripped from name; player saved at high sky platform (y≈314). |
+| Skyfrost Tree floating island spawn | 1.21.4 | Loads (81 chunks, 176 states, 1 missing model with 1.21.11 jar, 434 emissive; pivot = spawn 152,107,236); fixed a `brief_text` UTF-8 slice crash and jar series selection. |
+| Monoliths: Remnants // Vol. 1 | 1.21.8 | Loads (81 chunks, 207 states, 21 layers, 0 missing with 1.21.11 jar); map spawn is at (0,−51,0) so use `--shot 1` / `--center` to frame builds. |
+| Hello Neighbor PRE-1 | 26.3 snapshot | Loads (81 chunks, 999 states, 70 emissive, 264k quads at radius 4); new 26.x layout: regions under `dimensions/minecraft/overworld/region/`, `Data.spawn { pos: int[3] }`, player in `players/data/<uuid>.dat`, chunk palettes `{id, properties}` / string entries. 143 missing models because no 26.x jar is installed (pass `--jar` when available). |
+
+Jar resolution: exact world version → newest installed jar with the same release series (`1.21.8` → `1.21.11`,
+numeric comparison) → newest `1.20*` → any. `anvil.find_regions`/`region_dir_of` fall back to the
+`dimensions/minecraft/overworld/region` layout; world names are cleaned of `§` codes and control bytes.
+
 ## Fixed 2026-12-23: interactive memory leak / crash on Render 4K
 
 The live app leaked ~140–600 MB/s (world ~1 MB/frame, demo gradient ~270 KB/frame) and eventually trapped

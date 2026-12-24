@@ -150,8 +150,73 @@ priv fn read_biomes(map: Map<str, nbt.Value>) -> (bool, Vec<str>, Vec<u16>) {
     (false, palette, out)
 }
 
-/// Reads a palette entry compound (`Name` string + optional `Properties` compound) into a
-/// `RawState` with properties sorted by key. Shared by 1.13-1.17 `Palette` and 1.18+ palettes.
+/// Parses a string palette entry: `minecraft:name` or `minecraft:name[k=v,k=v]` (the newer
+/// string-palette form used by 26.x chunk sections). Properties come back sorted by key.
+priv fn parse_state_string(s: str) -> RawState {
+    let b: [u8] = s
+    let n: u64 = b.len
+    let lb: u64 = n
+    let i: u64 = 0u64
+    while i < n {
+        if b[i] == 0x5Bu8 {
+            lb = i
+            break
+        }
+        i += 1u64
+    }
+    let name: str = s[0u64..lb].clone()
+    let props: Vec<(str, str)> = []
+    if lb + 1u64 < n {
+        let end: u64 = n
+        if b[n - 1u64] == 0x5Du8 { end = n - 1u64 }
+        let p: u64 = lb + 1u64
+        while p < end {
+            let eq: u64 = end
+            let j: u64 = p
+            while j < end {
+                if b[j] == 0x3Du8 {
+                    eq = j
+                    break
+                }
+                j += 1u64
+            }
+            if eq < end {
+                let k: str = s[p..eq].clone()
+                let vs: u64 = eq + 1u64
+                let ve: u64 = vs
+                while ve < end && b[ve] != 0x2Cu8 { ve += 1u64 }
+                props.push((k, s[vs..ve].clone()))
+                p = ve + 1u64
+            } else {
+                p = end
+            }
+        }
+        props.sort_by(|a: (str, str), b2: (str, str)| -> Ordering { a.0.cmp(b2.0) })
+    }
+    RawState { name: name, props: props }
+}
+
+/// Appends a property compound's (key, value) pairs sorted by key to `props`.
+priv fn read_props_map(pm: Map<str, nbt.Value>, mut props: Vec<(str, str)>) {
+    let keys: Vec<str> = Vec.with_capacity<str>(pm.len())
+    for k in pm.keys_view() {
+        keys.push(k.clone())
+    }
+    keys.sort_by(|a: str, b: str| -> Ordering { a.cmp(b) })
+    for k in keys {
+        match pm.get_view(k) {
+            .Some(v) => {
+                let val: str = v.as_str() ?? ""
+                props.push((k.clone(), val))
+            },
+            .None => {}
+        }
+    }
+}
+
+/// Reads a palette entry compound or a plain string entry into a `RawState` with properties
+/// sorted by key. Handles the classic `{Name, Properties}` compounds (1.13-1.21), the newer
+/// `{id, properties}` compounds and plain string entries (26.x chunk sections).
 priv fn read_raw_state(item: nbt.Value) -> RawState {
     let name: str = ""
     let props: Vec<(str, str)> = []
@@ -161,28 +226,35 @@ priv fn read_raw_state(item: nbt.Value) -> RawState {
                 .Some(nv) => {
                     name = nv.as_str() ?? ""
                 },
-                .None => {}
-            }
-            match map.get_view("Properties") {
-                .Some(pv) => {
-                    if pv is .Compound(pm) {
-                        let keys: Vec<str> = Vec.with_capacity<str>(pm.len())
-                        for k in pm.keys_view() {
-                            keys.push(k.clone())
-                        }
-                        keys.sort_by(|a: str, b: str| -> Ordering { a.cmp(b) })
-                        for k in keys {
-                            match pm.get_view(k) {
-                                .Some(v) => {
-                                    let val: str = v.as_str() ?? ""
-                                    props.push((k.clone(), val))
-                                },
-                                .None => {}
-                            }
-                        }
+                .None => {
+                    // 26.x palette entries use lowercase `id` / `properties` keys.
+                    match map.get_view("id") {
+                        .Some(nv) => {
+                            name = nv.as_str() ?? ""
+                        },
+                        .None => {}
                     }
-                },
-                .None => {}
+                }
+            }
+            if map.get_view("Properties") is .Some(pv) {
+                if pv is .Compound(pm) {
+                    read_props_map(pm, mut props)
+                }
+            } else if map.get_view("properties") is .Some(pv) {
+                if pv is .Compound(pm) {
+                    read_props_map(pm, mut props)
+                }
+            }
+        },
+        .Str(s) => {
+            // Newer (26.x) palettes store entries as plain strings instead of {Name, Properties}.
+            let st = parse_state_string(s)
+            name = st.name.clone()
+            let pi: u64 = 0u64
+            while pi < st.props.len() {
+                let pr = st.props.view_of()[pi]
+                props.push((pr.0.clone(), pr.1.clone()))
+                pi += 1u64
             }
         },
         _ => {}
