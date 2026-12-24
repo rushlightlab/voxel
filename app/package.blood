@@ -5,6 +5,7 @@ Package {
     deps: [
         Dep { name: "gpu", allow_ffi: true }
         Dep { name: "anvil" }
+        Dep { name: "bedrock" }
         Dep { name: "mcdata" }
         Dep { name: "mesh" }
         Dep { name: "scene" }

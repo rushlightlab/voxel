@@ -23,6 +23,9 @@ struct Options {
     block_x: i32,
     block_z: i32,
     block_y: i32,
+    dump_states: bool,
+    map: bool,
+    jar: str,
 }
 
 priv fn num(v: u64) -> str {
@@ -103,7 +106,7 @@ priv fn parse_u64_arg(s: str) -> Option<u64> {
 }
 
 priv fn usage() -> str {
-    return "usage: bedscan <bfworld.mcworld|world-folder> [--top N] [--chunks CX CZ] [--blocks CX CZ [Y]] [--errors N]\n"
+    return "usage: bedscan <world.mcworld|world-folder> [--top N] [--chunks CX CZ] [--blocks CX CZ [Y]] [--errors N] [--states] [--map [--jar PATH]]\n"
 }
 
 priv fn parse_args(args: Vec<str>) -> Result<Options, str> {
@@ -119,6 +122,9 @@ priv fn parse_args(args: Vec<str>) -> Result<Options, str> {
         block_x: 0i32,
         block_z: 0i32,
         block_y: 0i32,
+        dump_states: false,
+        map: false,
+        jar: "",
     }
     let mut_have_path = false
     let i: u64 = 0u64
@@ -129,6 +135,16 @@ priv fn parse_args(args: Vec<str>) -> Result<Options, str> {
             if i + 1u64 >= n { return .Err("--top needs a number") }
             let .Some(v) = parse_u64_arg(args[i + 1u64]) else { return .Err("--top needs a number") }
             opts.top = v
+            i += 2u64
+        } else if a == "--states" {
+            opts.dump_states = true
+            i += 1u64
+        } else if a == "--map" {
+            opts.map = true
+            i += 1u64
+        } else if a == "--jar" {
+            if i + 1u64 >= n { return .Err("--jar needs a path") }
+            opts.jar = args[i + 1u64].clone()
             i += 2u64
         } else if a == "--errors" {
             if i + 1u64 >= n { return .Err("--errors needs a number") }
@@ -463,6 +479,142 @@ priv fn blocks_dump(mut out: str, world: bedrock.World, cx: i32, cz: i32, y: i32
     return 0u8
 }
 
+priv fn pct1(a: u64, b: u64) -> str {
+    if b == 0u64 { return "0.0" }
+    let p = a * 1000u64 / b
+    let whole = p / 10u64
+    let frac = p % 10u64
+    "${whole}.${frac}"
+}
+
+priv fn find_map_jar(jar_arg: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    if jar_arg.len() > 0u64 { return jar_arg.clone() }
+    let .Some(appdata) = std.sys.Env.var("APPDATA") else {
+        return ""
+    }
+    let mc = std.path.join(appdata, ".minecraft")
+    let versions = std.path.join(mc, "versions")
+    let exact = std.path.join(std.path.join(versions, "1.20.4"), "1.20.4.jar")
+    if std.sys.Fs.exists(exact) catch { std.sys.IoError { .. } => false } {
+        return exact
+    }
+    let entries = std.sys.Fs.list(versions) catch {
+        std.sys.IoError { .. } => return "",
+    }
+    let best_name: str = ""
+    let best_path: str = ""
+    for e in entries {
+        let name = e.name
+        if name.starts_with("1.20") {
+            let p = std.path.join(std.path.join(versions, name), "${name}.jar")
+            if std.sys.Fs.exists(p) catch { std.sys.IoError { .. } => false } {
+                if best_path.len() == 0u64 || name.cmp(best_name) is Ordering.Greater {
+                    best_name = name.clone()
+                    best_path = p
+                }
+            }
+        }
+    }
+    if best_path.len() > 0u64 { return best_path }
+    for e in entries {
+        let name = e.name
+        let p = std.path.join(std.path.join(versions, name), "${name}.jar")
+        if std.sys.Fs.exists(p) catch { std.sys.IoError { .. } => false } {
+            return p
+        }
+    }
+    ""
+}
+
+priv fn map_section(mut out: str, inv: bedrock.Inventory, jar_arg: str) needs { std.sys.Fs, std.sys.Env } {
+    let jar = find_map_jar(jar_arg)
+    if jar.len() == 0u64 {
+        line(mut out, "  mapping: skipped (no Java client jar found; pass --jar PATH)")
+        return
+    }
+    let raw = std.sys.Fs.read(jar) catch {
+        std.sys.IoError { .. } => {
+            line(mut out, "  mapping: skipped (could not read ${jar})")
+            return
+        },
+    }
+    let known_opt = bedrock.known_names_from_jar(raw.view_of())
+    let known = match known_opt {
+        .Some(k) => k,
+        .None => {
+            line(mut out, "  mapping: skipped (not a readable client jar: ${jar})")
+            return
+        },
+    }
+    let rep = bedrock.map_report(inv, known)
+    line(mut out, "  mapping: jar ${jar} (${num(bedrock.KnownNames.len(known))} Java blockstates)")
+    let cov = rep.total_cells - rep.unmapped_cells
+    line(mut out, "  mapping coverage: ${num(rep.total_cells)} visible non-air cells, exact ${num(rep.exact_cells)} (${pct1(rep.exact_cells, rep.total_cells)}%), default-state ${num(rep.default_cells)} (${pct1(rep.default_cells, rep.total_cells)}%), unmapped ${num(rep.unmapped_cells)} (${pct1(rep.unmapped_cells, rep.total_cells)}%), coverage ${pct1(cov, rep.total_cells)}%")
+    line(mut out, "  mapping states: ${num(rep.distinct_states)} distinct, exact ${num(rep.exact_states)}, default-state ${num(rep.default_states)}, unmapped ${num(rep.unmapped_states)}")
+    if rep.unmapped.len() == 0u64 {
+        line(mut out, "  unmapped models: none")
+    } else {
+        let ul: str = "  unmapped models: ${num(rep.unmapped.len())} distinct, top:"
+        let ui: u64 = 0u64
+        while ui < rep.unmapped.len() && ui < 16u64 {
+            let u = rep.unmapped.view_of()[ui]
+            ul.push(" ${u.bedrock}->${u.java} ${num(u.cells)}")
+            ui += 1u64
+        }
+        if rep.unmapped.len() > 16u64 { ul.push(", ...") }
+        line(mut out, ul)
+    }
+    if rep.missing.len() == 0u64 {
+        line(mut out, "  unbaked states: none")
+    } else {
+        let ml: str = "  unbaked states: ${num(rep.missing.len())} distinct (${num(rep.missing_cells)} cells), top:"
+        let mi: u64 = 0u64
+        while mi < rep.missing.len() && mi < 12u64 {
+            let u = rep.missing.view_of()[mi]
+            ml.push(" ${u.java} [${u.example}] ${num(u.cells)}")
+            mi += 1u64
+        }
+        if rep.missing.len() > 12u64 { ml.push(", ...") }
+        line(mut out, ml)
+    }
+    // Biomes: map Bedrock ids to Java names and aggregate cells.
+    let bnames: Map<str, u64> = Map.new()
+    let bkeys = inv.biomes.keys_view()
+    let bi: u64 = 0u64
+    while bi < bkeys.len() {
+        let id = bkeys[bi].to_i64()
+        let c = inv.biomes.lookup(bkeys[bi]) ?? 0u64
+        let nm = bedrock.biome_name(id)
+        let prev = bnames.lookup(nm) ?? 0u64
+        bnames.insert(nm.clone(), prev + c)
+        bi += 1u64
+    }
+    let bl: Vec<NameCount> = []
+    let bnks = bnames.keys_view()
+    let bj: u64 = 0u64
+    while bj < bnks.len() {
+        bl.push(NameCount { count: bnames.lookup(bnks[bj]) ?? 0u64, name: bnks[bj].clone() })
+        bj += 1u64
+    }
+    bl.sort_by(|a: NameCount, b: NameCount| -> Ordering {
+        if a.count > b.count {
+            Ordering.Less
+        } else if a.count < b.count {
+            Ordering.Greater
+        } else {
+            a.name.cmp(b.name)
+        }
+    })
+    let bline: str = "  mapping biomes:"
+    let bk: u64 = 0u64
+    while bk < bl.len() && bk < 8u64 {
+        bline.push(" ${bl[bk].name} ${num(bl[bk].count)}")
+        bk += 1u64
+    }
+    if bl.len() == 0u64 { bline.push(" (none)") }
+    line(mut out, bline)
+}
+
 pub fn main() -> u8 {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.Clock.Live } {
         run()
@@ -685,6 +837,19 @@ fn run() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } {
     let ms_t = (t4 - t0) / 1_000_000u64
     line(mut out, "  timings: container ${num(ms_c)} ms, level.dat ${num(ms_l)} ms, db open ${num(ms_d)} ms, scan ${num(ms_s)} ms, total ${num(ms_t)} ms")
 
+    if opts.map {
+        map_section(mut out, inv, opts.jar)
+    }
+    if opts.dump_states {
+        let st: Vec<str> = []
+        for sk0 in inv.state_list {
+            st.push(sk0.clone())
+        }
+        st.sort_by(|a: str, b: str| -> Ordering { a.cmp(b) })
+        for sk in st {
+            line(mut out, "  state: ${sk}")
+        }
+    }
     if opts.has_chunks {
         let rc = chunk_dump(mut out, world, index, opts.chunk_x, opts.chunk_z)
         if rc != 0u8 { return rc }

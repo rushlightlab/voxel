@@ -22,6 +22,7 @@ pub const HOME_RECENT_GAP: f32 = 6.0f32
 pub enum HomeAction {
     None,
     OpenFolder,
+    OpenMcworld,
     OpenDemo,
     OpenRecent {
         idx: u64
@@ -77,6 +78,7 @@ pub struct HomeLayout {
     pub hint1_y: f32,
     pub hint2_y: f32,
     pub open_btn: Rect,
+    pub mcworld_btn: Rect,
     pub demo_btn: Rect,
     pub error_y: f32,
     pub recent_header_y: f32,
@@ -121,8 +123,9 @@ pub fn home_layout(w: f32, h: f32, has_error: bool, recent_n: u64) -> HomeLayout
     let hint1_y: f32 = y
     let hint2_y: f32 = y + 17.0f32
     y += 2.0f32 * 17.0f32 + 20.0f32
-    let open_btn = Rect.new(inner_x, y, 152.0f32, 36.0f32)
-    let demo_btn = Rect.new(inner_x + 152.0f32 + 10.0f32, y, 176.0f32, 36.0f32)
+    let open_btn = Rect.new(inner_x, y, 132.0f32, 36.0f32)
+    let mcworld_btn = Rect.new(inner_x + 132.0f32 + 8.0f32, y, 168.0f32, 36.0f32)
+    let demo_btn = Rect.new(inner_x + 132.0f32 + 8.0f32 + 168.0f32 + 8.0f32, y, 176.0f32, 36.0f32)
     y += 36.0f32
     let error_y: f32 = y + 10.0f32
     if has_error { y += 10.0f32 + 18.0f32 }
@@ -154,6 +157,7 @@ pub fn home_layout(w: f32, h: f32, has_error: bool, recent_n: u64) -> HomeLayout
         hint1_y: hint1_y,
         hint2_y: hint2_y,
         open_btn: open_btn,
+        mcworld_btn: mcworld_btn,
         demo_btn: demo_btn,
         error_y: error_y,
         recent_header_y: recent_header_y,
@@ -186,6 +190,9 @@ pub fn home_on_event(mut hs: HomeState, ev: gpu.Event, lo: HomeLayout) -> HomeAc
             if button == gpu.MOUSE_LEFT {
                 if hit(lo.open_btn, hs.mouse_x, hs.mouse_y) {
                     return HomeAction.OpenFolder
+                }
+                if hit(lo.mcworld_btn, hs.mouse_x, hs.mouse_y) {
+                    return HomeAction.OpenMcworld
                 }
                 if hit(lo.demo_btn, hs.mouse_x, hs.mouse_y) {
                     return HomeAction.OpenDemo
@@ -260,6 +267,9 @@ pub fn draw_home(
     primary_button(
         app, th, mut b, lo.open_btn.x, lo.open_btn.y, lo.open_btn.w, lo.open_btn.h, "Open folder…",
         PressState { hovered: home_hovered(hs, lo.open_btn), pressed: false },
+    )
+    home_quiet_button(
+        app, th, mut b, lo.mcworld_btn, "Open .mcworld…", home_hovered(hs, lo.mcworld_btn),
     )
     home_quiet_button(
         app, th, mut b, lo.demo_btn, "Try the demo scene", home_hovered(hs, lo.demo_btn),

@@ -757,6 +757,10 @@ pub struct Inventory {
     pub max_y: i32,
     pub blocks: Map<str, u64>,
     pub states: Set<str>,
+    /// Canonical state keys in first-seen order (sorted dump helper for CLIs/reports).
+    pub state_list: Vec<str>,
+    /// Cell count per canonical state key (`name[k=v,...]`) across all decoded layers.
+    pub state_counts: Map<str, u64>,
     pub runtime_ids: Map<i32, u64>,
     pub runtime_blocks: u64,
     pub air_cells: u64,
@@ -786,6 +790,8 @@ pub fn new_inventory() -> Inventory {
         max_y: 0i32,
         blocks: Map.new<str, u64>(),
         states: Set.new<str>(),
+        state_list: Vec.new<str>(),
+        state_counts: Map.new<str, u64>(),
         runtime_ids: Map.new<i32, u64>(),
         runtime_blocks: 0u64,
         air_cells: 0u64,
@@ -844,13 +850,23 @@ priv fn count_layer(mut inv: Inventory, layer: BlockLayer) {
                 inv.runtime_blocks += c
                 bump_i32(mut inv.runtime_ids, def.runtime_id, c)
                 let sk = def.state_key()
-                let _ = inv.states.insert(move sk)
+                if !inv.states.contains(sk) {
+                    inv.states.insert(sk.clone())
+                    inv.state_list.push(sk.clone())
+                }
+                let sc = inv.state_counts.lookup(sk) ?? 0u64
+                inv.state_counts.insert(sk, sc + c)
             } else {
                 let nm = def.name
                 bump_name(mut inv.blocks, nm, c)
                 if is_air_name(nm) { inv.air_cells += c }
                 let sk = def.state_key()
-                let _ = inv.states.insert(move sk)
+                if !inv.states.contains(sk) {
+                    inv.states.insert(sk.clone())
+                    inv.state_list.push(sk.clone())
+                }
+                let sc = inv.state_counts.lookup(sk) ?? 0u64
+                inv.state_counts.insert(sk, sc + c)
             }
         }
         i += 1u64

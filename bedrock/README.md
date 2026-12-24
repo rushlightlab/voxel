@@ -2,21 +2,25 @@
 
 Pure-Blood, read-only access to Bedrock worlds: a `.mcworld` zip container or an extracted world
 folder (`level.dat` + `db/`). Decodes LE-NBT metadata, the LevelDB store (SSTables, WAL,
-MANIFEST), chunk keys, subchunk block storage, block-entity/biome summaries and produces a chunk
-index for streaming. No rendering, asset packs or app integration yet.
+MANIFEST), chunk keys, subchunk block storage, block-entity/biome summaries, maps Bedrock blocks
+and states to Java block states for the existing Java asset/model pipeline, and converts chunks
+to `anvil.RawSection`s for rendering. `.mcworld` files and folders render in `voxel.exe` with the
+Java client jar's textures/models via alias mapping (Slice B2/B3).
 
 ## Files
 
 | File | Role |
 |---|---|
-| `package.blood` | Package `bedrock` (depends on first-party `zip`; tests get `.Fs` + `.Env`) |
+| `package.blood` | Package `bedrock` (depends on first-party `zip` + workspace `anvil`/`mcdata`; tests get `.Fs` + `.Env`) |
 | `le_nbt.blood` | Bounded little-endian NBT tree + `parse_level_dat` (8-byte header or bare root) |
 | `snappy.blood` | Bounded raw Snappy block decoder (LevelDB compression type 1) |
-| `leveldb.blood` | Read-only SSTable / WAL / MANIFEST reader, streaming merge, point lookup |
+| `leveldb.blood` | Read-only SSTable / WAL / MANIFEST reader, streaming merge, point lookup (per-table key bounds) |
 | `container.blood` | Folder / `.mcworld` zip / in-memory container with junk filtering |
-| `world.blood` | `level.dat` info, key parsing, subchunk storage decode, chunk index, inventory |
-| `bedrock_tests.blood` | 23 synthetic + env-gated (`VOXEL_BEDROCK_DIR`) tests |
-| `../tools/bedscan/` | `bedscan` CLI inspector |
+| `world.blood` | `level.dat` info, key parsing, subchunk storage decode, chunk index, inventory, `is_bedrock_path` |
+| `map.blood` | Bedrock block/state -> Java block-state alias + property mapping, biome ids, coverage report |
+| `bridge.blood` | Chunk decode: subchunks -> `anvil.RawSection` (layers, ordering, biomes, connections), index helpers |
+| `bedrock_tests.blood` | 30 tests: synthetic decoder + mapping/bridge tests + env-gated (`VOXEL_BEDROCK_DIR`) real-world tests |
+| `../tools/bedscan/` | `bedscan` CLI inspector (`--map` coverage report) |
 
 ## Format notes (verified on the five sample worlds)
 
@@ -157,18 +161,135 @@ counts, version histogram, decoded/error counts, block/count map, distinct canon
 air cells, biome histogram, block-entity ids and entity/pending-tick/other record counts.
 `Store.get(chunk_key(...))` fetches any individual record (e.g. one subchunk) on demand.
 
+## Slice B2: Bedrock -> Java state mapping (`map.blood`)
+
+`map_block(name, props) -> MappedState { name, props, approx, aliased }` turns a Bedrock palette
+entry into a canonical Java block state (`minecraft:<path>` + sorted `(key, value)` properties)
+that `mcdata.BlockStateRegistry` / `mesh.bake_state_compat` can bake. Unknown names pass through
+unchanged (so missing assets show as fallback cubes and are reported); no assets are bundled.
+
+- **Old-name aliases** (Bedrock pre-flattening / renames): `grass` -> `grass_block`, `planks` ->
+  `oak_planks` (by `wood_type`), `log`/`log2` -> `<wood>_log`, `leaves`/`leaves2` ->
+  `<wood>_leaves`, `stonebrick` -> `stone_bricks` variants, `stained_hardened_clay` + `color` ->
+  `<color>_terracotta`, `wool`/`carpet`/`concrete`/`concretePowder`/`stained_glass`/
+  `stained_glass_pane` + `color` -> coloured modern ids, `brick_block` -> `bricks`,
+  `snow_layer` -> `snow` (layers), `snow` -> `snow_block`, `grass_path` -> `dirt_path`,
+  `mob_spawner` -> `spawner`, `noteblock` -> `note_block`, `melon_block` -> `melon`,
+  `lit_pumpkin` -> `jack_o_lantern`, `magma` -> `magma_block`, `slime` -> `slime_block`,
+  `web` -> `cobweb`, `waterlily` -> `lily_pad`, `reeds` -> `sugar_cane`, `deadbush` ->
+  `dead_bush`, `dirt_with_roots` -> `rooted_dirt`, `seaLantern` -> `sea_lantern`,
+  `silver_glazed_terracotta` -> `light_gray_glazed_terracotta`, `stonecutter_block` ->
+  `stonecutter`, `lit_redstone_lamp`/`redstone_lamp` -> `redstone_lamp[lit=...]`, `portal` ->
+  `nether_portal[axis=...]`, `end_bricks` -> `end_stone_bricks`, `nether_brick` ->
+  `nether_bricks`, `iron_chain` -> `chain`, `waxed_copper` -> `waxed_copper_block`,
+  `moving_block`/piston arm collisions -> `moving_piston`, etc.
+- **Coloured / typed block fans**: `wool`/`carpet`/`concrete`/`concrete_powder`/`stained_glass`/
+  `stained_glass_pane`/`stained_hardened_clay` by `color` (silver -> light_gray);
+  `stone_slab_type` / `_2` / `_3` / `_4` + `double_stone_block_slab*`; `cobblestone_wall`
+  `wall_block_type`; `stone_type`; `dirt_type`; `sand_type`; `sand_stone_type`;
+  `quartz_block`/`purpur_block` `chisel_type`; `prismarine` `prismarine_block_type`;
+  `sponge_type`; `monster_egg` `monster_egg_stone_type`; `coral_color` + `dead_bit`;
+  `flower_type`; `double_plant_type`; `tall_grass_type`; `sea_grass_type`;
+  `monster_egg_stone_type`; wood families by `wood_type`/`old_log_type`/`new_log_type`/
+  `old_leaf_type`/`new_leaf_type`/`sapling_type`; modern `*_double_slab` /
+  `*_double_cut_copper_slab` -> slab `type=double`; `pale_oak_*` (1.21.4) approximate to oak;
+  `*_copper_bulb` -> `redstone_lamp`; `element_*`/chemistry/education blocks, `barrier`, `allow`,
+  `deny`, `border_block`, `light_block*`, `structure_void`, `frame`/`glow_frame` -> `air`.
+- **Geometry properties**: stairs `weirdo_direction` -> `facing`, `upside_down_bit` -> `half`,
+  `shape=straight`; slabs `minecraft:vertical_half`/`top_slot_bit` -> `type`;
+  doors `direction`/`minecraft:cardinal_direction` -> `facing`, `upper_block_bit` -> `half`,
+  `door_hinge_bit` -> `hinge`, `open_bit` -> `open`; trapdoors/fence gates; buttons
+  (`facing_direction` 0..5 -> `face` + `facing`, `button_pressed_bit` -> `powered`); pressure
+  plates (`redstone_signal` -> `powered`/`power`); walls (`wall_post_bit` -> `up`,
+  `wall_connection_type_*` short -> low / tall -> tall); `pillar_axis` -> `axis`;
+  `liquid_depth` -> `level`; crops `growth` -> `age`; `snow_layer` `height` -> `layers`;
+  `fire`/`soul_fire` connection booleans; `redstone_wire` `redstone_signal` -> `power`;
+  repeaters/comparators/rails/levers/tripwires/daylight detectors; `campfire` `extinguished` ->
+  `lit`; candles `candles` 0..3 -> 1..4; `chiseled_bookshelf` `books_stored` bits -> slot
+  occupancy; `multi_face_direction_bits`/`vine_direction_bits` -> face booleans; `cocoa`,
+  `big_dripleaf`, `small_dripleaf_block`, `sculk_*`, `trial_spawner`, `bamboo`, `farmland`,
+  `beetroot` -> `beetroots`, `pitcher_plant`/tall plants `upper_block_bit` -> `half`, etc.
+- **Approximations documented**: `weirdo_direction`/`direction` 0..3 -> east/west/south/north
+  (chosen by probing fence gates against adjacent fences in a sample world; stairs verified on
+  renders); fence/glass-pane/iron-bar sides are synthesized from same-section neighbours in the
+  bridge (cross-chunk border segments may remain posts); Java states requiring properties that
+  Bedrock does not store get Java defaults; `pink_petals` emits the literal `flower_amount=1|2|3|4`
+  OR-value because mcdata's multipart matcher compares strings verbatim; empty walls (no post,
+  no sides) map to air instead of an unbaked cube; bedrock `snow` is the full snow block while
+  `snow_layer` is the layered `snow` block.
+- **Biomes**: `biome_name(id)` maps classic Bedrock biome ids 0..50 to Java biome names used by
+  `mcdata.Tints` / `mesh.TintLookup`; 1.18+ / unknown ids fall back to `minecraft:plains`. The
+  bridge picks the dominant surface biome id from Data3D's first 512 bytes (256 LE u16 ids), else
+  legacy Data2D's 256 trailing u8 ids, and attaches it uniformly to every section of the chunk
+  (per-cell 3D biomes are deferred).
+- **Report** (`map_report(inv, known)` + `bedscan --map`): exact (mapped + bakes), default-state
+  (mapped with approximations), unmapped (no Java blockstate -> missing model), plus a separate
+  `missing` list of mapped states that exist as blockstates but do not bake a model. Coverage is
+  over visible non-air cells (air and invisible utility blocks excluded).
+
+### Mapping coverage (Java 1.20.4 jar, 1060 blockstates; `bedscan --map`)
+
+| World | Visible non-air cells | Exact | Default-state | Unmapped | Coverage | Missing models |
+|---|---|---|---|---|---|---|
+| The-Great-Cheese-II | 3,957,967 | 99.6% | 0.3% | 0.0% | 100.0% | none |
+| suburban-house-52272 | 286,804 | 99.6% | 0.1% | 0.1% (556 cells, 69 `sf_afm:*` addon names) | 99.8% | addon names (no Java models) |
+| Squid-Game-v16.2 | 46,039,984 | 99.8% | 0.1% | 0.0% | 100.0% | none |
+| Metro_Industria | 62,733 | 99.1% | 0.8% | 0.0% | 100.0% | none |
+| zelda v1.20 | 782,283,147 | 99.9% | 0.0% | 0.0% | 100.0% | none |
+
+## Slice B2/B3: chunk bridge (`bridge.blood`)
+
+```blood
+pub struct DecodedChunk { sections: Vec<anvil.RawSection>, subchunks_seen, subchunks_ok,
+    subchunks_failed, runtime_palettes, skipped_air, has_legacy_terrain, biome_id, biome_name }
+pub fn decode_chunk(world: World, index: ChunkIndex, cx: i32, cz: i32, dim: i32) -> DecodedChunk
+pub fn chunk_biome(world: World, cx, cz, dim) -> (i32, str)
+pub fn chunk_is_decodable(index, cx, cz, dim) -> bool
+pub fn region_has_decodable(index, min_cx, max_cx, min_cz, max_cz, dim) -> bool
+pub fn nearest_decodable_chunk(index, cx, cz, dim) -> Option<(i32, i32)>
+pub fn overworld_chunk_kinds(index) -> (decodable, legacy_only)
+pub fn nearby_top_subchunk(index, cx, cz, rad, dim) -> Option<i32>
+pub fn is_bedrock_path(path: str) -> bool needs { std.sys.Fs }
+```
+
+- Iterates the chunk's SubChunkPrefix records from `ChunkIndex.chunk_ys_of` + `Store.get`, decodes
+  v8/v9 payloads, maps layer 0 blocks and layer 1 extra blocks through `map_block` (combined
+  deduped palette; **layer 1 is used only when layer 0 is air**, so air+water becomes water,
+  waterlogged blocks keep layer 0, and water+other keeps layer 0), emits `RawSection`s in vanilla
+  order `y*256 + z*16 + x` with subchunk y as the section Y, marks single-state sections uniform,
+  skips all-air sections, and attaches the uniform chunk biome (`biome_uniform = true`).
+- **Fence / glass-pane / iron-bar connection synthesis**: palette entries for `*_fence`, `*_glass_pane`
+  and `iron_bars` get `north/east/south/west` booleans from their same-section neighbours (also
+  covering cells already rewritten to connected variants).
+- Runtime-id palettes are treated as air and counted (`runtime_palettes`); legacy-only chunks
+  (no decodable SubChunkPrefix, `LegacyTerrain` 0x30 only) return no sections with
+  `has_legacy_terrain = true` and are skipped/counted by the app.
+- `is_bedrock_path`: existing `.mcworld` file (case-insensitive suffix) or a folder whose root /
+  single wrapper folder holds `level.dat` + `db/`; Java-style folders with only `level.dat` are
+  not mis-detected.
+- **Performance**: `Table.lookup` now stores each table's min/max user key (`open_table` reads
+  the first/last data block once) and rejects out-of-range keys before inflating a block. On the
+  66 MB Zelda sample (28 SSTables, 325k subchunk records) point lookups dropped from ~5 ms to
+  <0.1 ms; region decode for 225 chunks (radius 7, 1262 subchunks) is ~340 ms. Key-only index
+  build for 65,377 decodable overworld chunks is ~830 ms; peak working set (app, radius 7) ~1.07 GB.
+
 ## `bedscan` CLI
 
 ```
 blood build bedscan.main -o target\bedscan.exe
-bedscan <world.mcworld|world-folder> [--top N] [--chunks CX CZ] [--blocks CX CZ [Y]] [--errors N]
+bedscan <world.mcworld|world-folder> [--top N] [--chunks CX CZ] [--blocks CX CZ [Y]]
+        [--errors N] [--states] [--map [--jar PATH]]
 ```
 
 Prints container/world metadata, DB/manifest/WAL stats, chunk bounds/dimensions, key-tag
 histogram, subchunk version histogram, top block names (default `--top 15`), biome slice, entity
 and block-entity summaries, timings. `--chunks` dumps one chunk's tags, subchunk versions and
 layer palettes; `--blocks` decodes one subchunk (Y defaults to its lowest stored subchunk) and
-prints non-air block names/states with counts; `--errors N` limits subchunk error labels.
+prints non-air block names/states with counts; `--errors N` limits subchunk error labels;
+`--states` lists every distinct canonical block-state key; `--map` prints Java asset coverage
+(`exact` / `default-state` / `unmapped`, top unmapped names, unbaked mapped states, mapped biome
+histogram) using `--jar PATH` or auto-detected `%APPDATA%\.minecraft\versions\1.20.4\1.20.4.jar`
+(skipped with a message when no jar is available).
 Exit codes: `0` ok, `2` bad args / missing path / not a world / bad zip, `1` decode failure
 (truncated level.dat, bad DB, missing requested subchunk). Output is deterministic: counts sort
 by count descending then name/ID ascending.
@@ -191,8 +312,9 @@ oak_planks 281,717 / grass 195,785`; suburban `dirt 131,527 / bedrock 64,663 / g
 11,793,478 / stone 4,705,946 / sand 2,198,554` (the huge dirt count comes from many uniform
 `bits=0` dirt subchunks; zelda also contains a remote chunk cluster near x/z 1,875,000).
 
-- **Synthetic tests**: 23/23 bedrock tests green; workspace total **264 tests green** (241
-  existing + 23 new). `blood check` ok; `blood lint bedrock tools/bedscan` **0 findings**.
+- **Synthetic tests**: 30/30 bedrock tests green (23 B1 decoder + mapping/bridge/detection +
+  env-gated); workspace total **277 tests green** (268 before B2/B3 + 9 new across bedrock/app).
+  `blood check` ok; `blood lint bedrock mcdata app tools/bedscan` **0 findings**.
 - **Constructed checks**: `--blocks` decoded `minecraft:oak_planks/bedrock/green_concrete/water`
   in Cheese (0,1,0), `stone/deepslate/diorite/amethyst_block/iron_ore` in Squid (0,0,0),
   `dirt/bedrock/grass_block` in suburban (0,0,-4) and Zelda (327,100,0) (`dirt/bedrock/grass`).
@@ -204,32 +326,37 @@ oak_planks 281,717 / grass 195,785`; suburban `dirt 131,527 / bedrock 64,663 / g
   `truncated LE-NBT in level.dat`; malformed synthetic NBT/SSTable/subchunk/WAL/container
   inputs return errors in tests instead of trapping.
 
-## Decoded vs deferred / next slices
+## Decoded vs deferred / remaining gaps
 
 Decoded: containers, LE-NBT metadata, LevelDB tables + WAL + manifest/fallback, chunk keys and
 dimensions, v8/v9 subchunks (NBT and runtime palettes, bits 0..8/16, word-padded indices,
 multi-layer), block names + states, air accounting, block-entity ids/counts, Data2D biomes and
-Data3D surface biome slice, chunk index with rectangle/near queries and on-demand record lookup.
+Data3D surface biome slice, chunk index with rectangle/near queries and on-demand record lookup,
+Bedrock -> Java state/alias mapping with coverage reporting, and chunk -> `anvil.RawSection`
+bridge (layer-1 water rules, fence/pane connections, uniform chunk biome, legacy detection).
 
-Deferred / risks for the next slices:
-- **Runtime-ID / legacy mapping and asset pack**: Bedrock resource packs use
-  `blocks.json`/`terrain_texture.json`/`models/*.geo.json` (not Java blockstates/JSON models);
-  palette block names differ from Java (`minecraft:grass`, `leaves`, `planks`, `stonebrick`,
-  `stained_hardened_clay`, `stone_block_slab`) and need alias/flatten handling for the model
-  baker. Runtime palettes and Metro's numeric LegacyTerrain (`0x30`) have no name mapping yet.
-- **Data3D** full 3D biome payload and **LegacyTerrain** numeric columns are deferred; only the
-  Data3D surface slice and Data2D biomes are reported. Legacy terrain is counted as unsupported.
-- **`.mcworld` resource packs** (`resource_packs/*.mcpack` in Zelda, `world_resource_packs.json`)
-  are ignored by the container; a later slice should open these assets or the user's Bedrock
-  install, and add a `.mcworld`/folder picker in the app.
-- **App integration**: `World.build_index` + `ChunkIndex.chunks_near`/`chunks_in_rect` are ready
-  for camera streaming; `Store.get(chunk_key(...))` fetches one subchunk on demand, but callers
-  should cache decoded chunks. The whole `db/` byte set is currently held in memory at open
-  (~71 MB for the 66 MB sample; acceptable, but lazy per-table/per-block fetch or a watcher for
-  folder worlds could be added later).
-- **Block semantics for meshing**: layer 1 waterlogging, `liquid_depth`, Bedrock state strings
-  vs Java model properties, and block entities/entities beyond counts still need mapping in the
-  mesher/app slice.
+Remaining gaps:
+- **Bedrock resource packs / model baker**: rendering borrows the Java client jar's assets via
+  the alias mapping; Bedrock `resource_packs/*.mcpack` (`blocks.json`, `terrain_texture.json`,
+  `models/*.geo.json`) are still ignored. Addon blocks with no Java counterpart (e.g. the 69
+  `sf_afm:*` furniture names in suburban-house) pass through and become missing-model fallback
+  cubes and are counted in `--map`.
+- **LegacyTerrain (`0x30`) / runtime-id palettes**: Metro Industria is 8,678 legacy-only chunks
+  + 31 decodable modern chunks; legacy chunks are skipped and counted (`legacy terrain chunks:
+  N not yet supported`), and worlds with zero decodable modern chunks fail with a clear message.
+  Runtime-id palettes map to air and are counted (none observed in the five samples).
+- **Dimensions / entities / block entities**: only overworld (dim 0) chunks render; Nether/End
+  chunks are indexed but not loaded; entities and block-entity state (signs, banners, chests,
+  spawners) are not rendered beyond counted ids. The remote Zelda overworld cluster near
+  x/z 1,875,000 is excluded by the streaming region.
+- **Biomes**: per-cell 3D biome data is not decoded; each chunk gets a uniform biome from its
+  dominant Data3D surface-slice id (or Data2D / plains fallback), and 1.18+ biome ids without a
+  classic mapping fall back to plains tints.
+- **Direction approximations**: Bedrock `direction`/`weirdo_direction` are mapped to
+  east/west/south/north; stairs were visually verified, others are documented approximations.
+- **Memory / IO**: the whole `db/` byte set is held in memory at open (~71 MB for the 66 MB
+  Zelda sample); folder-world watching and lazy table reads are future work. Zelda radius 7
+  peaks around 1.07 GB working set in the app.
 - **Compression/robustness**: Snappy decoder is tested synthetically but none of the five
   samples used type 1; CRC32C is not verified; blocks with unsupported compression fail their
   table/block (counted as failures/skipped) rather than aborting the world.

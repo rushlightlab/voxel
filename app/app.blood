@@ -214,7 +214,7 @@ priv fn short_adapter(full: str) -> str {
 
 priv fn usage() -> str {
     let s: str = ""
-    s.push("usage: voxel [--world <folder>] [--jar <path>] [--radius N] [--demo mesh|gradient]\n")
+    s.push("usage: voxel [--world <folder|file.mcworld>] [--jar <path>] [--radius N] [--demo mesh|gradient]\n")
     s.push("             [--adapter N] [--w N] [--h N] [--frames N] [--tearing] [--help]\n")
     s.push("             [--theme dark|light] [--aspect 16:9|1:1|4:5|3:2|9:16|2.39:1] [--preset ID] [--filter ID]\n")
     s.push("             [--recipe ID] [--shot N] [--elev DEG]\n")
@@ -229,7 +229,9 @@ priv fn usage() -> str {
     s.push("             [--save-shot NAME] [--use-shot NAME] [--list-shots]\n")
     s.push("             [--render-shot NAME DIR] [--render-all-shots DIR]\n")
     s.push("             [--clip cylinder,R|box,HW,HD] [--clip-y BOT,TOP] [--clip-center X Z] [--no-clip]\n")
-    s.push("  --world DIR   render a Minecraft Java world around the player/spawn instead of the demo\n")
+    s.push("  --world PATH  render a Minecraft Java world folder or Bedrock .mcworld file/folder around\n")
+    s.push("                the player/spawn instead of the demo; Bedrock worlds use the Java client jar's\n")
+    s.push("                assets via the block-state alias mapping (--jar picks the jar)\n")
     s.push("  --jar PATH    client jar with blockstates/models/textures (default: auto-detect;\n")
     s.push("                legacy 1.8-1.12.2 worlds prefer the newest installed 1.x legacy jar)\n")
     s.push("  --legacy-assets M  legacy (1.8-1.12.2) jar asset synthesis: auto (default: synthesize\n")
@@ -411,8 +413,9 @@ priv fn usage() -> str {
     s.push("  world streaming: the region (radius chunks) reloads around the camera focus when it\n")
     s.push("            moves past (radius*16 - 24) blocks from the region center chunk\n")
     s.push("  world picker: click the top-bar world chip (Quick or Studio) or Studio -> World\n")
-    s.push("            'Open world…' to pick another folder and load it live; drop a world folder\n")
-    s.push("            on the window; home screen: Enter = open folder, recent rows = reopen\n")
+    s.push("            'Open world…' to pick another folder and load it live; home screen 'Open .mcworld…'\n")
+    s.push("            picks a Bedrock .mcworld file; drop a world folder/.mcworld on the window;\n")
+    s.push("            home screen: Enter = open folder, recent rows = reopen\n")
     s.push("  env: VOXEL_TEST_WORLD_PICK=<folder>  test hook: the folder picker returns this path\n")
     s.push("            without showing a dialog (scripted UI tests)\n")
     return s
@@ -423,6 +426,53 @@ priv fn err_line(msg: str) -> bool needs { std.sys.Stdio } {
     s.push(msg)
     s.push("\n")
     write_out(s)
+}
+
+/// Human-readable label for a Bedrock world error.
+pub fn bedrock_err_label(e: bedrock.WorldError) -> str {
+    match e {
+        .Container(ce) => match ce {
+            .Io => "missing file or unreadable path",
+            .BadZip => "not a valid .mcworld zip archive",
+            .NotAWorld => "not a Bedrock world (no level.dat found)",
+            .AmbiguousRoot => "several world roots found in the container",
+            .MissingDb => "no LevelDB db/ files found",
+        },
+        .Nbt(ne) => match ne {
+            .Truncated => "truncated LE-NBT in level.dat",
+            .BadTag(_) => "bad LE-NBT tag in level.dat",
+            .BadListType(_) => "bad LE-NBT list type in level.dat",
+            .NegativeLength => "negative LE-NBT length",
+            .DepthExceeded => "LE-NBT depth limit",
+            .TooLarge => "LE-NBT length cap exceeded",
+            .EmptyInput => "empty level.dat",
+        },
+        .Db(_) => "LevelDB decode error",
+    }
+}
+
+/// Pure Bedrock pivot Y: valid SpawnY wins; invalid SpawnY uses the top nearby subchunk's middle
+/// (`top_section * 16 + 8`) or 64 when no decodable chunk is nearby.
+pub fn bedrock_choose_y(spawn_y_valid: bool, spawn_y: i32, top_section: Option<i32>) -> i32 {
+    if spawn_y_valid { return spawn_y }
+    match top_section {
+        .Some(s) => s * 16i32 + 8i32,
+        .None => 64i32,
+    }
+}
+
+/// Pure Bedrock center clamp: when the spawn chunk has no decodable chunk inside the initial
+/// region rectangle, move the center to the nearest decodable chunk (`(cx, cz, clamped)`).
+pub fn bedrock_clamp_target(
+    cx: i32, cz: i32, has_in_region: bool, nearest: Option<(i32, i32)>,
+) -> (i32, i32, bool) {
+    if has_in_region {
+        return (cx, cz, false)
+    }
+    match nearest {
+        .Some(p) => (p.0, p.1, true),
+        .None => (cx, cz, false),
+    }
 }
 
 /// Human-readable label for an `anvil.Error` (surfaced on the home card / stdout "error: world: ...").
@@ -1922,6 +1972,12 @@ priv struct RegionState {
     legacy_augmented: bool,
     /// Load-report lines from the last legacy pack augmentation (empty for modern packs).
     legacy_line: str,
+    /// Bedrock region decode counters (zero for Java worlds).
+    b_subchunks_ok: u64,
+    b_subchunks_failed: u64,
+    b_skipped_air: u64,
+    b_legacy_skipped: u64,
+    b_runtime_palettes: u64,
 }
 
 /// Empty region state (bakes the empty registry once; the first `load_region` fills it).
@@ -1983,6 +2039,11 @@ priv fn RegionState.new(pack: mcdata.Pack) -> RegionState needs { std.sys.Fs } {
         legacy_assets: 0u8,
         legacy_augmented: false,
         legacy_line: "",
+        b_subchunks_ok: 0u64,
+        b_subchunks_failed: 0u64,
+        b_skipped_air: 0u64,
+        b_legacy_skipped: 0u64,
+        b_runtime_palettes: 0u64,
     }
 }
 
@@ -2110,10 +2171,71 @@ priv fn load_region(
         rs.legacy_augmented = true
         rs.legacy_line = augment_pack_for_legacy(mut pack, rs.registry, rs.legacy_assets)
     }
-    // Resolve material rules against the decoded chunks (connected rules with no captured
-    // positions flood-fill from their seed), then build all region resources.
+    finish_region_load(mut rs, app, pack, tint_lookup, pivot, rules_in, clip)
+}
+
+/// Shared tail of Java / Bedrock region loads: resolve material rules against the decoded chunks
+/// (connected rules with no captured positions flood-fill from their seed), then build all region
+/// resources (scans, bake, texture array, parallel meshing, uploads).
+priv fn finish_region_load(
+    mut rs: RegionState, app: gpu.App, pack: mcdata.Pack, tint_lookup: mesh.TintLookup, pivot: [f32; 3],
+    rules_in: [MaterialRule], clip: ClipRegion,
+) -> Result<(), str> needs { std.sys.Fs, std.sys.Clock, std.mem.Arena, std.tasks.Tasks, gpu.Vx } {
     rs.rules = resolve_material_rules(rules_in, rs.set, rs.registry)
     build_region_resources(mut rs, app, pack, tint_lookup, pivot, true, clip)
+}
+
+/// Bedrock region load: decodes every overworld chunk in the square `rad` chunks around
+/// `(center_cx, center_cz)` from the in-memory Bedrock `World` + `ChunkIndex` via
+/// `bedrock.decode_chunk` (mapped to `anvil.RawSection`s), interns them into the same registry /
+/// `ChunkSet` as Java worlds, then shares the scan/bake/mesh/upload tail. Legacy-only chunks are
+/// skipped and counted; all-air sections are skipped.
+priv fn load_region_bedrock(
+    mut rs: RegionState, app: gpu.App, pack: mcdata.Pack, tint_lookup: mesh.TintLookup,
+    bworld: bedrock.World, bindex: bedrock.ChunkIndex, center_cx: i32, center_cz: i32, rad: i32,
+    pivot: [f32; 3], rules_in: [MaterialRule], clip: ClipRegion,
+) -> Result<(), str> needs { std.sys.Fs, std.sys.Clock, std.mem.Arena, std.tasks.Tasks, gpu.Vx } {
+    reset_region_runtime(mut rs, app)
+    rs.chunk_coords.clear()
+    rs.shot_cands.clear()
+    rs.state_counts.clear()
+    rs.tex_names.clear()
+    rs.chunks_loaded = 0u64
+    rs.sections = 0u64
+
+    let t_dec = std.sys.Clock.now()
+    rs.registry = mcdata.BlockStateRegistry.new()
+    rs.set = mesh.ChunkSet.new()
+    let min_cx = center_cx - rad
+    let max_cx = center_cx + rad
+    let min_cz = center_cz - rad
+    let max_cz = center_cz + rad
+    let coords = bindex.chunks_in_rect(min_cx, max_cx, min_cz, max_cz, 0i32)
+    let ci: u64 = 0u64
+    while ci < coords.len() {
+        let c = coords.view_of()[ci]
+        ci += 1u64
+        let dc = bedrock.decode_chunk(bworld, bindex, c.x, c.z, 0i32)
+        rs.b_subchunks_ok += dc.subchunks_ok
+        rs.b_subchunks_failed += dc.subchunks_failed
+        rs.b_skipped_air += dc.skipped_air
+        rs.b_runtime_palettes += dc.runtime_palettes
+        if dc.sections.len() == 0u64 {
+            if dc.has_legacy_terrain && !bedrock.chunk_is_decodable(bindex, c.x, c.z, 0i32) {
+                rs.b_legacy_skipped += 1u64
+            }
+            continue
+        }
+        rs.sections += dc.sections.len()
+        let chunk = mesh.intern_chunk(mut rs.registry, c.x, c.z, dc.sections.view_of())
+        rs.set.insert(move chunk)
+        rs.chunk_coords.push((c.x, c.z))
+        rs.chunks_loaded += 1u64
+    }
+    rs.decode_ms = (std.sys.Clock.now() - t_dec) / 1_000_000u64
+    rs.legacy_augmented = true
+    rs.legacy_line = ""
+    finish_region_load(mut rs, app, pack, tint_lookup, pivot, rules_in, clip)
 }
 
 /// Destroys the region's GPU meshes/texture array and resets the per-build runtime stats and
@@ -2160,6 +2282,11 @@ priv fn reset_region_runtime(mut rs: RegionState, app: gpu.App) needs { gpu.Vx }
     rs.surface_blocks = 0u64
     rs.surface_snow_blocks = 0u64
     rs.surface_water_blocks = 0u64
+    rs.b_subchunks_ok = 0u64
+    rs.b_subchunks_failed = 0u64
+    rs.b_skipped_air = 0u64
+    rs.b_legacy_skipped = 0u64
+    rs.b_runtime_palettes = 0u64
 }
 
 /// Re-bakes the mesh table + compiled material overrides + clip region for the already-decoded
@@ -2421,6 +2548,11 @@ priv fn region_suggest_line(rs: RegionState) -> str {
 /// Concise one-line region load report printed on the initial load and every reload.
 priv fn region_line(rs: RegionState, cx: i32, cz: i32, total_ms: u64) -> str {
     "region: center chunk (${cx}, ${cz}), ${rs.chunks_loaded} chunks, ${rs.quads} quads, ${rs.trans_quads} trans quads, ${rs.water_blocks} water, ${rs.metal_blocks} metal, ${rs.lights_total} emissive, decode ${rs.decode_ms} ms, bake ${rs.bake_ms} ms, mesh ${rs.mesh_ms} ms, upload ${rs.upload_ms} ms (${total_ms} ms)\n"
+}
+
+/// One-line Bedrock region decode report (chunk/subchunk/skip counters).
+priv fn bedrock_region_line(rs: RegionState) -> str {
+    "bedrock region: ${rs.b_subchunks_ok} subchunks decoded, ${rs.b_subchunks_failed} failed, ${rs.b_skipped_air} air sections skipped, ${rs.b_legacy_skipped} legacy-terrain chunks skipped, ${rs.b_runtime_palettes} runtime-id palettes\n"
 }
 
 priv fn fabs_f(v: f32) -> f32 {
@@ -2780,6 +2912,19 @@ priv fn home_assets_line(last_world: str) -> str needs { std.sys.Fs, std.sys.Env
     "Assets: not found — pass --jar"
 }
 
+/// Open Bedrock world + chunk index kept in memory for region streaming and world info.
+priv struct BedrockSource {
+    world: bedrock.World,
+    index: bedrock.ChunkIndex,
+    modern_chunks: u64,
+    legacy_chunks: u64,
+    index_ms: u64,
+    storage_version: i32,
+    network_version: i32,
+    inventory_version: str,
+    spawn_y_valid: bool,
+}
+
 /// A validated world ready to load: everything that can fail without touching the running
 /// app's GPU resources or editor state (folder resolution, level.dat, client jar, asset pack,
 /// tint lookup, region list).
@@ -2791,6 +2936,7 @@ priv struct PreparedWorld {
     tints: mesh.TintLookup,
     regions: Vec<anvil.RegionFile>,
     region_dir: str,
+    bsrc: Option<BedrockSource>,
 }
 
 /// Runtime metadata of the loaded world (assigned into the app loop's locals on success).
@@ -2807,6 +2953,7 @@ priv struct WorldRuntime {
     region_cx: i32,
     region_cz: i32,
     region_anchor_y: f32,
+    bsrc: Option<BedrockSource>,
 }
 
 /// Framing options for a world load. Initial CLI loads honor --center/--center-chunk/--fly/
@@ -2850,10 +2997,24 @@ priv fn world_opts_fresh(radius: i32) -> WorldOpts {
     }
 }
 
+/// Display name fallback for a Bedrock path: file stem (without `.mcworld`) or folder leaf.
+pub fn bedrock_display_fallback(picked: str) -> str {
+    let leaf = brief_text(recent_leaf_name(picked), 60u64)
+    if std.text.ends_with(leaf, ".mcworld") && leaf.len() > 8u64 {
+        return leaf[0u64..leaf.len() - 8u64].clone()
+    }
+    leaf
+}
+
 /// Phase 1 of a world load (no GPU / editor state touched): resolve the picked folder to a world
 /// root, read level.dat, resolve + read the client jar, build the asset pack + tint lookup and
-/// list regions. Returns a human-readable reason on failure (callers print "error: world: ...").
-priv fn prepare_world(picked: str, jar_override: str) -> Result<PreparedWorld, str> needs { std.sys.Fs, std.sys.Env } {
+/// list regions. Bedrock paths (`.mcworld` file or `level.dat`+`db/` folder) open the Bedrock
+/// decoder instead and reuse the Java client jar's assets via the alias mapping. Returns a
+/// human-readable reason on failure (callers print "error: world: ...").
+priv fn prepare_world(picked: str, jar_override: str) -> Result<PreparedWorld, str> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    if bedrock.is_bedrock_path(picked) {
+        return prepare_bedrock_world(picked, jar_override)
+    }
     let root = anvil.resolve_world_root(picked) catch {
         e => { return .Err("${anvil_err_label(e)} (${picked})") },
     }
@@ -2884,8 +3045,109 @@ priv fn prepare_world(picked: str, jar_override: str) -> Result<PreparedWorld, s
         e => { return .Err("regions: ${anvil_err_label(e)}") },
     }
     let rdir: str = anvil.region_dir_of(root)
+    let no_bsrc: Option<BedrockSource> = Option.None
     .Ok(PreparedWorld {
         root: root, info: info, jar: jar, pack: pack, tints: tints, regions: regions, region_dir: rdir,
+        bsrc: no_bsrc,
+    })
+}
+
+/// Bedrock phase 1: open the `.mcworld` / folder container, build the chunk index (keys only),
+/// reject legacy-terrain-only worlds, pick a Java client jar for assets (same `--jar` /
+/// auto-detect rules as Java worlds), and synthesize an `anvil.LevelInfo` for the shared pipeline.
+priv fn prepare_bedrock_world(picked: str, jar_override: str) -> Result<PreparedWorld, str> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let wres: Result<bedrock.World, bedrock.WorldError> = try {
+        .Ok(bedrock.open_world(picked)?)
+    } catch {
+        e => .Err(e),
+    }
+    let bw = match wres {
+        .Ok(v) => v,
+        .Err(e) => { return .Err("${bedrock_err_label(e)} (${picked})") },
+    }
+    let t0 = std.sys.Clock.now()
+    let index = bw.build_index()
+    let index_ms: u64 = (std.sys.Clock.now() - t0) / 1_000_000u64
+    let kinds = bedrock.overworld_chunk_kinds(index)
+    let modern = kinds.0
+    let legacy = kinds.1
+    if modern == 0u64 {
+        if legacy > 0u64 {
+            return .Err("Bedrock world has only ${legacy} legacy terrain chunks (LegacyTerrain records are not yet supported)")
+        }
+        return .Err("no decodable Bedrock chunks found (unsupported chunk format or empty world)")
+    }
+    let binfo = bw.info
+    let w_name: str = binfo.name.clone()
+    let w_inv: str = binfo.inventory_version.clone()
+    let w_storage: i32 = binfo.storage_version
+    let w_network: i32 = binfo.network_version
+    let w_seed: i64 = binfo.random_seed
+    let w_sx: i32 = binfo.spawn_x
+    let w_sy: i32 = binfo.spawn_y
+    let w_sz: i32 = binfo.spawn_z
+    let w_sy_valid: bool = binfo.spawn_y_valid
+    let mut_name: str = w_name
+    if mut_name.len() == 0u64 {
+        mut_name = bedrock_display_fallback(picked)
+    }
+    let mut_jar: str = ""
+    if jar_override.len() > 0u64 {
+        if !jar_exists(jar_override) { return .Err("jar not found: ${jar_override}") }
+        mut_jar = jar_override.clone()
+    } else {
+        match resolve_world_jar("", 0i32) {
+            .Some(p) => { mut_jar = p },
+            .None => {
+                return .Err("could not find a Java client jar under %APPDATA%\\.minecraft\\versions for Bedrock assets (Bedrock worlds render with Java assets via alias mapping; pass --jar <path>)")
+            },
+        }
+    }
+    let jar_bytes = std.sys.Fs.read(mut_jar) catch {
+        std.sys.IoError { .. } => { return .Err("could not read jar: ${mut_jar}") },
+    }
+    let pack = match mcdata.Pack.from_jar(jar_bytes.view_of()) {
+        .Ok(p) => p,
+        .Err(_) => { return .Err("not a readable client jar: ${mut_jar}") },
+    }
+    let tints: mesh.TintLookup = mesh.TintLookup.from_tints(mcdata.Tints.from_pack(pack))
+    let spawn_y: i32 = if w_sy_valid { w_sy } else { 64i32 }
+    let mut_ver: str = "Bedrock"
+    if w_inv.len() > 0u64 {
+        mut_ver = "Bedrock ${w_inv}"
+    }
+    let linfo = anvil.LevelInfo {
+        name: mut_name.clone(),
+        version_name: mut_ver,
+        data_version: 0i32,
+        seed: w_seed,
+        spawn_x: w_sx,
+        spawn_y: spawn_y,
+        spawn_z: w_sz,
+        has_player: false,
+        player_x: 0.0f64,
+        player_y: 0.0f64,
+        player_z: 0.0f64,
+        time: 0i64,
+        day_time: 0i64,
+        raining: false,
+    }
+    let bsrc = BedrockSource {
+        world: bw,
+        index: index,
+        modern_chunks: modern,
+        legacy_chunks: legacy,
+        index_ms: index_ms,
+        storage_version: w_storage,
+        network_version: w_network,
+        inventory_version: w_inv.clone(),
+        spawn_y_valid: w_sy_valid,
+    }
+    let some_bsrc: Option<BedrockSource> = Option.Some(bsrc)
+    let regions: Vec<anvil.RegionFile> = Vec.new<anvil.RegionFile>()
+    .Ok(PreparedWorld {
+        root: picked.clone(), info: linfo, jar: mut_jar, pack: pack, tints: tints, regions: regions,
+        region_dir: "", bsrc: some_bsrc,
     })
 }
 
@@ -2900,6 +3162,8 @@ priv fn commit_world(
     mut report: str,
 ) -> Result<WorldRuntime, str> needs { std.sys.Fs, std.sys.Clock, std.mem.Arena, std.tasks.Tasks, gpu.Vx } {
     let info = pw.info
+    let bsrc: Option<BedrockSource> = pw.bsrc
+    let is_bedrock: bool = bsrc is .Some(_)
     let world_name: str = info.name.clone()
     let world_title: str = "${info.name} · ${info.version_name}"
     let pivot_x: f64 = if info.has_player { info.player_x } else { info.spawn_x.to_f64() }
@@ -2914,6 +3178,34 @@ priv fn commit_world(
         pivot_x = (opts.center_chunk_x * 16i64 + 8i64).to_f32().to_f64()
         pivot_z = (opts.center_chunk_z * 16i64 + 8i64).to_f32().to_f64()
         pivot_src = "--center-chunk"
+    }
+    let mut_chosen_y: i32 = info.spawn_y
+    if is_bedrock {
+        match bsrc {
+            .Some(bs) => {
+                let scx0 = floor_div16(floor_to_i32(pivot_x))
+                let scz0 = floor_div16(floor_to_i32(pivot_z))
+                let top0 = bedrock.nearby_top_subchunk(bs.index, scx0, scz0, 2i32, 0i32)
+                mut_chosen_y = bedrock_choose_y(bs.spawn_y_valid, info.spawn_y, top0)
+                pivot_y = mut_chosen_y.to_f64()
+                let explicit_center: bool = opts.has_center || opts.has_center_chunk
+                if !explicit_center && !opts.has_fly {
+                    let rad0 = opts.radius
+                    let has_in = bedrock.region_has_decodable(bs.index, scx0 - rad0, scx0 + rad0, scz0 - rad0, scz0 + rad0, 0i32)
+                    let nearest = bedrock.nearest_decodable_chunk(bs.index, scx0, scz0, 0i32)
+                    let (tx, tz, clamped) = bedrock_clamp_target(scx0, scz0, has_in, nearest)
+                    if clamped {
+                        pivot_x = (tx * 16i32 + 8i32).to_f64()
+                        pivot_z = (tz * 16i32 + 8i32).to_f64()
+                        pivot_src = "spawn (clamped to nearest chunk)"
+                        let top1 = bedrock.nearby_top_subchunk(bs.index, tx, tz, 1i32, 0i32)
+                        mut_chosen_y = bedrock_choose_y(bs.spawn_y_valid, info.spawn_y, top1)
+                        pivot_y = mut_chosen_y.to_f64()
+                    }
+                }
+            },
+            .None => {},
+        }
     }
     let region_anchor_y: f32 = pivot_y.to_f32()
     // Camera orbit/iso pivot starts at the player/spawn (or --center) position; the region is
@@ -2938,6 +3230,13 @@ priv fn commit_world(
     }
     // Home focus targets: spawn block center and the embedded player position.
     q.home_spawn = [info.spawn_x.to_f32() + 0.5f32, info.spawn_y.to_f32(), info.spawn_z.to_f32() + 0.5f32]
+    if is_bedrock {
+        if pivot_src == "spawn" {
+            q.home_spawn = [info.spawn_x.to_f32() + 0.5f32, mut_chosen_y.to_f32(), info.spawn_z.to_f32() + 0.5f32]
+        } else {
+            q.home_spawn = [pivot_x.to_f32(), region_anchor_y, pivot_z.to_f32()]
+        }
+    }
     q.home_player = [info.player_x.to_f32(), info.player_y.to_f32(), info.player_z.to_f32()]
     q.has_player = info.has_player
     q.home_idx = 1u64
@@ -2963,10 +3262,17 @@ priv fn commit_world(
     // Fresh world: allow the legacy asset augmenter to run once against the new pack.
     rs.legacy_augmented = false
     rs.legacy_line = ""
-    match load_region(
-        mut rs, app, pw.region_dir, mut pw.pack, pw.tints, pw.regions, region_cx, region_cz, rad, light_pivot,
-        q.mat_rules.view_of(), q.clip_region(),
-    ) {
+    let load_res: Result<(), str> = match bsrc {
+        .Some(bs) => load_region_bedrock(
+            mut rs, app, pw.pack, pw.tints, bs.world, bs.index, region_cx, region_cz, rad, light_pivot,
+            q.mat_rules.view_of(), q.clip_region(),
+        ),
+        .None => load_region(
+            mut rs, app, pw.region_dir, mut pw.pack, pw.tints, pw.regions, region_cx, region_cz, rad,
+            light_pivot, q.mat_rules.view_of(), q.clip_region(),
+        ),
+    }
+    match load_res {
         .Ok(_) => {},
         .Err(m) => { return .Err(m) },
     }
@@ -2979,12 +3285,24 @@ priv fn commit_world(
     let pzs = "${q.pivot[2u64]}"
     report.push("world: ${world_name} (${info.version_name})  root: ${pw.root}\n")
     report.push("jar: ${pw.jar}\n")
+    if is_bedrock {
+        match bsrc {
+            .Some(bs) => {
+                report.push("world format: Bedrock (storage ${bs.storage_version}, network ${bs.network_version}, inventory ${bs.inventory_version}); assets: Java (alias mapping)\n")
+                report.push("bedrock index: ${bs.modern_chunks} decodable chunks, ${bs.legacy_chunks} legacy-terrain chunks not supported, ${bs.index_ms} ms\n")
+            },
+            .None => {},
+        }
+    }
     if rs.legacy_line.len() > 0u64 {
         report.push(rs.legacy_line)
     }
     report.push("pivot: (${pxs}, ${pys}, ${pzs}) ${pivot_src}, region chunk (${region_cx}, ${region_cz})\n")
     report.push("chunks: ${rs.chunks_loaded} loaded, ${rs.chunks_meshed} meshed (radius ${rad})\n")
     report.push("sections: ${rs.sections} total, ${rs.nonempty} non-empty\n")
+    if is_bedrock {
+        report.push(bedrock_region_line(rs))
+    }
     report.push("states: ${rs.state_total} (${rs.state_opaque} opaque cubes, ${rs.state_cutout} cutout, ${rs.state_trans} translucent)\n")
     report.push("geometry: ${rs.quads} quads, ${rs.verts} vertices, ${rs.indices} indices\n")
     report.push("translucent: ${rs.trans_quads} quads, ${rs.trans_verts} vertices, ${rs.trans_mesh_ids.len()} meshes (${rs.state_water} water states: ${rs.trans_kinds})\n")
@@ -3081,6 +3399,7 @@ priv fn commit_world(
         region_cx: region_cx,
         region_cz: region_cz,
         region_anchor_y: region_anchor_y,
+        bsrc: bsrc,
     })
 }
 
@@ -5222,6 +5541,8 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     let region_cx: i32 = 0i32
     let region_cz: i32 = 0i32
     let region_anchor_y: f32 = 0.0f32
+    let world_bedrock: bool = false
+    let bsrc: Option<BedrockSource> = Option.None
     // World-mood suggestion muting: an explicit --preset, --recipe or loaded shot counts as an
     // explicit choice.
     let suggest_muted: bool = has_preset_arg || has_recipe_arg || has_active_shot
@@ -5234,7 +5555,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             .Err(m) => {
                 let _ = err_line("world: ${m}")
                 app.destroy()
-                return 1u8
+                return 3u8
             },
         }
         // Named shot startup: load the shot's stored region chunk when no explicit camera/center
@@ -5278,6 +5599,8 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 region_cx = rt.region_cx
                 region_cz = rt.region_cz
                 region_anchor_y = rt.region_anchor_y
+                bsrc = rt.bsrc
+                world_bedrock = bsrc is .Some(_)
                 let _ = write_out(world_report)
                 // Named shot startup (M27): restore the shot's exact pivot, camera pose / fly pose
                 // and (when the same world is loaded) its region anchor on top of commit_world's
@@ -5347,7 +5670,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 let _ = err_line("world: ${m}")
                 cleanup_meshes(app, rs.mesh_ids, rs.trans_mesh_ids, rs.tex_id)
                 app.destroy()
-                return 1u8
+                return 3u8
             },
         }
     } else if is_mesh {
@@ -5727,6 +6050,12 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                         .None => {},
                     }
                 },
+                .OpenMcworld => {
+                    match app.open_file_dialog("Open Bedrock world (.mcworld)", "*.mcworld") {
+                        .Some(p) => { load_target = p },
+                        .None => {},
+                    }
+                },
                 .OpenRecent { idx } => {
                     if idx < q.recent_worlds.len() {
                         let p: str = q.recent_worlds.view_of()[idx].clone()
@@ -5819,6 +6148,8 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                             region_cx = rt.region_cx
                             region_cz = rt.region_cz
                             region_anchor_y = rt.region_anchor_y
+                            bsrc = rt.bsrc
+                            world_bedrock = bsrc is .Some(_)
                             q.region_cx = region_cx
                             q.region_cz = region_cz
                             q.world_pivot = world_pivot
@@ -5875,6 +6206,8 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                                                     region_cx = rt2.region_cx
                                                     region_cz = rt2.region_cz
                                                     region_anchor_y = rt2.region_anchor_y
+                                                    bsrc = rt2.bsrc
+                                                    world_bedrock = bsrc is .Some(_)
                                                     q.region_cx = region_cx
                                                     q.region_cz = region_cz
                                                     q.world_pivot = world_pivot
@@ -6008,10 +6341,23 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             match reload_to {
                 .Some(nc) => {
                     let t_rl = std.sys.Clock.now()
-                    let lr = load_region(
-                        mut rs, app, region_dir, mut pack, tint_lookup, regions, nc.0, nc.1,
-                        radius.to_i32(), focus, q.mat_rules.view_of(), q.clip_region(),
-                    )
+                    let lr: Result<(), str> = if world_bedrock {
+                        match bsrc {
+                            .Some(bs) => load_region_bedrock(
+                                mut rs, app, pack, tint_lookup, bs.world, bs.index, nc.0, nc.1,
+                                radius.to_i32(), focus, q.mat_rules.view_of(), q.clip_region(),
+                            ),
+                            .None => load_region(
+                                mut rs, app, region_dir, mut pack, tint_lookup, regions, nc.0, nc.1,
+                                radius.to_i32(), focus, q.mat_rules.view_of(), q.clip_region(),
+                            ),
+                        }
+                    } else {
+                        load_region(
+                            mut rs, app, region_dir, mut pack, tint_lookup, regions, nc.0, nc.1,
+                            radius.to_i32(), focus, q.mat_rules.view_of(), q.clip_region(),
+                        )
+                    }
                     let rl_ms: u64 = (std.sys.Clock.now() - t_rl) / 1_000_000u64
                     match lr {
                         .Ok(_) => {
@@ -6026,6 +6372,9 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                             q.region_cz = region_cz
                             q.world_pivot = world_pivot
                             let _ = write_out(region_line(rs, region_cx, region_cz, rl_ms))
+                            if world_bedrock {
+                                let _ = write_out(bedrock_region_line(rs))
+                            }
                             let _ = write_out(shots_line(rs.shot_cands))
                             let _ = write_out(region_suggest_line(rs))
                             q.set_shots(rs.shot_cands.view_of())

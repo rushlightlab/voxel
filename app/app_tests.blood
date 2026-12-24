@@ -8737,3 +8737,65 @@ test "named shot settings mapping + Studio Render Shots rows" {
     assert studio_info_label(I_SHOT_COUNT) == "Saved shots"
     assert studio_info_label(I_SHOT_LAST) == "Last shot"
 }
+
+test "bedrock app helpers: error labels, pivot Y/clamp, display fallback and settings recents" {
+    assert bedrock_err_label(bedrock.WorldError.Container(bedrock.ContainerError.BadZip)) == "not a valid .mcworld zip archive"
+    assert bedrock_err_label(bedrock.WorldError.Container(bedrock.ContainerError.MissingDb)) == "no LevelDB db/ files found"
+    assert bedrock_err_label(bedrock.WorldError.Nbt(bedrock.LeNbtError.Truncated)) == "truncated LE-NBT in level.dat"
+    // Pivot Y: valid spawn wins; invalid spawn uses the nearby top subchunk middle or 64.
+    assert bedrock_choose_y(true, 70i32, Option.Some(-3i32)) == 70i32
+    assert bedrock_choose_y(false, 32767i32, Option.Some(-3i32)) == -40i32
+    assert bedrock_choose_y(false, 32767i32, Option.None) == 64i32
+    // Center clamp: spawn chunk with decodable chunks in range keeps spawn; otherwise nearest chunk.
+    let same = bedrock_clamp_target(10i32, -4i32, true, Option.Some((99i32, 99i32)))
+    assert same.0 == 10i32 && same.1 == -4i32 && !same.2
+    let moved = bedrock_clamp_target(10i32, -4i32, false, Option.Some((18i32, 41i32)))
+    assert moved.0 == 18i32 && moved.1 == 41i32 && moved.2
+    let nowhere = bedrock_clamp_target(10i32, -4i32, false, Option.None)
+    assert nowhere.0 == 10i32 && nowhere.1 == -4i32 && !nowhere.2
+    // Display fallback strips the .mcworld extension; folder leaves stay as-is.
+    assert bedrock_display_fallback("C:\\worlds\\The-Great-Cheese-II.mcworld") == "The-Great-Cheese-II"
+    assert bedrock_display_fallback("C:\\worlds\\My Bedrock World\\") == "My Bedrock World"
+    // Settings + recents round-trip with .mcworld paths.
+    let list = recent_worlds_add(["C:\\saves\\JavaWorld"], "C:\\worlds\\The-Great-Cheese-II.mcworld")
+    assert list.len() == 2u64
+    assert list[0u64] == "C:\\worlds\\The-Great-Cheese-II.mcworld"
+    assert list[1u64] == "C:\\saves\\JavaWorld"
+    let list2 = recent_worlds_add(list.view_of(), "C:\\worlds\\THE-GREAT-CHEESE-II.MCWORLD")
+    assert list2.len() == 2u64 && list2[0u64] == "C:\\worlds\\THE-GREAT-CHEESE-II.MCWORLD"
+    let s = AppSettings {
+        last_world: "C:\\worlds\\The-Great-Cheese-II.mcworld",
+        recent_worlds: list2.clone(),
+    }
+    let norm = normalize_settings(s)
+    assert norm.last_world == "C:\\worlds\\The-Great-Cheese-II.mcworld"
+    assert norm.recent_worlds.len() == 2u64
+    let enc = encode_app_settings(norm)
+    let dec = decode_app_settings(enc)
+    assert dec.last_world == norm.last_world
+    assert dec.recent_worlds.len() == 2u64
+    assert dec.recent_worlds[0u64] == "C:\\worlds\\THE-GREAT-CHEESE-II.MCWORLD"
+    // QuickState recents keep a friendly world name + .mcworld path.
+    let q = QuickState.new()
+    q.record_recent("C:\\worlds\\The-Great-Cheese-II.mcworld", "The Great Cheese II")
+    assert q.last_world == "C:\\worlds\\The-Great-Cheese-II.mcworld"
+    assert q.recent_worlds.len() == 1u64
+    assert q.recent_labels[0u64] == "The Great Cheese II"
+    assert q.recent_worlds[0u64] == "C:\\worlds\\The-Great-Cheese-II.mcworld"
+}
+
+test "bedrock home button: layout, hit-testing and action" {
+    let lo = home_layout(1280.0f32, 720.0f32, false, 0u64)
+    assert hit(lo.card, lo.mcworld_btn.x + 1.0f32, lo.mcworld_btn.y + 1.0f32)
+    assert lo.open_btn.x + lo.open_btn.w <= lo.mcworld_btn.x
+    assert lo.mcworld_btn.x + lo.mcworld_btn.w <= lo.demo_btn.x
+    assert lo.demo_btn.x + lo.demo_btn.w <= lo.card.x + lo.card.w
+    assert lo.mcworld_btn.y == lo.open_btn.y && lo.mcworld_btn.h == lo.open_btn.h
+    let hs = HomeState.new()
+    let a = home_on_event(mut hs, gpu.Event.MouseDown {
+        button: gpu.MOUSE_LEFT,
+        x: (lo.mcworld_btn.x + 10.0f32).to_i32(),
+        y: (lo.mcworld_btn.y + 10.0f32).to_i32(),
+    }, lo)
+    assert a is .OpenMcworld
+}

@@ -1,9 +1,10 @@
 # Voxel
 
-A native Windows render studio for **Minecraft: Java Edition** worlds. Open a world folder, explore it in
-real time on the GPU, art-direct the look, and produce finished stills and animations — cinematic renders,
-gallery cards, portrait stories, stylised prints — including optional **DXR path-traced stills**, without ever
-leaving the app. Written in [Blood](https://github.com/anomalyco/blood) with a thin C23/D3D12 native shim.
+A native Windows render studio for **Minecraft: Java Edition** and **Bedrock Edition** worlds. Open a world
+folder or `.mcworld` file, explore it in real time on the GPU, art-direct the look, and produce finished stills
+and animations — cinematic renders, gallery cards, portrait stories, stylised prints — including optional
+**DXR path-traced stills**, without ever leaving the app. Written in [Blood](https://github.com/anomalyco/blood)
+with a thin C23/D3D12 native shim.
 
 ![Voxel — Skyfrost village render in Golden Hour](design/screens/hero-village.png)
 
@@ -22,6 +23,7 @@ textures and block models are read at runtime from your own `.minecraft` install
 | ![Overlay image layer](design/screens/overlay-image.png) **Overlay image layer** — user PNG/JPG with blend modes and fit | ![Lens dirt](design/screens/lens-dirt.png) **Lens dirt** — procedural dust and smudges glinting in highlights |
 | ![Portrait story 9:16](design/screens/portrait-story.png) **Six aspect ratios** — 16:9, 1:1, 4:5, 3:2, 9:16, 2.39:1 | ![Home screen](design/screens/ui-home.png) **Home screen** — folder picker, recent worlds, drag-and-drop |
 | ![Named shots contact sheet](design/screens/shots-sheet.png) **Named shots** — save look, camera, branding and finishing state; re-render one or all from Studio or the CLI | ![Studio Render tab with Shots list](design/screens/ui-shots.png) **Studio → Render → Shots** — name field, Load / Update / Delete / Render per shot, Render all |
+| ![Bedrock world render: The Great Cheese II](design/screens/bedrock-cheese.png) **Bedrock Edition worlds** — open `.mcworld` files or folders: LevelDB decoder + Bedrock→Java block-state mapping | ![Bedrock world render: Squid Game](design/screens/bedrock-squid.png) **Same pipeline, Bedrock input** — looks, finishing, stills, clips, shots and path tracing work on `.mcworld` worlds |
 
 ![Voxel Studio — Light theme](design/screens/ui-studio.png)
 
@@ -33,7 +35,10 @@ textures and block models are read at runtime from your own `.minecraft` install
 
 **Worlds & assets**
 - Reads Java Edition Anvil saves (1.13–1.21.x native; 1.8–1.12 with block flattening; 26.x snapshot
-  `dimensions/.../region` layout and `{id, properties}` palettes). Worlds are opened read-only.
+  `dimensions/.../region` layout and `{id, properties}` palettes) and **Bedrock Edition `.mcworld` files or
+  folders** (read-only decoder: LevelDB, v8/v9 subchunks, Bedrock block-state alias/property mapping to Java
+  assets with the Java client jar; LegacyTerrain old chunks are reported as unsupported). Worlds are opened
+  read-only.
 - Assets from your `.minecraft` client jar, a resource-pack zip, an extracted folder, or a legacy 1.8–1.12
   asset layout (synthesised in memory: textures, blockstates, models). Blockstate/model baking, waterlogged
   and multipart states, biome tints, emissive block tables.
@@ -93,7 +98,8 @@ blood build app.main -o target\voxel.exe
 
 ```powershell
 target\voxel.exe                                        # home screen
-target\voxel.exe --world "C:\path\to\world"             # open a world directly (Quick mode)
+target\voxel.exe --world "C:\path\to\world"             # open a Java world directly (Quick mode)
+target\voxel.exe --world "C:\path\to\world.mcworld"     # open a Bedrock .mcworld file/folder
 target\voxel.exe --world "C:\path\to\world" --studio    # start in Studio
 target\voxel.exe --help                                 # full flag reference
 ```
@@ -127,7 +133,7 @@ voxel --world W --batch out\batch --format jpg --size 2560x1440
 ```
 
 Key flags (see `--help` for every flag, range and default):
-`--world DIR`, `--jar PATH`, `--radius N`, `--demo mesh|gradient`, `--adapter N`, `--preset ID`,
+`--world DIR|FILE.mcworld`, `--jar PATH`, `--radius N`, `--demo mesh|gradient`, `--adapter N`, `--preset ID`,
 `--filter ID`, `--recipe ID`, `--shot N`, `--suggest on|off`, `--time H`, `--elev DEG`, `--azimuth DEG`,
 `--camera orbit|fly|iso`, `--center X Z`, `--fly X Y Z`, `--lights on|off`, `--particles MODE`,
 `--fx off|flare|leak|star|all`, `--style SPEC`, `--shader-dir DIR`, `--lut PATH|off`, `--lut-strength S`,
@@ -158,9 +164,9 @@ Settings, material rules, saved shots and caches live in `%LOCALAPPDATA%\Voxel\`
 | `scene/` | Pure scene model: presets, camera, frames, watermark layout, settings, `.voxel` JSON (`scene`, `scene_tests`) |
 | `gpu/` | Blood wrapper over the native D3D12/Win32 shim; HLSL shaders in `gpu/shaders/` ([gpu/README.md](gpu/README.md)) |
 | `app/` | `voxel.exe`: CLI, world/stream runtime, Quick mode + Studio UI, stills, DXR driver, animations, shots, settings ([app/README.md](app/README.md)) |
-| `bedrock/` | Bedrock Edition world decoder (read-only): `.mcworld`/folder container, little-endian NBT, LevelDB (SSTable/WAL/MANIFEST), chunk/subchunk palettes ([bedrock/README.md](bedrock/README.md)) |
+| `bedrock/` | Bedrock Edition world access (read-only): `.mcworld`/folder container, little-endian NBT, LevelDB (SSTable/WAL/MANIFEST), chunk/subchunk palettes, Bedrock→Java state/alias mapping + coverage report, chunk→`RawSection` bridge ([bedrock/README.md](bedrock/README.md)) |
 | `tools/scan/` | CLI world scanner for Java worlds (world info, block inventory, biomes, block entities, timings) |
-| `tools/bedscan/` | CLI inspector for Bedrock worlds (`.mcworld` or folder): versions, chunks, subchunk formats, block inventory |
+| `tools/bedscan/` | CLI inspector for Bedrock worlds (`.mcworld` or folder): versions, chunks, subchunk formats, block inventory, `--map` Java-asset coverage report |
 | `design/` | App icon assets (`design/icon/`) and curated screenshots (`design/screens/`) |
 | `docs/` | [docs/building.md](docs/building.md) — toolchain, build, shader rebuild, debugging |
 
@@ -177,10 +183,16 @@ scripted UI runs.
 
 ## Known gaps
 
-- **Bedrock Edition worlds:** the read-only decoder (`bedrock/`) and `bedscan` CLI are in place (`.mcworld`
-  and folder containers, LE-NBT, LevelDB, v8/v9 subchunk palettes, chunk index), but the renderer/app does
-  not open Bedrock worlds yet — that needs the Bedrock asset/model mapping and legacy/runtime-ID
-  block-name tables (in progress).
+- **Bedrock Edition worlds:** `.mcworld` files/folders now open and render in the app and CLI via the Bedrock
+  decoder, Bedrock→Java state alias/property mapping and the Java client jar's assets; home has an
+  **Open .mcworld…** picker, CLI `--world` accepts `.mcworld`, and shots/recents/streaming/remesh work the same
+  as Java worlds. Remaining gaps: no Bedrock resource-pack/model baker (`blocks.json`/`models/*.geo.json`), so
+  addon blocks without a Java counterpart (e.g. `sf_afm:*`) render as fallback cubes and are reported; old
+  LegacyTerrain (`0x30`) chunks/worlds (Metro Industria's 8,678 legacy chunks) are skipped with a clear report;
+  runtime-id palettes map to air; only overworld chunks render (Nether/End indexed but not loaded); biomes are
+  uniform per chunk from the dominant surface id (classic ids 0..50, others fall back to plains); direction
+  mappings are documented approximations. `bedscan --map` reports per-world Java-asset coverage (99.8–100% of
+  visible blocks on the sample worlds).
 - Entities are not rendered (static blocks, block models and block entities only); block-entity detail is
   limited (no signs/skulls/banners).
 - LabPBR resource-pack `_n`/`_s`/`_e` maps are not read; surface relief is derived procedurally.

@@ -2,18 +2,18 @@
 
 ## Overview
 
-`voxel.exe` is the Voxel app: CLI, world runtime, Quick + Studio UI, stills, DXR stills,
-animation, named shots, persistence. Entry `app.main` (provides `SystemEnv/Fs/Stdio`,
-`Clock.Live`, `Arena`, `PoolTasks`, `gpu.Vx`; calls `run()`). Build:
-`blood build app.main -o target\voxel.exe` (Blood 0.0.22). Toolchain/shader rebuild/debug:
-[docs/building.md](../docs/building.md).
+`voxel.exe` is the Voxel app: CLI, world runtime (Java worlds + Bedrock `.mcworld`/folders),
+Quick + Studio UI, stills, DXR stills, animation, named shots, persistence. Entry `app.main`
+(provides `SystemEnv/Fs/Stdio`, `Clock.Live`, `Arena`, `PoolTasks`, `gpu.Vx`; calls `run()`).
+Build: `blood build app.main -o target\voxel.exe` (Blood 0.0.22). Toolchain/shader
+rebuild/debug: [docs/building.md](../docs/building.md).
 
 ## Modules
 
 | File | Responsibility |
 |---|---|
-| `package.blood` | Entry `app.main`; deps `gpu` (`allow_ffi`), `anvil`, `mcdata`, `mesh`, `scene`, `image`. |
-| `app.blood` | CLI/`--help`, window/adapters, world pipeline (`prepare_world`, `commit_world`, `load_region`, `RegionState`, `remesh_region`), render loop, lights (512 candidates, nearest 64), still/anim/batch/DXR drivers, home/demo. |
+| `package.blood` | Entry `app.main`; deps `gpu` (`allow_ffi`), `anvil`, `bedrock`, `mcdata`, `mesh`, `scene`, `image`. |
+| `app.blood` | CLI/`--help`, window/adapters, world pipeline (`prepare_world` Java/Bedrock, `commit_world`, `load_region`, `load_region_bedrock`, `RegionState`, `remesh_region`), render loop, lights (512 candidates, nearest 64), still/anim/batch/DXR drivers, home/demo. |
 | `quick_mode.blood` | `QuickState`, 22 `LightRig` looks, 6 `FrameAspect`s, 7 recipes, Find-a-shot, mood suggestion, filter/FX/style/LUT/grade/branding/overlay/shot state, `QuickLayout`, draw/events. |
 | `studio.blood` | Studio shell: 8 tabs, `StudioRows`, `LookTweaks`, widgets, controls, text fields, draw/events. |
 | `still.blood` | Templates, layout, aspect sizes, `still_view_proj`, naming, `StillFormat`, Halton accumulation, logo, overlay batch, encode. |
@@ -28,7 +28,7 @@ animation, named shots, persistence. Entry `app.main` (provides `SystemEnv/Fs/St
 | `clip.blood` | Diorama `ClipRegion` (cylinder/box, Y range), bounds, `clip_to_mesh`, parsers, defaults (r=26, -14/+34). |
 | `camera.blood` | `CameraMode` (Orbit/Fly/Iso), pan/zoom/fly math, projections, pick ray, key helpers. |
 | `timeline.blood` | `CameraPath` (Catmull-Rom), easing, sampling, playback, path parser, animation plan, ffmpeg lookup. |
-| `home.blood` | Home card layout/draw/events, recent helpers. |
+| `home.blood` | Home card layout/draw/events (`Open folder…`, `Open .mcworld…`, demo, recents), recent helpers. |
 | `theme.blood` | Dark/light tokens (original UI design drafts), RGBA packing. |
 | `ui.blood` | 2D primitives over `gpu.UiBatch` + widgets (`chip`, `primary_button`, `slider`, `hit`). |
 | `app_tests.blood` | Pure-logic tests for `blood test`. |
@@ -42,7 +42,7 @@ animation, named shots, persistence. Entry `app.main` (provides `SystemEnv/Fs/St
 material/clip failure, 5 still/anim/video failure.
 
 ```
---world DIR --jar PATH --legacy-assets auto|on|off --radius N (0..8, 4) --demo mesh|gradient
+--world DIR|FILE.mcworld --jar PATH --legacy-assets auto|on|off --radius N (0..8, 4) --demo mesh|gradient
 --adapter N --w N (1280) --h N (720) --frames N --tearing --theme system|dark|light
 --studio --home --no-settings --headless --clock S --help
 --preset ID --suggest on|off --filter ID --recipe ID --shot N --elev DEG (-5..85, 38)
@@ -69,7 +69,11 @@ material/clip failure, 5 still/anim/video failure.
 
 - **Startup:** defaults -> settings (`--no-settings` skips) -> `--use-shot` -> explicit CLI.
   World: `--world` > `--demo` > `last_world` (exists, no `--home`) > home; `--use-shot` loads its
-  stored world if no `--world`/`--demo`/`--home`.
+  stored world if no `--world`/`--demo`/`--home`. `--world` accepts a Java world folder, a
+  Bedrock `.mcworld` file, or a Bedrock folder (`level.dat` + `db/`); Bedrock worlds render with
+  the Java client jar's assets (`--jar` override or `.minecraft` auto-detect) through the
+  `bedrock` alias mapping, and fail with exit 3 when no jar or no decodable modern chunks exist.
+  `--render-shot`/`--use-shot`/recents/settings store `.mcworld` paths like Java world roots.
 - **Names:** presets (22) `golden_hour` (default), `clean_daylight`, `blue_hour`, `starry_night`,
   `snowfall`, `snow_spires`, `ocean_aerial`, `mirror_palace`, `diorama_white`, `golden_aerial`,
   `pastel_dream`, `moonlit_hub`, `vanilla_morning`, `clear_noon`, `sunset_drama`, `artemis_night`,
@@ -114,6 +118,19 @@ mesh uploads (old resources destroyed first, buffers reused). Streaming reloads 
 `radius` when horizontal distance to the center exceeds `radius*16 - 24` (floor 8) and the chunk
 changes; rule/clip changes remesh without re-decode. Live switch: `prepare_world` ->
 `commit_world` (rollback on failure); rules persist; worlds read-only.
+**Bedrock path:** `bedrock.is_bedrock_path` routes `.mcworld`/folder picks to
+`prepare_bedrock_world` (open container -> `World.build_index` -> `overworld_chunk_kinds` rejects
+legacy-only worlds -> Java jar assets/tints -> synthesized `LevelInfo` with `Bedrock <inv>`
+version). `commit_world` picks the pivot: invalid SpawnY uses `top_section * 16 + 8` from nearby
+subchunks (or 64), and a spawn chunk with no decodable chunk in the initial region rectangle
+clamps to `nearest_decodable_chunk`; explicit `--center`/`--center-chunk` are honored as-is.
+`load_region_bedrock` decodes the same square from the in-memory index via
+`bedrock.decode_chunk` (mapped `RawSection`s, layer-1 water rule, fence/pane connections, uniform
+chunk biome, legacy-only chunks skipped/counted) into the same registry/ChunkSet and shares the
+Java scans/bake/mesh/upload tail, so materials, clip, remesh and streaming reloads work
+identically. The load report adds `world format: Bedrock (...)`, `bedrock index: ...` and
+`bedrock region: ...` lines; legacy-terrain chunks are reported as not supported. Studio World
+tab shows `name · Bedrock <version>` plus the shared region stats.
 
 **Frame loop.** Per frame: events/layout -> camera tick + path playback/preview (path pose drives
 view; interactive fields kept) -> re-center -> nearest 64 lights -> `frame_begin` -> shadow
@@ -143,8 +160,10 @@ format/samples/transparent/renderer, PT controls, render still/batch, copy last 
 folder; **Settings** appearance/theme, info, reset (keeps Studio mode, recents, tab);
 **Materials** inventory, editor, scope + pick, rules, clear.
 
-**Home.** 560 px card: Open folder..., demo, inline error, 5 of 8 recents, assets/version; Enter
-opens. World chip/Studio/drag-drop share the live load; missing recents are removed.
+**Home.** 560 px card: Open folder…, Open .mcworld… (native `*.mcworld` file picker;
+`VOXEL_TEST_FILE_PICK` hook), demo, inline error, 5 of 8 recents, assets/version; Enter opens
+folder. World chip/Studio/drag-drop share the live load (`.mcworld` files load through the same
+path); missing recents are removed.
 
 ## Finishing & looks
 
@@ -310,6 +329,14 @@ Shot-render flags cannot combine with `--render`/`--batch`/`--anim`/`--video`/`-
   underwater fog, cloud shadows or FX emitters in PT; flare occlusion reads empty depth; no
   OIDN/temporal denoise, EXR/16-bit, AgX or TAA beyond FXAA + accumulation; screen-space water,
   particles after DOF, no rain/wetness, aurora, moon phases, 360 panoramas, distant LOD.
+- **Bedrock:** renders via Java assets and the alias mapping (no Bedrock resource-pack /
+  `models/*.geo.json` baker); addon blocks without a Java counterpart (e.g. `sf_afm:*`) show as
+  missing-model fallback cubes and are counted; LegacyTerrain (0x30) old worlds / chunks are
+  skipped with a report (Metro Industria's 8,678 legacy chunks; 31 modern chunks still render);
+  runtime-id palettes map to air; only overworld (dim 0) chunks render (Nether/End indexed but
+  not loaded); biomes are uniform per chunk from the dominant surface id (classic ids 0..50,
+  others -> plains); `direction`/`weirdo_direction` mappings are documented approximations;
+  Bedrock resource packs in `.mcworld` are ignored.
 - **Finishing/FX:** single card; custom cards session-only in settings, max 16, no includes/hot
   reload, unsandboxed HLSL; one 3D LUT; split toning two tints; single sharpen/clarity strength;
   lens dirt one procedural layer (no per-rig defaults/mask); overlay one screen-space layer with

@@ -1394,3 +1394,414 @@ test "env gated real Bedrock worlds open, scan and decode blocks (VOXEL_BEDROCK_
         }
     }
 }
+
+// ===========================================================================
+// Slice B2/B3: state mapping + chunk -> RawSection bridge tests
+// ===========================================================================
+
+priv fn t_ms_prop(ms: MappedState, key: str) -> str {
+    prop_or(ms.props.view_of(), key, "")
+}
+
+test "map: old Bedrock names alias to Java blocks and modern names pass through" {
+    let empty: Vec<(str, str)> = Vec.new<(str, str)>()
+    let g = map_block("minecraft:grass", empty.view_of())
+    assert g.name == "minecraft:grass_block" && g.aliased && !g.approx
+    let sb = map_block("minecraft:stonebrick", empty.view_of())
+    assert sb.name == "minecraft:stone_bricks"
+    let pass = map_block("minecraft:deepslate", empty.view_of())
+    assert pass.name == "minecraft:deepslate" && !pass.aliased
+    let snow = map_block("minecraft:snow", empty.view_of())
+    assert snow.name == "minecraft:snow_block"
+    let barrier = map_block("minecraft:barrier", empty.view_of())
+    assert barrier.name == "minecraft:air"
+    let light = map_block("minecraft:light_block_15", empty.view_of())
+    assert light.name == "minecraft:air"
+    let elem = map_block("minecraft:element_42", empty.view_of())
+    assert elem.name == "minecraft:air"
+    // Unknown blocks pass through with their original name.
+    let unk = map_block("custom:future_block", empty.view_of())
+    assert unk.name == "custom:future_block"
+    let unk2 = map_block("minecraft:not_a_real_120_block", empty.view_of())
+    assert unk2.name == "minecraft:not_a_real_120_block"
+}
+
+test "map: colour, wood, slab, stairs, door, trapdoor, water and property families" {
+    let p: Vec<(str, str)> = []
+    p.push(("color", "silver"))
+    let c = map_block("minecraft:stained_hardened_clay", p.view_of())
+    assert c.name == "minecraft:light_gray_terracotta"
+    let w = map_block("minecraft:wool", p.view_of())
+    assert w.name == "minecraft:light_gray_wool"
+    let cp = map_block("minecraft:concretePowder", p.view_of())
+    assert cp.name == "minecraft:light_gray_concrete_powder"
+
+    let pw: Vec<(str, str)> = []
+    pw.push(("wood_type", "spruce"))
+    assert map_block("minecraft:planks", pw.view_of()).name == "minecraft:spruce_planks"
+    let leaf = map_block("minecraft:leaves", [("old_leaf_type", "spruce")])
+    assert leaf.name == "minecraft:spruce_leaves"
+    assert map_block("minecraft:fence", pw.view_of()).name == "minecraft:spruce_fence"
+    assert map_block("minecraft:fence_gate", pw.view_of()).name == "minecraft:spruce_fence_gate"
+    let ws = map_block("minecraft:wooden_slab", pw.view_of())
+    assert ws.name == "minecraft:spruce_slab" && t_ms_prop(ws, "type") == "bottom"
+    let ws2 = map_block("minecraft:double_wooden_slab", pw.view_of())
+    assert ws2.name == "minecraft:spruce_slab" && t_ms_prop(ws2, "type") == "double"
+    let log = map_block("minecraft:log2", [("new_log_type", "dark_oak"), ("pillar_axis", "x")])
+    assert log.name == "minecraft:dark_oak_log" && t_ms_prop(log, "axis") == "x"
+
+    let ps: Vec<(str, str)> = []
+    ps.push(("stone_slab_type", "cobblestone"))
+    ps.push(("top_slot_bit", "true"))
+    let slab = map_block("minecraft:stone_block_slab", ps.view_of())
+    assert slab.name == "minecraft:cobblestone_slab" && t_ms_prop(slab, "type") == "top"
+    let ds = map_block("minecraft:double_stone_block_slab", ps.view_of())
+    assert ds.name == "minecraft:cobblestone_slab" && t_ms_prop(ds, "type") == "double"
+
+    let st = map_block("minecraft:oak_stairs", [("weirdo_direction", "1"), ("upside_down_bit", "true")])
+    assert st.name == "minecraft:oak_stairs"
+    assert t_ms_prop(st, "facing") == "west" && t_ms_prop(st, "half") == "top" && t_ms_prop(st, "shape") == "straight"
+
+    let dr = map_block("minecraft:oak_door", [("direction", "2"), ("upper_block_bit", "true"), ("door_hinge_bit", "true"), ("open_bit", "true")])
+    assert dr.name == "minecraft:oak_door"
+    assert t_ms_prop(dr, "facing") == "south" && t_ms_prop(dr, "half") == "upper"
+    assert t_ms_prop(dr, "hinge") == "right" && t_ms_prop(dr, "open") == "true"
+    let dr2 = map_block("minecraft:acacia_door", [("minecraft:cardinal_direction", "east"), ("open_bit", "false")])
+    assert t_ms_prop(dr2, "facing") == "east" && t_ms_prop(dr2, "half") == "lower"
+
+    let tr = map_block("minecraft:oak_trapdoor", [("direction", "3"), ("upside_down_bit", "true"), ("open_bit", "true")])
+    assert t_ms_prop(tr, "facing") == "north" && t_ms_prop(tr, "half") == "top" && t_ms_prop(tr, "open") == "true"
+    let fg = map_block("minecraft:spruce_fence_gate", [("direction", "0"), ("in_wall_bit", "true"), ("open_bit", "false")])
+    assert t_ms_prop(fg, "facing") == "east" && t_ms_prop(fg, "in_wall") == "true" && t_ms_prop(fg, "open") == "false"
+
+    let water = map_block("minecraft:flowing_water", [("liquid_depth", "5")])
+    assert water.name == "minecraft:water" && t_ms_prop(water, "level") == "5"
+    let lava = map_block("minecraft:lava", [("liquid_depth", "0")])
+    assert lava.name == "minecraft:lava" && t_ms_prop(lava, "level") == "0"
+    let sl = map_block("minecraft:snow_layer", [("height", "3")])
+    assert sl.name == "minecraft:snow" && t_ms_prop(sl, "layers") == "4"
+    let fl = map_block("minecraft:red_flower", [("flower_type", "houstonia")])
+    assert fl.name == "minecraft:azure_bluet"
+    let dp = map_block("minecraft:double_plant", [("double_plant_type", "rose"), ("upper_block_bit", "true")])
+    assert dp.name == "minecraft:rose_bush" && t_ms_prop(dp, "half") == "upper"
+    let wall = map_block("minecraft:cobblestone_wall", [("wall_block_type", "mossy_cobblestone"), ("wall_post_bit", "true"), ("wall_connection_type_north", "short"), ("wall_connection_type_east", "tall")])
+    assert wall.name == "minecraft:mossy_cobblestone_wall"
+    assert t_ms_prop(wall, "up") == "true" && t_ms_prop(wall, "north") == "low"
+    assert t_ms_prop(wall, "east") == "tall" && t_ms_prop(wall, "south") == "none"
+    // Empty wall (no post, no sides) maps to air instead of an unbaked fallback cube.
+    let wempty = map_block("minecraft:cobblestone_wall", [("wall_block_type", "cobblestone"), ("wall_post_bit", "false")])
+    assert wempty.name == "minecraft:air"
+    let btn = map_block("minecraft:stone_button", [("facing_direction", "1"), ("button_pressed_bit", "true")])
+    assert t_ms_prop(btn, "face") == "floor" && t_ms_prop(btn, "powered") == "true"
+    let rep = map_block("minecraft:powered_repeater", [("repeater_delay", "2"), ("minecraft:cardinal_direction", "west")])
+    assert rep.name == "minecraft:repeater" && t_ms_prop(rep, "delay") == "3"
+    assert t_ms_prop(rep, "powered") == "true" && t_ms_prop(rep, "locked") == "false" && t_ms_prop(rep, "facing") == "west"
+    let rw = map_block("minecraft:redstone_wire", [("redstone_signal", "9")])
+    assert rw.name == "minecraft:redstone_wire" && t_ms_prop(rw, "power") == "9"
+    let gw = map_block("minecraft:glow_lichen", [("multi_face_direction_bits", "37")])
+    assert gw.name == "minecraft:glow_lichen" && t_ms_prop(gw, "north") == "true" && t_ms_prop(gw, "down") == "true" && t_ms_prop(gw, "east") == "false"
+    let fire = map_block("minecraft:fire", [("age", "2")])
+    assert fire.name == "minecraft:fire" && t_ms_prop(fire, "age") == "2" && t_ms_prop(fire, "north") == "false"
+    let pp = map_block("minecraft:pink_petals", Vec.new<(str, str)>().view_of())
+    assert pp.name == "minecraft:pink_petals" && t_ms_prop(pp, "flower_amount") == "1|2|3|4"
+    let portal = map_block("minecraft:portal", [("portal_axis", "x")])
+    assert portal.name == "minecraft:nether_portal" && t_ms_prop(portal, "axis") == "x"
+    let pale = map_block("minecraft:pale_oak_stairs", [("weirdo_direction", "0")])
+    assert pale.name == "minecraft:oak_stairs" && pale.approx
+    let dbl = map_block("minecraft:oak_double_slab", Vec.new<(str, str)>().view_of())
+    assert dbl.name == "minecraft:oak_slab" && t_ms_prop(dbl, "type") == "double"
+    let lamp = map_block("minecraft:lit_redstone_lamp", Vec.new<(str, str)>().view_of())
+    assert lamp.name == "minecraft:redstone_lamp" && t_ms_prop(lamp, "lit") == "true"
+}
+
+test "map: state key parser, biome table and report helpers" {
+    let (nm, props) = parse_state_key("minecraft:oak_stairs[upside_down_bit=true,weirdo_direction=2]")
+    assert nm == "minecraft:oak_stairs" && props.len() == 2u64
+    assert props[0u64].0 == "upside_down_bit" && props[0u64].1 == "true"
+    let (nm2, props2) = parse_state_key("minecraft:dirt")
+    assert nm2 == "minecraft:dirt" && props2.len() == 0u64
+    assert biome_name(1i64) == "minecraft:plains"
+    assert biome_name(4i64) == "minecraft:forest"
+    assert biome_name(6i64) == "minecraft:swamp"
+    assert biome_name(39i64) == "minecraft:badlands"
+    assert biome_name(44i64) == "minecraft:warm_ocean"
+    assert biome_name(123456i64) == "minecraft:plains"
+    // Pure inventory report without a pack: known set built by hand is not constructible
+    // outside, so exercise map_block coverage via inventory state_counts parsing.
+    let inv = new_inventory()
+    assert inv.state_counts.len() == 0u64
+}
+
+priv fn t_build_bridge_world(kind: u8) -> (World, ChunkIndex) {
+    let files = t_memory_files()
+    let entries: Vec<(Vec<u8>, Vec<u8>)> = []
+    // Data3D surface slice: 256 x u16 forest (id 4).
+    let kdata3d = chunk_key(0i32, 0i32, 0i32, KEY_DATA3D, false, 0i32)
+    let d3: Vec<u8> = []
+    let bi: u64 = 0u64
+    while bi < 256u64 {
+        t_u16_le(mut d3, 4u16)
+        bi += 1u64
+    }
+    entries.push((t_internal_key(kdata3d.view_of(), 1u64, 1u8), d3))
+
+    if kind == 0u8 {
+        // Subchunk y=0: layer0 [air, stone, grass] with stone at (0,0,0), air at x=1, grass at x=2;
+        // layer1 uniform water -> x=1 becomes water (layer0 air + layer1 water).
+        let names: Vec<str> = ["minecraft:air", "minecraft:stone", "minecraft:grass"]
+        let idx: Vec<u32> = []
+        let c: u64 = 0u64
+        while c < SUBCHUNK_CELLS {
+            let v: u32 = if c == 0u64 { 1u32 } else if c == 2u64 { 2u32 } else { 0u32 }
+            idx.push(v)
+            c += 1u64
+        }
+        let l0 = t_nbt_layer(2u8, idx, names)
+        // Layer1: bits=1 palette [air, water], water only at cell 1.
+        let idx1: Vec<u32> = []
+        let c1: u64 = 0u64
+        while c1 < SUBCHUNK_CELLS {
+            idx1.push(if c1 == 1u64 { 1u32 } else { 0u32 })
+            c1 += 1u64
+        }
+        let l1 = t_nbt_layer(1u8, idx1, ["minecraft:air", "minecraft:water"])
+        let p0: Vec<u8> = [9u8, 2u8, 0u8]
+        p0.push_bytes(l0.view_of())
+        p0.push_bytes(l1.view_of())
+        let ksub0 = chunk_key(0i32, 0i32, 0i32, KEY_SUBCHUNK, true, 0i32)
+        entries.push((t_internal_key(ksub0.view_of(), 2u64, 1u8), p0))
+        // y=1 uniform dirt, y=2 uniform air (skipped).
+        let dirt = t_block_nbt("minecraft:dirt", Vec.new<(str, str)>(), 7i32)
+        let p1: Vec<u8> = [9u8, 1u8, 1u8, 0u8]
+        p1.push_bytes(dirt.view_of())
+        let ksub1 = chunk_key(0i32, 0i32, 0i32, KEY_SUBCHUNK, true, 1i32)
+        entries.push((t_internal_key(ksub1.view_of(), 3u64, 1u8), p1))
+        let air = t_block_nbt("minecraft:air", Vec.new<(str, str)>(), 7i32)
+        let p2: Vec<u8> = [9u8, 1u8, 2u8, 0u8]
+        p2.push_bytes(air.view_of())
+        let ksub2 = chunk_key(0i32, 0i32, 0i32, KEY_SUBCHUNK, true, 2i32)
+        entries.push((t_internal_key(ksub2.view_of(), 4u64, 1u8), p2))
+    } else if kind == 1u8 {
+        // Legacy-only chunk at (1,0): LegacyTerrain record, no SubChunkPrefix.
+        let kleg = chunk_key(1i32, 0i32, 0i32, KEY_LEGACY_TERRAIN, false, 0i32)
+        let lt: Vec<u8> = [0u8, 0u8, 0u8, 0u8]
+        entries.push((t_internal_key(kleg.view_of(), 2u64, 1u8), lt))
+    } else {
+        // Fence neighbour synthesis: two adjacent oak fences at x=0 and x=1 on y=0,z=0.
+        let names: Vec<str> = ["minecraft:air", "minecraft:oak_fence"]
+        let idx: Vec<u32> = []
+        let c: u64 = 0u64
+        while c < SUBCHUNK_CELLS {
+            idx.push(if c == 0u64 || c == 1u64 { 1u32 } else { 0u32 })
+            c += 1u64
+        }
+        let l0 = t_nbt_layer(1u8, idx, names)
+        let p0: Vec<u8> = [9u8, 1u8, 0u8]
+        p0.push_bytes(l0.view_of())
+        let ksub0 = chunk_key(0i32, 0i32, 0i32, KEY_SUBCHUNK, true, 0i32)
+        entries.push((t_internal_key(ksub0.view_of(), 2u64, 1u8), p0))
+    }
+    entries.sort_by(|a: (Vec<u8>, Vec<u8>), b: (Vec<u8>, Vec<u8>)| -> Ordering {
+        bytes_cmp(a.0.view_of(), b.0.view_of())
+    })
+    t_put_file(mut files, "000001.ldb", t_sstable_clean(entries, 0u8))
+    let store = open_store(move files)
+    let info = WorldInfo {
+        name: "Bridge",
+        storage_version: 10i32,
+        world_version: 1i32,
+        network_version: 766i32,
+        inventory_version: "1.21.50",
+        minimum_client_version: "1.21.50.0.0",
+        generator: 2i32,
+        spawn_x: 0i32,
+        spawn_y: 64i32,
+        spawn_z: 0i32,
+        spawn_y_valid: true,
+        random_seed: 1i64,
+        last_played: 0i64,
+        flat_world_layers: false,
+        flat_world_layers_raw: "",
+    }
+    let world = World {
+        origin: "bridge",
+        from_zip: false,
+        root: "",
+        info: info,
+        store: store,
+        levelname_txt: "",
+        total_entries: 0u64,
+        junk_entries: 0u64,
+        ignored_entries: 0u64,
+    }
+    let idx = world.build_index()
+    (world, idx)
+}
+
+test "bridge: chunk -> RawSection ordering, layer1 water, biome, air skip and legacy detection" {
+    let (world, idx) = t_build_bridge_world(0u8)
+    assert chunk_is_decodable(idx, 0i32, 0i32, 0i32)
+    let dc = decode_chunk(world, idx, 0i32, 0i32, 0i32)
+    assert dc.subchunks_ok == 3u64 && dc.subchunks_failed == 0u64 && dc.skipped_air == 1u64
+    assert dc.has_legacy_terrain == false
+    assert dc.biome_id == 4i32 && dc.biome_name == "minecraft:forest"
+    assert dc.sections.len() == 2u64
+    let s0 = dc.sections.view_of()[0u64]
+    assert s0.y == 0i32 && !s0.uniform && s0.cells.len() == 4096u64
+    assert s0.biome_uniform && s0.biome_palette.len() == 1u64 && s0.biome_palette[0u64] == "minecraft:forest"
+    let c0 = s0.cells.view_of()[0u64].to_u64()
+    let c1 = s0.cells.view_of()[1u64].to_u64()
+    let c2 = s0.cells.view_of()[2u64].to_u64()
+    assert s0.palette.view_of()[c0].name == "minecraft:stone"
+    let wst = s0.palette.view_of()[c1]
+    assert wst.name == "minecraft:water" && prop_or(wst.props.view_of(), "level", "") == "0"
+    assert s0.palette.view_of()[c2].name == "minecraft:grass_block"
+    // Rest of section is air.
+    let c3 = s0.cells.view_of()[3u64].to_u64()
+    assert s0.palette.view_of()[c3].name == "minecraft:air"
+    let s1 = dc.sections.view_of()[1u64]
+    assert s1.y == 1i32 && s1.uniform && s1.palette.len() == 1u64
+    assert s1.palette[0u64].name == "minecraft:dirt" && prop_or(s1.palette[0u64].props.view_of(), "axis", "") == ""
+
+    // Legacy-only chunk at (1,0): no SubChunkPrefix -> empty sections, legacy flag true.
+    let (world2, idx2) = t_build_bridge_world(1u8)
+    let kinds = overworld_chunk_kinds(idx2)
+    assert kinds.0 == 0u64 && kinds.1 == 1u64
+    assert !chunk_is_decodable(idx2, 1i32, 0i32, 0i32)
+    assert !region_has_decodable(idx2, 1i32, 1i32, 0i32, 0i32, 0i32)
+    assert !region_has_decodable(idx2, 0i32, 2i32, 0i32, 0i32, 0i32)
+    assert region_has_decodable(idx, 0i32, 2i32, 0i32, 0i32, 0i32)
+    let dc2 = decode_chunk(world2, idx2, 1i32, 0i32, 0i32)
+    assert dc2.sections.len() == 0u64 && dc2.has_legacy_terrain
+    let near = nearest_decodable_chunk(idx, 5i32, -3i32, 0i32)
+    match near {
+        .Some(p) => { assert p.0 == 0i32 && p.1 == 0i32 },
+        .None => { assert false },
+    }
+}
+
+test "bridge: fence neighbour connection synthesis" {
+    let (world, idx) = t_build_bridge_world(2u8)
+    let dc = decode_chunk(world, idx, 0i32, 0i32, 0i32)
+    assert dc.sections.len() == 1u64
+    let s = dc.sections.view_of()[0u64]
+    assert !s.uniform
+    let p0 = s.cells.view_of()[0u64].to_u64()
+    let p1 = s.cells.view_of()[1u64].to_u64()
+    let st0 = s.palette.view_of()[p0]
+    let st1 = s.palette.view_of()[p1]
+    assert st0.name == "minecraft:oak_fence" && st1.name == "minecraft:oak_fence"
+    assert prop_or(st0.props.view_of(), "east", "") == "true"
+    assert prop_or(st0.props.view_of(), "west", "") == "false"
+    assert prop_or(st1.props.view_of(), "west", "") == "true"
+    assert prop_or(st1.props.view_of(), "east", "") == "false"
+    // A lone air cell outside stays air (no fence at x=2).
+    let p2 = s.cells.view_of()[2u64].to_u64()
+    assert s.palette.view_of()[p2].name == "minecraft:air"
+}
+
+test "env gated real Bedrock mapping coverage + chunk bridge (VOXEL_BEDROCK_DIR)" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let .Some(dir) = std.sys.Env.var("VOXEL_BEDROCK_DIR") else {
+            assert std.sys.Env.var("VOXEL_BEDROCK_DIR").is_none()
+            return
+        }
+        let entries = std.sys.Fs.list(dir) catch {
+            std.sys.IoError { .. } => {
+                assert false
+                return
+            },
+        }
+        let names: Vec<str> = []
+        for e in entries {
+            if e.kind is .File && e.name.ends_with(".mcworld") {
+                names.push(e.name.clone())
+            }
+        }
+        assert names.len() > 0u64
+        // Optional Java jar for coverage checks (standard 1.20.4 path or VOXEL_JAVA_JAR).
+        let mut_jar = ""
+        if std.sys.Env.var("VOXEL_JAVA_JAR") is .Some(jp) {
+            mut_jar = jp
+        } else if std.sys.Env.var("APPDATA") is .Some(ap) {
+            let cand = std.path.join(std.path.join(std.path.join(ap, ".minecraft"), "versions"), "1.20.4\\1.20.4.jar")
+            if std.sys.Fs.exists(cand) catch { std.sys.IoError { .. } => false } {
+                mut_jar = cand
+            }
+        }
+        let mut_known: Option<KnownNames> = Option.None
+        if mut_jar.len() > 0u64 {
+            let jb = std.sys.Fs.read(mut_jar) catch { std.sys.IoError { .. } => Vec.new<u8>() }
+            if jb.len() > 0u64 {
+                mut_known = known_names_from_jar(jb.view_of())
+            }
+        }
+        for nm in names {
+            let path = std.path.join(dir, nm)
+            let wres: Result<World, WorldError> = try { .Ok(open_world(path)?) } catch { e => .Err(e) }
+            let .Ok(world) = wres else { assert false; continue }
+            let idx = world.build_index()
+            let kinds = overworld_chunk_kinds(idx)
+            // Decode the first decodable chunk through the bridge and require real sections.
+            let found = false
+            let ci: u64 = 0u64
+            while ci < idx.entries.len() && !found {
+                let e = idx.entries[ci]
+                ci += 1u64
+                if e.dim == 0i32 && e.subchunk_ys.len() > 0u64 {
+                    let dc = decode_chunk(world, idx, e.x, e.z, 0i32)
+                    assert dc.sections.len() > 0u64
+                    assert dc.biome_name.starts_with("minecraft:")
+                    found = true
+                }
+            }
+            if kinds.0 > 0u64 { assert found }
+            // Small worlds: full inventory scan + coverage threshold when a jar is available.
+            if idx.chunks_overworld < 4000u64 {
+                let res = world.scan()
+                assert res.inv.state_counts.len() > 0u64
+                match mut_known {
+                    .Some(known) => {
+                        let rep = map_report(res.inv, known)
+                        // Non-addon worlds must map nearly all visible cells to baking Java states.
+                        if nm != "suburban-house-52272.mcworld" {
+                            assert rep.unmapped_cells * 100u64 <= rep.total_cells
+                            assert rep.missing_cells * 100u64 <= rep.total_cells
+                        }
+                        assert rep.unmapped_cells * 20u64 <= rep.total_cells
+                    },
+                    .None => {},
+                }
+            }
+        }
+    }
+}
+
+test "is_bedrock_path detects .mcworld files and level.dat+db folders, ignores Java-like folders" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let base = "target\\bedrock-detect-test"
+        let froot = std.path.join(base, "folder")
+        std.sys.Fs.make_dir_all(std.path.join(froot, "db")) catch { std.sys.IoError { .. } => { assert false; return } }
+        std.sys.write_text(std.path.join(froot, "level.dat"), "x") catch { std.sys.IoError { .. } => { assert false; return } }
+        std.sys.write_text(std.path.join(std.path.join(froot, "db"), "CURRENT"), "MANIFEST-1") catch { std.sys.IoError { .. } => { assert false; return } }
+        assert is_bedrock_path(froot)
+        // Wrapper folder holding exactly one Bedrock root.
+        let wroot = std.path.join(std.path.join(base, "wrapper"), "InnerWorld")
+        std.sys.Fs.make_dir_all(std.path.join(wroot, "db")) catch { std.sys.IoError { .. } => { assert false; return } }
+        std.sys.write_text(std.path.join(wroot, "level.dat"), "x") catch { std.sys.IoError { .. } => { assert false; return } }
+        assert is_bedrock_path(std.path.join(base, "wrapper"))
+        // Java-like folder: level.dat but no db/.
+        let jroot = std.path.join(base, "java")
+        std.sys.Fs.make_dir_all(jroot) catch { std.sys.IoError { .. } => { assert false; return } }
+        std.sys.write_text(std.path.join(jroot, "level.dat"), "x") catch { std.sys.IoError { .. } => { assert false; return } }
+        assert !is_bedrock_path(jroot)
+        // Existing .mcworld file (case-insensitive extension), even if not a valid zip yet.
+        let wf = std.path.join(base, "Sample.MCWORLD")
+        std.sys.write_text(wf, "not a zip") catch { std.sys.IoError { .. } => { assert false; return } }
+        assert is_bedrock_path(wf)
+        assert is_bedrock_path(std.path.join(base, "sample.mcworld"))
+        assert !is_bedrock_path(std.path.join(base, "missing.mcworld"))
+        let missing: str = "C:\\definitely\\not\\a\\world"
+        assert !is_bedrock_path(missing)
+    }
+}

@@ -229,6 +229,11 @@ pub struct Table {
     index_keys: Vec<Vec<u8>>,
     block_offsets: Vec<u64>,
     block_sizes: Vec<u64>,
+    /// First / last user key in this table (empty when the table has no entries). Point lookups
+    /// outside `[min_user, max_user]` return immediately without inflating a data block, which
+    /// keeps `Store.get` cheap on worlds with many SSTables (e.g. 28 tables in the Zelda sample).
+    min_user: Vec<u8>,
+    max_user: Vec<u8>,
 }
 
 /// Opens one SSTable from its complete file bytes. Validates the footer magic (LevelDB or
@@ -274,13 +279,36 @@ pub fn open_table(move name: str, move bytes: Vec<u8>, max_block_bytes: u64) -> 
         block_offsets.push(off)
         block_sizes.push(sz)
     }
-    Table {
+    let t = Table {
         name: name,
         data: bytes,
         index_keys: index_keys,
         block_offsets: block_offsets,
         block_sizes: block_sizes,
+        min_user: Vec.new<u8>(),
+        max_user: Vec.new<u8>(),
     }
+    // First and last user keys: bounds for fast negative lookups.
+    let nb = t.block_offsets.len()
+    if nb > 0u64 {
+        let e0 = t.read_entries(0u64, max_block_bytes) catch {
+            DbError.Truncated | DbError.BadVarint | DbError.BadFooter | DbError.BadBlock
+                | DbError.BadEntry | DbError.UnsupportedCompression(_) | DbError.BadWal
+                | DbError.BadBatch | DbError.BadManifest | DbError.BadHandle => Vec.new<InternalEntry>(),
+        }
+        if e0.len() > 0u64 {
+            t.min_user = e0.view_of()[0u64].key.clone()
+        }
+        let el = t.read_entries(nb - 1u64, max_block_bytes) catch {
+            DbError.Truncated | DbError.BadVarint | DbError.BadFooter | DbError.BadBlock
+                | DbError.BadEntry | DbError.UnsupportedCompression(_) | DbError.BadWal
+                | DbError.BadBatch | DbError.BadManifest | DbError.BadHandle => Vec.new<InternalEntry>(),
+        }
+        if el.len() > 0u64 {
+            t.max_user = el.view_of()[el.len() - 1u64].key.clone()
+        }
+    }
+    t
 }
 
 pub fn Table.block_count(t: Table) -> u64 {
@@ -307,6 +335,12 @@ pub fn Table.read_entries(t: Table, bi: u64, max_block_bytes: u64) -> Vec<Intern
 pub fn Table.lookup(t: Table, user_key: [u8], max_block_bytes: u64) -> Option<InternalEntry> {
     let n = t.block_count()
     if n == 0u64 { return .None }
+    if t.min_user.len() > 0u64 && bytes_cmp(user_key, t.min_user.view_of()) is Ordering.Less {
+        return .None
+    }
+    if t.max_user.len() > 0u64 && bytes_cmp(user_key, t.max_user.view_of()) is Ordering.Greater {
+        return .None
+    }
     let lo: u64 = 0u64
     let hi: u64 = n
     while lo < hi {
