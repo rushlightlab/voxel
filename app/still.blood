@@ -511,9 +511,41 @@ pub struct StillLayout {
     pub margin: f32,
 }
 
-/// Computes the still overlay layout for a `w` x `h` target. `logo_aspect` is width/height of
-/// the logo image (use 1.0 when there is none).
+/// Placeholder credits / mark text (M26): shown in Gallery template stills (and the Quick frame
+/// guide) when the branding text is empty; Clean/Cinema stills draw the credits/mark only when
+/// the text differs from these placeholders (so the default state keeps the historical clean
+/// stills byte-identical).
+pub const STILL_CREDITS_PLACEHOLDER: str = "credits";
+pub const STILL_MARK_PLACEHOLDER: str = "logo";
+
+/// True when the credits text layer is drawn for `template`: Gallery always draws it (empty
+/// falls back to the "credits" placeholder); Clean/Cinema draw it only when the text is set and
+/// differs from the placeholder (default state -> no credits, keeping clean stills unchanged).
+pub fn still_show_credits(template: StillTemplate, credits: str) -> bool {
+    template is .Gallery || (credits.len() > 0u64 && credits != STILL_CREDITS_PLACEHOLDER)
+}
+
+/// True when the mark text layer is drawn for `template` (no logo image): same placeholder rule
+/// as `still_show_credits` with the "logo" placeholder.
+pub fn still_show_mark(template: StillTemplate, mark: str) -> bool {
+    template is .Gallery || (mark.len() > 0u64 && mark != STILL_MARK_PLACEHOLDER)
+}
+
+/// Computes the still overlay layout for a `w` x `h` target with the default branding scale
+/// (credits_scale 1.0, logo_scale 1.0). `logo_aspect` is width/height of the logo image (use
+/// 1.0 when there is none).
 pub fn still_layout(w: f32, h: f32, template: StillTemplate, logo_aspect: f32) -> StillLayout {
+    still_layout_brand(w, h, template, logo_aspect, 1.0f32, 1.0f32)
+}
+
+/// Like `still_layout` but honours the branding scale controls: `credits_scale` (0.6..1.6)
+/// multiplies the credits font size; `logo_scale` (0.5..2.0) multiplies the logo/mark box around
+/// its bottom-right anchor and the mark font size. Scaled boxes are clamped to stay inside the
+/// frame (aspect preserved, anchored bottom-right). With both scales at 1.0 the result is
+/// identical to `still_layout`.
+pub fn still_layout_brand(
+    w: f32, h: f32, template: StillTemplate, logo_aspect: f32, credits_scale: f32, logo_scale: f32,
+) -> StillLayout {
     let ww: f32 = if w > 1.0f32 { w } else { 1.0f32 }
     let hh: f32 = if h > 1.0f32 { h } else { 1.0f32 }
     let raw_scale: f32 = hh / STILL_BASE_H
@@ -624,6 +656,27 @@ pub fn still_layout(w: f32, h: f32, template: StillTemplate, logo_aspect: f32) -
         mark_size = 15.0f32 * scale
         credits_x = pad
         credits_cy = hh - pad - lh * 0.5f32
+    }
+
+    // Branding scales (M26): font sizes scale directly; the logo/mark box scales around its
+    // bottom-right anchor, clamped so the scaled box stays inside the frame (aspect preserved).
+    let cs: f32 = clamp_credits_scale(credits_scale)
+    let ls: f32 = clamp_logo_scale(logo_scale)
+    credits_size = credits_size * cs
+    mark_size = mark_size * ls
+    if logo.w > 0.0f32 && logo.h > 0.0f32 && ls != 1.0f32 {
+        let anchor_r: f32 = logo.right()
+        let anchor_b: f32 = logo.bottom()
+        let nw: f32 = logo.w * ls
+        let nh: f32 = logo.h * ls
+        let avail_w: f32 = anchor_r - (frame.x + 1.0f32)
+        let avail_h: f32 = anchor_b - (frame.y + 1.0f32)
+        let fit_k: f32 = 1.0f32
+        if avail_w > 0.0f32 && nw * fit_k > avail_w { fit_k = avail_w / nw }
+        if avail_h > 0.0f32 && nh * fit_k > avail_h { fit_k = avail_h / nh }
+        let fw: f32 = nw * fit_k
+        let fh: f32 = nh * fit_k
+        logo = Rect.new(anchor_r - fw, anchor_b - fh, fw, fh)
     }
 
     StillLayout {
@@ -884,19 +937,31 @@ priv fn still_text(
 /// Draws text with a soft drop shadow (dark offset copies first, then the main line) so credits
 /// and marks stay legible over bright snow/sky — including near-white studio backdrops. The
 /// halo is built from 4 diagonal offsets plus a bottom-biased copy (the UI batch has no blur).
+/// Scales the alpha channel of a packed RGBA colour by `mul` (0..1), rounding to nearest.
+pub fn still_alpha_mul(color: u32, mul: f32) -> u32 {
+    let m: f32 = if mul < 0.0f32 { 0.0f32 } else if mul > 1.0f32 { 1.0f32 } else { mul }
+    let a0: u32 = (color >> 24u32) & 0xFFu32
+    let a1: u32 = (a0.to_f32() * m + 0.5f32).to_u32()
+    let a: u32 = if a1 > 255u32 { 255u32 } else { a1 }
+    (color & 0x00FFFFFFu32) | (a << 24u32)
+}
+
+/// Alpha multiplier of the pass-through `color` is taken from `color`'s own alpha; `alpha_mul`
+/// scales the shadow halo alphas too (so credits/logo opacity dims the drop shadow as well).
 priv fn still_text_shadow(
     app: gpu.App, mut b: gpu.UiBatch, x: f32, y: f32, text: str, size_px: f32, weight: u32, color: u32,
-    shadow_off: f32,
+    shadow_off: f32, alpha_mul: f32,
 ) needs { std.mem.Arena, gpu.Vx } {
-    let soft: u32 = rgba(0u8, 0u8, 0u8, 110u8)
-    let core: u32 = rgba(0u8, 0u8, 0u8, 170u8)
+    let soft: u32 = still_alpha_mul(rgba(0u8, 0u8, 0u8, 110u8), alpha_mul)
+    let core: u32 = still_alpha_mul(rgba(0u8, 0u8, 0u8, 170u8), alpha_mul)
+    let main: u32 = still_alpha_mul(color, alpha_mul)
     still_text(app, mut b, x - shadow_off, y, text, size_px, weight, soft)
     still_text(app, mut b, x + shadow_off, y, text, size_px, weight, soft)
     still_text(app, mut b, x, y - shadow_off * 0.8f32, text, size_px, weight, soft)
     still_text(app, mut b, x + shadow_off * 0.7f32, y + shadow_off, text, size_px, weight, soft)
     still_text(app, mut b, x - shadow_off * 0.7f32, y + shadow_off, text, size_px, weight, soft)
     still_text(app, mut b, x, y + shadow_off * 1.3f32, text, size_px, weight, core)
-    still_text(app, mut b, x, y, text, size_px, weight, color)
+    still_text(app, mut b, x, y, text, size_px, weight, main)
 }
 
 /// Builds the overlay-only UI batches for a `w` x `h` still: the first batch samples the UI
@@ -909,10 +974,19 @@ priv fn still_text_shadow(
 /// `has_logo` swaps the mark placeholder for the logo image box (`logo_w` x `logo_h` RGBA8).
 pub fn build_still_overlay(
     app: gpu.App, w: f32, h: f32, template: StillTemplate, credits: str, mark: str, has_logo: bool,
-    logo_w: u32, logo_h: u32,
+    logo_w: u32, logo_h: u32, credits_scale: f32, credits_opacity: f32, logo_scale: f32,
+    logo_opacity: f32,
 ) -> (gpu.UiBatch, gpu.UiBatch) needs { std.mem.Arena, gpu.Vx } {
     let aspect: f32 = if logo_w > 0u32 && logo_h > 0u32 { logo_w.to_f32() / logo_h.to_f32() } else { 1.0f32 }
-    let lo = still_layout(w, h, template, aspect)
+    let cop: f32 = clamp_credits_opacity(credits_opacity)
+    let lop: f32 = clamp_logo_opacity(logo_opacity)
+    let cs_eff: f32 = clamp_credits_scale(credits_scale)
+    let ls_eff: f32 = clamp_logo_scale(logo_scale)
+    let lo = if cs_eff == 1.0f32 && ls_eff == 1.0f32 {
+        still_layout(w, h, template, aspect)
+    } else {
+        still_layout_brand(w, h, template, aspect, cs_eff, ls_eff)
+    }
     let overlay = gpu.UiBatch.new()
     let images = gpu.UiBatch.new()
 
@@ -938,31 +1012,37 @@ pub fn build_still_overlay(
         ui_rect(mut overlay, lo.border.right() - t, lo.border.y + t, t, lo.border.h - 2.0f32 * t, bc)
     }
 
-    let is_gallery: bool = template is .Gallery
-    let show_credits: bool = credits.len() > 0u64 || is_gallery
+    // Gallery always shows credits/mark (empty text falls back to the "credits"/"logo"
+    // placeholders). Clean/Cinema draw a layer only when its text is set and differs from the
+    // placeholder, so the default state keeps the historical clean stills unchanged.
+    let show_credits: bool = still_show_credits(template, credits)
     if show_credits {
-        let ctext: str = if credits.len() > 0u64 { credits } else { "credits" }
+        let ctext: str = if credits.len() > 0u64 { credits } else { STILL_CREDITS_PLACEHOLDER }
         let color: u32 = rgba(255u8, 255u8, 255u8, 242u8)
         let (_, th) = app.text_size(ctext, lo.credits_size, gpu.TEXT_MEDIUM)
         still_text_shadow(
             app, mut overlay, lo.credits_x, lo.credits_cy - th * 0.5f32, ctext, lo.credits_size,
-            gpu.TEXT_MEDIUM, color, lo.scale * 1.4f32,
+            gpu.TEXT_MEDIUM, color, lo.scale * 1.4f32, cop,
         )
     }
     if has_logo {
+        let ia: u32 = (255.0f32 * lop + 0.5f32).to_u32()
         images.quad(
             lo.logo.x, lo.logo.y, lo.logo.w, lo.logo.h, 0.0f32, 0.0f32, 1.0f32, 1.0f32,
-            rgba(255u8, 255u8, 255u8, 255u8),
+            rgba(255u8, 255u8, 255u8, ia.to_u8()),
         )
     } else {
-        let show_mark: bool = mark.len() > 0u64 || is_gallery
+        let show_mark: bool = still_show_mark(template, mark)
         if show_mark {
-            let mtext: str = if mark.len() > 0u64 { mark } else { "logo" }
+            let mtext: str = if mark.len() > 0u64 { mark } else { STILL_MARK_PLACEHOLDER }
             let color: u32 = rgba(255u8, 255u8, 255u8, 242u8)
             let (tw, th) = app.text_size(mtext, lo.mark_size, gpu.TEXT_MEDIUM)
             let mx: f32 = lo.logo.right() - tw
             let my: f32 = lo.logo.y + (lo.logo.h - th) * 0.5f32
-            still_text_shadow(app, mut overlay, mx, my, mtext, lo.mark_size, gpu.TEXT_MEDIUM, color, lo.scale * 1.4f32)
+            still_text_shadow(
+                app, mut overlay, mx, my, mtext, lo.mark_size, gpu.TEXT_MEDIUM, color,
+                lo.scale * 1.4f32, lop,
+            )
         }
     }
     (overlay, images)
@@ -1012,7 +1092,8 @@ priv fn clone_batch(src: gpu.UiBatch) -> gpu.UiBatch {
 priv fn render_still_encoded(
     app: gpu.App, tex: gpu.TexArrayId, width: u32, height: u32, params: view gpu.SceneParams,
     base_opaque: [gpu.StillDraw], base_translucent: [gpu.StillDraw], template: StillTemplate, credits: str,
-    mark: str, has_logo: bool, logo_w: u32, logo_h: u32, logo_rgba: [u8], format: StillFormat,
+    mark: str, has_logo: bool, logo_w: u32, logo_h: u32, logo_rgba: [u8], credits_scale: f32,
+    credits_opacity: f32, logo_scale: f32, logo_opacity: f32, format: StillFormat,
     quality: u32, samples: u32, transparent: bool,
 ) -> Result<Vec<u8>, str> needs { std.mem.Arena, gpu.Vx } {
     // Path-traced stills (params.pt_samples >= 1): the GPU accumulates pt_samples per pixel
@@ -1024,6 +1105,7 @@ priv fn render_still_encoded(
     let backdrop: u32 = if transparent { gpu.BACKDROP_TRANSPARENT } else { params.backdrop_kind }
     let (overlay, image_quads) = build_still_overlay(
         app, width.to_f32(), height.to_f32(), template, credits, mark, has_logo, logo_w, logo_h,
+        credits_scale, credits_opacity, logo_scale, logo_opacity,
     )
     let has_image: bool = image_quads.verts.len() > 0u64 && logo_rgba.len() > 0u64
     let total: u64 = width.to_u64() * height.to_u64() * 4u64

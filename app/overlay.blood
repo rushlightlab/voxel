@@ -1,0 +1,329 @@
+/// `app.overlay`: pure branding / display-effects helpers (M26): overlay-image blend + fit enums
+/// and CLI parsing, branding slider clamps, overlay image loading (`pkg/image`, downscaled to
+/// OVERLAY_MAX_EDGE), and the single-line text-field editing helpers (UTF-8 append / backspace)
+/// used by the Studio -> Overlay tab and the native `Event.Char` text input. Unit-tested in
+/// `app_tests.blood`.
+namespace app
+
+// ---------------------------------------------------------------------------
+// Overlay image: blend modes, fit modes, limits, clamps, CLI parsing
+// ---------------------------------------------------------------------------
+
+pub const OVERLAY_BLEND_NORMAL: u64 = 0u64
+pub const OVERLAY_BLEND_SCREEN: u64 = 1u64
+pub const OVERLAY_BLEND_ADD: u64 = 2u64
+pub const OVERLAY_BLEND_MULTIPLY: u64 = 3u64
+pub const OVERLAY_BLEND_OVERLAY: u64 = 4u64
+pub const OVERLAY_BLEND_SOFTLIGHT: u64 = 5u64
+
+pub const OVERLAY_FIT_CONTAIN: u64 = 0u64
+pub const OVERLAY_FIT_COVER: u64 = 1u64
+pub const OVERLAY_FIT_STRETCH: u64 = 2u64
+
+/// Max decoded overlay-image edge in pixels (larger sources are Lanczos-downscaled on load).
+pub const OVERLAY_MAX_EDGE: u32 = 2048u32
+/// Native file-picker filter spec for image files (all types `pkg/image` decodes).
+pub const IMAGE_FILE_FILTER: str = "*.png;*.jpg;*.jpeg;*.webp;*.bmp"
+
+pub fn overlay_blend_count() -> u64 { 6u64 }
+pub fn overlay_fit_count() -> u64 { 3u64 }
+
+/// Canonical id of overlay blend mode `i` (0..5): normal|screen|add|multiply|overlay|softlight.
+pub fn overlay_blend_id(i: u64) -> str {
+    let k: u64 = i % overlay_blend_count()
+    if k == 1u64 { return "screen" }
+    if k == 2u64 { return "add" }
+    if k == 3u64 { return "multiply" }
+    if k == 4u64 { return "overlay" }
+    if k == 5u64 { return "softlight" }
+    "normal"
+}
+
+/// Display title of overlay blend mode `i` (0..5).
+pub fn overlay_blend_title(i: u64) -> str {
+    let k: u64 = i % overlay_blend_count()
+    if k == 1u64 { return "Screen" }
+    if k == 2u64 { return "Add" }
+    if k == 3u64 { return "Multiply" }
+    if k == 4u64 { return "Overlay" }
+    if k == 5u64 { return "Soft Light" }
+    "Normal"
+}
+
+/// Resolves a blend mode name from CLI / settings (`normal`, `screen`, `add` / `additive`,
+/// `multiply`, `overlay`, `softlight` / `soft_light` / `soft light`); unknown -> None.
+pub fn resolve_overlay_blend_arg(arg: str) -> Option<u64> {
+    let low = std.text.lower(std.text.trim(arg))
+    if low == "normal" || low == "none" { return .Some(OVERLAY_BLEND_NORMAL) }
+    if low == "screen" { return .Some(OVERLAY_BLEND_SCREEN) }
+    if low == "add" || low == "additive" { return .Some(OVERLAY_BLEND_ADD) }
+    if low == "multiply" { return .Some(OVERLAY_BLEND_MULTIPLY) }
+    if low == "overlay" { return .Some(OVERLAY_BLEND_OVERLAY) }
+    if low == "softlight" || low == "soft_light" || low == "soft light" || low == "soft-light" {
+        return .Some(OVERLAY_BLEND_SOFTLIGHT)
+    }
+    .None
+}
+
+pub fn next_overlay_blend(cur: u64) -> u64 { (cur + 1u64) % overlay_blend_count() }
+pub fn prev_overlay_blend(cur: u64) -> u64 { (cur + overlay_blend_count() - 1u64) % overlay_blend_count() }
+
+/// Canonical id of overlay fit mode `i` (0..2): fit|fill|stretch.
+pub fn overlay_fit_id(i: u64) -> str {
+    let k: u64 = i % overlay_fit_count()
+    if k == 1u64 { return "fill" }
+    if k == 2u64 { return "stretch" }
+    "fit"
+}
+
+/// Display title of overlay fit mode `i` (0..2): Fit | Fill | Stretch.
+pub fn overlay_fit_title(i: u64) -> str {
+    let k: u64 = i % overlay_fit_count()
+    if k == 1u64 { return "Fill" }
+    if k == 2u64 { return "Stretch" }
+    "Fit"
+}
+
+pub fn resolve_overlay_fit_arg(arg: str) -> Option<u64> {
+    let low = std.text.lower(std.text.trim(arg))
+    if low == "fit" || low == "contain" { return .Some(OVERLAY_FIT_CONTAIN) }
+    if low == "fill" || low == "cover" { return .Some(OVERLAY_FIT_COVER) }
+    if low == "stretch" { return .Some(OVERLAY_FIT_STRETCH) }
+    .None
+}
+
+pub fn next_overlay_fit(cur: u64) -> u64 { (cur + 1u64) % overlay_fit_count() }
+pub fn prev_overlay_fit(cur: u64) -> u64 { (cur + overlay_fit_count() - 1u64) % overlay_fit_count() }
+
+// Branding slider clamps (Studio -> Overlay / Finishing).
+pub fn clamp_logo_scale(v: f32) -> f32 {
+    if v < 0.5f32 { return 0.5f32 }
+    if v > 2.0f32 { return 2.0f32 }
+    v
+}
+pub fn clamp_logo_opacity(v: f32) -> f32 {
+    if v < 0.1f32 { return 0.1f32 }
+    if v > 1.0f32 { return 1.0f32 }
+    v
+}
+pub fn clamp_credits_scale(v: f32) -> f32 {
+    if v < 0.6f32 { return 0.6f32 }
+    if v > 1.6f32 { return 1.6f32 }
+    v
+}
+pub fn clamp_credits_opacity(v: f32) -> f32 {
+    if v < 0.3f32 { return 0.3f32 }
+    if v > 1.0f32 { return 1.0f32 }
+    v
+}
+pub fn clamp_overlay_opacity(v: f32) -> f32 {
+    if v < 0.0f32 { return 0.0f32 }
+    if v > 1.0f32 { return 1.0f32 }
+    v
+}
+pub fn clamp_lens_dirt(v: f32) -> f32 {
+    if v < 0.0f32 { return 0.0f32 }
+    if v > 1.2f32 { return 1.2f32 }
+    v
+}
+
+/// Parsed `--overlay-image PATH[,OPACITY[,BLEND[,FIT]]]` argument. Missing fields are flagged so
+/// the caller keeps the current opacity / blend / fit (from --overlay-opacity/blend/fit, settings
+/// or defaults).
+@derive(Eq, Show)
+pub struct OverlayImageArg {
+    pub path: str,
+    pub has_opacity: bool,
+    pub opacity: f32,
+    pub has_blend: bool,
+    pub blend: u64,
+    pub has_fit: bool,
+    pub fit: u64,
+}
+
+/// Parses `PATH[,OPACITY[,BLEND[,FIT]]]`. The path is everything before the first comma (a path
+/// containing a comma is not supported). OPACITY is a float clamped 0..1; BLEND is one of
+/// normal|screen|add|multiply|overlay|softlight (aliases accepted); FIT is fit|fill|stretch.
+/// Returns None on an empty path or an invalid opacity / blend / fit token.
+pub fn parse_overlay_image_arg(s: str) -> Option<OverlayImageArg> {
+    let t: str = std.text.trim(s)
+    if t.len() == 0u64 { return .None }
+    let parts: Vec<str> = std.text.split(t, ",")
+    if parts.len() == 0u64 { return .None }
+    let path: str = std.text.trim(parts.view_of()[0u64])
+    if path.len() == 0u64 { return .None }
+    let out = OverlayImageArg {
+        path: path.clone(),
+        has_opacity: false, opacity: 1.0f32,
+        has_blend: false, blend: 0u64,
+        has_fit: false, fit: 0u64,
+    }
+    if parts.len() > 1u64 {
+        let op_s: str = std.text.trim(parts.view_of()[1u64])
+        if op_s.len() > 0u64 {
+            let .Some(v) = tl_parse_f32(op_s) else { return .None }
+            if v < 0.0f32 || v > 1.0f32 { return .None }
+            out.opacity = v
+            out.has_opacity = true
+        }
+    }
+    if parts.len() > 2u64 {
+        let b_s: str = std.text.trim(parts.view_of()[2u64])
+        if b_s.len() > 0u64 {
+            match resolve_overlay_blend_arg(b_s) {
+                .Some(b) => {
+                    out.blend = b
+                    out.has_blend = true
+                },
+                .None => { return .None },
+            }
+        }
+    }
+    if parts.len() > 3u64 {
+        let f_s: str = std.text.trim(parts.view_of()[3u64])
+        if f_s.len() > 0u64 {
+            match resolve_overlay_fit_arg(f_s) {
+                .Some(f) => {
+                    out.fit = f
+                    out.has_fit = true
+                },
+                .None => { return .None },
+            }
+        }
+    }
+    .Some(out)
+}
+
+// ---------------------------------------------------------------------------
+// Overlay image loading (RGBA8 straight alpha via pkg/image)
+// ---------------------------------------------------------------------------
+
+/// Decoded overlay image: straight RGBA8 pixels, top-down, at most OVERLAY_MAX_EDGE per side
+/// (larger images are Lanczos-downscaled). `w == 0` means "no overlay image".
+pub struct OverlayImage {
+    pub w: u32,
+    pub h: u32,
+    pub rgba: Vec<u8>,
+}
+
+pub fn empty_overlay_image() -> OverlayImage {
+    OverlayImage { w: 0u32, h: 0u32, rgba: [] }
+}
+
+/// Reads and decodes an overlay image from `path` (PNG/JPG/WebP/BMP via `image.decode`),
+/// downscaling so the longest edge is at most OVERLAY_MAX_EDGE. Returns a readable error on
+/// failure.
+pub fn load_overlay_image(path: str) -> Result<OverlayImage, str> needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(path) catch {
+        std.sys.IoError { .. } => { return .Err("could not read overlay image: ${path}") },
+    }
+    let src = image.decode(bytes.view_of(), image.Caps.default()) catch {
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => {
+            return .Err("overlay is not a readable image: ${path}")
+        },
+    }
+    let w0: u32 = src.w
+    let h0: u32 = src.h
+    if w0 == 0u32 || h0 == 0u32 {
+        return .Err("overlay image is empty: ${path}")
+    }
+    if w0 <= OVERLAY_MAX_EDGE && h0 <= OVERLAY_MAX_EDGE {
+        return .Ok(OverlayImage { w: w0, h: h0, rgba: src.pixels })
+    }
+    let long: u32 = if w0 > h0 { w0 } else { h0 }
+    let k: f32 = OVERLAY_MAX_EDGE.to_f32() / long.to_f32()
+    let nw: u32 = (w0.to_f32() * k + 0.5f32).to_u32()
+    let nh: u32 = (h0.to_f32() * k + 0.5f32).to_u32()
+    if nw < 1u32 { nw = 1u32 }
+    if nh < 1u32 { nh = 1u32 }
+    let small = image.resample(src, nw, nh, .Lanczos) catch {
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => {
+            return .Err("could not resize overlay image: ${path}")
+        },
+    }
+    .Ok(OverlayImage { w: nw, h: nh, rgba: small.pixels })
+}
+
+// ---------------------------------------------------------------------------
+// Single-line text-field editing (Studio -> Overlay Credits/Mark fields)
+// ---------------------------------------------------------------------------
+
+/// Win32 virtual-key codes handled by the inline text fields (Backspace edits, Enter blurs).
+pub const KEY_BACKSPACE: i32 = 8i32
+pub const KEY_RETURN: i32 = 13i32
+
+/// Text-field ids for `QuickState.text_focus` (0 = no field focused).
+pub const TEXT_FIELD_NONE: u32 = 0u32
+pub const TEXT_FIELD_CREDITS: u32 = 1u32
+pub const TEXT_FIELD_MARK: u32 = 2u32
+
+/// Max byte length of an edited branding text (UTF-8). Longer input is ignored.
+pub const TEXT_FIELD_MAX_BYTES: u64 = 96u64
+
+/// UTF-8 encoded byte length of code point `cp` (1..4), or 0 when `cp` is not a printable
+/// character (control chars < 0x20, DEL 0x7F, UTF-16 surrogates, > 0x10FFFF).
+pub fn text_cp_len(cp: u32) -> u64 {
+    if cp < 0x20u32 || cp == 127u32 { return 0u64 }
+    if cp >= 0xD800u32 && cp <= 0xDFFFu32 { return 0u64 }
+    if cp < 0x80u32 { return 1u64 }
+    if cp < 0x800u32 { return 2u64 }
+    if cp < 0x10000u32 { return 3u64 }
+    if cp <= 0x10FFFFu32 { return 4u64 }
+    0u64
+}
+
+/// Appends UTF-8 code point `cp` to `text` (pure: returns a new string). Control chars, DEL,
+/// surrogates and out-of-range code points are ignored; appending past TEXT_FIELD_MAX_BYTES
+/// leaves the text unchanged.
+pub fn text_append_cp(text: str, cp: u32) -> str {
+    let need: u64 = text_cp_len(cp)
+    if need == 0u64 { return text.clone() }
+    if text.len() + need > TEXT_FIELD_MAX_BYTES { return text.clone() }
+    let buf: [u8; 4] = [0u8; 4]
+    if need == 1u64 {
+        buf[0u64] = cp.to_u8()
+    } else if need == 2u64 {
+        buf[0u64] = (0xC0u32 | (cp >> 6u32)).to_u8()
+        buf[1u64] = (0x80u32 | (cp & 0x3Fu32)).to_u8()
+    } else if need == 3u64 {
+        buf[0u64] = (0xE0u32 | (cp >> 12u32)).to_u8()
+        buf[1u64] = (0x80u32 | ((cp >> 6u32) & 0x3Fu32)).to_u8()
+        buf[2u64] = (0x80u32 | (cp & 0x3Fu32)).to_u8()
+    } else {
+        buf[0u64] = (0xF0u32 | (cp >> 18u32)).to_u8()
+        buf[1u64] = (0x80u32 | ((cp >> 12u32) & 0x3Fu32)).to_u8()
+        buf[2u64] = (0x80u32 | ((cp >> 6u32) & 0x3Fu32)).to_u8()
+        buf[3u64] = (0x80u32 | (cp & 0x3Fu32)).to_u8()
+    }
+    let piece: str = std.bytes.to_str(buf[0u64..need]) catch {
+        std.Malformed { .. } => { return text.clone() },
+    }
+    let out: str = ""
+    out.push(text)
+    out.push(piece)
+    out
+}
+
+/// Cuts `text` to at most `max_bytes` bytes on a UTF-8 code-point boundary (no ellipsis; returns
+/// the original text when it already fits).
+pub fn utf8_truncate(text: str, max_bytes: u64) -> str {
+    if text.len() <= max_bytes { return text.clone() }
+    let b: [u8] = text
+    let cut: u64 = max_bytes
+    while cut > 0u64 && (b[cut] & 0xC0u8) == 0x80u8 {
+        cut -= 1u64
+    }
+    text[0u64..cut].clone()
+}
+
+/// Backspace: drops the last UTF-8 code point (walks back over continuation bytes 10xxxxxx).
+pub fn text_drop_last_cp(text: str) -> str {
+    let b: [u8] = text
+    let n: u64 = b.len
+    if n == 0u64 { return "" }
+    let mut_cut: u64 = n - 1u64
+    while mut_cut > 0u64 && (b[mut_cut] & 0xC0u8) == 0x80u8 {
+        mut_cut -= 1u64
+    }
+    text[0u64..mut_cut].clone()
+}

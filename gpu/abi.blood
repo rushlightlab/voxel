@@ -60,7 +60,7 @@ pub struct WorldVertex {
     pub tint: u32
 }
 
-/// `VxSceneParams`: 576 bytes, align 4, mirroring `VxSceneParams` in `vx_gpu.h`.
+/// `VxSceneParams`: 688 bytes, align 4, mirroring `VxSceneParams` in `vx_gpu.h`.
 /// Linear HDR RGB colors (pre-exposure / pre-tonemap); column-major 4x4 matrices. The tail after
 /// `light_view_proj` carries the animation clock, HDR post/Bloom + grade controls, cloud deck
 /// settings and the moon/stars sky parameters, followed by the backdrop + mist band fields,
@@ -170,8 +170,16 @@ pub struct SceneParamsRaw {
     highlight_tint: [f32; 3]
     sharpen: f32
     clarity: f32
-    pad7: [f32; 2]
-    pad8: [f32; 4]
+    // Branding / display effects tail (688 B total): overlay image (opacity, blend mode 0..5, fit
+    // 0..2, enabled, source aspect) + lens dirt strength 0..1.2.
+    overlay_opacity: f32
+    overlay_blend: f32
+    overlay_fit: f32
+    overlay_enabled: f32
+    overlay_aspect: f32
+    lens_dirt: f32
+    pad9: [f32; 2]
+    pad10: [f32; 6]
 }
 
 /// `VxLight`: 32 bytes, align 4 — one world-space coloured point light for `vx_set_lights`.
@@ -283,12 +291,18 @@ pub extern service Vx {
     fn style_clear_custom(handle: u64) -> bool = "vx_style_clear_custom"
     fn set_lut(handle: u64, rgba: [u8], size: u32) -> bool = "vx_set_lut"
     fn clear_lut(handle: u64) -> bool = "vx_clear_lut"
+    // User overlay image: RGBA8 straight alpha, raw sRGB display bytes, SRV 78 -> composite t6.
+    fn set_overlay_image(handle: u64, rgba: [u8], w: u32, h: u32) -> bool = "vx_set_overlay_image"
+    fn clear_overlay_image(handle: u64) -> bool = "vx_clear_overlay_image"
     // Shell helpers: open a folder in Explorer; copy PNG file bytes to the clipboard ("PNG" format).
     fn open_folder(path: std.ffi.CStr) -> bool = "vx_open_folder"
     fn clipboard_copy_png(bytes: [u8]) -> bool = "vx_clipboard_copy_png"
     // World picker (modal IFileOpenDialog; VOXEL_TEST_WORLD_PICK test hook), Windows app theme
     // lookup and the polled drag-drop path queue.
     fn open_folder_dialog(handle: u64, title: std.ffi.CStr, @ptr mut out: [u8], out_cap: u64) -> bool = "vx_open_folder_dialog"
+    // File picker (images): filter = UTF-8 wildcard list ("*.png;*.jpg;...") or newline-separated
+    // "Label|patterns" groups; VOXEL_TEST_FILE_PICK hook.
+    fn open_file_dialog(handle: u64, title: std.ffi.CStr, filter: std.ffi.CStr, @ptr mut out: [u8], out_cap: u64) -> bool = "vx_open_file_dialog"
     fn system_light_theme() -> i32 = "vx_system_light_theme"
     fn take_dropped_path(handle: u64, @ptr mut out: [u8], out_cap: u64) -> bool = "vx_take_dropped_path"
 }

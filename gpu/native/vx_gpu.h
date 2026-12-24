@@ -36,6 +36,8 @@ extern "C" {
 #define VX_EV_MOUSE_UP 7u   // a = button (1 left, 2 right, 3 middle), x, y, flags = MK_* state
 #define VX_EV_FOCUS 8u      // a = 1 gained focus, 0 lost focus
 #define VX_EV_MOUSE_WHEEL 9u // a = wheel delta (+ up, - down), x, y = client pixels
+#define VX_EV_CHAR 10u       // a = UTF-32 code point typed via WM_CHAR (control chars < 0x20 and 0x7F,
+                             //     and lone surrogates, are dropped; Backspace/Enter arrive as key events)
 
 // VxEvent.flags bits.
 #define VX_KEY_REPEAT 0x1u // VX_EV_KEY_DOWN auto-repeat (held key)
@@ -234,6 +236,17 @@ typedef struct VxWorldVertex {
 //   pt_denoise         1 = a-trous edge-avoiding denoiser on (default), 0 = raw accumulation
 //                      (path-traced stills only; clamped to 0/1). Uses primary-hit normal + depth
 //                      and albedo + coverage guides.
+// Branding / display effects tail (appended after the 656-byte record -> 688 bytes):
+//   overlay_opacity    0..1 overlay image alpha multiplier (0 = off; clamped)
+//   overlay_blend      blend mode: 0 normal, 1 screen, 2 add, 3 multiply, 4 overlay, 5 soft light
+//                      (rounded + clamped 0..5)
+//   overlay_fit        0 fit (contain, centred), 1 fill (cover, centre crop), 2 stretch (rounded +
+//                      clamped 0..2)
+//   overlay_enabled    0 = ignore the overlay image, > 0.5 = composite it (needs vx_set_overlay_image;
+//                      the default 1x1 transparent dummy is a no-op)
+//   overlay_aspect     source overlay image width/height (pass 1.0 when none; clamped 0.01..100)
+//   lens_dirt          0..1.2 procedural lens-dirt strength in composite_ps (0 = off; clamped)
+//   pad9[2]            padding to 688 bytes (16-byte multiple)
 typedef struct VxSceneParams {
     float view_proj[16];
     float camera_pos[3];
@@ -327,9 +340,15 @@ typedef struct VxSceneParams {
     float highlight_tint[3]; // 612..623 highlight tint colour (0.5 = neutral)
     float sharpen;           // 624 unsharp mask strength 0..1 (0 = off)
     float clarity;           // 628 local-contrast (ring) strength 0..1 (0 = off)
-    float pad7[2];           // 632..639 pad
-    float pad8[4];           // 640..655 pad to 656 bytes (16-byte multiple)
-} VxSceneParams;             // 656 bytes total
+    float overlay_opacity;   // 632 overlay image opacity 0..1 (0 = off)
+    float overlay_blend;     // 636 0 normal, 1 screen, 2 add, 3 multiply, 4 overlay, 5 soft light
+    float overlay_fit;       // 640 0 fit (contain), 1 fill (cover), 2 stretch
+    float overlay_enabled;   // 644 0 = ignored, > 0.5 = composite the overlay texture (t6)
+    float overlay_aspect;    // 648 overlay source aspect (width / height; default 1.0)
+    float lens_dirt;         // 652 lens dirt strength 0..1.2 (0 = off)
+    float pad9[2];           // 656..663 pad
+    float pad10[6];          // 664..687 pad to 688 bytes (16-byte multiple)
+} VxSceneParams;             // 688 bytes total
 
 // World-space coloured local light for vx_set_lights (32 bytes, align 4). `pos` is the world
 // position (block centers), `radius` the influence radius in blocks, `color` linear RGB and
@@ -636,6 +655,19 @@ bool vx_open_folder(const char *path_utf8);
 /// returned as if picked (no dialog is shown; used by scripted UI tests).
 bool vx_open_folder_dialog(uint64_t handle, const char *title_utf8, char *out_utf8, size_t out_cap);
 
+/// Modal image/file picker: IFileOpenDialog with FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM |
+/// FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR, owned by the app window for `handle` (0 = no owner).
+/// `title_utf8` is the dialog title (UTF-8 NUL-terminated). `filter_utf8` is a UTF-8 NUL-terminated
+/// filter spec: either a single Win32 wildcard list such as "*.png;*.jpg;*.jpeg;*.webp;*.bmp"
+/// (shown as "Images" plus an "All files (*.*)" fallback) or newline-separated groups of the form
+/// "Label|pattern1;pattern2" (up to 8 groups). On OK writes the picked file's filesystem path to
+/// `out_utf8` as UTF-8 (NUL-terminated, truncated on a code-point boundary to `out_cap`). Returns
+/// false on cancel/error. Blocks the calling (UI) thread while open. Test hook: when the env var
+/// VOXEL_TEST_FILE_PICK is set to a non-empty path, that path is returned as if picked (no dialog
+/// is shown; used by scripted UI tests).
+bool vx_open_file_dialog(uint64_t handle, const char *title_utf8, const char *filter_utf8,
+                         char *out_utf8, size_t out_cap);
+
 /// Windows app theme (HKCU\...\Themes\Personalize\AppsUseLightTheme): 1 = light, 0 = dark,
 /// -1 = value missing/unreadable.
 int32_t vx_system_light_theme(void);
@@ -676,6 +708,20 @@ bool vx_set_lut(uint64_t handle, const uint8_t *rgba, size_t rgba_len, uint32_t 
 /// Restores the 1x1 dummy LUT at SRV slot 77 (a 1x1 identity/white texel; the composite ignores
 /// LUTs smaller than 2 texels, so lut_strength becomes a no-op).
 bool vx_clear_lut(uint64_t handle);
+
+/// Uploads a user overlay image (straight RGBA8, top-down, `w` x `h`, each side 1..16384) as an
+/// R8G8B8A8_UNORM texture whose raw bytes are treated as display sRGB (the composite decodes them
+/// with srgb_to_linear, blends in display-linear space and lets the sRGB RTV encode once). Binds
+/// SRV heap slot 78 (post root signature t6; VX_SRV_OVERLAY_SLOT). Replaces the previous overlay
+/// image; must be called between frames (blocks on a fence). The texture stays bound until
+/// replaced or vx_clear_overlay_image; composite_ps samples it only when SceneParams.overlay_enabled
+/// > 0.5 and overlay_opacity > 0.0005. Returns false and sets vx_last_error() on bad input or
+/// allocation failure (the previous image stays bound on failure).
+bool vx_set_overlay_image(uint64_t handle, const uint8_t *rgba, size_t rgba_len, uint32_t w, uint32_t h);
+
+/// Restores the 1x1 fully transparent dummy overlay image at SRV slot 78 (a no-op in the
+/// composite because the overlay blend is weighted by source alpha).
+bool vx_clear_overlay_image(uint64_t handle);
 
 /// Copies the current statistics into `out`. Returns false for an invalid handle or NULL out.
 bool vx_stats(uint64_t handle, VxStats *out);

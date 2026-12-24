@@ -1,15 +1,18 @@
 # Voxel — Progress Tracker
 
 Working checklist against [PLAN.md](PLAN.md). Updated as each slice lands; the git log is the source of truth
-for exact code. Latest verified state: **M25 3D FX emitter layers complete + Blood toolchain upgraded to 0.0.22**
-(2026-12-24). 3D world-space HDR particles (`fx.hlsl` instanced billboards): Sparks (Ember burst, Campfire sparks,
-Magic sparkle, Welding spray) and Orbs (Fireflies, Floating orbs, Fairy dust), additive into the HDR scene with
-depth test (bloom/DOF aware), Studio Finishing "FX emitters" editor (add buttons, list, Place in viewport click-pick,
-preset/colour cycles, sliders), `--fx-emitter SPEC` CLI, `settings.json` persistence (`fx_emitters`). Toolchain:
-Blood **0.0.22** (`blood 0.0.22 (#bf91a928, store vintage #97d9c993)`), Windows x86-64 release archive; workspace
-pin + `package.lock` (abi/image/zip -> v0.0.22) updated, no source changes needed (see
-[blood-windows-setup.md](blood-windows-setup.md)). **236 workspace tests green**, check ok, scoped lint 0, build ok,
-raster / DXR path-traced / legacy 1.8.9 fixture stills and debug-layer run pass on 0.0.22; earlier: M24 legacy
+for exact code. Latest verified state: **M26 overlay & branding layers + lens dirt + finishing stack overview**
+(2026-12-24). Editable Studio -> Overlay branding (Credits/Mark inline text fields with native WM_CHAR ->
+`VX_EV_CHAR` / `Event.Char` input, logo file picker, logo/credits size + opacity sliders), branding persisted in
+`settings.json` + CLI flags, stills/guide honour scale/opacity; user overlay image layer (PNG/JPG/WebP/BMP via
+`pkg/image`, `vx_set_overlay_image` SRV slot 78 / composite `t6`, Normal/Screen/Add/Multiply/Overlay/Soft Light,
+Fit/Fill/Stretch, opacity, live + raster/PT stills + batch + animations), procedural display-space lens dirt
+(`lens_dirt` 0..1.2, default 0), and the Studio -> Finishing "Finishing stack" overview (9 pipeline-order rows with
+On/Off toggles); `SceneParams` 656 -> 688 B, `VxSceneGpu` 688 -> 720 B. Toolchain: Blood **0.0.22**
+(`blood 0.0.22 (#bf91a928, store vintage #97d9c993)`). **241 workspace tests green** (5 new), check ok, scoped
+lint 0, build ok; `--frames 60` / `--batch` / DXR PT / animation / transparent + overlay / debug-layer (0 errors) /
+20 s idle flat 425.7 MB pass; captures `m26-branded-still.png`, `m26-ui-overlay.png`, `m26-overlay-image.png`,
+`m26-lens-dirt.png`, `m26-ui-finishing-stack.png`; earlier: M25 3D FX emitters + Blood 0.0.22, M24 legacy
 asset-pack layout + 1.8.9 fixture render, DXR denoiser/clouds/mist, 22 presets, custom `.vxshader` cards + LUT +
 split tone, UX home/picker/recents, camera path + MP4, material overrides, Diorama clip region.
 
@@ -247,9 +250,20 @@ is left uncommitted:
       `m25-fx-welding.png`, `m25-fx-sheet.png`, `m25-ui-fx-emitters.png`; scripted UI test (add 3 → place →
       F9 → WM_CLOSE) exit 0. Still open: raster only (no PT emitters), no collision / light-list
       contribution / cone-box-line shapes / viewport gizmo / drag control.
-- [ ] **Finishing stack UI**: layers list (visibility, strength, reorder, delete), camera-filter cards with hover
-      preview, lens dirt, overlay-image layers (3D spark/orb emitters landed above; their gizmo shapes are
-      still open).
+- [x] **Finishing stack UI** (M26, 2026-12-24): Studio -> Finishing top "Finishing stack" overview - 9 rows in
+      fixed pipeline order (Camera filter, Effect card, LUT, Split toning / detail, Lens dirt, Overlay image, FX
+      layer, FX emitters, Particles) with summary values and On/Off toggles (Effect card off, LUT off, Lens dirt
+      off, Overlay image on/off, FX layer off, Clear emitters); `Lens dirt` section (procedural display-space
+      dust specks + soft smudges + 2 scratches in `composite_ps`, lit by bright display luma, `lens_dirt` 0..1.2
+      default 0, `--lens-dirt N`, settings `lens_dirt`); `Overlay image` section (user PNG/JPG/WebP/BMP via
+      `pkg/image`, `vx_set_overlay_image` -> SRV slot 78 / composite `t6`, blend Normal/Screen/Add/Multiply/
+      Overlay/Soft Light, fit Fit/Fill/Stretch, opacity, source alpha respected, coverage alpha kept; CLI
+      `--overlay-image PATH[,OPACITY[,BLEND[,FIT]]]` + `--overlay-opacity/-blend/-fit`; works live, raster + DXR PT
+      stills, JPG, batch and animations). `SceneParams` 656 -> 688 B, `VxSceneGpu` 688 -> 720 B (`overlay[4]` @688,
+      `lens_dirt[4]` @704), post root signature 6 -> 7 SRV tables (`t6` overlay), SRV heap 78 -> 79; 241 tests green
+      (5 new), check ok, lint 0, debug layer 0 errors, 20 s idle flat 425.7 MB, captures `m26-*` + scripted
+      PostMessage test `target/m26-ui-test.ps1`. Still open: drag-reorder / duplicate / delete layers in the stack,
+      camera-filter cards with hover preview, per-layer masks, per-rig lens dirt defaults, overlay transform gizmo.
 - [x] **Recipes** (2026-12-23): 7 one-click bundles (`diorama_card`, `cinematic_vista`, `close_up_portrait`,
       `night_hub_poster`, `snow_postcard`, `ocean_view`, `vertical_story`) wired to the Quick recipe chip,
       Studio → Look → Recipes grid and `--recipe ID` — each sets look/filter/FX/aspect/template/camera/FOV/time
@@ -347,8 +361,18 @@ is left uncommitted:
       recent display names not persisted (folder leaf until reloaded), no recent thumbnails / per-world
       settings / "Close world", synchronous ~0.45 s switch hitch, modal picker blocks the frame loop,
       byte-based chip truncation.
-- [ ] **Overlay / watermark layers** in UI (title/byline/mark editing, size/opacity, logo path picker) driving
-      the still layout.
+- [x] **Overlay / watermark layers** in UI (M26, 2026-12-24): Studio -> Overlay branding editor - inline
+      Credits / Mark text fields (native `WM_CHAR` -> `VX_EV_CHAR` / `Event.Char` input, UTF-8 append + Backspace,
+      Enter/Esc/click blur, global shortcuts suppressed while focused), `Load logo...` / `Clear logo` via native
+      `IFileOpenDialog` image picker (`vx_open_file_dialog`, `VOXEL_TEST_FILE_PICK` hook), logo size/opacity +
+      credits size/opacity sliders, logo info row; branding text/paths/scales persisted in `settings.json`, CLI
+      `--credits/--mark/--logo` (+ `--logo-scale/-opacity`, `--credits-scale/-opacity`); `still_layout_brand`
+      honours scales (logo box clamped inside the frame), `build_still_overlay` honours opacities (image quad alpha
+      + text/shadow alpha; defaults pixel-identical), Clean/Cinema draw credits/mark only when the text differs
+      from the `credits`/`logo` placeholders (Gallery always shows them); Quick frame guide shows real truncated
+      text and dims `logo` when a logo is loaded. Still open: world-plane watermark placement + gizmos, multi-layer
+      watermark stack with per-layer transforms / anchors / blend / tint / shadow / drag-reorder, text
+      selection/clipboard, freehand masks.
 - [~] **Settings persistence** (`%LOCALAPPDATA%\Voxel\settings.json`), Appearance System/Dark/Light default,
       recent worlds, adapter selector, output folder picker, open-folder dialogs. **Done:** settings.json
       persistence (M12) + `last_world` / `recent_worlds` (cap 8, case-insensitive dedupe) round-trip;

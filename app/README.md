@@ -16,6 +16,7 @@ the render loop, and from M5 the **Quick mode** UI shell over the live world. `m
 | `studio.blood` | Studio workspace shell + live overrides + panel widgets: `LookTweaks` (per-field `has_*` flags + absolute values, Exposure as a multiplier; `apply_tweaks`, `tweak_count`, `tweaks_any`), tab/section/control-id constants, `SIZE_PRESETS` (8: 1080p → 8K incl. 1024/2048/4096 squares + 2160×3840 vertical), `studio_build_rows` (fixed-size stack array of `StudioRow`s with screen rects + `vis` clip flag from the shared scroll offset — same list drives hit-testing and drawing; Look → Recipes grid `CID_B_RECIPE0..6`, World → Find a shot list `CID_B_SHOT0..4` + `CID_B_SHOT_NEXT`), `QuickState` Studio helpers (`set_studio`, `set_studio_tab`, `toggle_section`, `reset_tweaks`, `dof_on`, `focus_dist`, `effective_template`, `cycle_template`, `set_size_preset`, `size_preset_active`, `target_label`, `home_goto`, `reset_camera`, `reset_all_settings`, `to_settings`), slider specs/value mapping/clamping/reset (`studio_slider_*`, `slider_track_rect`), cycle/toggle/button logic (`studio_control_click` incl. recipes + shots, `studio_cycle_step` incl. prev/next aspect, `particle_kind_title`), slot-cached number formatting (`fmt_cached`, `studio_slider_text`, `studio_rig_text` — no per-frame string building), `StudioInfo`/`StudioStrings` read-only info strings, path/format helpers (`path_basename`, `brief_text`, `format_block_pos`, `round_dec`, `wrap_deg_180`), widgets (`panel_slider`, `panel_toggle`, `panel_cycle`, `panel_button`, `section_header`, `info_row`, `info_wide`, `studio_dot`), `draw_studio` + rail/row drawing, and interaction (`studio_on_mouse_down`, `studio_on_mouse_drag`, `studio_on_wheel`, `studio_scroll_clamped`, `studio_wheel_scroll`). |
 | `settings.blood` | App-level `settings.json` (`%LOCALAPPDATA%\Voxel\settings.json`): `AppSettings` (`@derive(std.Json)`: `theme` system/dark/light, `studio_on`, `look`, `filter`, `fx_layer`, `aspect`, `template` ("" = follow aspect), `still_w`/`still_h` (0 = default), `out_dir` override, `samples` 1..32, `format` png/jpg/webp, `quality` 1..100, `transparent`, `renderer`/`pt_samples`/`pt_bounces`/`pt_denoise`, clip fields, style fields, `last_world` (most recent world root, "" = none), `recent_worlds` (Vec<str>, most recent first, deduped case-insensitively, max 8)), `normalize_settings`, `normalize_appearance`, `resolve_theme_name(appearance, system_light)` (System follows Windows `AppsUseLightTheme`: 1 → light, 0/-1 → dark; explicit dark/light override), `appearance_summary(appearance, system_light)` ("Light (System)" / "Dark (System)" / "Light" / "Dark"), pure recent-worlds helpers (`path_trim_trailing`, `path_eq_ci`, `recent_worlds_add`, `normalize_recent_worlds`, `recent_leaf_name`, `RECENT_WORLDS_MAX` = 8), startup precedence (`StartContext`, `choose_start_mode`, `START_HOME`/`START_WORLD`/`START_DEMO_MESH`/`START_DEMO_GRADIENT`), `encode_app_settings`, `decode_app_settings` (corrupt / wrong-typed JSON → defaults), `app_data_dir`, `settings_file_path`, `load_app_settings`, `save_app_settings`. |
 | `fx.blood` | 3D FX emitter layers (M25, pure/tested): `FxKind` (Sparks / Orbs), 7 `FxPreset`s (`FX_PRESETS`: Ember burst, Campfire sparks, Magic sparkle, Welding spray, Fireflies, Floating orbs, Fairy dust; `fx_preset_at`, `fx_preset_index_of` ids/names/aliases, `fx_preset_cycle_id` within kind), 8-entry colour table (`FX_COLOR_NAMES`/`FX_COLOR_RGB`, `fx_color_title`/`fx_color_rgb`/`fx_color_index_of`), `FxEmitterInst` + range clamps (`fx_clamp_inst`, `fx_clamp_pos`), GPU mapping (`fx_to_gpu`, `fx_fill_gpu` 16-slot stack array with the 4096-particle budget), placement (`fx_focus_pos`, `fx_pick_position`, `fx_arm_place`, `apply_fx_pick`), list editing + cached labels (`fx_add`, `fx_add_at_focus`, `fx_store`, `fx_delete`, `fx_select`, `fx_clear`, `fx_cycle_preset`, `fx_cycle_color`, `fx_refresh`, `fx_active`), Studio slider bridge (`fx_slider_value`/`_set`/`_reset`), CLI parser `parse_fx_emitter_arg` (`--fx-emitter`), settings records (`FxEmitterSave`, `fx_save_from_inst`, `fx_inst_from_save`, `fx_normalize_saves`, `fx_saves_from_q`, `fx_load_saves`, `fx_set_list`). |
+| `overlay.blood` | Branding + display-effects helpers (M26, pure/tested): overlay-image blend modes (`OVERLAY_BLEND_NORMAL/SCREEN/ADD/MULTIPLY/OVERLAY/SOFTLIGHT`, `overlay_blend_count/id/title`, `resolve_overlay_blend_arg`, `next/prev_overlay_blend`), fit modes (`OVERLAY_FIT_CONTAIN/COVER/STRETCH`, `overlay_fit_id/title`, `resolve_overlay_fit_arg`, `next/prev`), clamps (`clamp_logo_scale` 0.5..2.0, `clamp_logo_opacity` 0.1..1.0, `clamp_credits_scale` 0.6..1.6, `clamp_credits_opacity` 0.3..1.0, `clamp_overlay_opacity` 0..1, `clamp_lens_dirt` 0..1.2), `OverlayImage` + `empty_overlay_image` + `load_overlay_image` (pkg/image decode + Lanczos downscale to OVERLAY_MAX_EDGE 2048), `OverlayImageArg` + `parse_overlay_image_arg` (`--overlay-image PATH[,OPACITY[,BLEND[,FIT]]]`), `IMAGE_FILE_FILTER`, and single-line text editing (`KEY_BACKSPACE` 8 / `KEY_RETURN` 13, `TEXT_FIELD_NONE/CREDITS/MARK`, `TEXT_FIELD_MAX_BYTES` 96, `text_cp_len`, `text_append_cp` UTF-8 encode, `text_drop_last_cp` backspace, `text_ends_with_cp`, `utf8_decode_first`, `utf8_truncate`). | 
 | `home.blood` | Home / empty-state screen (M22): `HomeState` (hover + inline error line, `set_error`/`clear_error` cache a pre-shortened display string), `HomeAction` (None / OpenFolder / OpenDemo / OpenRecent), `HomeLayout` + `home_layout(w, h, has_error, recent_n)` (centered 560 px card: mark/title/subtitle/hint, Open folder… + Try the demo scene buttons, error line, up to 5 recent rows, assets/version footer), `home_on_event` (hover, left clicks on the buttons / recent rows, Enter = open folder), `draw_home` (scrim + themed card drawn with the UI batch), and the QuickState recent-world helpers `set_recents` / `record_recent` / `remove_recent` (cached `recent_worlds` / `recent_labels` / `recent_short`, `last_world`, `settings_rev`). |
 | `materials.blood` | Material overrides (M15): `MaterialRule` (selector, `ScopeKind` World/Single/Box/Connected + positions, `MaterialClass` Auto/Water/Glass/Ice/Emissive/Metal/Foliage/Snow/Stone, texture layer, tint multiplier, emissive light colour/power/intensity/radius), `normalize_material_rule` / `normalize_material_rules`, `materials.json` codec (`encode_material_rules`, `decode_material_rules`, `material_file_path`, `load_material_rules`, `save_material_rules` — corrupt/missing → `[]`), `rule_matches_name` / `rule_scope_contains` / `rule_matches_block` (ordered rules, later wins per aspect), `extra_material_textures`, `compile_material_overrides` (`mesh.MatOverrides` bound to the table), `flood_connected` / `flood_connected_info` / `resolve_connected_rule` / `resolve_material_rules` (6-neighbour same-state fill, cap 100k, sorted positions), `material_light_for` / `rule_light_scan_flags` (light intensity/radius/colour, class Emissive on non-emissive blocks, Water/Glass/Ice/Snow/Stone switch emitters off), `rule_kind_touched` / `material_kind_for` (water/metal scan class overrides), `scan_state_counts` (block-name inventory sorted by count, preformatted labels), `raycast_blocks` (voxel DDA) + `apply_material_pick`, `parse_material_rule_arg` (`--mat` syntax), Studio editor state helpers on `QuickState` (`set_material_context`, `mat_select_state`, `mat_select_rule`, `mat_ensure_rule`, `mat_cycle_class`/`_texture`/`_color`, `mat_toggle_emissive`, `mat_choose_scope_world`, `mat_arm_pick`, `mat_slider_value`/`_set`/`_reset`, `mat_toggle_rule`, `mat_delete_rule`, `mat_clear_rules`, `refresh_material_view`, `mat_rule_summary`, `mat_pick_hint`). See "Material overrides (M15)". |
 | `theme.blood` | Design tokens from `docs/ui-drafts.md` ("Colors — dark and light themes"): `Theme.dark()` / `Theme.light()` / `theme_for(name)`, RGBA8 packing helpers (`rgba`, `rgb`, `with_alpha`), `clamp01`, `lerpf`. |
@@ -272,8 +273,30 @@ voxel [--world <folder>] [--jar <path>] [--radius N] [--demo mesh|gradient]
 - `--logo PATH` — logo image (PNG/JPEG/etc., decoded through `pkg/image`, downscaled to ≤ 512 px
   on the long edge) drawn bottom-right in stills; in-app the logo also applies to the Render 4K /
   F9 stills. Missing/unreadable files exit 2 before the window is created.
-- `--mark "text"` — text drawn bottom-right when no `--logo` image is given (gallery defaults to
-  the placeholder `logo`).
+- `--mark "text"` - text drawn bottom-right when no `--logo` image is given (gallery defaults to
+  the placeholder `logo`). Clean/Cinema stills draw credits / mark only when the text differs
+  from the `credits` / `logo` placeholder (the default state keeps clean stills unchanged);
+  Gallery always draws them (empty text falls back to the placeholder). `--credits`, `--mark`
+  and `--logo` now populate the persisted `QuickState` branding fields, so F9 / Render still /
+  batch / animation frames / CLI `--render` all use the same state.
+- `--logo-scale S` / `--logo-opacity S` - logo (and mark text) size 0.5..2.0 (default 1.0) and
+  opacity 0.1..1.0 (default 1.0); `--credits-scale S` / `--credits-opacity S` - credits font
+  size 0.6..1.6 (1.0) and opacity 0.3..1.0 (1.0). Persisted in settings (`logo_scale`,
+  `logo_opacity`, `credits_scale`, `credits_opacity`).
+- `--lens-dirt N` - procedural display-space lens dirt strength 0..1.2 (default 0 = off;
+  persisted as `lens_dirt`). Multiplied by bright display areas so dust specks / soft smudges /
+  two fine scratches only glint in highlights.
+- `--overlay-image SPEC` - user overlay image composited over the rendered frame (live, raster
+  stills, DXR PT stills, batch, animation frames): `PATH[,OPACITY[,BLEND[,FIT]]]` where OPACITY
+  is 0..1, BLEND is `normal|screen|add|multiply|overlay|softlight` and FIT is
+  `fit|fill|stretch` (defaults `1.0`, `normal`, `fit`). Images decode through `pkg/image`
+  (PNG/JPG/WebP/BMP) and downscale so the longest edge is <= 2048 px. The path and the
+  opacity/blend/fit values persist in settings (`overlay_image`, `overlay_opacity`,
+  `overlay_blend`, `overlay_fit`) and reload at startup when the file still exists; a bad
+  explicit overlay image exits 2. Separate `--overlay-opacity N`, `--overlay-blend B`,
+  `--overlay-fit F` override the saved values (inline SPEC fields win over the separate flags).
+- `--overlay-fit fit|fill|stretch` - overlay image fit: Fit (contain, centred, nothing drawn
+  outside the image), Fill (cover, centre crop), Stretch (full frame).
 - `--out DIR` — in-app still output directory (default `%USERPROFILE%\Pictures\Voxel`); useful
   for tests. `--render PATH` uses PATH directly and ignores `--out`.
 - `--frames N`, `--w N`, `--h N`, `--adapter N`, `--tearing`, `--help` as before. `--frames N`
@@ -857,15 +880,37 @@ F9, wheel zoom over the viewport, RMB orbit/pan). Stills and `--frames` work unc
   default focus distance, `camera_focus_dist`), DOF aperture, Max blur `0..24 px`, Tilt-shift.
   Section `Navigation` — `Home: spawn`, `Home: player`, `Reset camera` (azimuth 0.72 rad,
   elevation 38°, distance 40, iso 60, fly speed 20, FOV 45, fly pose re-derived from the pivot).
-- **Finishing:** Filter cycle, FX layer cycle, `Off / Flare / Leak / Star / All` preset buttons,
-  Lens flare / Light leak / Star filter sliders (0..1.2), and a read-only `Active effects` list
-  computed from the effective rig (camera filter, FX layer, god rays, lens flare, light leak,
-  star filter, particles `kind · amount`, film grain, vignette).
+- **Finishing:** Top section **Finishing stack** (M26) - nine compact rows in fixed pipeline
+  order with a summary and an On/Off toggle (or `Clear` for FX emitters) where a control
+  exists: Camera filter (`Natural`), Effect card (`None` / card name, toggle off resets the
+  card), LUT (`None` / file name, toggle off), Split toning / detail (`Off` / `Split` /
+  `Detail` / `Split + Detail`), Lens dirt (value, toggle off -> 0), Overlay image (file name /
+  `None` / `Off`, toggle on/off), FX layer (`Off` / `Flare` / `Leak` / `Star` / `All`, toggle
+  off), FX emitters (`N emitters`, `Clear`), Particles (`None` / `Snow` / `Dust` / `Embers`).
+  Section Effect card (cycle, Strength/Param sliders, hint, outline, active summary, Reload
+  custom cards, Custom cards info), LUT (cycle, strength, Reload LUTs, LUT files), FX emitters
+  (info, add grid, list with select/x, Place in viewport, Preset/Colour cycles, sliders, Clear
+  emitters), Split toning & detail (shadow/highlight tints, balance, strength, sharpen,
+  clarity), Lens dirt (slider 0..1.2), Overlay image (info `loaded WxH` / `none`, `Load
+  image...` / `Clear` buttons, Opacity slider 0..1, Blend cycle Normal / Screen / Add /
+  Multiply / Overlay / Soft Light, Fit cycle Fit / Fill / Stretch), Camera filter & FX (Filter
+  cycle, FX layer cycle, `Off / Flare / Leak / Star / All` preset buttons, Lens flare / Light
+  leak / Star filter sliders 0..1.2), and a read-only `Active effects` list computed from the
+  effective rig (camera filter, FX layer, god rays, lens flare, light leak, star filter,
+  particles `kind · amount`, film grain, vignette).
 - **Overlay:** Frame — Aspect cycle (all six: 16:9 → 1:1 → 4:5 → 3:2 → 9:16 → 2.39:1, `‹` goes
   back; label shows `16:9` / `1:1` / `4:5` / `3:2` / `9:16` / `2.39:1`, active hairline when
   non-16:9), Template cycle (Clean / Gallery / Cinema; cycling marks an explicit template pick);
-  Branding — read-only Credits (wide), Mark, Logo (`loaded W×H` or `none`), Placeholders
-  (`credits · logo`).
+  Branding (M26) - inline **Credits** and **Mark** text fields (click to focus: accent border,
+  selected fill and a caret after the text; type via `Event.Char`, Backspace deletes the last
+  code point, Enter / Esc / a click elsewhere blurs; keyboard shortcuts are suppressed while a
+  field is focused; default `credits` / `logo` placeholders, cached truncated display strings,
+  96-byte budget), `Load logo...` (native file picker filtered to `*.png;*.jpg;*.jpeg;*.webp;*.bmp`,
+  `VOXEL_TEST_FILE_PICK` hook) / `Clear logo` buttons, Logo info (`loaded WxH` / `none`), Logo
+  size 0.5..2.0x, Logo opacity 0.1..1.0, Credits size 0.6..1.6x, Credits opacity 0.3..1.0
+  sliders (double-click reset), Placeholders info (`credits · logo`). The Quick-mode frame
+  guide (non-16:9 aspects) now shows the real credits / mark text (truncated) and dims the
+  `logo` placeholder when a logo is loaded; stills draw the logo image itself.
 - **Render:** Output size — 8 preset buttons (`1920×1080`, `2560×1440`, `3840×2160`,
   `1024×1024`, `2048×2048`, `4096×4096`, `7680×4320`, `2160×3840` vertical; click sets
   `still_w`/`still_h`, active highlight matches the effective target incl. the aspect default),
@@ -3290,3 +3335,181 @@ on exit; `--no-settings` disables persistence.
 - Up to 8 emitter rows are visible in Studio (16 max; beyond 8 needs deletes to edit).
 - Emitters persist in `settings.json` (not per-scene `.voxel` shots); recipes and looks do not
   touch the emitter list; over a Transparent backdrop additive particles keep coverage alpha 0.
+
+
+## Branding editor, overlay image, lens dirt & finishing stack (M26, 2026-12-24)
+
+**State + persistence.** `QuickState` carries `credits_text` (default `credits`), `mark_text`
+(default `logo`), `logo` (`LogoImage` w/h/rgba, path `logo_path`, cached `logo_info`), `logo_scale`
+(1.0), `logo_opacity` (1.0), `credits_scale` (1.0), `credits_opacity` (1.0), `lens_dirt` (0),
+`overlay` (`OverlayImage`), `overlay_image` (path), `overlay_name`, `overlay_info`,
+`overlay_opacity` (1.0), `overlay_blend` (0), `overlay_fit` (0), `overlay_on` (true),
+`overlay_dirty` (GPU upload pending), `logo_pick_requested` / `overlay_pick_requested`,
+`text_focus` (inline text field id) and `lut_sel_name`. `AppSettings` gains `credits_text`,
+`mark_text`, `logo_path`, `logo_scale`, `logo_opacity`, `credits_scale`, `credits_opacity`,
+`lens_dirt`, `overlay_image`, `overlay_opacity`, `overlay_blend`, `overlay_fit`; settings
+normalization trims paths, clamps every range, normalizes blend/fit ids (`overlay_blend_id` /
+`overlay_fit_id`) and truncates text to the 96-byte field budget. Startup precedence is CLI
+flag > loaded settings > defaults; `--logo` / `--credits` / `--mark` populate the state fields,
+the saved `logo_path` / `overlay_image` reload at startup when they exist (stale saved paths are
+ignored, an unreadable explicit `--logo` / `--overlay-image` exits 2). Logo state helpers:
+`set_logo_image`, `clear_logo`, `set_overlay_image_state`, `clear_overlay_state`,
+`refresh_brand_cache`.
+
+**Native text input.** `vx_win32.c` adds a `WM_CHAR` arm -> `VX_EV_CHAR = 10` (`a` = UTF-32 code
+point; control codes < 0x20 / 0x7F are dropped, Backspace / Enter / Tab keep arriving as key
+events; UTF-16 surrogate pairs are combined through `VxApp.char_pending`). `gpu.Event.Char { cp }`
+in `App.poll`; `QuickState.on_event` routes `Event.Char` to the focused field (`TEXT_FIELD_CREDITS`
+/ `TEXT_FIELD_MARK`), appends via `text_append_cp` (UTF-8 encoder in `app/overlay.blood`, capped
+at 96 bytes, rejects controls / surrogates / > 0x10FFFF), handles Backspace with
+`text_drop_last_cp`, blurs on Enter / Esc / focus loss / any left click (`studio_on_mouse_down`
+re-focuses when the click lands on a `RK_TEXT` field row), and suppresses every global shortcut
+(K / L / `[` / `]` / H / Tab / C ...) while `text_focus != 0`. Drawing: 46 px row with a small
+label, 25 px field box (surface2, hover, selected + accent border + 2 px accent bar when
+focused), cached truncated text (`credits_disp` / `mark_disp`, rebuilt only on edits — no
+per-frame string builds), `type text...` hint when empty/unfocused, 1.5 px caret right after
+the text when focused.
+
+**Native file picker.** `vx_open_file_dialog(handle, title_utf8, filter_utf8, out_utf8, out_cap)`
+(also `vx_gpu.h` / `abi.blood`): `IFileOpenDialog` with `FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM |
+FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR`, owner = app hwnd, STA COM handling like the folder picker,
+`COMDLG_FILTERSPEC` groups built from the UTF-8 `filter_utf8` (`"*.png;*.jpg;*.jpeg;*.webp;*.bmp"`
+-> `Images` + `All files (*.*)`; newline-separated `Label|patterns` groups also accepted, up to
+7 + fallback). Env hook `VOXEL_TEST_FILE_PICK=<path>` returns that path immediately (no dialog).
+Blood: `App.open_file_dialog(title, filter) -> Option<str>`. The app loop drains
+`logo_pick_requested` (`load_logo` -> `set_logo_image`, toast `Logo loaded` / `Logo failed`,
+error line) and `overlay_pick_requested` (`load_overlay_image` -> `set_overlay_image_state`, toast
+`Overlay image loaded` / `Image failed`) between frames.
+
+**Overlay image layer.** Decoded via `pkg/image` (`load_overlay_image`, straight RGBA8, Lanczos
+downscale to longest edge <= 2048 px in `OverlayImage`), uploaded to the GPU between frames with
+`App.set_overlay_image(q.overlay.rgba.view_of(), w, h)` -> `vx_set_overlay_image` (R8G8B8A8_UNORM
+texture, SRV slot 78, post composite `t6`; raw sRGB bytes), cleared with
+`App.clear_overlay_image()` -> 1x1 transparent dummy. The app loop re-syncs on `q.overlay_dirty`
+(load, clear, settings reload) and the texture persists across live frames, F9 / Render still /
+CLI `--render`, DXR PT stills, batch recipes and animation frames. `apply_overlay_params(params,
+q)` writes the `SceneParams` tail (`overlay_opacity`, `overlay_blend`, `overlay_fit`,
+`overlay_enabled = 1` only when an image is loaded and `overlay_on`, `overlay_aspect = w/h`,
+`lens_dirt`) for both the live scene and every still path. Shader (`post.hlsl` composite_ps,
+display-linear after lens dirt): `overlay_sample_uv` computes Fit (contain, centred, inside
+test) / Fill (cover, centre crop) / Stretch UVs from screen aspect (`p1.z`) and source aspect
+(`g_lens_dirt.y`), samples `t_overlay`, decodes with `srgb_to_linear`, blends Normal / Screen /
+Add / Multiply / Overlay / Soft Light (`overlay_blend_mode`, W3C soft light) and lerps by
+`saturate(src.a) * opacity`; coverage alpha is kept unchanged. Blend/fit enums live in
+`app/overlay.blood` (0..5 / 0..2, matching `gpu.OVERLAY_BLEND_*` / `gpu.OVERLAY_FIT_*`). Studio
+Finishing -> `Overlay image`: info (`loaded WxH` / `none`), `Load image...` / `Clear`, Opacity
+slider, Blend cycle, Fit cycle.
+
+**Lens dirt.** `SceneParams.lens_dirt` (0..1.2, default 0 everywhere; rigs unchanged), Studio
+Finishing -> `Lens dirt` slider + stack row + settings + `--lens-dirt N`. In `composite_ps`
+(display space after grain, before the overlay image, skipped when <= 0.0005): `lens_dirt_at`
+builds a mask from 3-octave fbm smudges, a 10x10 jittered grid of soft dust specks (3x3 cell
+search), a sparse 27x27 fine-dust grid and two thin slightly-wavy scratches (near-vertical +
+diagonal); `bright = smoothstep(0.55, 1.0, luma(c))`; `c += mask * bright * (1.0, 0.94, 0.84) *
+(dirt * 0.62)`.
+
+**Finishing stack overview.** Studio -> Finishing top section `Finishing stack` (row kind
+`RK_STACK`, ids `STACK_FILTER..STACK_PARTICLES`, `STACK_COUNT` 9): read-only summary rows for
+Camera filter, Effect card, LUT, Split toning / detail, Lens dirt, Overlay image, FX layer, FX
+emitters and Particles in the fixed pipeline order (the pipeline is not drag-reorderable; each
+layer's visibility/strength is controlled by its own section or the row toggle). Togglable rows
+(`stack_layer_action == 1`): Effect card off (`style_kind = 0`, clears custom selection), LUT
+off (`lut_idx = 0` + `lut_refresh`), Lens dirt off (`0`), Overlay image on/off (`overlay_on`;
+keeps the loaded texture), FX layer off (`0`); FX emitters row shows `Clear` (`fx_clear`).
+Values use static titles / cached fields / `fmt_cached` slots 83 `lens_dirt`, 84 emitters count.
+`STUDIO_MAX_ROWS` raised to 160 to fit the new rows.
+
+**Stills / guide.** `still_layout(w, h, template, logo_aspect)` is unchanged and delegates to
+`still_layout_brand(..., credits_scale, logo_scale)`: credits font size x credits_scale, mark
+font size x logo_scale, logo box scaled around its bottom-right anchor and clamped inside the
+frame at the same anchor (aspect preserved); scales clamp to the slider ranges. Default scales
+reproduce the old layout exactly. `build_still_overlay` takes the four branding values: image
+quads alpha = `255 * logo_opacity`, credits / mark text colours and their soft drop-shadow
+alphas are scaled (`still_alpha_mul`), text colours stay `rgba(255,255,255,242)`. Placeholder
+rule (`still_show_credits` / `still_show_mark`): Gallery always draws credits / mark (empty
+text -> `credits` / `logo` placeholders); Clean/Cinema draw a layer only when the text is set
+and differs from the placeholder. `render_still_encoded` takes `credits_scale`, `credits_opacity`,
+`logo_scale`, `logo_opacity`; `render_current_still` and `anim_render_next` read
+`q.credits_text`, `q.mark_text`, `q.logo`, the four branding values and `apply_overlay_params`
+directly from state (raw `credits_arg` / `mark_arg` / `has_logo` / `logo` threading removed
+except at startup). Quick-mode `draw_frame_guide` shows the real (truncated, cached) credits and
+mark text with opacity applied and dims the `logo` placeholder when a logo is loaded (no image
+draw in the live guide; stills draw the image).
+
+**Captures (`captures\`).**
+- `m26-branded-still.png` - 1024x1024 Gallery card, Golden Hour, custom credits
+  `WINTER WONDERLAND | CHRISTMAS ISLAND` (credits size 1.15x, opacity 0.9), logo
+  `design\icon\voxel-icon-256.png` at size 1.6x / opacity 0.85, border inset and shadow.
+- `m26-ui-overlay.png` - live Studio -> Overlay tab: Credits field focused with caret and the
+  custom title, Mark `WINTER 2026`, `Load logo...` / `Clear logo`, `Logo loaded 256x256`, Logo
+  size 1.70x, Logo opacity 0.41, Credits size 1.12x, Credits opacity 0.82, Placeholders row.
+- `m26-overlay-image.png` - Golden Hour 1280x720 Clean still with
+  `--overlay-image app\overlays\sample_vignette.png,0.9,overlay,fit` (16:9 sample overlay:
+  soft dark vignette + warm top-right light leak + rose bottom-left leak; Overlay blend 0.9).
+- `m26-lens-dirt.png` - sun-facing Golden Hour view (`--azimuth 135 --elev 24`, 1280x720) with
+  `--lens-dirt 0.9`: subtle smudges / dust specks / scratches glinting in the bright sky/snow.
+- `m26-ui-finishing-stack.png` - live Studio -> Finishing top `Finishing stack` with Effect card
+  Cel / Toon On, LUT teal_orange.cube On, Lens dirt 0.90 On, Overlay image
+  sample_vignette.png On (loaded via the picker, opacity 0.80, Blend Screen, Fit Fit), FX layer
+  Flare On, FX emitters 1 emitters, Particles Dust; below it the Effect card / LUT / FX emitters
+  sections.
+- `m26-out/` - intermediate scripted-test screenshots and the F9 stills from both sessions.
+- `app/overlays/sample_vignette.png` - committed 1024x576 sample overlay image generated with
+  `System.Drawing` (transparent centre, dark corner vignette, warm top-right leak, rose
+  bottom-left leak).
+
+**Verification (CardyCraft "Christmas Island" 1.20.1, radius 4, RTX 3060 Laptop).**
+- `blood check` ok, `blood lint gpu app` 0 findings, `blood test` **241 tests green** (5 new
+  tests: overlay enums/parsers/clamps/`--overlay-image`, text editing UTF-8, branding still
+  layout + alpha scaling + placeholder visibility, settings round-trip/normalize, Studio
+  Overlay/Finishing rows + stack toggles + `apply_overlay_params`), build ok.
+- Default-state stills unchanged: 1280x720 Clean Golden Hour `--clock 2.0` renders
+  SHA-256 `F9FE099EDDC58BB6B75ADF774A1B3BB76547F530F81A9BBB229F13C38BFB6925` both at defaults
+  and with explicit `--credits credits --mark logo` (and with `--overlay-opacity 0.9 --lens-dirt 0`
+  and no image); 1024x1024 Gallery default == explicit placeholders
+  (`10E1AD70642B2159...`). All new composite branches are skipped at their defaults.
+- `--frames 60 --headless` exit 0 (215 fps at 640x360); `--batch` 7 files in 652 ms with overlay
+  image + lens dirt + credits; 2-frame `--anim` with overlay + lens dirt + branding exit 0
+  (frames saved); DXR PT still (`--renderer pathtrace --pt-samples 8`) with overlay image +
+  lens dirt exit 0; JPG with overlay exit 0.
+- Transparent PNG + overlay image (640x360, overlay blend 0.80): with `--fxaa off` the alpha
+  channel is bit-identical with/without the overlay (0 mismatches) while 152,785 opaque pixels
+  change RGB; with FXAA on alpha stays 0 for sky / 255 for world and only 54 of 57,600 sampled
+  partial-coverage edge pixels differ by FXAA's luma-driven blending.
+- D3D12 debug layer (`VX_D3D12_DEBUG=1 VX_LOG=1`): live 20 frames Studio with overlay + lens
+  dirt: 0 errors (20 pre-existing ClearRenderTargetView warnings); raster still with logo +
+  overlay + lens dirt: 0 errors / 4 warnings; PT still: 0 errors / 4 warnings; transparent
+  still: 0 errors / 4 warnings.
+- Memory: 20 s idle Studio Finishing with overlay image + lens dirt live: private bytes flat
+  **425.7 MB** (spread 0.0 MB), WM_CLOSE exit 0, no leftover `voxel.exe`.
+- Lens dirt A/B (0.9 vs 0, sun-facing 1280x720): mean abs RGB sum 0.5/765, 1.9 % of pixels moved
+  by > 6 (sum), bright-area mean 0.59 vs dark-area 0.00 (glints only in highlights).
+- Settings persistence: first run with all branding/overlay/lens-dirt flags saved
+  `settings.json` (`credits_text`, `mark_text`, `logo_path`, `logo_scale 1.4`, `logo_opacity 0.8`,
+  `credits_scale 1.2`, `credits_opacity 0.9`, `lens_dirt 0.65`, `overlay_image`,
+  `overlay_opacity 0.55`, `overlay_blend "screen"`, `overlay_fit "fill"`); second run without
+  those flags logged `logo: 256x256 from design\icon\voxel-icon-256.png` +
+  `overlay image: 1024x576 from app\overlays\sample_vignette.png` and rendered a byte-identical
+  still (same SHA-256).
+- Scripted UI test (`target/m26-ui-test.ps1`, PostMessage): session 1 - Studio -> Overlay ->
+  click Credits field -> 7 Backspaces clear `credits` -> WM_CHAR types
+  `WINTER WONDERLAND | CHRISTMAS ISLAND` -> click Mark -> clear + type `WINTER 2026` -> Tab
+  presses do not cycle the camera / hide the UI -> `Load logo...` via `VOXEL_TEST_FILE_PICK`
+  loads the 256x256 icon -> Logo size 1.70x / Logo opacity 0.41 / Credits size 1.12x /
+  Credits opacity 0.82 via track clicks -> focus Credits -> capture -> F9 still (1024x1024
+  gallery, saved to `captures\m26-out\session1`) shows the new title, logo size and opacity ->
+  WM_CLOSE exit 0. Session 2 - Studio -> Finishing -> wheel to the bottom -> Lens dirt slider
+  0.90 -> `Load image...` via `VOXEL_TEST_FILE_PICK` loads `sample_vignette.png` (1024x576) ->
+  Opacity 0.80 -> Blend Normal -> Screen -> wheel to top -> capture shows the stack with
+  `Overlay image sample_vignette.png On`, `Lens dirt 0.90 On`, `Effect card Cel / Toon On`,
+  `LUT teal_orange.cube On`, `FX layer Flare On`, `FX emitters 1 emitters` -> F9 still saved
+  -> WM_CLOSE exit 0. Both sessions alive through the test, no leftover `voxel.exe` processes.
+
+**Known gaps (M26).** Single screen-space overlay image layer with fixed fit modes (no free
+position / rotation / scale / tint / shadow transform, no world-plane placement or gizmos, no
+multi-layer overlay/watermark stack with per-layer z-order/anchors/drag-reorder); the Finishing
+stack overview is fixed pipeline order with On/Off toggles only (no drag-reorder, duplicate,
+delete or per-layer strength edit from the list; no layer masks); text fields are append/backspace
+only (no selection, clipboard, caret movement or cursor keys); lens dirt is one procedural layer
+with no per-rig defaults or user mask; placeholder text `credits` / `logo` typed explicitly in
+Clean/Cinema is treated as the placeholder (hidden) - use any other text.

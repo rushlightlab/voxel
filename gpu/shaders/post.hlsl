@@ -36,7 +36,10 @@
 //                   underwater tint (camera below g_water2.y), display-referred 3D LUT (t5 strip,
 //                   manual trilinear in sRGB-encoded space, lerp by g_style2.w), vignette,
 //                   display-space light leaks (3 edge-anchored procedural colour blobs,
-//                   screen-weighted add), animated film grain (stronger in shadows).
+//                   screen-weighted add), animated film grain (stronger in shadows), lens dirt
+//                   (procedural dust/smudge/scratch mask lit by bright display luma), overlay
+//                   image (t6 RGBA8 raw sRGB, fit/fill/stretch + Normal/Screen/Add/Multiply/
+//                   Overlay/Soft Light, source alpha * opacity).
 //   6. fxaa_ps      LDR intermediate (t0, raw sRGB bytes via a UNORM SRV) -> swapchain/still
 //                   sRGB RTV: FXAA 3.11-lite luma edge detect + directional blur (~9 taps),
 //                   computed in encoded (perceptual) space, then decoded to linear before the
@@ -111,6 +114,8 @@ cbuffer PostScene : register(b1) {
     float4 g_grade2;   // x split_strength 0..1, y split_balance 0.05..0.95, z sharpen 0..1, w clarity 0..1
     float4 g_split_sh; // rgb shadow tint colour (0.5 = neutral), w reserved
     float4 g_split_hi; // rgb highlight tint colour (0.5 = neutral), w reserved
+    float4 g_overlay;  // x opacity 0..1, y blend (0 normal, 1 screen, 2 add, 3 multiply, 4 overlay, 5 soft light), z fit (0 contain, 1 cover, 2 stretch), w enabled
+    float4 g_lens_dirt; // x lens dirt strength 0..1.2, y overlay source aspect (w/h), z/w reserved
 };
 
 Texture2D<float4> t_src : register(t0);
@@ -119,6 +124,7 @@ Texture2D<float4> t_bloom_quarter : register(t2);
 Texture2D<float> t_depth : register(t3);
 Texture2D<float4> t_godray : register(t4);
 Texture2D<float4> t_lut : register(t5); // 3D LUT strip: width N, height N*N (row = b*N + g, col = r), RGB8 UNORM
+Texture2D<float4> t_overlay : register(t6); // user overlay image RGBA8 UNORM (raw sRGB bytes, straight alpha); 1x1 transparent dummy until set
 SamplerState s_linear : register(s0);
 
 struct PostVSOut {
@@ -721,6 +727,125 @@ float3 light_leak_at(float2 uv, float aspect) {
     return saturate(leak);
 }
 
+// --- Overlay image helpers (display space): fit-mode UV remap + blend modes ---
+// Fit (contain): whole image visible, centred, `inside` false outside the image rect.
+// Fill (cover): centre crop, image covers the frame. Stretch: 0..1 UV straight through.
+float2 overlay_sample_uv(float2 uv, float screen_aspect, float src_aspect, float fit, out bool inside) {
+    float sa = max(src_aspect, 0.01);
+    float fa = max(screen_aspect, 0.01);
+    float2 s = float2(1.0, 1.0);
+    if (fit < 0.5) {
+        if (fa > sa) s.x = sa / fa; else s.y = fa / sa;
+        float2 o = (uv - 0.5) / s + 0.5;
+        inside = (o.x >= 0.0 && o.x <= 1.0 && o.y >= 0.0 && o.y <= 1.0);
+        return o;
+    } else if (fit < 1.5) {
+        if (fa > sa) s.y = sa / fa; else s.x = fa / sa;
+        inside = true;
+        return (uv - 0.5) / s + 0.5;
+    }
+    inside = true;
+    return uv;
+}
+
+float overlay_softlight_ch(float b, float s) {
+    if (s <= 0.5) return b - (1.0 - 2.0 * s) * b * (1.0 - b);
+    float d = b <= 0.25 ? ((16.0 * b - 12.0) * b + 4.0) * b : sqrt(max(b, 0.0));
+    return b + (2.0 * s - 1.0) * (d - b);
+}
+
+// Blends `src` over `dst` (both display-linear 0..1) using overlay blend mode `mode`.
+float3 overlay_blend_mode(float3 dst, float3 src, float mode) {
+    if (mode < 0.5) return src;                             // Normal
+    if (mode < 1.5) return 1.0 - (1.0 - dst) * (1.0 - src); // Screen
+    if (mode < 2.5) return min(dst + src, 1.0);             // Add
+    if (mode < 3.5) return dst * src;                       // Multiply
+    if (mode < 4.5) {                                       // Overlay (base = dst)
+        float3 lo = 2.0 * dst * src;
+        float3 hi = 1.0 - 2.0 * (1.0 - dst) * (1.0 - src);
+        return float3(dst.r < 0.5 ? lo.r : hi.r, dst.g < 0.5 ? lo.g : hi.g, dst.b < 0.5 ? lo.b : hi.b);
+    }
+    return float3(overlay_softlight_ch(dst.r, src.r), overlay_softlight_ch(dst.g, src.g),
+                  overlay_softlight_ch(dst.b, src.b));      // Soft Light (W3C)
+}
+
+// --- Lens dirt (display space): procedural dust specks + soft smudges + fine scratches ---
+float dirt_hash(float2 p) {
+    float2 q = frac(p * float2(127.1, 311.7));
+    q += dot(q, q + 34.23);
+    return frac(q.x * q.y);
+}
+
+float dirt_noise(float2 p) {
+    float2 i = floor(p);
+    float2 f = frac(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = dirt_hash(i);
+    float b = dirt_hash(i + float2(1.0, 0.0));
+    float c = dirt_hash(i + float2(0.0, 1.0));
+    float d = dirt_hash(i + float2(1.0, 1.0));
+    return lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y);
+}
+
+float dirt_fbm(float2 p) {
+    float v = 0.0;
+    float a = 0.5;
+    [unroll] for (int k = 0; k < 3; k++) {
+        v += a * dirt_noise(p);
+        p = p * 2.03 + float2(11.7, 5.3);
+        a *= 0.5;
+    }
+    return v / 0.875;
+}
+
+// Returns a 0..1 dirt mask in aspect-corrected space (x in 0..aspect, y in 0..1): broad
+// low-frequency smudges, one soft speck per jittered grid cell (with 3x3 neighbour search),
+// a sparser fine-dust grid and two thin slightly-wavy scratches (one near-vertical, one
+// diagonal). Only brightness-weighted in composite_ps so it glints in highlights.
+float lens_dirt_at(float2 uv, float aspect) {
+    float2 p = float2(uv.x * aspect, uv.y);
+    float mask = 0.0;
+    // 1. Broad smudges.
+    float sm = dirt_fbm(p * 2.3 + float2(3.1, 7.4));
+    mask += smoothstep(0.52, 0.86, sm) * 0.36;
+    // 2. Dust specks.
+    float2 gp = p * 10.0;
+    float2 gi = floor(gp);
+    float2 gf = frac(gp);
+    [unroll] for (int j = -1; j <= 1; j++) {
+        [unroll] for (int i = -1; i <= 1; i++) {
+            float2 cell = gi + float2((float)i, (float)j);
+            float h = dirt_hash(cell + float2(0.37, 0.91));
+            if (h > 0.30) {
+                float2 c = float2((float)i, (float)j) + 0.5 + 0.34 * (float2(dirt_hash(cell + 1.7), dirt_hash(cell + 4.3)) * 2.0 - 1.0);
+                float rad = lerp(0.05, 0.18, dirt_hash(cell + 8.1));
+                float spec = smoothstep(rad, rad * 0.25, length(gf - c));
+                mask += spec * (0.20 + 0.42 * dirt_hash(cell + 9.7));
+            }
+        }
+    }
+    // 3. Fine sparse dust.
+    float2 g2 = p * 27.0;
+    float2 c2i = floor(g2);
+    float2 c2f = frac(g2);
+    float h2 = dirt_hash(c2i + float2(5.5, 2.5));
+    if (h2 > 0.70) {
+        float2 c = 0.5 + 0.30 * (float2(dirt_hash(c2i + 3.3), dirt_hash(c2i + 7.7)) * 2.0 - 1.0);
+        float rad2 = lerp(0.08, 0.26, dirt_hash(c2i + 6.1));
+        mask += smoothstep(rad2, rad2 * 0.30, length(c2f - c)) * 0.32;
+    }
+    // 4. Two fine scratches: one near-vertical line in the left-centre, one diagonal on the right.
+    float s1 = abs(p.x - (0.28 * aspect + 0.16) - 0.012 * sin(p.y * 5.0 + 0.7) - 0.05 * p.y);
+    mask += smoothstep(0.0055, 0.0, s1) * smoothstep(0.06, 0.24, p.y) * smoothstep(0.95, 0.60, p.y) * 0.55;
+    float2 c2 = float2(0.64 * aspect, 0.50);
+    float2 d2 = float2(0.852, 0.523);
+    float2 n2 = float2(-0.523, 0.852);
+    float t2 = dot(p - c2, d2);
+    float w2 = dot(p - c2, n2) - 0.009 * sin(t2 * 6.0 + 2.1);
+    mask += smoothstep(0.0045, 0.0, abs(w2)) * smoothstep(0.34, 0.10, abs(t2)) * 0.50;
+    return clamp(mask, 0.0, 1.0);
+}
+
 static const float GOLDEN_ANGLE = 2.39996323;
 static const int DOF_TAPS = 12;
 
@@ -924,6 +1049,34 @@ float4 composite_ps(PostVSOut i) : SV_Target {
         float lum = dot(c, float3(0.2126, 0.7152, 0.0722));
         float shade = 1.20 - 0.70 * saturate(lum);
         c += (n - 0.5) * 2.0 * grain * 0.16 * shade;
+    }
+
+    // --- Lens dirt (display space, after grain): procedural dust specks, soft smudges and
+    //     scratches, multiplied by bright display areas so it glints in highlights (warm-neutral
+    //     tint). Skipped entirely when lens_dirt <= 0.0005. ---
+    float dirt = clamp(g_lens_dirt.x, 0.0, 1.2);
+    if (dirt > 0.0005) {
+        float lum_d = dot(c, float3(0.2126, 0.7152, 0.0722));
+        float bright = smoothstep(0.55, 1.0, lum_d);
+        float dmask = lens_dirt_at(i.uv, max(p1.z, 0.2));
+        c += dmask * bright * float3(1.0, 0.94, 0.84) * (dirt * 0.62);
+    }
+
+    // --- Overlay image (display space, after lens dirt, before output): user PNG/JPG uploaded
+    //     to t6 as raw sRGB bytes; decoded to display-linear and blended in display-linear by
+    //     source alpha * opacity (Normal / Screen / Add / Multiply / Overlay / Soft Light). Fit
+    //     modes: contain (centred, nothing outside the image), cover (centre crop), stretch. The
+    //     1x1 transparent dummy makes the disabled / not-loaded case a no-op. ---
+    float ov_op = clamp(g_overlay.x, 0.0, 1.0);
+    if (g_overlay.w > 0.5 && ov_op > 0.0005) {
+        bool ov_inside = false;
+        float2 ouv = overlay_sample_uv(i.uv, max(p1.z, 0.2), max(g_lens_dirt.y, 0.01), g_overlay.z, ov_inside);
+        if (ov_inside) {
+            float4 os = t_overlay.SampleLevel(s_linear, saturate(ouv), 0);
+            float3 osrc = srgb_to_linear(saturate(os.rgb));
+            float3 oblended = overlay_blend_mode(saturate(c), osrc, g_overlay.y);
+            c = lerp(c, oblended, saturate(os.a) * ov_op);
+        }
     }
 
     // Transparent backdrop: alpha carries scene coverage (RGB stays as graded with the black

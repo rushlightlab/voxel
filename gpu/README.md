@@ -186,7 +186,7 @@ translucent quads). Indices are `uint32` (`DXGI_FORMAT_R32_UINT`, triangle list)
   the DEFAULT-heap texture, then transitioned `COPY_DEST → PIXEL_SHADER_RESOURCE`.
 - **SRV:** one `Texture2DArray` SRV (sRGB, `MostDetailedMip = 0`, `MipLevels = mip_count`,
   `FirstArraySlice = 0`, `ArraySize = layers`) in the app's shader-visible CBV/SRV/UAV heap.
-  The heap has **78 slots** (`VX_SRV_HEAP_CAP`): slot 0 is the fixed shadow-map SRV
+  The heap has **79 slots** (`VX_SRV_HEAP_CAP`): slot 0 is the fixed shadow-map SRV
   (`VX_SRV_SHADOW_SLOT`), texture-array table slot `i` (0..63) uses SRV slot `1 + i`
   (`VX_SRV_TEXARRAY_BASE`), slot 65 is the UI atlas, slots 66..72 are the fixed HDR/post SRVs
   (`66` scene copy, `67` scene depth, `68` hdr_scene, `69/70` bloom half A/B, `71/72` bloom
@@ -194,9 +194,12 @@ translucent quads). Indices are `uint32` (`DXGI_FORMAT_R32_UINT`, triangle list)
   slot 74 (`VX_SRV_GODRAY_SLOT`) is the quarter-res god-ray target, slot 75
   (`VX_SRV_LDR_COLOR_SLOT`) is the graded LDR intermediate (UNORM view, raw sRGB bytes) and
   slot 76 (`VX_SRV_LDR_STYLED_SLOT`) is the post-style LDR target (UNORM view, read by FXAA
-  when a built-in or custom style card is active), and slot 77 (`VX_SRV_LUT_SLOT`, M23) is
+  when a built-in or custom style card is active), slot 77 (`VX_SRV_LUT_SLOT`, M23) is
   the 3D LUT strip (post composite `t5`; a 1x1 white dummy texel until `vx_set_lut`, created
-  at init and restored by `vx_clear_lut`). The RTV heap has **13 slots**: `0..2` swapchain back
+  at init and restored by `vx_clear_lut`), and slot 78 (`VX_SRV_OVERLAY_SLOT`, M26) is the
+  user overlay image (`R8G8B8A8_UNORM`, raw display-sRGB bytes sampled by composite `t6`; a
+  1x1 **transparent** dummy `(0,0,0,0)` texel until `vx_set_overlay_image`, created at init
+  and restored by `vx_clear_overlay_image`). The RTV heap has **13 slots**: `0..2` swapchain back
   buffers, `3` HDR scene, `4..7` bloom ping-pong, `8` the temporary still output target
   (`VX_RTV_STILL_SLOT`), `9` the god-ray target (`VX_RTV_GODRAY_SLOT`), `10` the LDR
   intermediate (`VX_RTV_LDR_SLOT`, `B8G8R8A8_UNORM_SRGB` view of the `B8G8R8A8_UNORM`
@@ -210,7 +213,7 @@ translucent quads). Indices are `uint32` (`DXGI_FORMAT_R32_UINT`, triangle list)
 
 ## Scene constants (`VxSceneGpu` / `SceneParams`)
 
-Per-frame look parameters travel in one **688-byte** `VxSceneGpu` struct written to a mapped
+Per-frame look parameters travel in one **720-byte** `VxSceneGpu` struct written to a mapped
 UPLOAD-heap constant buffer (3 slots of **768 B**, 256-byte aligned, one per back buffer; the
 struct is zero-padded into the slot; `vx_frame_begin` already waited on that slot's fence, so
 overwriting it is safe). It is bound as a **root CBV**: `b2` in the world and water root
@@ -256,7 +259,9 @@ Layout (float4-aligned, matches the HLSL cbuffers byte-for-byte):
 | 624 | `style2[4]` | `float4` | x = style_param3 (custom card param 2, -64..64), y = style_param4 (custom card param 3, -64..64), z = custom style slot + 1 (rounded + clamped 0..16; 0 = none; takes precedence over `style_kind`), w = lut_strength (0..1, 0 = LUT off) |
 | 640 | `grade2[4]` | `float4` | x = split_strength (0..1), y = split_balance (0.05..0.95, default 0.5), z = sharpen (0..1), w = clarity (0..1) |
 | 656 | `split_sh[4]` | `float4` | rgb = shadow tint colour (0..1, 0.5 = neutral; multiplicative gain 2*c), w reserved |
-| 672 | `split_hi[4]` | `float4` | rgb = highlight tint colour (0..1, 0.5 = neutral), w reserved — struct 688 B, fits the 768 B slot |
+| 672 | `split_hi[4]` | `float4` | rgb = highlight tint colour (0..1, 0.5 = neutral), w reserved |
+| 688 | `overlay[4]` | `float4` | x overlay image opacity 0..1, y blend 0 normal / 1 screen / 2 add / 3 multiply / 4 overlay / 5 soft light, z fit 0 fit (contain) / 1 fill (cover) / 2 stretch, w enabled (1 = sample `t_overlay`) |
+| 704 | `lens_dirt[4]` | `float4` | x lens dirt strength 0..1.2 (0 = off), y overlay source aspect (width / height), z/w reserved - struct 720 B, fits the 768 B slot |
 
 Local lights travel in a separate **2048-byte** per-back-buffer buffer (`VX_LIGHT_CB_BYTES` =
 64 × `VxLight` 32 B, 3 mapped UPLOAD slots, root CBV `b3` in world + water PSOs). `vx_set_lights`
@@ -266,7 +271,7 @@ fence), zero-pads the rest and sets `light_info.x` to the active count (`params.
 when > 0, caps it). Each light is two `float4`s: `(pos.xyz, radius)` then `(color.rgb,
 intensity)`; world.hlsl reads them as `float4 g_lights[128]`.
 
-The ABI record `VxSceneParams` (**656 B**) is the caller-facing input. The original 232 B:
+The ABI record `VxSceneParams` (**688 B**) is the caller-facing input. The original 232 B:
 `view_proj[16]`, `camera_pos[3]`, `sun_dir[3]`, `sun_color[3]`, `sky_zenith[3]`,
 `sky_horizon[3]`, `ground_color[3]`, `fog_color[3]`, `fog_start`, `fog_end`, `exposure`,
 `ambient_strength`, `shadow_strength`, `light_view_proj[16]`; followed by the realism-pass
@@ -302,7 +307,12 @@ card param 2), `style_param4` @580 (custom card param 3), `style_custom_slot` @5
 `.vxshader` slot + 1, 0 = none; rounded + clamped 0..16), `lut_strength` @588 (0..1, 0 = off),
 `split_strength` @592 (0..1), `split_balance` @596 (0.05..0.95), `shadow_tint[3]` @600..611
 (0.5 = neutral), `highlight_tint[3]` @612..623 (0.5 = neutral), `sharpen` @624 (0..1),
-`clarity` @628 (0..1), `pad7[2]` @632..639, `pad8[4]` @640..655.
+`clarity` @628 (0..1); then the M26 branding / display-effects tail (656 B -> 688 B total):
+`overlay_opacity` @632 (0..1, 0 = off), `overlay_blend` @636 (0 normal, 1 screen, 2 add,
+3 multiply, 4 overlay, 5 soft light; rounded + clamped 0..5), `overlay_fit` @640 (0 fit /
+contain, 1 fill / cover, 2 stretch; rounded + clamped 0..2), `overlay_enabled` @644 (> 0.5 =
+sample `t_overlay`), `overlay_aspect` @648 (source width / height, default 1.0, clamped
+0.01..100), `lens_dirt` @652 (0..1.2, 0 = off), `pad9[2]` @656..663, `pad10[6]` @664..687.
 `vx_scene_begin` ignores `pt_samples`/`pt_denoise` (live viewport always raster); `vx_still_render`
 uses them for the PT path. The style + grade tails apply to both live frames and stills (raster + DXR PT).
 `vx_scene_begin` copies it into the 768 B CB slot (struct zero-padded), fixes up
@@ -320,6 +330,8 @@ clamped 0..8, style_amount 0..1, built-in style_param/param2 0..1 (custom cards:
 style_param..style_param4 clamped -64..64 actual values), style_custom_slot rounded 0..16,
 style_rgb 0..1, lut_strength/split_strength/sharpen/clarity 0..1, split_balance 0.05..0.95,
 shadow_tint/highlight_tint 0..1, pt_denoise > 0.5 → 1 else 0, non-negative bloom/moon/stars,
+overlay_opacity 0..1, overlay_blend rounded + clamped 0..5, overlay_fit rounded + clamped 0..2,
+overlay_enabled -> 1/0, overlay_aspect 0.01..100, lens_dirt 0..1.2,
 etc.). `scene_style` (kind ≥ 1, amount > 0.0005, **no active custom slot**) gates the built-in
 `style_ps` draw in `run_post`; `scene_custom_slot` (0-based PSO slot, -1 = none) is active when
 `style_custom_slot` names a slot with a registered PSO (`custom_pso[slot]`) and amount > 0.0005 —
@@ -613,18 +625,20 @@ into the open HDR scene pass, before `vx_scene_end` / `run_post`.
 - Root signature: `b0` root constants 12 dwords (`p0 = threshold, intensity, saturation,
   contrast`; `p1 = warmth, vignette, aspect, exposure`; `p2 = blur dir x/y, source texel x/y`
   for bloom, or `(sun_uv.x, sun_uv.y, sun_visible, screen_aspect)` for `godray_ps`),
-  `b1` root CBV = the 688 B scene constants (composite reads `inv_view_proj`, `camera_pos`,
+  `b1` root CBV = the 720 B scene constants (composite reads `inv_view_proj`, `camera_pos`,
   `filters`, `grade_tint`, `dof`, `tilt`, `extra`, `sky_extra.zw` = screen size, `g_clouds`/
   `g_particles` = particle kind/amount/size/speed/bokeh, `g_lens_sun` = sun_uv/visible/aspect,
   `g_fx` = lens_flare/leak/leak_phase/star_filter, `g_style2` = style_param3/4 + custom slot+1 +
   lut_strength, `g_grade2` = split strength/balance + sharpen + clarity, `g_split_sh`/`g_split_hi`
-  = tint colours; `style_ps` reads `g_style` = kind/amount/param/param2, `g_style_rgb` = ink
-  colour and `g_sky_extra.zw` = screen size, with `g_pt` declared as a layout spacer), six
+  = tint colours, `g_overlay` = opacity/blend/fit/enabled, `g_lens_dirt` = strength + overlay
+  source aspect; `style_ps` reads `g_style` = kind/amount/param/param2, `g_style_rgb` = ink
+  colour and `g_sky_extra.zw` = screen size, with `g_pt` declared as a layout spacer), seven
   1-SRV tables `t0` (source), `t1` (half bloom), `t2` (quarter bloom), `t3` (scene depth, SRV
   heap slot 67), `t4` (god-ray target, SRV heap slot 74), `t5` (LUT strip, SRV heap slot 77;
-  always bound — dummy 1x1 texel for non-composite passes), static sampler `s0` linear clamp.
-  No input layout; fullscreen `SV_VertexID` triangle. Root params: 1 constants + 6 tables + 1
-  CBV = 8.
+  always bound - dummy 1x1 texel for non-composite passes), `t6` (user overlay image, SRV heap
+  slot 78; always bound - 1x1 transparent dummy until `vx_set_overlay_image`), static sampler
+  `s0` linear clamp. No input layout; fullscreen `SV_VertexID` triangle. Root params: 1
+  constants + 7 tables + 1 CBV = 9 (M26 extended the shared signature; all post PSOs use it).
 - PSOs: `post_bright_pso`, `post_down_pso`, `post_blur_pso`, `post_godray_pso` (RTV
   `R16G16B16A16_FLOAT`), `post_composite_pso` (RTV `B8G8R8A8_UNORM_SRGB`), `post_fxaa_pso`
   (RTV `B8G8R8A8_UNORM_SRGB`), `post_style_pso` (`vx_dxil_style_ps`, RTV
@@ -766,6 +780,37 @@ into the open HDR scene pass, before `vx_scene_end` / `run_post`.
        blended as a screen-weighted add `c = saturate(c + leak * (1 - 0.30 * c))`.
      - **Grain**: animated hash noise at `floor(uv * screen) + floor(time * 24) * (17.13, 31.71)`,
        `± grain * 0.16 * (1.20 - 0.70 * luma)` (stronger in shadows), saturate.
+     - **Lens dirt** (`lens_dirt_at`, display space after grain, skipped when `g_lens_dirt.x <=
+       0.0005`): a 0..1 dirt mask in aspect-corrected space `p = (uv.x * aspect, uv.y)` made of
+       (1) broad smudges `smoothstep(0.52, 0.86, dirt_fbm(p * 2.3 + (3.1, 7.4))) * 0.36` (3-octave
+       value-noise fbm, 0.5/0.25/0.125 weights, normalised / 0.875); (2) dust specks on a jittered
+       10x10 grid - each cell with hash > 0.30 places one soft disc at a hashed position, radius
+       `lerp(0.05, 0.18, h)` with `smoothstep(rad, rad * 0.25, dist)` falloff and weight
+       `0.20 + 0.42 * h`, searched over the 3x3 neighbouring cells; (3) fine sparse dust on a
+       27x27 grid (hash > 0.70, radius 0.08..0.26, weight 0.32); (4) two fine slightly-wavy
+       scratches - a near-vertical one at `x = 0.28 * aspect + 0.16 + 0.05 * y + 0.012 sin(5y + 0.7)`
+       (width 0.0055, weight 0.55) and a diagonal one through `(0.64 * aspect, 0.50)` with
+       direction `(0.852, 0.523)` (width 0.0045, weight 0.50). The mask is multiplied by
+       `bright = smoothstep(0.55, 1.0, luma(c))` (so dirt only glints in bright display areas),
+       tinted warm-neutral `(1.0, 0.94, 0.84)` and added: `c += dirt_mask * bright * tint *
+       (lens_dirt * 0.62)`; the final `saturate(c)` clamps.
+     - **Overlay image** (`t_overlay`, display space after lens dirt, before the coverage-alpha
+       output; skipped when `g_overlay.w <= 0.5` or `g_overlay.x <= 0.0005`): `overlay_sample_uv`
+       maps screen uv into the image for fit mode `g_overlay.z`: Fit (contain, centred) scales by
+       `s = (min(1, srcA / screenA), min(1, screenA / srcA))` and returns `inside = false` outside
+       `[0, 1]^2`; Fill (cover, centre crop) scales by `s = (max(1, srcA / screenA), max(1,
+       screenA / srcA))` (always inside); Stretch uses uv unchanged. The source aspect is
+       `g_lens_dirt.y`. The RGBA8 UNORM sample (raw sRGB bytes, straight alpha) is decoded with
+       `srgb_to_linear(saturate(rgb))`, blended over the display-linear colour `c` in display
+       space (`overlay_blend_mode`): Normal `src`; Screen `1 - (1 - c)(1 - src)`; Add
+       `min(c + src, 1)`; Multiply `c * src`; Overlay per channel `c < 0.5 ? 2*c*src : 1 -
+       2*(1-c)*(1-src)`; Soft Light W3C/Photoshop (`s <= 0.5`: `c - (1 - 2s)c(1 - c)`, else
+       `c + (2s - 1)(D(c) - c)` with `D(c) = ((16c - 12)c + 4)c` for `c <= 0.25`, `sqrt(c)`
+       otherwise); finally `c = lerp(c, blended, saturate(src.a) * opacity)`. Alpha output is
+       unchanged (coverage alpha from the scene is kept; RGB is blended even where alpha is 0,
+       which is invisible in straight-alpha compositing). With FXAA on, the overlay RGB can
+       marginally change FXAA's luma-driven edge blending of partial-coverage pixels; with
+       `--fxaa off` the alpha channel is bit-identical with and without an overlay image.
      **Alpha:** composite reads `hdr_scene.a` as scene coverage, averages it with the same taps
      in the DOF/tilt-shift scatter, and when the backdrop is Transparent (`g_mist.z == 4`)
      outputs `out.a = saturate(coverage)` (otherwise 1.0). RGB is graded as usual (with the
@@ -876,6 +921,13 @@ registered with `vx_style_register_custom(handle, slot, dxil, len)`:
   `GpuError.StyleFailed(str)`), `App.clear_custom_styles()`, `App.set_lut(rgba, size)`,
   `App.clear_lut()`; constants `CUSTOM_STYLE_MAX_SLOTS = 16`, `LUT_MIN_SIZE = 2`,
   `LUT_MAX_SIZE = 64`, `SPLIT_NEUTRAL = 0.5`.
+- **M26 native additions:** `vx_set_overlay_image` / `vx_clear_overlay_image` (SRV slot 78,
+  composite `t6`; wrappers `App.set_overlay_image(slice, w, h)` / `App.clear_overlay_image()`),
+  `vx_open_file_dialog` (wrapper `App.open_file_dialog(title, filter) -> Option<str>`), a new
+  `VX_EV_CHAR = 10` event (`WM_CHAR` -> UTF-32 code point in `a`, control chars < 0x20 / 0x7F
+  and lone surrogates dropped, UTF-16 surrogate pairs combined via `VxApp.char_pending`; Blood
+  `Event.Char { cp }`), `SceneParams.overlay_opacity/overlay_blend/overlay_fit/overlay_enabled/
+  overlay_aspect/lens_dirt` + constants `OVERLAY_BLEND_*`, `OVERLAY_FIT_*`, `LENS_DIRT_MAX`.
 
 - `Stats.post` / `Stats.bloom` (flags `VX_STATS_FLAG_POST = 0x40`,
   `VX_STATS_FLAG_BLOOM = 0x80`) report the HDR pipeline.
@@ -1333,6 +1385,9 @@ Blood `extern service` pass `(ptr, size_t count)`; fixed-size pointer params use
 | `bool vx_style_clear_custom(u64 h)` | Waits GPU idle if any custom PSO exists, releases all 16 custom PSOs + the custom root signature. Wrapped by `App.clear_custom_styles()`. |
 | `bool vx_set_lut(u64 h, const u8 *rgba, size_t rgba_len, u32 size)` | Uploads a 3D LUT strip: `size` N in 2..64, `rgba_len == N^3*4` RGBA8 in `.cube` order (r fastest; row = b*N + g, column = r), display-referred output values 0..255. Creates an `N x N*N` `R8G8B8A8_UNORM` texture, copies via the upload command list (fence wait), rebinds SRV slot 77 (post `t5`) and releases the old LUT. On failure the previous LUT stays bound. Between frames. Wrapped by `App.set_lut(rgba, size)`. |
 | `bool vx_clear_lut(u64 h)` | Restores the 1x1 white dummy LUT at SRV 77 (the composite LUT branch then no-ops). Wrapped by `App.clear_lut()`. |
+| `bool vx_set_overlay_image(u64 h, const u8 *rgba, size_t rgba_len, u32 w, u32 h)` | M26: uploads a user overlay image (`w` x `h`, each side 1..16384, `rgba_len == w*h*4` straight RGBA8 top-down; raw display-sRGB bytes) as an `R8G8B8A8_UNORM` texture via the upload command list (fence wait, between frames), rebinds SRV slot 78 (`VX_SRV_OVERLAY_SLOT`, post `t6`) and releases the previous image. On failure the previous image stays bound. Wrapped by `App.set_overlay_image(rgba_slice, w, h) -> Result<(), GpuError>`. |
+| `bool vx_clear_overlay_image(u64 h)` | Restores the 1x1 fully transparent dummy overlay image at SRV slot 78 (a no-op in composite because the blend is weighted by source alpha). |
+| `bool vx_open_file_dialog(u64 h, const char *title_utf8, const char *filter_utf8, char *out_utf8, size_t out_cap)` | M26: modal `IFileOpenDialog` file picker (`FOS_FILEMUSTEXIST \| FOS_FORCEFILESYSTEM \| FOS_PATHMUSTEXIST \| FOS_NOCHANGEDIR`, no `FOS_PICKFOLDERS`, owner = app hwnd, same STA COM handling as the folder picker). `filter_utf8` is a UTF-8 wildcard list like `"*.png;*.jpg;*.jpeg;*.webp;*.bmp"` (shown as "Images" + "All files (*.*)"), or newline-separated `"Label\|patterns"` groups (up to 7 + the All files fallback). UTF-8 path out, truncated on a code-point boundary. Test hook: env var `VOXEL_TEST_FILE_PICK=<file>` returns that path immediately without showing a dialog. Wrapped by `App.open_file_dialog(a, title, filter) -> Option<str>`. |
 | `bool vx_set_lights(u64 h, const VxLight *lights, u32 count)` | Replaces the world-space coloured local light list (0..`VX_MAX_LIGHTS` = 64, each 32 B: `pos[3]`, `radius`, `color[3]`, `intensity`). Stored on the app; persists across frames and `vx_still_render`; copied into the per-back-buffer 2048 B light slot at `vx_scene_begin` (`params.light_count > 0` caps the active count). False for invalid handle, count > 64, or NULL with count > 0. |
 | `bool vx_set_fx_emitters(u64 h, const VxFxEmitter *emitters, u32 count)` | Replaces the pending 3D FX emitter list (0..`VX_MAX_FX_EMITTERS` = 16, each 80 B). Sanitized copy on the app: kind → 0..1, count-0 emitters dropped, per-emitter count clamped to 1..`VX_FX_MAX_PER_EMITTER` (1024), running total capped at `VX_FX_MAX_PARTICLES` (4096). No GPU work; persists across frames and `vx_still_render`. False for an invalid handle, count > 16, or NULL with count > 0. |
 | `bool vx_fx_draw(u64 h, f32 time_seconds)` | Draws the pending FX emitters into the open HDR scene pass: lazily creates the FX root signature/PSO, binds `b0` 52 root constants per emitter (camera right/up/forward from `inv_view_proj`, aspect from `w/h`, viewport height from `h`, the given `time_seconds`, and the scene view-proj) and issues `DrawInstanced(6, count)` (additive ONE/ONE, depth LESS / write off). Must be between `vx_scene_begin` and `vx_scene_end`. No pending emitters = no-op returning true (no PSO, no draw call). False on a bad handle, outside a scene, or PSO creation failure. |
@@ -1365,7 +1420,9 @@ Blood `extern service` pass `(ptr, size_t count)`; fixed-size pointer params use
 | `VxUiVertex` (20 B, align 4) | `x, y: f32` @0, `u, v: f32` @8, `rgba: u32` @16 (R low byte, A high byte; RGB sRGB-encoded, A linear). See the UI section above. |
 | `VxStillDraw` (72 B, align 8) | `mesh_id: u64` @0, `model: f32[16]` @8 (column-major 4×4 model matrix, same as `vx_draw_mesh`). One mesh draw in a still's opaque / translucent list. |
 | `VxWorldVertex` (32 B, align 4) | `pos: f32[3]` @0, `normal: i8[3]` @12, `flags: u8` @15, `uv: f32[2]` @16, `layer: u32` @24, `tint: u32` @28. See the vertex format table above. |
-| `VxSceneParams` (656 B, align 4) | `view_proj[16]` @0, `camera_pos[3]` @64, `sun_dir[3]` @76, `sun_color[3]` @88, `sky_zenith[3]` @100, `sky_horizon[3]` @112, `ground_color[3]` @124, `fog_color[3]` @136, `fog_start` @148, `fog_end` @152, `exposure` @156, `ambient_strength` @160, `shadow_strength` @164, `light_view_proj[16]` @168, `time_seconds` @232, `bloom_threshold` @236, `bloom_intensity` @240, `saturation` @244, `contrast` @248, `warmth` @252, `vignette` @256, `cloud_cover` @260, `cloud_speed` @264, `moon_dir[3]` @268, `moon_intensity` @280, `stars` @284, `backdrop_kind` @288, `backdrop_a[3]` @292, `backdrop_b[3]` @304, `mist_color[3]` @316, `mist_density` @328, `mist_base_y` @332, `mist_falloff` @336, `mono` @340, `lift` @344, `gamma` @348, `tint_rgb[3]` @352, `halation` @364, `grain` @368, `dof_enabled` @372, `dof_focus` @376, `dof_aperture` @380, `dof_max_blur` @384, `tilt_shift` @388, `pad[2]` @392, `light_count` @400, `emissive_gain` @404, `leaf_translucency` @408, `godray_intensity` @412, `godray_decay` @416, `pad2[3]` @420, `micro_pbr` @432, `water_wave` @436, `water_reflection` @440, `caustics` @444, `foam` @448, `water_level` @452, `fxaa` @456, `pad3` @460, `cloud_altitude` @464, `cloud_thickness` @468, `particle_kind` @472, `particle_amount` @476, `particle_size` @480, `particle_speed` @484, `particle_bokeh` @488, `pad4` @492, `lens_flare` @496, `leak` @500, `leak_phase` @504, `star_filter` @508, `pt_samples` @512 (0 = raster, 1..512 = DXR path traced), `pt_bounces` @516 (1..4), `style_kind` @520 (0 none, 1 cel .. 8 sketch), `style_amount` @524, `style_param` @528, `style_param2` @532, `style_rgb[3]` @536 (ink colour, display sRGB 0..1), `pad5[3]` @548, `pt_denoise` @560 (1 = à-trous denoise on, 0 off), `pad6[3]` @564, `style_param3` @576, `style_param4` @580, `style_custom_slot` @584 (custom `.vxshader` slot + 1, 0 = none), `lut_strength` @588, `split_strength` @592, `split_balance` @596, `shadow_tint[3]` @600, `highlight_tint[3]` @612, `sharpen` @624, `clarity` @628, `pad7[2]` @632, `pad8[4]` @640. Linear HDR RGB colors (except `style_rgb`, `shadow_tint`, `highlight_tint`); column-major matrices. |
+| `VxSceneParams` (688 B, align 4) | `view_proj[16]` @0, `camera_pos[3]` @64, `sun_dir[3]` @76, `sun_color[3]` @88, `sky_zenith[3]` @100, `sky_horizon[3]` @112, `ground_color[3]` @124, `fog_color[3]` @136, `fog_start` @148, `fog_end` @152, `exposure` @156, `ambient_strength` @160, `shadow_strength` @164, `light_view_proj[16]` @168, `time_seconds` @232, `bloom_threshold` @236, `bloom_intensity` @240, `saturation` @244, `contrast` @248, `warmth` @252, `vignette` @256, `cloud_cover` @260, `cloud_speed` @264, `moon_dir[3]` @268, `moon_intensity` @280, `stars` @284, `backdrop_kind` @288, `backdrop_a[3]` @292, `backdrop_b[3]` @304, `mist_color[3]` @316, `mist_density` @328, `mist_base_y` @332, `mist_falloff` @336, `mono` @340, `lift` @344, `gamma` @348, `tint_rgb[3]` @352, `halation` @364, `grain` @368, `dof_enabled` @372, `dof_focus` @376, `dof_aperture` @380, `dof_max_blur` @384, `tilt_shift` @388, `pad[2]` @392, `light_count` @400, `emissive_gain` @404, `leaf_translucency` @408, `godray_intensity` @412, `godray_decay` @416, `pad2[3]` @420, `micro_pbr` @432, `water_wave` @436, `water_reflection` @440, `caustics` @444, `foam` @448, `water_level` @452, `fxaa` @456, `pad3` @460, `cloud_altitude` @464, `cloud_thickness` @468, `particle_kind` @472, `particle_amount` @476, `particle_size` @480, `particle_speed` @484, `particle_bokeh` @488, `pad4` @492, `lens_flare` @496, `leak` @500, `leak_phase` @504, `star_filter` @508, `pt_samples` @512 (0 = raster, 1..512 = DXR path traced), `pt_bounces` @516 (1..4), `style_kind` @520 (0 none, 1 cel .. 8 sketch), `style_amount` @524, `style_param` @528, `style_param2` @532, `style_rgb[3]` @536 (ink colour, display sRGB 0..1), `pad5[3]` @548, `pt_denoise` @560 (1 = à-trous denoise on, 0 off), `pad6[3]` @564, `style_param3` @576, `style_param4` @580, `style_custom_slot` @584 (custom `.vxshader` slot + 1, 0 = none), `lut_strength` @588, `split_strength` @592, `split_balance` @596, `shadow_tint[3]` @600, `highlight_tint[3]` @612, `sharpen` @624, `clarity` @628, `overlay_opacity` @632, `overlay_blend` @636,
+           `overlay_fit` @640, `overlay_enabled` @644, `overlay_aspect` @648, `lens_dirt` @652, `pad9[2]` @656,
+           `pad10[6]` @664. Linear HDR RGB colors (except `style_rgb`, `shadow_tint`, `highlight_tint`, `overlay_*`); column-major matrices. |
 | `VxLight` (32 B, align 4) | `pos[3]` @0, `radius` @12, `color[3]` @16, `intensity` @28. World-space point light for `vx_set_lights` (block center, influence radius in blocks, linear RGB, HDR diffuse multiplier). |
 | `VxFxEmitter` (80 B, align 4) | `kind u32` @0 (0 sparks, 1 orbs), `count u32` @4, `pos f32[3]` @8, `spread` @20, `size` @24, `speed` @28, `gravity` @32, `lifetime` @36, `wander` @40, `twinkle` @44, `color f32[3]` @48, `intensity` @60, `seed` @64, `streak` @68, `pad f32[2]` @72. One 3D FX emitter particle system for `vx_set_fx_emitters`. |
 
@@ -1422,7 +1479,7 @@ pub fn App.create(title: str, width: u32, height: u32, adapter_index: i32)
 pub fn App.create_with_flags(title: str, width: u32, height: u32, adapter_index: i32, flags: u32)
     -> Result<App, GpuError> needs { std.mem.Arena, Vx }
 pub fn App.raw_handle(a: App) -> u64
-pub fn App.poll(a: App) -> Vec<Event> needs { Vx }
+pub fn App.poll(a: App) -> Vec<Event> needs { Vx }   // includes Event.Char { cp: u32 } (VX_EV_CHAR)
 pub fn App.should_quit(a: App) -> bool needs { Vx }
 pub fn App.set_title(a: App, title: str) -> bool needs { std.mem.Arena, Vx }
 pub fn App.resize(a: App, width: u32, height: u32) -> bool needs { Vx }
@@ -1670,8 +1727,71 @@ gradient → clear-only fallback; world/post → `vx_scene_begin` fails; water �
 blend PSO fallback; sky → clear color behind the world; shadow → sun unshadowed.
 `Stats.gradient/world/sky/shadows/world_blend/post/bloom` report which PSOs are active.
 
+## Branding, overlay image & lens dirt (M26)
+
+- **Events (`VX_EV_CHAR = 10`, `Event.Char { cp: u32 }`):** `vx_win32.c` adds a `WM_CHAR` arm
+  that drops control codes (`< 0x20`, `0x7F`; Backspace/Enter/Tab still arrive as
+  `VX_EV_KEY_DOWN`), combines UTF-16 surrogate pairs into one UTF-32 code point (pending high
+  surrogate in `VxApp.char_pending`) and pushes `VX_EV_CHAR` with `a = cp`. `App.poll` decodes
+  it to `Event.Char { cp }`; the app's inline text fields (Studio -> Overlay Credits/Mark)
+  append the code point, Backspace deletes the last UTF-8 code point, Enter/Esc/click
+  elsewhere blurs, and every global keyboard shortcut is suppressed while a field is focused
+  (posted key-downs still go through `TranslateMessage`, so a letter key becomes that letter).
+- **File picker (`vx_open_file_dialog`):** `IFileOpenDialog` in file mode
+  (`FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR`, never
+  `FOS_PICKFOLDERS`), `COMDLG_FILTERSPEC`s built by `build_file_filters` from `filter_utf8`
+  (`"Images"` + the wildcard list, plus an `"All files"` `*.*` fallback; newline-separated
+  `Label|patterns` groups also accepted, up to 7 + fallback). `VOXEL_TEST_FILE_PICK` returns a
+  path without showing the dialog (scripted UI tests). Blood: `App.open_file_dialog(title,
+  filter) -> Option<str>`.
+- **Overlay image texture (SRV slot 78, `t6`):** `vx_set_overlay_image(handle, rgba, len, w,
+  h)` creates an `R8G8B8A8_UNORM` DEFAULT-heap texture `w x h` (1..16384 per side, tightly
+  packed straight RGBA8 top-down), uploads it through a 256-byte-row-pitch staging buffer on
+  the upload command list (fence-synced, between frames), transitions to
+  `PIXEL_SHADER_RESOURCE`, writes an `R8G8B8A8_UNORM` SRV at slot 78 and releases the previous
+  texture; `vx_clear_overlay_image` restores the 1x1 transparent `(0,0,0,0)` dummy created at
+  init. The post root signature has 9 parameters: `b0` constants, 7 SRV tables (`t0..t6`), `b1`
+  scene constants; `post_draw_fullscreen` binds `t5` (slot 77) and `t6` (slot 78) on every
+  pass. The texture is raw sRGB bytes (same convention as the style pass), decoded with
+  `srgb_to_linear` inside composite_ps; it persists across live frames, raster stills, PT
+  stills, batch recipes and animation frames until replaced/cleared.
+- **SceneParams / VxSceneGpu tail:** `VxSceneParams` grows 656 -> 688 B (`overlay_opacity`
+  @632, `overlay_blend` @636, `overlay_fit` @640, `overlay_enabled` @644, `overlay_aspect`
+  @648, `lens_dirt` @652, `pad9[2]` @656, `pad10[6]` @664; `abi.blood` `SceneParamsRaw`
+  matches, `gpu.SceneParams` carries the six public fields, defaults `overlay_opacity 1,
+  overlay_blend 0, overlay_fit 0, overlay_enabled 0, overlay_aspect 1, lens_dirt 0`).
+  `VxSceneGpu` grows 688 -> 720 B: `overlay[4]` @688 `(opacity, blend 0..5, fit 0..2,
+  enabled)` and `lens_dirt[4]` @704 `(strength 0..1.2, overlay source aspect, 0, 0)`, still
+  inside the 768 B CB slot; `_Static_assert`s check every offset. `pack_scene_state` rounds and
+  clamps blend 0..5, fit 0..2, opacity 0..1, enabled 0/1, lens dirt 0..1.2, aspect 0.01..100.
+- **Composite order (display space, after grain and before the coverage-alpha output):** lens
+  dirt (dust specks + smudges + two scratches, lit by `smoothstep(0.55, 1.0, luma(c))`, warm
+  tint, `0.62 * strength`) -> overlay image (fit/fill/stretch remap, raw-sRGB decode, blend
+  Normal / Screen / Add / Multiply / Overlay / Soft Light, weighted by source alpha * opacity).
+  Both branches are skipped below 0.0005 / when disabled, so the default state keeps older
+  stills byte-identical. Lens dirt defaults to 0 everywhere (rigs unchanged); it is
+  user-controlled (`--lens-dirt N`, Studio slider, settings `lens_dirt`).
+- **Alpha:** the composite keeps scene coverage alpha (`out_a` unchanged; transparent sky
+  stays alpha 0, world alpha 255). RGB is blended everywhere the overlay covers (including
+  alpha-0 sky pixels, invisible in straight-alpha compositing). With FXAA off the alpha channel
+  is bit-identical with/without an overlay; with FXAA on, luma-driven edge blending can shift
+  partial-coverage alpha slightly at sky/world silhouettes.
+- **Path-traced stills:** PT stills run the same `run_post` composite, so overlay image + lens
+  dirt apply to DXR path-traced stills (and to PT batch/animation frames) with the same
+  SceneParams tail; the overlay texture upload is independent of the PT path.
+- **Known gaps (M26):** overlay image is a single screen-space layer (one texture, fixed
+  centred fit modes - no free transform/position/rotation/tint/shadow), no world-plane
+  watermark placement or gizmos, no multi-layer watermark/overlay stack with per-layer z-order,
+  anchors or drag-reorder (the Finishing stack list is a fixed pipeline-order overview with
+  On/Off toggles only), no freehand masks, no text selection/clipboard/caret movement in the
+  inline text fields, and no per-rig default lens dirt.
+
 ## Known gaps / next steps
 
+- **Branding / display effects (M26 state):** see the M26 section above - single screen-space
+  overlay image layer with fixed fit modes and no transform gizmo; fixed-order finishing stack
+  overview (no drag-reorder/per-layer duplicate/delete); lens dirt is one procedural layer
+  (no per-rig defaults, no user dirt mask); inline text fields have no selection/clipboard.
 - **3D FX emitters (M25 state):** raster only — DXR path-traced stills ignore the pending
   emitter list (no particle geometry in the BLAS/TLAS, no emissive contribution to PT lighting);
   particles do not collide with blocks or write depth (sparks fall through terrain), do not

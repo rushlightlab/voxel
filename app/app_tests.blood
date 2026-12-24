@@ -6230,7 +6230,7 @@ test "style state: studio controls, rows, filter pass-through, recipes, settings
         if r.kind == RK_INFO && r.id == I_STYLE_SUMMARY { has_summary = true && studio_info_value(q, StudioInfo.new(), I_STYLE_SUMMARY) == "None" }
         ri += 1u64
     }
-    assert first_sec == SEC_FIN_STYLE && has_style_sec && has_card && has_summary
+    assert first_sec == SEC_FIN_STACK && has_style_sec && has_card && has_summary
     assert !has_amount && !has_param && !has_outline
     assert studio_cycle_label(CID_C_STYLE_OUTLINE) == "Outline"
     assert studio_info_label(I_STYLE_HINT) == "Param hint" && studio_info_label(I_STYLE_SUMMARY) == "Active"
@@ -7671,7 +7671,7 @@ test "m25 fx list editing, Studio FX emitters section, rows, cycles and sliders"
     while rr < rows3.n {
         let r = rows3.items[rr]
         if r.kind == RK_BUTTON && r.id >= CID_B_FX_ROW0 && r.id < CID_B_FX_ROW0 + 8u32 { fx_rows += 1u64 }
-        if r.kind == RK_BUTTON && r.id >= CID_B_FX_DEL0 { if r.id > max_del_id { max_del_id = r.id } }
+        if r.kind == RK_BUTTON && r.id >= CID_B_FX_DEL0 && r.id < CID_B_FX_DEL0 + 8u32 { if r.id > max_del_id { max_del_id = r.id } }
         if r.kind == RK_INFO && r.id == I_FX_TIP { has_tip = std.text.contains(studio_info_value(q, StudioInfo.new(), I_FX_TIP), "first 8 of 16") }
         rr += 1u64
     }
@@ -7858,4 +7858,509 @@ test "m25 fx pick placement, settings persistence and normalization" {
     assert normalize_settings(app_s).fx_emitters.len() == 16u64
     let app_bad = decode_app_settings(encode_app_settings(AppSettings { fx_emitters: fat }))
     assert app_bad.fx_emitters.len() == 8u64
+}
+
+test "overlay image: blend/fit enums, parsers, clamps and --overlay-image args" {
+    assert overlay_blend_count() == 6u64 && overlay_fit_count() == 3u64
+    assert overlay_blend_id(0u64) == "normal" && overlay_blend_id(1u64) == "screen"
+    assert overlay_blend_id(2u64) == "add" && overlay_blend_id(3u64) == "multiply"
+    assert overlay_blend_id(4u64) == "overlay" && overlay_blend_id(5u64) == "softlight"
+    assert overlay_blend_title(0u64) == "Normal" && overlay_blend_title(1u64) == "Screen"
+    assert overlay_blend_title(2u64) == "Add" && overlay_blend_title(3u64) == "Multiply"
+    assert overlay_blend_title(4u64) == "Overlay" && overlay_blend_title(5u64) == "Soft Light"
+    assert overlay_fit_id(0u64) == "fit" && overlay_fit_id(1u64) == "fill" && overlay_fit_id(2u64) == "stretch"
+    assert overlay_fit_title(0u64) == "Fit" && overlay_fit_title(1u64) == "Fill" && overlay_fit_title(2u64) == "Stretch"
+    assert resolve_overlay_blend_arg("Normal") == .Some(OVERLAY_BLEND_NORMAL)
+    assert resolve_overlay_blend_arg("SCREEN") == .Some(OVERLAY_BLEND_SCREEN)
+    assert resolve_overlay_blend_arg("Additive") == .Some(OVERLAY_BLEND_ADD)
+    assert resolve_overlay_blend_arg("multiply") == .Some(OVERLAY_BLEND_MULTIPLY)
+    assert resolve_overlay_blend_arg("overlay") == .Some(OVERLAY_BLEND_OVERLAY)
+    assert resolve_overlay_blend_arg("soft light") == .Some(OVERLAY_BLEND_SOFTLIGHT)
+    assert resolve_overlay_blend_arg("soft_light") == .Some(OVERLAY_BLEND_SOFTLIGHT)
+    assert resolve_overlay_blend_arg("bogus") == .None
+    assert resolve_overlay_fit_arg("fit") == .Some(OVERLAY_FIT_CONTAIN)
+    assert resolve_overlay_fit_arg("Cover") == .Some(OVERLAY_FIT_COVER)
+    assert resolve_overlay_fit_arg("stretch") == .Some(OVERLAY_FIT_STRETCH)
+    assert resolve_overlay_fit_arg("bogus") == .None
+    // Cycles wrap both ways.
+    assert next_overlay_blend(5u64) == 0u64 && prev_overlay_blend(0u64) == 5u64
+    assert next_overlay_fit(2u64) == 0u64 && prev_overlay_fit(0u64) == 2u64
+    // Clamps.
+    assert clamp_logo_scale(0.1f32) == 0.5f32 && clamp_logo_scale(9.0f32) == 2.0f32 && clamp_logo_scale(1.25f32) == 1.25f32
+    assert clamp_logo_opacity(0.0f32) == 0.1f32 && clamp_logo_opacity(2.0f32) == 1.0f32
+    assert clamp_credits_scale(0.0f32) == 0.6f32 && clamp_credits_scale(9.0f32) == 1.6f32
+    assert clamp_credits_opacity(0.0f32) == 0.3f32 && clamp_credits_opacity(2.0f32) == 1.0f32
+    assert clamp_overlay_opacity(-1.0f32) == 0.0f32 && clamp_overlay_opacity(2.0f32) == 1.0f32
+    assert clamp_lens_dirt(-1.0f32) == 0.0f32 && clamp_lens_dirt(5.0f32) == 1.2f32 && clamp_lens_dirt(0.4f32) == 0.4f32
+
+    // --overlay-image PATH[,OPACITY[,BLEND[,FIT]]]
+    match parse_overlay_image_arg("C:\\art\\vignette.png") {
+        .Some(a) => {
+            assert a.path == "C:\\art\\vignette.png"
+            assert !a.has_opacity && !a.has_blend && !a.has_fit
+        },
+        .None => { assert false },
+    }
+    match parse_overlay_image_arg("overlay.png,0.65,screen,fill") {
+        .Some(a) => {
+            assert a.path == "overlay.png" && a.has_opacity && near(a.opacity, 0.65f32)
+            assert a.has_blend && a.blend == OVERLAY_BLEND_SCREEN
+            assert a.has_fit && a.fit == OVERLAY_FIT_COVER
+        },
+        .None => { assert false },
+    }
+    match parse_overlay_image_arg("o.jpg,,softlight") {
+        .Some(a) => {
+            assert !a.has_opacity && a.has_blend && a.blend == OVERLAY_BLEND_SOFTLIGHT && !a.has_fit
+        },
+        .None => { assert false },
+    }
+    assert parse_overlay_image_arg("") == .None
+    assert parse_overlay_image_arg(",0.5") == .None
+    assert parse_overlay_image_arg("o.png,2.0") == .None
+    assert parse_overlay_image_arg("o.png,-0.1") == .None
+    assert parse_overlay_image_arg("o.png,0.5,nope") == .None
+    assert parse_overlay_image_arg("o.png,0.5,add,nope") == .None
+}
+
+test "text fields: UTF-8 append, backspace, truncation and printable filtering" {
+    assert KEY_BACKSPACE == 8i32 && KEY_RETURN == 13i32
+    let t: str = text_append_cp(text_append_cp("", 65u32), 66u32)
+    assert t == "AB"
+    // 2-byte (e acute), 3-byte (CJK) and 4-byte (emoji) code points encode correctly.
+    let e: str = text_append_cp(t, 0xE9u32)
+    assert e.len() == 4u64 && text_ends_with_cp(e, 0xE9u32)
+    let cjk: str = text_append_cp(e, 0x4E2Du32)
+    assert cjk.len() == 7u64 && text_ends_with_cp(cjk, 0x4E2Du32)
+    let emoji: str = text_append_cp(cjk, 0x1F600u32)
+    assert emoji.len() == 11u64 && text_ends_with_cp(emoji, 0x1F600u32)
+    assert utf8_decode_first(emoji[7u64..11u64]) == 0x1F600u32
+    assert text_ends_with_cp(emoji, 0x1F600u32) && !text_ends_with_cp(emoji, 0xE9u32)
+    // Backspace drops exactly one code point (continuation bytes included), empty stays empty.
+    assert text_drop_last_cp(emoji) == cjk
+    assert text_drop_last_cp(cjk) == e
+    assert text_drop_last_cp(e) == "AB"
+    assert text_drop_last_cp("AB") == "A"
+    assert text_drop_last_cp("A") == ""
+    assert text_drop_last_cp("") == ""
+    // Control chars, DEL, surrogates and out-of-range code points are dropped.
+    assert text_cp_len(0x0Au32) == 0u64 && text_cp_len(127u32) == 0u64 && text_cp_len(0x1Fu32) == 0u64
+    assert text_cp_len(0xD800u32) == 0u64 && text_cp_len(0xDFFFu32) == 0u64 && text_cp_len(0x110000u32) == 0u64
+    assert text_append_cp("x", 0x0Au32) == "x" && text_append_cp("x", 127u32) == "x"
+    assert text_append_cp("x", 0xD800u32) == "x" && text_append_cp("x", 0x110000u32) == "x"
+    assert text_cp_len(0x20u32) == 1u64 && text_cp_len(0x7Eu32) == 1u64
+    // The field byte budget stops appends instead of splitting a code point.
+    let cap: str = ""
+    let i: u64 = 0u64
+    while i < 120u64 {
+        cap = text_append_cp(cap, 97u32)
+        i += 1u64
+    }
+    assert cap.len() == TEXT_FIELD_MAX_BYTES
+    assert text_append_cp(cap, 98u32).len() == TEXT_FIELD_MAX_BYTES
+    let near_cap: str = ""
+    let j: u64 = 0u64
+    while j < 94u64 {
+        near_cap = text_append_cp(near_cap, 97u32)
+        j += 1u64
+    }
+    assert near_cap.len() == 94u64
+    assert text_append_cp(near_cap, 0x4E2Du32).len() == 94u64
+    assert text_append_cp(near_cap, 0xE9u32).len() == 96u64
+    // utf8_truncate cuts on a code-point boundary without adding an ellipsis.
+    assert utf8_truncate(emoji, 20u64) == emoji
+    assert utf8_truncate(emoji, 7u64) == cjk
+    assert utf8_truncate(emoji, 6u64) == e
+    assert utf8_truncate(emoji, 4u64) == e
+    assert utf8_truncate(emoji, 3u64) == "AB"
+}
+
+test "branding still layout: scales stay inside the frame, defaults match still_layout" {
+    let base = still_layout(2048.0f32, 2048.0f32, StillTemplate.Gallery, 1.0f32)
+    let same = still_layout_brand(2048.0f32, 2048.0f32, StillTemplate.Gallery, 1.0f32, 1.0f32, 1.0f32)
+    assert same == base
+    // Credits scale multiplies the font size only.
+    let c15 = still_layout_brand(2048.0f32, 2048.0f32, StillTemplate.Gallery, 1.0f32, 1.5f32, 1.0f32)
+    assert near(c15.credits_size, base.credits_size * 1.5f32)
+    assert c15.logo == base.logo && c15.credits_x == base.credits_x && c15.credits_cy == base.credits_cy
+    // Logo scale grows the box around its bottom-right anchor and the mark font size.
+    let l18 = still_layout_brand(2048.0f32, 2048.0f32, StillTemplate.Gallery, 1.0f32, 1.0f32, 1.8f32)
+    assert near(l18.logo.right(), base.logo.right()) && near(l18.logo.bottom(), base.logo.bottom())
+    assert near(l18.logo.w, base.logo.w * 1.8f32) && near(l18.logo.h, base.logo.h * 1.8f32)
+    assert near(l18.mark_size, base.mark_size * 1.8f32)
+    assert l18.logo.x >= l18.frame.x && l18.logo.y >= l18.frame.y
+    assert l18.logo.right() <= l18.frame.right() && l18.logo.bottom() <= l18.frame.bottom()
+    // Out-of-range scales clamp (credits 0.6..1.6, logo 0.5..2.0).
+    let low = still_layout_brand(2048.0f32, 2048.0f32, StillTemplate.Gallery, 1.0f32, 0.1f32, 0.1f32)
+    assert near(low.credits_size, base.credits_size * 0.6f32)
+    assert near(low.logo.h, base.logo.h * 0.5f32)
+    let high = still_layout_brand(2048.0f32, 2048.0f32, StillTemplate.Gallery, 1.0f32, 9.0f32, 9.0f32)
+    assert near(high.credits_size, base.credits_size * 1.6f32)
+    assert near(high.logo.h, base.logo.h * 2.0f32)
+    assert high.logo.right() <= high.frame.right() && high.logo.bottom() <= high.frame.bottom()
+    // Extreme aspects / templates / logo aspects at max scales stay inside the frame.
+    let sizes: [[f32; 2]; 5] = [
+        [1024.0f32, 1024.0f32], [3840.0f32, 2160.0f32], [2160.0f32, 3840.0f32],
+        [3240.0f32, 2160.0f32], [3840.0f32, 1608.0f32],
+    ]
+    let templates: [StillTemplate; 3] = [StillTemplate.Clean, StillTemplate.Gallery, StillTemplate.Cinema]
+    let ti: u64 = 0u64
+    while ti < 3u64 {
+        let si: u64 = 0u64
+        while si < 5u64 {
+            let ww: f32 = sizes[si][0u64]
+            let hh: f32 = sizes[si][1u64]
+            let lo = still_layout_brand(ww, hh, templates[ti], 8.0f32, 1.6f32, 2.0f32)
+            assert lo.logo.w > 0.0f32 && lo.logo.h > 0.0f32 && lo.credits_size > 0.0f32
+            assert lo.logo.x >= lo.frame.x - 0.01f32 && lo.logo.y >= lo.frame.y - 0.01f32
+            assert lo.logo.right() <= lo.frame.right() + 0.01f32 && lo.logo.bottom() <= lo.frame.bottom() + 0.01f32
+            assert lo.credits_x >= lo.frame.x - 0.01f32 && lo.credits_x <= lo.frame.right()
+            assert lo.credits_cy >= lo.frame.y && lo.credits_cy <= lo.frame.bottom()
+            si += 1u64
+        }
+        ti += 1u64
+    }
+    // Alpha scaling for credits/logo opacity.
+    assert still_alpha_mul(rgba(255u8, 255u8, 255u8, 242u8), 1.0f32) == rgba(255u8, 255u8, 255u8, 242u8)
+    assert still_alpha_mul(rgba(255u8, 255u8, 255u8, 242u8), 0.5f32) == rgba(255u8, 255u8, 255u8, 121u8)
+    assert still_alpha_mul(rgba(255u8, 255u8, 255u8, 255u8), 0.85f32) == rgba(255u8, 255u8, 255u8, 217u8)
+    assert still_alpha_mul(rgba(255u8, 255u8, 255u8, 200u8), -1.0f32) == rgba(255u8, 255u8, 255u8, 0u8)
+    // Placeholder visibility: default text hidden on Clean/Cinema, shown in Gallery; custom text shown.
+    assert STILL_CREDITS_PLACEHOLDER == "credits" && STILL_MARK_PLACEHOLDER == "logo"
+    assert !still_show_credits(StillTemplate.Clean, "credits")
+    assert !still_show_credits(StillTemplate.Cinema, "credits")
+    assert !still_show_credits(StillTemplate.Clean, "")
+    assert still_show_credits(StillTemplate.Gallery, "credits")
+    assert still_show_credits(StillTemplate.Gallery, "")
+    assert still_show_credits(StillTemplate.Clean, "TITLE | BY AUTHOR")
+    assert !still_show_mark(StillTemplate.Clean, "logo")
+    assert !still_show_mark(StillTemplate.Cinema, "")
+    assert still_show_mark(StillTemplate.Gallery, "")
+    assert still_show_mark(StillTemplate.Clean, "ACME")
+}
+
+test "settings: branding + display-effects fields round-trip and normalize" {
+    let d = AppSettings {}
+    assert d.credits_text == "credits" && d.mark_text == "logo"
+    assert d.logo_path == "" && d.logo_scale == 1.0f32 && d.logo_opacity == 1.0f32
+    assert d.credits_scale == 1.0f32 && d.credits_opacity == 1.0f32 && d.lens_dirt == 0.0f32
+    assert d.overlay_image == "" && d.overlay_opacity == 1.0f32
+    assert d.overlay_blend == "normal" && d.overlay_fit == "fit"
+    let s = AppSettings {
+        credits_text: "TITLE | BY AUTHOR",
+        mark_text: "ACME",
+        logo_path: "C:\\art\\logo.png",
+        logo_scale: 1.6f32,
+        logo_opacity: 0.8f32,
+        credits_scale: 1.2f32,
+        credits_opacity: 0.7f32,
+        lens_dirt: 0.65f32,
+        overlay_image: "C:\\art\\overlay.png",
+        overlay_opacity: 0.75f32,
+        overlay_blend: "overlay",
+        overlay_fit: "fill",
+    }
+    let back = decode_app_settings(encode_app_settings(s))
+    assert back == s
+    assert back.credits_text == "TITLE | BY AUTHOR" && back.overlay_blend == "overlay" && back.overlay_fit == "fill"
+    // Clamps + alias normalization on decode.
+    let raw = "{\"credits_text\":\"hi\",\"logo_scale\":9,\"logo_opacity\":0,\"credits_scale\":0.1,\"credits_opacity\":5,\"lens_dirt\":-3,\"overlay_opacity\":4,\"overlay_blend\":\"SOFT LIGHT\",\"overlay_fit\":\"cover\"}"
+    let n = decode_app_settings(raw)
+    assert n.credits_text == "hi" && n.logo_scale == 2.0f32 && n.logo_opacity == 0.1f32
+    assert n.credits_scale == 0.6f32 && n.credits_opacity == 1.0f32 && n.lens_dirt == 0.0f32
+    assert n.overlay_opacity == 1.0f32 && n.overlay_blend == "softlight" && n.overlay_fit == "fill"
+    let unk = decode_app_settings("{\"overlay_blend\":\"bogus\",\"overlay_fit\":\"bogus\",\"lens_dirt\":9}")
+    assert unk.overlay_blend == "normal" && unk.overlay_fit == "fit" && unk.lens_dirt == 1.2f32
+    // Hand-edited overlong text is cut on a code-point boundary to the field budget.
+    let long_txt: str = ""
+    let i: u64 = 0u64
+    while i < 200u64 {
+        long_txt.push("a")
+        i += 1u64
+    }
+    let cut = decode_app_settings("{\"credits_text\":\"${long_txt}\",\"mark_text\":\"${long_txt}\"}")
+    assert cut.credits_text.len() == TEXT_FIELD_MAX_BYTES && cut.mark_text.len() == TEXT_FIELD_MAX_BYTES
+    // QuickState -> to_settings -> decode round-trip.
+    let q = QuickState.new()
+    q.credits_text = "X | Y"
+    q.mark_text = "MK"
+    q.logo_scale = 1.5f32
+    q.logo_opacity = 0.6f32
+    q.credits_scale = 1.3f32
+    q.credits_opacity = 0.8f32
+    q.lens_dirt = 0.5f32
+    q.overlay_image = "C:\\o.png"
+    q.overlay_opacity = 0.4f32
+    q.overlay_blend = OVERLAY_BLEND_OVERLAY
+    q.overlay_fit = OVERLAY_FIT_STRETCH
+    q.refresh_brand_cache()
+    let st = q.to_settings()
+    assert st.credits_text == "X | Y" && st.mark_text == "MK" && st.logo_scale == 1.5f32
+    assert st.logo_opacity == 0.6f32 && st.credits_scale == 1.3f32 && st.credits_opacity == 0.8f32
+    assert st.lens_dirt == 0.5f32 && st.overlay_image == "C:\\o.png" && st.overlay_opacity == 0.4f32
+    assert st.overlay_blend == "overlay" && st.overlay_fit == "stretch"
+    let back2 = normalize_settings(st)
+    assert back2.overlay_blend == "overlay" && back2.overlay_fit == "stretch" && back2.lens_dirt == 0.5f32
+}
+
+test "studio overlay editor + finishing stack overview (M26): rows, state, toggles, params" {
+    let presets = scene.builtin_presets()
+    let panel = Rect.new(48.0f32, 48.0f32, 320.0f32, 644.0f32)
+    let view = Rect.new(48.0f32, 88.0f32, 320.0f32, 604.0f32)
+    let q = QuickState.new()
+    // Defaults: placeholder texts, no logo/overlay image, scales 1, lens dirt off.
+    assert q.credits_text == "credits" && q.mark_text == "logo"
+    assert q.logo.w == 0u32 && q.logo_info == "none" && q.overlay.w == 0u32 && q.overlay_info == "none"
+    assert q.logo_scale == 1.0f32 && q.credits_scale == 1.0f32 && q.lens_dirt == 0.0f32
+    assert q.overlay_opacity == 1.0f32 && q.overlay_blend == OVERLAY_BLEND_NORMAL && q.overlay_fit == OVERLAY_FIT_CONTAIN
+    assert q.text_focus == TEXT_FIELD_NONE && !q.logo_pick_requested && !q.overlay_pick_requested
+
+    // Overlay tab: inline Credits / Mark fields, Load/Clear logo buttons, info, sliders, cycles.
+    q.set_studio_tab(4u64)
+    let orows = studio_build_rows(q, panel, view)
+    let has_c: bool = false
+    let has_m: bool = false
+    let has_load: bool = false
+    let has_clear: bool = false
+    let has_logo_info: bool = false
+    let has_lscale: bool = false
+    let has_lop: bool = false
+    let has_cscale: bool = false
+    let has_cop: bool = false
+    let has_aspect: bool = false
+    let has_tmpl: bool = false
+    let ri: u64 = 0u64
+    while ri < orows.n {
+        let r = orows.items[ri]
+        if r.kind == RK_TEXT && r.id == TEXT_FIELD_CREDITS { has_c = true }
+        if r.kind == RK_TEXT && r.id == TEXT_FIELD_MARK { has_m = true }
+        if r.kind == RK_BUTTON && r.id == CID_B_LOGO_LOAD { has_load = studio_button_label(r.id, r.arg) == "Load logo..." }
+        if r.kind == RK_BUTTON && r.id == CID_B_LOGO_CLEAR { has_clear = studio_button_label(r.id, r.arg) == "Clear logo" }
+        if r.kind == RK_INFO && r.id == I_LOGO { has_logo_info = studio_info_label(I_LOGO) == "Logo" }
+        if r.kind == RK_SLIDER && r.id == CID_T_LOGO_SCALE { has_lscale = true }
+        if r.kind == RK_SLIDER && r.id == CID_T_LOGO_OPACITY { has_lop = true }
+        if r.kind == RK_SLIDER && r.id == CID_T_CREDITS_SCALE { has_cscale = true }
+        if r.kind == RK_SLIDER && r.id == CID_T_CREDITS_OPACITY { has_cop = true }
+        if r.kind == RK_CYCLE && r.id == CID_C_ASPECT { has_aspect = true }
+        if r.kind == RK_CYCLE && r.id == CID_C_TEMPLATE { has_tmpl = true }
+        ri += 1u64
+    }
+    assert has_c && has_m && has_load && has_clear && has_logo_info
+    assert has_lscale && has_lop && has_cscale && has_cop && has_aspect && has_tmpl
+    assert text_field_label(TEXT_FIELD_CREDITS) == "Credits" && text_field_label(TEXT_FIELD_MARK) == "Mark"
+
+    // Text editing helpers on the state caches (as routed from Event.Char / Backspace).
+    q.credits_text = ""
+    let typed: str = "TITLE | BY AUTHOR"
+    let tb: [u8] = typed
+    let ci: u64 = 0u64
+    while ci < tb.len {
+        q.credits_text = text_append_cp(q.credits_text, tb[ci].to_u32())
+        ci += 1u64
+    }
+    q.refresh_brand_cache()
+    assert q.credits_text == "TITLE | BY AUTHOR" && q.credits_disp == "TITLE | BY AUTHOR"
+    q.credits_text = text_drop_last_cp(q.credits_text)
+    q.refresh_brand_cache()
+    assert q.credits_text == "TITLE | BY AUTHO" && q.credits_disp == "TITLE | BY AUTHO"
+
+    // Logo picker request + state transitions.
+    studio_control_click(mut q, CID_B_LOGO_LOAD, 0u32, false, presets.view_of())
+    assert q.logo_pick_requested
+    q.logo_pick_requested = false
+    q.set_logo_image(LogoImage { w: 64u32, h: 32u32, rgba: [] }, "C:\\art\\logo.png")
+    assert q.logo.w == 64u32 && q.logo_info == "loaded 64x32" && q.logo_path == "C:\\art\\logo.png"
+    assert studio_button_active(q, CID_B_LOGO_CLEAR, 0u32)
+    studio_control_click(mut q, CID_B_LOGO_CLEAR, 0u32, false, presets.view_of())
+    assert q.logo.w == 0u32 && q.logo_info == "none" && q.logo_path == "" && !studio_button_active(q, CID_B_LOGO_CLEAR, 0u32)
+
+    // Branding sliders: range, clamps, double-click reset.
+    assert studio_slider_label(CID_T_LOGO_SCALE) == "Logo size"
+    assert studio_slider_label(CID_T_LOGO_OPACITY) == "Logo opacity"
+    assert studio_slider_label(CID_T_CREDITS_SCALE) == "Credits size"
+    assert studio_slider_label(CID_T_CREDITS_OPACITY) == "Credits opacity"
+    assert studio_slider_label(CID_T_LENS_DIRT) == "Lens dirt" && studio_slider_label(CID_T_OVERLAY_OPACITY) == "Opacity"
+    assert near(studio_slider_min(CID_T_LOGO_SCALE), 0.5f32) && near(studio_slider_max(CID_T_LOGO_SCALE), 2.0f32)
+    assert near(studio_slider_min(CID_T_LOGO_OPACITY), 0.1f32) && near(studio_slider_max(CID_T_LOGO_OPACITY), 1.0f32)
+    assert near(studio_slider_min(CID_T_CREDITS_SCALE), 0.6f32) && near(studio_slider_max(CID_T_CREDITS_SCALE), 1.6f32)
+    assert near(studio_slider_min(CID_T_CREDITS_OPACITY), 0.3f32) && near(studio_slider_max(CID_T_CREDITS_OPACITY), 1.0f32)
+    assert near(studio_slider_min(CID_T_LENS_DIRT), 0.0f32) && near(studio_slider_max(CID_T_LENS_DIRT), 1.2f32)
+    studio_slider_set(mut q, CID_T_LOGO_SCALE, 1.6f32)
+    studio_slider_set(mut q, CID_T_LOGO_OPACITY, 0.7f32)
+    studio_slider_set(mut q, CID_T_CREDITS_SCALE, 1.25f32)
+    studio_slider_set(mut q, CID_T_CREDITS_OPACITY, 0.85f32)
+    studio_slider_set(mut q, CID_T_LENS_DIRT, 0.9f32)
+    studio_slider_set(mut q, CID_T_OVERLAY_OPACITY, 0.6f32)
+    assert near(q.logo_scale, 1.6f32) && near(q.logo_opacity, 0.7f32) && near(q.credits_scale, 1.25f32)
+    assert near(q.credits_opacity, 0.85f32) && near(q.lens_dirt, 0.9f32) && near(q.overlay_opacity, 0.6f32)
+    assert studio_slider_text(mut q, CID_T_LENS_DIRT) == "0.90"
+    studio_slider_set(mut q, CID_T_LOGO_SCALE, 9.0f32)
+    assert near(q.logo_scale, 2.0f32)
+    studio_slider_reset(mut q, CID_T_LOGO_SCALE)
+    assert near(q.logo_scale, 1.0f32)
+
+    // Finishing tab: stack overview section first, 9 rows, lens dirt + overlay image sections.
+    q.set_studio_tab(3u64)
+    let frows = studio_build_rows(q, panel, view)
+    let first_sec: u32 = if frows.n > 0u64 { frows.items[0u64].id } else { 0u32 }
+    assert first_sec == SEC_FIN_STACK && studio_section_label(SEC_FIN_STACK) == "Finishing stack"
+    let stack_rows: u64 = 0u64
+    let seen_stack: [bool; 9] = [false, false, false, false, false, false, false, false, false]
+    let has_ld_slider: bool = false
+    let has_ov_info: bool = false
+    let has_ov_load: bool = false
+    let has_ov_clear: bool = false
+    let has_ov_cycle: bool = false
+    let has_ov_fit: bool = false
+    let fi: u64 = 0u64
+    while fi < frows.n {
+        let r = frows.items[fi]
+        if r.kind == RK_STACK {
+            stack_rows += 1u64
+            if r.arg < 9u32 { seen_stack[r.arg] = true }
+        }
+        if r.kind == RK_SLIDER && r.id == CID_T_LENS_DIRT { has_ld_slider = true }
+        if r.kind == RK_INFO && r.id == I_OVERLAY_IMG { has_ov_info = studio_info_label(I_OVERLAY_IMG) == "Overlay image" }
+        if r.kind == RK_BUTTON && r.id == CID_B_OVERLAY_LOAD { has_ov_load = studio_button_label(r.id, r.arg) == "Load image..." }
+        if r.kind == RK_BUTTON && r.id == CID_B_OVERLAY_CLEAR { has_ov_clear = studio_button_label(r.id, r.arg) == "Clear" }
+        if r.kind == RK_CYCLE && r.id == CID_C_OVERLAY_BLEND { has_ov_cycle = studio_cycle_label(r.id) == "Blend" }
+        if r.kind == RK_CYCLE && r.id == CID_C_OVERLAY_FIT { has_ov_fit = studio_cycle_label(r.id) == "Fit" }
+        fi += 1u64
+    }
+    assert stack_rows == STACK_COUNT && STACK_COUNT == 9u64
+    let sj: u64 = 0u64
+    while sj < 9u64 {
+        assert seen_stack[sj]
+        sj += 1u64
+    }
+    assert has_ld_slider && has_ov_info && has_ov_load && has_ov_clear && has_ov_cycle && has_ov_fit
+    assert studio_section_label(SEC_FIN_OVERLAY) == "Overlay image" && studio_section_label(SEC_FIN_DIRT) == "Lens dirt"
+    assert studio_info_label(I_OVERLAY_IMG) == "Overlay image"
+
+    // Overlay image state + blend/fit cycles + picker request + stack toggle.
+    q.set_overlay_image_state(OverlayImage { w: 320u32, h: 180u32, rgba: [] }, "C:\\art\\sample_vignette.png")
+    assert q.overlay.w == 320u32 && q.overlay_info == "loaded 320x180" && q.overlay_dirty && q.overlay_on
+    assert q.overlay_name == "sample_vignette.png" && studio_button_active(q, CID_B_OVERLAY_CLEAR, 0u32)
+    q.overlay_dirty = false
+    studio_control_click(mut q, CID_B_OVERLAY_LOAD, 0u32, false, presets.view_of())
+    assert q.overlay_pick_requested
+    q.overlay_pick_requested = false
+    studio_control_click(mut q, CID_C_OVERLAY_BLEND, 0u32, false, presets.view_of())
+    assert q.overlay_blend == OVERLAY_BLEND_SCREEN && studio_cycle_value(q, CID_C_OVERLAY_BLEND) == "Screen"
+    assert studio_cycle_active(q, CID_C_OVERLAY_BLEND)
+    studio_cycle_step(mut q, CID_C_OVERLAY_BLEND, false)
+    assert q.overlay_blend == OVERLAY_BLEND_ADD
+    studio_cycle_step(mut q, CID_C_OVERLAY_BLEND, true)
+    assert q.overlay_blend == OVERLAY_BLEND_SCREEN
+    studio_control_click(mut q, CID_C_OVERLAY_FIT, 0u32, false, presets.view_of())
+    assert q.overlay_fit == OVERLAY_FIT_COVER && studio_cycle_value(q, CID_C_OVERLAY_FIT) == "Fill"
+    q.set_studio_tab(4u64)
+    studio_control_click(mut q, CID_B_OVERLAY_CLEAR, 0u32, false, presets.view_of())
+    assert q.overlay.w == 0u32 && q.overlay_info == "none" && q.overlay_dirty && q.overlay_image == ""
+
+    // Stack overview: labels, values and toggles.
+    assert stack_layer_label(STACK_FILTER) == "Camera filter" && stack_layer_label(STACK_EMITTERS) == "FX emitters"
+    assert stack_layer_label(STACK_PARTICLES) == "Particles" && stack_layer_label(STACK_GRADE) == "Split toning / detail"
+    assert stack_layer_action(STACK_FILTER) == 0u32 && stack_layer_action(STACK_STYLE) == 1u32
+    assert stack_layer_action(STACK_OVERLAY) == 1u32 && stack_layer_action(STACK_EMITTERS) == 2u32
+    assert stack_layer_value(mut q, STACK_FILTER) == filter_name(q.filter_idx)
+    assert stack_layer_value(mut q, STACK_STYLE) == "None"
+    q.style_set_kind(2u64)
+    if q.style_amount < 0.8f32 { q.style_amount = 0.8f32 }
+    assert stack_layer_on(q, STACK_STYLE) && stack_layer_value(mut q, STACK_STYLE) == style_kind_title(2u64)
+    stack_layer_click(mut q, STACK_STYLE)
+    assert q.style_kind == 0u64 && !stack_layer_on(q, STACK_STYLE) && stack_layer_value(mut q, STACK_STYLE) == "None"
+    q.lut_files.push("C:\\luts\\teal_orange.cube")
+    q.lut_idx = 1u64
+    q.lut_refresh()
+    assert stack_layer_on(q, STACK_LUT) && stack_layer_value(mut q, STACK_LUT) == "teal_orange.cube"
+    stack_layer_click(mut q, STACK_LUT)
+    assert q.lut_idx == 0u64 && !stack_layer_on(q, STACK_LUT) && stack_layer_value(mut q, STACK_LUT) == "None"
+    q.lens_dirt = 0.5f32
+    assert stack_layer_on(q, STACK_DIRT) && stack_layer_value(mut q, STACK_DIRT) == "0.50"
+    stack_layer_click(mut q, STACK_DIRT)
+    assert q.lens_dirt == 0.0f32 && !stack_layer_on(q, STACK_DIRT) && stack_layer_value(mut q, STACK_DIRT) == "0.00"
+    q.set_overlay_image_state(OverlayImage { w: 8u32, h: 8u32, rgba: [] }, "C:\\art\\ov.png")
+    q.overlay_dirty = false
+    assert stack_layer_on(q, STACK_OVERLAY) && stack_layer_value(mut q, STACK_OVERLAY) == "ov.png"
+    stack_layer_click(mut q, STACK_OVERLAY)
+    assert !q.overlay_on && !stack_layer_on(q, STACK_OVERLAY) && stack_layer_value(mut q, STACK_OVERLAY) == "Off"
+    stack_layer_click(mut q, STACK_OVERLAY)
+    assert q.overlay_on && stack_layer_on(q, STACK_OVERLAY)
+    q.fx_layer = 3u64
+    assert stack_layer_on(q, STACK_FX) && stack_layer_value(mut q, STACK_FX) == fx_layer_short(3u64)
+    stack_layer_click(mut q, STACK_FX)
+    assert q.fx_layer == 0u64 && !stack_layer_on(q, STACK_FX) && stack_layer_value(mut q, STACK_FX) == fx_layer_short(0u64)
+    assert stack_layer_value(mut q, STACK_EMITTERS) == "0 emitters"
+    let _ = fx_add_at_focus(mut q, "fireflies")
+    assert q.fx_emitters.len() == 1u64 && stack_layer_value(mut q, STACK_EMITTERS) == "1 emitters"
+    stack_layer_click(mut q, STACK_EMITTERS)
+    assert q.fx_emitters.len() == 0u64 && stack_layer_value(mut q, STACK_EMITTERS) == "0 emitters"
+    // Split / detail and particle summaries.
+    assert stack_layer_value(mut q, STACK_GRADE) == "Off"
+    q.split_shadow = 1u64
+    assert stack_layer_value(mut q, STACK_GRADE) == "Split"
+    q.sharpen = 0.5f32
+    assert stack_layer_value(mut q, STACK_GRADE) == "Split + Detail"
+    q.split_shadow = 0u64
+    assert stack_layer_value(mut q, STACK_GRADE) == "Detail"
+    q.sharpen = 0.0f32
+    q.clarity = 0.0f32
+    assert stack_layer_value(mut q, STACK_GRADE) == "Off"
+    assert stack_layer_value(mut q, STACK_PARTICLES) == particle_kind_title(q.particle_kind_effective())
+
+    // Overlay params mapping to SceneParams (enabled only when an image is loaded + toggle on).
+    let base_p = gpu.SceneParams.golden_hour([0.0f32; 16], [0.0f32; 3], [0.0f32; 16], 24.0f32)
+    q.overlay_on = true
+    q.overlay_opacity = 0.5f32
+    q.overlay_blend = OVERLAY_BLEND_OVERLAY
+    q.overlay_fit = OVERLAY_FIT_STRETCH
+    q.lens_dirt = 0.6f32
+    let ap = apply_overlay_params(base_p, q)
+    assert ap.overlay_enabled == 1.0f32 && near(ap.overlay_opacity, 0.5f32)
+    assert ap.overlay_blend == 4.0f32 && ap.overlay_fit == 2.0f32 && near(ap.overlay_aspect, 1.0f32)
+    assert near(ap.lens_dirt, 0.6f32)
+    q.overlay_on = false
+    assert apply_overlay_params(base_p, q).overlay_enabled == 0.0f32
+    q.overlay_on = true
+    q.overlay = OverlayImage { w: 320u32, h: 180u32, rgba: [] }
+    assert near(apply_overlay_params(base_p, q).overlay_aspect, 320.0f32 / 180.0f32)
+    q.clear_overlay_state()
+    let ap0 = apply_overlay_params(base_p, q)
+    assert ap0.overlay_enabled == 0.0f32 && near(ap0.overlay_aspect, 1.0f32)
+    // Defaults leave the legacy parameters untouched and keep overlay/lens dirt off.
+    let qd = QuickState.new()
+    let apd = apply_overlay_params(base_p, qd)
+    assert apd.overlay_enabled == 0.0f32 && apd.lens_dirt == 0.0f32
+    assert apd.overlay_blend == 0.0f32 && apd.overlay_fit == 0.0f32
+}
+
+// Text-field test helpers (mirror the UTF-8 append/backspace encoding checks).
+
+priv fn text_ends_with_cp(text: str, cp: u32) -> bool {
+    let need: u64 = text_cp_len(cp)
+    if need == 0u64 || text.len() < need { return false }
+    let b: [u8] = text
+    let start: u64 = b.len - need
+    if (b[start] & 0xC0u8) == 0x80u8 { return false }
+    utf8_decode_first(b[start..b.len]) == cp
+}
+
+priv fn utf8_decode_first(b: [u8]) -> u32 {
+    let n: u64 = b.len
+    if n == 0u64 { return 0u32 }
+    let c0: u8 = b[0u64]
+    if c0 < 0x80u8 { return c0.to_u32() }
+    if (c0 & 0xE0u8) == 0xC0u8 && n >= 2u64 {
+        return (((c0 & 0x1Fu8).to_u32()) << 6u32) | ((b[1u64] & 0x3Fu8).to_u32())
+    }
+    if (c0 & 0xF0u8) == 0xE0u8 && n >= 3u64 {
+        return (((c0 & 0x0Fu8).to_u32()) << 12u32) | (((b[1u64] & 0x3Fu8).to_u32()) << 6u32)
+            | ((b[2u64] & 0x3Fu8).to_u32())
+    }
+    if (c0 & 0xF8u8) == 0xF0u8 && n >= 4u64 {
+        return (((c0 & 0x07u8).to_u32()) << 18u32) | (((b[1u64] & 0x3Fu8).to_u32()) << 12u32)
+            | (((b[2u64] & 0x3Fu8).to_u32()) << 6u32) | ((b[3u64] & 0x3Fu8).to_u32())
+    }
+    0u32
 }

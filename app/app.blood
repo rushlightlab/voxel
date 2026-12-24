@@ -220,6 +220,8 @@ priv fn usage() -> str {
     s.push("             [--recipe ID] [--shot N] [--elev DEG]\n")
     s.push("             [--render <out.png>] [--size WxH] [--template clean|gallery|cinema]\n")
     s.push("             [--credits \"TITLE | BY AUTHOR\"] [--logo <path>] [--mark \"text\"] [--out <dir>]\n")
+    s.push("             [--logo-scale S] [--logo-opacity S] [--credits-scale S] [--credits-opacity S]\n")
+    s.push("             [--lens-dirt N] [--overlay-image PATH[,OPACITY[,BLEND[,FIT]]]] [--overlay-fit fit|fill|stretch]\n")
     s.push("             [--samples N] [--format png|jpg|webp] [--quality Q] [--transparent]\n")
     s.push("             [--renderer raster|pathtrace] [--pathtrace] [--pt-samples N] [--pt-bounces N]\n")
     s.push("             [--pt-denoise on|off]\n")
@@ -297,9 +299,19 @@ priv fn usage() -> str {
     s.push("  --template T  still frame: clean (full bleed), gallery (card border), cinema (2.39:1 bars);\n")
     s.push("                default follows --aspect (16:9/4:5/3:2/9:16 -> clean, 1:1 -> gallery,\n")
     s.push("                2.39:1 -> cinema)\n")
-    s.push("  --credits S   credits text drawn bottom-left in stills (gallery defaults to 'credits')\n")
-    s.push("  --logo PATH   logo image (PNG) drawn bottom-right in stills\n")
+    s.push("  --credits S   credits text drawn bottom-left in stills (gallery defaults to 'credits';\n")
+    s.push("                Clean/Cinema draw it only when it differs from the 'credits' placeholder)\n")
+    s.push("  --logo PATH   logo image (PNG/JPG/WebP/BMP) drawn bottom-right in stills and stored in\n")
+    s.push("                settings (wins over the saved logo; bad image -> exit 2)\n")
     s.push("  --mark S      mark text drawn bottom-right when no --logo is given\n")
+    s.push("  --logo-scale S / --logo-opacity S      logo/mark size 0.5..2.0 (1.0) and opacity 0.1..1.0\n")
+    s.push("  --credits-scale S / --credits-opacity S credits size 0.6..1.6 (1.0) and opacity 0.3..1.0\n")
+    s.push("  --lens-dirt N procedural display-space lens dirt strength 0..1.2 (default 0 = off)\n")
+    s.push("  --overlay-image SPEC  user overlay image (PNG/JPG/WebP/BMP) composited over the frame:\n")
+    s.push("                PATH[,OPACITY 0..1[,BLEND normal|screen|add|multiply|overlay|softlight\n")
+    s.push("                [,FIT fit|fill|stretch]]]; opacity/blend/fit seed the Studio controls,\n")
+    s.push("                the path is persisted in settings.json and reloaded at startup\n")
+    s.push("  --overlay-opacity N / --overlay-blend B / --overlay-fit F  individual overlay controls\n")
     s.push("  --out DIR     in-app still output directory (default: %USERPROFILE%\\Pictures\\Voxel)\n")
     s.push("  --lights MODE emissive local lights + god rays: on (default) or off (A/B captures)\n")
     s.push("  --fxaa MODE   FXAA anti-aliasing pass: on (default) or off (A/B captures)\n")
@@ -1245,6 +1257,25 @@ pub fn apply_particle_override(p: gpu.SceneParams, mode: i32) -> gpu.SceneParams
             out.particle_amount = 0.45f32
         }
     }
+    out
+}
+
+/// Applies the branding / display-effects tail from `QuickState` to a SceneParams record:
+/// overlay image (opacity, blend, fit, enabled when an image is loaded and the stack toggle is
+/// on, source aspect) and lens dirt strength. Shared by the live frame, raster / PT stills,
+/// batch recipes, animation frames and CLI `--render` so all paths composite identically.
+pub fn apply_overlay_params(p: gpu.SceneParams, q: QuickState) -> gpu.SceneParams {
+    let out = p
+    out.overlay_opacity = clamp_overlay_opacity(q.overlay_opacity)
+    out.overlay_blend = q.overlay_blend.to_f32()
+    out.overlay_fit = q.overlay_fit.to_f32()
+    out.overlay_enabled = if q.overlay.w > 0u32 && q.overlay_on { 1.0f32 } else { 0.0f32 }
+    out.overlay_aspect = if q.overlay.w > 0u32 && q.overlay.h > 0u32 {
+        q.overlay.w.to_f32() / q.overlay.h.to_f32()
+    } else {
+        1.0f32
+    }
+    out.lens_dirt = clamp_lens_dirt(q.lens_dirt)
     out
 }
 
@@ -2420,8 +2451,7 @@ pub fn dxr_tier_label(dxr: bool, tier: u32) -> str {
 priv fn render_current_still(
     app: gpu.App, tex_id: gpu.TexArrayId, width: u32, height: u32, q: QuickState, world_pivot: [f32; 3],
     radius: i64, elapsed_s: f32, lights_on: bool, mesh_ids: [gpu.MeshId], mesh_origins: [[f32; 3]],
-    trans_mesh_ids: [gpu.MeshId], trans_origins: [[f32; 3]], template: StillTemplate, credits: str,
-    mark: str, has_logo: bool, logo_w: u32, logo_h: u32, logo_rgba: [u8],
+    trans_mesh_ids: [gpu.MeshId], trans_origins: [[f32; 3]], template: StillTemplate,
     has_water: bool, water_level_y: f32, fxaa_on: bool, particle_mode: i32, dxr_ok: bool,
 ) -> Result<Vec<u8>, str> needs { std.mem.Arena, gpu.Vx } {
     // Camera: while the camera path drives the view (Preview / Play, or the animation frame pose
@@ -2466,6 +2496,8 @@ priv fn render_current_still(
     } else {
         params.pt_samples = 0.0f32
     }
+    // Branding / display effects (overlay image + lens dirt) apply to raster and PT stills.
+    params = apply_overlay_params(params, q)
     let opaque: Vec<gpu.StillDraw> = Vec.with_capacity<gpu.StillDraw>(mesh_ids.len())
     let i: u64 = 0u64
     while i < mesh_ids.len() {
@@ -2480,9 +2512,12 @@ priv fn render_current_still(
         trans.push(gpu.StillDraw.new(trans_mesh_ids[ti], mat4_translate(o[0u64], o[1u64], o[2u64])))
         ti += 1u64
     }
+    let has_logo: bool = q.logo.w > 0u32
     render_still_encoded(
-        app, tex_id, width, height, params, opaque.view_of(), trans.view_of(), template, credits, mark,
-        has_logo, logo_w, logo_h, logo_rgba, q.still_format, q.quality, q.samples, q.transparent,
+        app, tex_id, width, height, params, opaque.view_of(), trans.view_of(), template,
+        q.credits_text, q.mark_text, has_logo, q.logo.w, q.logo.h, q.logo.rgba.view_of(),
+        q.credits_scale, q.credits_opacity, q.logo_scale, q.logo_opacity, q.still_format, q.quality,
+        q.samples, q.transparent,
     )
 }
 
@@ -2498,8 +2533,7 @@ priv fn render_current_still(
 priv fn anim_render_next(
     app: gpu.App, mut q: QuickState, rs: RegionState, world_pivot: [f32; 3], radius: i64,
     still_clock: f32, lights_on: bool, mut light_picks: Vec<LightPick>, mut frame_lights: Vec<gpu.Light>,
-    credits_arg: str, mark_arg: str, has_logo: bool, logo: LogoImage, fxaa_on: bool,
-    particle_mode: i32, dxr_ok: bool,
+    fxaa_on: bool, particle_mode: i32, dxr_ok: bool,
 ) -> u32 needs { std.mem.Arena, gpu.Vx, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     let total: u64 = q.anim_frames_total
     let idx: u64 = q.anim_frame
@@ -2533,8 +2567,7 @@ priv fn anim_render_next(
     let res = render_current_still(
         app, rs.tex_id, aw, ah, q, world_pivot, radius, still_clock + t_frame, lights_on,
         rs.mesh_ids.view_of(), rs.mesh_origins.view_of(), rs.trans_mesh_ids.view_of(),
-        rs.trans_origins.view_of(), q.effective_template(), credits_arg, mark_arg, has_logo,
-        logo.w, logo.h, logo.rgba.view_of(), rs.has_water, rs.water_level_y, fxaa_on,
+        rs.trans_origins.view_of(), q.effective_template(), rs.has_water, rs.water_level_y, fxaa_on,
         particle_mode, dxr_ok,
     )
     let fms: u64 = (std.sys.Clock.now() - t0) / 1_000_000u64
@@ -3283,6 +3316,28 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     let logo_arg: str = ""
     let has_logo_arg: bool = false
     let mark_arg: str = ""
+    // Branding scales / opacities + display effects (M26).
+    let logo_scale_arg: f32 = 1.0f32
+    let has_logo_scale_arg: bool = false
+    let logo_opacity_arg: f32 = 1.0f32
+    let has_logo_opacity_arg: bool = false
+    let credits_scale_arg: f32 = 1.0f32
+    let has_credits_scale_arg: bool = false
+    let credits_opacity_arg: f32 = 1.0f32
+    let has_credits_opacity_arg: bool = false
+    let lens_dirt_arg: f32 = 0.0f32
+    let has_lens_dirt_arg: bool = false
+    let overlay_arg: OverlayImageArg = OverlayImageArg {
+        path: "", has_opacity: false, opacity: 1.0f32, has_blend: false, blend: 0u64,
+        has_fit: false, fit: 0u64,
+    }
+    let has_overlay_image_arg: bool = false
+    let overlay_opacity_arg: f32 = 1.0f32
+    let has_overlay_opacity_arg: bool = false
+    let overlay_blend_arg: u64 = OVERLAY_BLEND_NORMAL
+    let has_overlay_blend_arg: bool = false
+    let overlay_fit_arg: u64 = OVERLAY_FIT_CONTAIN
+    let has_overlay_fit_arg: bool = false
     let out_dir_arg: str = ""
     let has_out_arg: bool = false
     let lights_on: bool = true
@@ -3775,6 +3830,87 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         } else if a == "--mark" && ai + 1u64 < args.len() {
             mark_arg = args[ai + 1u64].clone()
             ai += 1u64
+        } else if a == "--logo-scale" && ai + 1u64 < args.len() {
+            match parse_nonneg_f32(args[ai + 1u64]) {
+                .Some(v) => { logo_scale_arg = clamp_logo_scale(v); has_logo_scale_arg = true },
+                .None => {
+                    let _ = write_out("error: --logo-scale expects a number 0.5..2.0\n")
+                    return 2u8
+                },
+            }
+            ai += 1u64
+        } else if a == "--logo-opacity" && ai + 1u64 < args.len() {
+            match parse_nonneg_f32(args[ai + 1u64]) {
+                .Some(v) => { logo_opacity_arg = clamp_logo_opacity(v); has_logo_opacity_arg = true },
+                .None => {
+                    let _ = write_out("error: --logo-opacity expects a number 0.1..1.0\n")
+                    return 2u8
+                },
+            }
+            ai += 1u64
+        } else if a == "--credits-scale" && ai + 1u64 < args.len() {
+            match parse_nonneg_f32(args[ai + 1u64]) {
+                .Some(v) => { credits_scale_arg = clamp_credits_scale(v); has_credits_scale_arg = true },
+                .None => {
+                    let _ = write_out("error: --credits-scale expects a number 0.6..1.6\n")
+                    return 2u8
+                },
+            }
+            ai += 1u64
+        } else if a == "--credits-opacity" && ai + 1u64 < args.len() {
+            match parse_nonneg_f32(args[ai + 1u64]) {
+                .Some(v) => { credits_opacity_arg = clamp_credits_opacity(v); has_credits_opacity_arg = true },
+                .None => {
+                    let _ = write_out("error: --credits-opacity expects a number 0.3..1.0\n")
+                    return 2u8
+                },
+            }
+            ai += 1u64
+        } else if a == "--lens-dirt" && ai + 1u64 < args.len() {
+            match parse_nonneg_f32(args[ai + 1u64]) {
+                .Some(v) => { lens_dirt_arg = clamp_lens_dirt(v); has_lens_dirt_arg = true },
+                .None => {
+                    let _ = write_out("error: --lens-dirt expects a number 0..1.2\n")
+                    return 2u8
+                },
+            }
+            ai += 1u64
+        } else if a == "--overlay-image" && ai + 1u64 < args.len() {
+            match parse_overlay_image_arg(args[ai + 1u64]) {
+                .Some(v) => { overlay_arg = v; has_overlay_image_arg = true },
+                .None => {
+                    let _ = write_out("error: --overlay-image expects PATH[,OPACITY[,BLEND[,FIT]]] (opacity 0..1; blend normal|screen|add|multiply|overlay|softlight; fit fit|fill|stretch)\n")
+                    return 2u8
+                },
+            }
+            ai += 1u64
+        } else if a == "--overlay-opacity" && ai + 1u64 < args.len() {
+            match parse_nonneg_f32(args[ai + 1u64]) {
+                .Some(v) => { overlay_opacity_arg = clamp_overlay_opacity(v); has_overlay_opacity_arg = true },
+                .None => {
+                    let _ = write_out("error: --overlay-opacity expects a number 0..1\n")
+                    return 2u8
+                },
+            }
+            ai += 1u64
+        } else if a == "--overlay-blend" && ai + 1u64 < args.len() {
+            match resolve_overlay_blend_arg(args[ai + 1u64]) {
+                .Some(b) => { overlay_blend_arg = b; has_overlay_blend_arg = true },
+                .None => {
+                    let _ = write_out("error: --overlay-blend expects normal|screen|add|multiply|overlay|softlight\n")
+                    return 2u8
+                },
+            }
+            ai += 1u64
+        } else if a == "--overlay-fit" && ai + 1u64 < args.len() {
+            match resolve_overlay_fit_arg(args[ai + 1u64]) {
+                .Some(f) => { overlay_fit_arg = f; has_overlay_fit_arg = true },
+                .None => {
+                    let _ = write_out("error: --overlay-fit expects fit|fill|stretch\n")
+                    return 2u8
+                },
+            }
+            ai += 1u64
         } else if a == "--out" && ai + 1u64 < args.len() {
             out_dir_arg = args[ai + 1u64].clone()
             has_out_arg = true
@@ -4162,19 +4298,6 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         let _ = write_out("error: --render and --video cannot be combined\n")
         return 2u8
     }
-    // Still watermark/logo inputs: decode the logo once (PNG etc. via pkg/image).
-    let logo: LogoImage = empty_logo()
-    if has_logo_arg {
-        let loaded = load_logo(logo_arg)
-        match loaded {
-            .Ok(img) => { logo = img },
-            .Err(m) => {
-                let _ = err_line(m)
-                return 2u8
-            },
-        }
-    }
-    let has_logo: bool = logo.w > 0u32
     // App-level settings: %LOCALAPPDATA%\Voxel\settings.json (skipped with --no-settings).
     // Precedence: CLI flag > loaded settings > built-in default.
     let settings_path: str = if no_settings { "" } else { settings_file_path() }
@@ -4552,6 +4675,89 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         q.time_mode_custom = true
         q.time_hours = time_arg
     }
+    // Branding + display effects (M26): precedence CLI flag > loaded settings > defaults.
+    if !no_settings {
+        q.credits_text = utf8_truncate(loaded_settings.credits_text, TEXT_FIELD_MAX_BYTES)
+        q.mark_text = utf8_truncate(loaded_settings.mark_text, TEXT_FIELD_MAX_BYTES)
+        q.logo_scale = clamp_logo_scale(loaded_settings.logo_scale)
+        q.logo_opacity = clamp_logo_opacity(loaded_settings.logo_opacity)
+        q.credits_scale = clamp_credits_scale(loaded_settings.credits_scale)
+        q.credits_opacity = clamp_credits_opacity(loaded_settings.credits_opacity)
+        q.lens_dirt = clamp_lens_dirt(loaded_settings.lens_dirt)
+        q.overlay_opacity = clamp_overlay_opacity(loaded_settings.overlay_opacity)
+        q.overlay_blend = resolve_overlay_blend_arg(loaded_settings.overlay_blend) ?? OVERLAY_BLEND_NORMAL
+        q.overlay_fit = resolve_overlay_fit_arg(loaded_settings.overlay_fit) ?? OVERLAY_FIT_CONTAIN
+    }
+    if credits_arg.len() > 0u64 { q.credits_text = credits_arg.clone() }
+    if mark_arg.len() > 0u64 { q.mark_text = mark_arg.clone() }
+    if has_logo_scale_arg { q.logo_scale = clamp_logo_scale(logo_scale_arg) }
+    if has_logo_opacity_arg { q.logo_opacity = clamp_logo_opacity(logo_opacity_arg) }
+    if has_credits_scale_arg { q.credits_scale = clamp_credits_scale(credits_scale_arg) }
+    if has_credits_opacity_arg { q.credits_opacity = clamp_credits_opacity(credits_opacity_arg) }
+    if has_lens_dirt_arg { q.lens_dirt = clamp_lens_dirt(lens_dirt_arg) }
+    q.refresh_brand_cache()
+    // Logo image: --logo wins; otherwise reload the saved logo_path when the file exists. A bad
+    // explicit --logo exits 2; a stale saved path is ignored (and cleared on the next save).
+    let logo_path_eff: str = if has_logo_arg {
+        logo_arg.clone()
+    } else if !no_settings {
+        loaded_settings.logo_path.clone()
+    } else {
+        ""
+    }
+    if logo_path_eff.len() > 0u64 {
+        let lex: bool = std.sys.Fs.exists(logo_path_eff) catch { std.sys.IoError { .. } => false }
+        if lex || has_logo_arg {
+            match load_logo(logo_path_eff) {
+                .Ok(img) => {
+                    q.set_logo_image(move img, logo_path_eff)
+                    let lm: str = "logo: ${q.logo.w}x${q.logo.h} from ${logo_path_eff}\n"
+                    let _ = write_out(lm)
+                },
+                .Err(m) => {
+                    if has_logo_arg {
+                        let _ = err_line(m)
+                        return 2u8
+                    }
+                },
+            }
+        }
+    }
+    // Overlay image controls: separate flags first, then inline fields from --overlay-image win.
+    if has_overlay_opacity_arg { q.overlay_opacity = clamp_overlay_opacity(overlay_opacity_arg) }
+    if has_overlay_blend_arg { q.overlay_blend = overlay_blend_arg }
+    if has_overlay_fit_arg { q.overlay_fit = overlay_fit_arg }
+    if has_overlay_image_arg {
+        if overlay_arg.has_opacity { q.overlay_opacity = overlay_arg.opacity }
+        if overlay_arg.has_blend { q.overlay_blend = overlay_arg.blend }
+        if overlay_arg.has_fit { q.overlay_fit = overlay_arg.fit }
+    }
+    let overlay_path_eff: str = if has_overlay_image_arg {
+        overlay_arg.path.clone()
+    } else if !no_settings {
+        loaded_settings.overlay_image.clone()
+    } else {
+        ""
+    }
+    if overlay_path_eff.len() > 0u64 {
+        let oex: bool = std.sys.Fs.exists(overlay_path_eff) catch { std.sys.IoError { .. } => false }
+        if oex || has_overlay_image_arg {
+            match load_overlay_image(overlay_path_eff) {
+                .Ok(img) => {
+                    q.set_overlay_image_state(move img, overlay_path_eff)
+                    let om: str = "overlay image: ${q.overlay.w}x${q.overlay.h} from ${q.overlay_image}\n"
+                    let _ = write_out(om)
+                },
+                .Err(m) => {
+                    if has_overlay_image_arg {
+                        let _ = err_line(m)
+                        app.destroy()
+                        return 2u8
+                    }
+                },
+            }
+        }
+    }
     // Settings are written when a persisted value changes from here on (and on exit).
     let last_settings_rev: u64 = q.settings_rev
     let studio_info: StudioInfo = StudioInfo.new()
@@ -4714,6 +4920,14 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     if has_lut_strength_arg { q.lut_strength = lut_strength_arg }
     q.lut_refresh()
     let _ = sync_lut(app, mut q)
+    // Upload the startup overlay image (CLI or settings) once; the loop re-syncs on edits.
+    q.overlay_dirty = false
+    if q.overlay.w > 0u32 {
+        match app.set_overlay_image(q.overlay.rgba.view_of(), q.overlay.w, q.overlay.h) {
+            .Ok(_) => {},
+            .Err(_) => { let _ = err_line("overlay image upload failed"); },
+        }
+    }
     let lut_prev_idx: u64 = q.lut_idx
 
     let cur_w: u32 = st0.width
@@ -4967,6 +5181,59 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         }
         if app.should_quit() { running = false }
         if !running { break }
+        // --- Branding / overlay image file pickers + overlay texture upload (M26): between frames
+        //     (the modal picker blocks cleanly; the upload waits for GPU idle). ---
+        if q.logo_pick_requested {
+            q.logo_pick_requested = false
+            let _ = app.set_mouse_capture(false)
+            match app.open_file_dialog("Choose a logo image", IMAGE_FILE_FILTER) {
+                .Some(p) => {
+                    match load_logo(p) {
+                        .Ok(img) => {
+                            q.set_logo_image(move img, p)
+                            q.show_toast("Logo loaded", true, 2.2f32)
+                            studio_info_dirty = true
+                        },
+                        .Err(m) => {
+                            let _ = err_line(m)
+                            q.show_toast("Logo failed", false, 2.5f32)
+                        },
+                    }
+                },
+                .None => {},
+            }
+        }
+        if q.overlay_pick_requested {
+            q.overlay_pick_requested = false
+            let _ = app.set_mouse_capture(false)
+            match app.open_file_dialog("Choose an overlay image", IMAGE_FILE_FILTER) {
+                .Some(p) => {
+                    match load_overlay_image(p) {
+                        .Ok(img) => {
+                            q.set_overlay_image_state(move img, p)
+                            q.show_toast("Overlay image loaded", true, 2.2f32)
+                            studio_info_dirty = true
+                        },
+                        .Err(m) => {
+                            let _ = err_line(m)
+                            q.show_toast("Image failed", false, 2.5f32)
+                        },
+                    }
+                },
+                .None => {},
+            }
+        }
+        if q.overlay_dirty {
+            q.overlay_dirty = false
+            if q.overlay.w > 0u32 {
+                match app.set_overlay_image(q.overlay.rgba.view_of(), q.overlay.w, q.overlay.h) {
+                    .Ok(_) => {},
+                    .Err(_) => { let _ = err_line("overlay image upload failed"); },
+                }
+            } else {
+                let _ = app.clear_overlay_image()
+            }
+        }
         // --- Studio → Finishing "Reload custom cards" / "Reload LUTs" / LUT cycle change (M23):
         //     between frames. A custom reload re-scans + recompiles + re-registers the .vxshader
         //     folder and keeps the same card selected when its stem still exists. ---
@@ -5427,6 +5694,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             if !lights_on {
                 params.godray_intensity = 0.0f32
             }
+            params = apply_overlay_params(params, q)
             if !app.begin_scene(rs.tex_id, params) {
                 fail_msg = gpu.last_error()
                 exit_code = 3u8
@@ -5607,8 +5875,8 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             let enc_result = render_current_still(
                 app, rs.tex_id, sw, sh, q, world_pivot, radius, still_clock, lights_on,
                 rs.mesh_ids.view_of(), rs.mesh_origins.view_of(), rs.trans_mesh_ids.view_of(),
-                rs.trans_origins.view_of(), tpl, credits_arg, mark_arg, has_logo, logo.w, logo.h,
-                logo.rgba.view_of(), rs.has_water, rs.water_level_y, fxaa_on, particle_mode, dxr_ok,
+                rs.trans_origins.view_of(), tpl, rs.has_water, rs.water_level_y, fxaa_on, particle_mode,
+                dxr_ok,
             )
             let enc_bytes: Vec<u8> = match enc_result {
                 .Ok(b) => b,
@@ -5765,9 +6033,8 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             let bres = render_current_still(
                 app, rs.tex_id, bw, bh, q, world_pivot, radius, still_clock, lights_on,
                 rs.mesh_ids.view_of(), rs.mesh_origins.view_of(), rs.trans_mesh_ids.view_of(),
-                rs.trans_origins.view_of(), q.effective_template(), credits_arg, mark_arg, has_logo,
-                logo.w, logo.h, logo.rgba.view_of(), rs.has_water, rs.water_level_y, fxaa_on,
-                particle_mode, dxr_ok,
+                rs.trans_origins.view_of(), q.effective_template(), rs.has_water, rs.water_level_y,
+                fxaa_on, particle_mode, dxr_ok,
             )
             match bres {
                 .Ok(bytes) => {
@@ -5854,9 +6121,8 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 let bres = render_current_still(
                     app, rs.tex_id, bw, bh, q, world_pivot, radius, still_clock, lights_on,
                     rs.mesh_ids.view_of(), rs.mesh_origins.view_of(), rs.trans_mesh_ids.view_of(),
-                    rs.trans_origins.view_of(), q.effective_template(), credits_arg, mark_arg, has_logo,
-                    logo.w, logo.h, logo.rgba.view_of(), rs.has_water, rs.water_level_y, fxaa_on,
-                    particle_mode, dxr_ok,
+                    rs.trans_origins.view_of(), q.effective_template(), rs.has_water, rs.water_level_y,
+                    fxaa_on, particle_mode, dxr_ok,
                 )
                 match bres {
                     .Ok(bytes) => {
@@ -5954,7 +6220,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         if world_mode && q.anim_active {
             let step_done: u32 = anim_render_next(
                 app, mut q, rs, world_pivot, radius, still_clock, lights_on, mut light_picks,
-                mut frame_lights, credits_arg, mark_arg, has_logo, logo, fxaa_on, particle_mode, dxr_ok,
+                mut frame_lights, fxaa_on, particle_mode, dxr_ok,
             )
             if step_done != 0u32 {
                 studio_info_dirty = true
@@ -6007,16 +6273,18 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 if moved {
                     let out_dir_now: str = if q.out_dir.len() > 0u64 { q.out_dir.clone() } else { default_out_dir() }
                     let texts: StudioStrings = StudioStrings {
-                        credits: credits_arg.clone(),
-                        mark: mark_arg.clone(),
+                        credits: q.credits_text.clone(),
+                        mark: q.mark_text.clone(),
                         out_dir: out_dir_now,
                         data_dir: data_dir_show.clone(),
                         settings_file: settings_file_show.clone(),
                         device: short_name.clone(),
                         dxr: dxr_avail_text.clone(),
                     }
+                    let has_logo_now: bool = q.logo.w > 0u32
                     studio_info = studio_info_build(
-                        world_title, region_cx, region_cz, radius, rs, f, has_logo, logo.w, logo.h, move texts,
+                        world_title, region_cx, region_cz, radius, rs, f, has_logo_now, q.logo.w, q.logo.h,
+                        move texts,
                     )
                     studio_info_focus = f
                     studio_info_dirty = false

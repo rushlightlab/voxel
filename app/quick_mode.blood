@@ -1928,6 +1928,12 @@ pub fn rig_to_params(
         highlight_tint: rig.highlight_tint,
         sharpen: rig.sharpen,
         clarity: rig.clarity,
+        overlay_opacity: 1.0f32,
+        overlay_blend: gpu.OVERLAY_BLEND_NORMAL,
+        overlay_fit: gpu.OVERLAY_FIT_CONTAIN,
+        overlay_enabled: 0.0f32,
+        overlay_aspect: 1.0f32,
+        lens_dirt: 0.0f32,
     }
 }
 
@@ -2754,9 +2760,11 @@ pub fn QuickState.lut_refresh(mut q: QuickState) {
     }
     if q.lut_idx == 0u64 {
         q.lut_info_txt = "LUT: none (${q.lut_files.len()} files)"
+        q.lut_sel_name = "None"
     } else {
         let name: str = vx_file_name(q.lut_files.view_of()[q.lut_idx - 1u64])
         q.lut_info_txt = "${name} · ${q.lut_files.len()} file(s)"
+        q.lut_sel_name = brief_text(name, 22u64)
     }
 }
 
@@ -2885,6 +2893,8 @@ pub struct QuickState {
     pub lut_path: str,
     pub lut_reload_requested: bool,
     pub lut_info_txt: str,
+    /// Cached short LUT name for the Finishing stack overview row ("None" when off).
+    pub lut_sel_name: str,
     pub lut_strength: f32,
     /// Split toning + sharpen/clarity (Studio → Finishing).
     pub split_shadow: u64,
@@ -3090,6 +3100,42 @@ pub struct QuickState {
     pub fx_labels: Vec<str>,
     pub fx_info_label: str,
     pub fx_pick_label: str,
+    // --- Branding + display effects (app/overlay.blood, M26) ---
+    /// Editable credits / mark text (Studio -> Overlay text fields; persisted in settings).
+    /// Defaults "credits" / "logo" are placeholders: Gallery stills always draw them, Clean /
+    /// Cinema stills draw them only when they differ from the placeholder (or are empty -> none).
+    pub credits_text: str,
+    pub credits_disp: str,
+    pub mark_text: str,
+    pub mark_disp: str,
+    /// Decoded logo image (w == 0 = none), path persisted in settings, cached info row string.
+    pub logo: LogoImage,
+    pub logo_path: str,
+    pub logo_info: str,
+    pub logo_scale: f32,
+    pub logo_opacity: f32,
+    pub credits_scale: f32,
+    pub credits_opacity: f32,
+    /// Procedural lens dirt strength 0..1.2 (0 = off; persisted in settings).
+    pub lens_dirt: f32,
+    /// User overlay image (w == 0 = none), path, cached basename + info row, opacity 0..1,
+    /// blend mode 0..5, fit 0..2, On/Off toggle (stack overview) and GPU upload dirty flag.
+    pub overlay: OverlayImage,
+    pub overlay_image: str,
+    pub overlay_name: str,
+    pub overlay_info: str,
+    pub overlay_opacity: f32,
+    pub overlay_blend: u64,
+    pub overlay_fit: u64,
+    pub overlay_on: bool,
+    pub overlay_dirty: bool,
+    /// Native file-picker requests (Load logo... / Load image...; drained by the app loop).
+    pub logo_pick_requested: bool,
+    pub overlay_pick_requested: bool,
+    /// Focused inline text field (0 none, TEXT_FIELD_CREDITS / TEXT_FIELD_MARK): while set,
+    /// Event.Char appends to the field, Backspace deletes, Enter/Esc/click elsewhere blurs, and
+    /// keyboard shortcuts are suppressed.
+    pub text_focus: u32,
     // --- Materials tab (app/materials.blood): rules, region inventory, editor + pick state ---
     pub mat_rules: Vec<MaterialRule>,
     pub mat_states: Vec<MatStateCount>,
@@ -3157,6 +3203,7 @@ pub fn QuickState.new() -> QuickState {
         lut_path: "",
         lut_reload_requested: false,
         lut_info_txt: "",
+        lut_sel_name: "None",
         lut_strength: 1.0f32,
         split_shadow: 0u64,
         split_highlight: 0u64,
@@ -3286,6 +3333,30 @@ pub fn QuickState.new() -> QuickState {
         fx_labels: Vec.new<str>(),
         fx_info_label: "0 emitters · 0 particles (max 16 / 4096)",
         fx_pick_label: "—",
+        credits_text: STILL_CREDITS_PLACEHOLDER,
+        credits_disp: STILL_CREDITS_PLACEHOLDER,
+        mark_text: STILL_MARK_PLACEHOLDER,
+        mark_disp: STILL_MARK_PLACEHOLDER,
+        logo: empty_logo(),
+        logo_path: "",
+        logo_info: "none",
+        logo_scale: 1.0f32,
+        logo_opacity: 1.0f32,
+        credits_scale: 1.0f32,
+        credits_opacity: 1.0f32,
+        lens_dirt: 0.0f32,
+        overlay: empty_overlay_image(),
+        overlay_image: "",
+        overlay_name: "",
+        overlay_info: "none",
+        overlay_opacity: 1.0f32,
+        overlay_blend: OVERLAY_BLEND_NORMAL,
+        overlay_fit: OVERLAY_FIT_CONTAIN,
+        overlay_on: true,
+        overlay_dirty: false,
+        logo_pick_requested: false,
+        overlay_pick_requested: false,
+        text_focus: TEXT_FIELD_NONE,
         mat_rules: Vec.new<MaterialRule>(),
         mat_states: Vec.new<MatStateCount>(),
         mat_state_idx: 0u64,
@@ -3310,6 +3381,55 @@ pub fn QuickState.new() -> QuickState {
         mat_dirty: false,
         mat_rev: 0u64,
     }
+}
+
+/// Rebuilds the cached display strings for the branding text fields / frame guide (truncated on
+/// a UTF-8 code-point boundary; called only on edits, never per frame).
+pub fn QuickState.refresh_brand_cache(mut q: QuickState) {
+    q.credits_disp = utf8_truncate(q.credits_text, 44u64)
+    q.mark_disp = utf8_truncate(q.mark_text, 24u64)
+}
+
+/// Sets the decoded logo image + path, refreshes the cached info string ("loaded WxH"/"none")
+/// and bumps settings_rev.
+pub fn QuickState.set_logo_image(mut q: QuickState, move img: LogoImage, path: str) {
+    let info: str = if img.w > 0u32 { "loaded ${img.w}x${img.h}" } else { "none" }
+    q.logo = img
+    q.logo_path = path.clone()
+    q.logo_info = info
+    q.settings_rev += 1u64
+}
+
+/// Clears the logo image + path (Studio "Clear logo").
+pub fn QuickState.clear_logo(mut q: QuickState) {
+    q.logo = empty_logo()
+    q.logo_path = ""
+    q.logo_info = "none"
+    q.settings_rev += 1u64
+}
+
+/// Sets the decoded overlay image + path: cached info/name strings, re-enables the layer, marks
+/// the GPU texture dirty and bumps settings_rev.
+pub fn QuickState.set_overlay_image_state(mut q: QuickState, move img: OverlayImage, path: str) {
+    let info: str = if img.w > 0u32 { "loaded ${img.w}x${img.h}" } else { "none" }
+    q.overlay = img
+    q.overlay_image = path.clone()
+    q.overlay_name = brief_text(path_basename(path), 26u64)
+    q.overlay_info = info
+    q.overlay_on = true
+    q.overlay_dirty = true
+    q.settings_rev += 1u64
+}
+
+/// Clears the overlay image + path (Studio "Clear" / stack toggle when empty); marks the GPU
+/// overlay texture dirty so the app loop restores the transparent dummy.
+pub fn QuickState.clear_overlay_state(mut q: QuickState) {
+    q.overlay = empty_overlay_image()
+    q.overlay_image = ""
+    q.overlay_name = ""
+    q.overlay_info = "none"
+    q.overlay_dirty = true
+    q.settings_rev += 1u64
 }
 
 /// Shows a transient status-bar toast for `secs` seconds (success = green, error = red).
@@ -3831,7 +3951,21 @@ pub fn QuickState.on_event(
     match ev {
         gpu.Event.KeyDown { vk, repeat } => {
             key_set(mut q.keys, vk, true)
-            if vk == gpu.KEY_ESCAPE {
+            if q.text_focus != TEXT_FIELD_NONE {
+                // Inline text field focused: printable characters arrive as Event.Char; Backspace
+                // edits, Enter/Esc blur; every global shortcut is suppressed while editing.
+                if vk == gpu.KEY_ESCAPE || vk == KEY_RETURN {
+                    q.text_focus = TEXT_FIELD_NONE
+                } else if vk == KEY_BACKSPACE {
+                    if q.text_focus == TEXT_FIELD_CREDITS {
+                        q.credits_text = text_drop_last_cp(q.credits_text)
+                    } else if q.text_focus == TEXT_FIELD_MARK {
+                        q.mark_text = text_drop_last_cp(q.mark_text)
+                    }
+                    q.refresh_brand_cache()
+                    q.settings_rev += 1u64
+                }
+            } else if vk == gpu.KEY_ESCAPE {
                 // Esc clears interaction state: held keys, drags, mouse capture, Materials pick.
                 keys_clear(mut q.keys)
                 q.dragging_slider = false
@@ -3896,6 +4030,24 @@ pub fn QuickState.on_event(
                 }
             }
         }
+        gpu.Event.Char { cp } => {
+            // Typed characters (WM_CHAR): append to the focused branding field only.
+            if q.text_focus == TEXT_FIELD_CREDITS {
+                let next: str = text_append_cp(q.credits_text, cp)
+                if next != q.credits_text {
+                    q.credits_text = next
+                    q.refresh_brand_cache()
+                    q.settings_rev += 1u64
+                }
+            } else if q.text_focus == TEXT_FIELD_MARK {
+                let next: str = text_append_cp(q.mark_text, cp)
+                if next != q.mark_text {
+                    q.mark_text = next
+                    q.refresh_brand_cache()
+                    q.settings_rev += 1u64
+                }
+            }
+        }
         gpu.Event.KeyUp { vk } => {
             key_set(mut q.keys, vk, false)
         }
@@ -3926,6 +4078,11 @@ pub fn QuickState.on_event(
                     }
                 }
             } else if button == gpu.MOUSE_LEFT {
+                // Any left click blurs the focused text field first; studio_on_mouse_down re-focuses
+                // it when the click lands on an inline text-field row.
+                if q.text_focus != TEXT_FIELD_NONE {
+                    q.text_focus = TEXT_FIELD_NONE
+                }
                 if q.ui_hidden {
                     // UI is hidden: no invisible hit targets.
                 } else if hit(lo.quick_toggle, q.mouse_x, q.mouse_y) {
@@ -4009,6 +4166,7 @@ pub fn QuickState.on_event(
         }
         gpu.Event.Focus { focused } => {
             if !focused {
+                q.text_focus = TEXT_FIELD_NONE
                 keys_clear(mut q.keys)
                 q.dragging_slider = false
                 q.clip_drag_end()
@@ -4121,8 +4279,26 @@ pub fn draw_frame_guide(
     let margin: f32 = m * 0.055f32
     let cy: f32 = f.bottom() - inset - 20.0f32
     let soft: u32 = rgba(255u8, 255u8, 255u8, 185u8)
-    ui_text_left_mid(app, mut b, f.x + margin, cy, "credits", 12.0f32, gpu.TEXT_MEDIUM, soft)
-    ui_text_right_mid(app, mut b, f.right() - margin, cy, "logo", 12.0f32, gpu.TEXT_MEDIUM, soft)
+    // Real branding text from the state (cached truncated strings, no per-frame builds): credits
+    // bottom-left, mark bottom-right; a loaded logo dims the "logo" placeholder instead of the
+    // mark text (the live guide skips the image; stills draw it).
+    let ctext: str = if q.credits_disp.len() > 0u64 { q.credits_disp } else { STILL_CREDITS_PLACEHOLDER }
+    let csz: f32 = 12.0f32 * clamp_credits_scale(q.credits_scale)
+    ui_text_left_mid(
+        app, mut b, f.x + margin, cy, ctext, csz, gpu.TEXT_MEDIUM,
+        still_alpha_mul(soft, clamp_credits_opacity(q.credits_opacity)),
+    )
+    let lsz: f32 = 12.0f32 * clamp_logo_scale(q.logo_scale)
+    if q.logo.w > 0u32 {
+        let dim: u32 = still_alpha_mul(soft, clamp_logo_opacity(q.logo_opacity) * 0.45f32)
+        ui_text_right_mid(app, mut b, f.right() - margin, cy, "logo", lsz, gpu.TEXT_MEDIUM, dim)
+    } else {
+        let mtext: str = if q.mark_disp.len() > 0u64 { q.mark_disp } else { STILL_MARK_PLACEHOLDER }
+        ui_text_right_mid(
+            app, mut b, f.right() - margin, cy, mtext, lsz, gpu.TEXT_MEDIUM,
+            still_alpha_mul(soft, clamp_logo_opacity(q.logo_opacity)),
+        )
+    }
 }
 
 /// Top bar (48 px, surface1 + bottom hairline): mark, wordmark, world chip, look chip,

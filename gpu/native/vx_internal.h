@@ -41,7 +41,7 @@
 #define VX_SWAPCHAIN_BUFFERS 3u
 #define VX_NAME_CAP 128u
 #define VX_ERROR_CAP 512u
-#define VX_SRV_HEAP_CAP 78u        // 0 shadow, 1..64 tex arrays, 65 UI, 66..72 HDR/post, 73 still image, 74 god rays, 75 LDR (FXAA/style src), 76 styled LDR (FXAA src), 77 LUT strip
+#define VX_SRV_HEAP_CAP 79u        // 0 shadow, 1..64 tex arrays, 65 UI, 66..72 HDR/post, 73 still image, 74 god rays, 75 LDR (FXAA/style src), 76 styled LDR (FXAA src), 77 LUT strip, 78 overlay image
 #define VX_SRV_SHADOW_SLOT 0u      // fixed SRV slot of the sun shadow map
 #define VX_SRV_TEXARRAY_BASE 1u    // texture array table slot i -> SRV slot 1 + i
 #define VX_SRV_UI_SLOT 65u         // fixed SRV slot of the 2D UI glyph/fill atlas
@@ -57,6 +57,8 @@
 #define VX_SRV_LDR_COLOR_SLOT 75u  // B8G8R8A8_UNORM LDR intermediate (sRGB bytes, FXAA/style t0)
 #define VX_SRV_LDR_STYLED_SLOT 76u // B8G8R8A8_UNORM post-style LDR target (sRGB bytes, FXAA t0 when styled)
 #define VX_SRV_LUT_SLOT 77u        // 3D LUT strip (N x N*N R8G8B8A8_UNORM, post composite t5; 1x1 dummy until vx_set_lut)
+#define VX_SRV_OVERLAY_SLOT 78u    // user overlay image (RGBA8 UNORM, raw sRGB bytes, post composite t6; 1x1
+                                   // transparent dummy until vx_set_overlay_image)
 // RTV heap: slots 0..2 = swapchain back buffers, 3 = HDR scene, 4..7 = bloom ping-pong targets,
 // 8 = temporary offscreen still output target (B8G8R8A8_UNORM_SRGB, used while still_active),
 // 9 = quarter-res god-ray target (RGBA16F), 10 = LDR intermediate (B8G8R8A8_UNORM_SRGB view of
@@ -111,7 +113,7 @@ typedef struct VxMesh {
 
 // Per-frame scene constants uploaded to the mapped constant-buffer slot for the current back
 // buffer; read as WorldScene (b2) by world.hlsl / WaterScene (b2) by water.hlsl, SkyScene (b0)
-// by sky.hlsl and PostScene (b1) by post.hlsl. Exactly 688 bytes, every field float4-aligned
+// by sky.hlsl and PostScene (b1) by post.hlsl. Exactly 720 bytes, every field float4-aligned
 // (must match the HLSL cbuffer layouts byte-for-byte; VX_SCENE_CB_BYTES = 768 pads each slot to
 // a 256-byte multiple for root CBVs).
 typedef struct VxSceneGpu {
@@ -152,7 +154,12 @@ typedef struct VxSceneGpu {
     float grade2[4];           // 640  x split_strength (0..1), y split_balance (0.05..0.95), z sharpen (0..1), w clarity (0..1)
     float split_sh[4];         // 656  rgb = shadow tint colour (0.5 neutral), w reserved
     float split_hi[4];         // 672  rgb = highlight tint colour (0.5 neutral), w reserved
-} VxSceneGpu;                  // 688 bytes (fits the 768-byte CB slot)
+    float overlay[4];          // 688  x overlay image opacity 0..1, y blend 0 normal / 1 screen / 2 add /
+                               //      3 multiply / 4 overlay / 5 soft light, z fit 0 fit / 1 fill / 2 stretch,
+                               //      w enabled (1 = sample t_overlay)
+    float lens_dirt[4];        // 704  x lens dirt strength 0..1.2 (0 = off), y overlay source aspect (w/h),
+                               //      z/w reserved
+} VxSceneGpu;                  // 720 bytes (fits the 768-byte CB slot)
 
 // Path-tracer per-sample constants (352 bytes, every field 16-byte aligned). Mirrors cbuffer
 // PtScene in gpu/shaders/pathtrace.hlsl byte-for-byte. A fresh sample_index slot is written for
@@ -228,6 +235,9 @@ typedef struct VxApp {
     // Drag & drop (WM_DROPFILES): first dropped path (UTF-8), polled by vx_take_dropped_path.
     char drop_path[1024];
     bool drop_pending;
+    // Pending UTF-16 high surrogate from WM_CHAR (0 = none) so a surrogate pair is combined
+    // into one UTF-32 VX_EV_CHAR code point.
+    uint32_t char_pending;
 
     // --- Device / swapchain (vx_gpu.c) ---
     ID3D12Device *device;
@@ -260,6 +270,8 @@ typedef struct VxApp {
     ID3D12Resource *ldr_color;   // B8G8R8A8_UNORM LDR intermediate: composite RTV 10, FXAA/style SRV 75
     ID3D12Resource *ldr_styled;  // B8G8R8A8_UNORM post-style LDR target: style RTV 11, custom RTV 12, FXAA SRV 76
     ID3D12Resource *lut_tex;     // N x N*N R8G8B8A8_UNORM 3D LUT strip (SRV 77; 1x1 dummy until vx_set_lut)
+    ID3D12Resource *overlay_tex; // W x H R8G8B8A8_UNORM user overlay image (SRV 78; 1x1 transparent dummy until
+                                 // vx_set_overlay_image)
     ID3D12Resource *bloom_half[2];
     ID3D12Resource *bloom_quarter[2];
     ID3D12Resource *godray_target; // quarter-res RGBA16F god-ray target (RTV 9, SRV 74)

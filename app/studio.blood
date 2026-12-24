@@ -50,6 +50,10 @@ pub const RK_RIGINFO: u32 = 9u32;
 /// with enabled + delete hit zones.
 pub const RK_MATSTATE: u32 = 12u32;
 pub const RK_MATRULE: u32 = 13u32;
+/// Inline single-line text field (id = TEXT_FIELD_CREDITS / TEXT_FIELD_MARK; click focuses).
+pub const RK_TEXT: u32 = 14u32;
+/// Finishing stack overview row (arg = STACK_* layer index; togglable rows click to toggle/clear).
+pub const RK_STACK: u32 = 15u32;
 
 // Section ids (bit positions in `QuickState.studio_collapsed`).
 pub const SEC_LOOK_PRESET: u32 = 1u32;
@@ -71,6 +75,9 @@ pub const SEC_FIN_ACTIVE: u32 = 31u32;
 pub const SEC_FIN_LUT: u32 = 33u32;
 pub const SEC_FIN_GRADE: u32 = 34u32;
 pub const SEC_FIN_FX: u32 = 35u32;
+pub const SEC_FIN_STACK: u32 = 29u32;
+pub const SEC_FIN_OVERLAY: u32 = 36u32;
+pub const SEC_FIN_DIRT: u32 = 37u32;
 pub const SEC_OV_FRAME: u32 = 40u32;
 pub const SEC_OV_BRAND: u32 = 41u32;
 pub const SEC_REN_SIZE: u32 = 50u32;
@@ -168,6 +175,15 @@ pub const CID_T_FX_GRAVITY: u32 = 1005u32;
 pub const CID_T_FX_LIFETIME: u32 = 1006u32;
 pub const CID_T_FX_INTENSITY: u32 = 1007u32;
 pub const CID_T_FX_TWINKLE: u32 = 1008u32;
+// Branding + display-effects sliders (M26): logo size/opacity, credits size/opacity (Overlay
+// tab), lens dirt + overlay image opacity (Finishing tab). IDs 1101..1106 map to the free
+// fmt-cache slots 77..82 (id % 128).
+pub const CID_T_LOGO_SCALE: u32 = 1101u32;
+pub const CID_T_LOGO_OPACITY: u32 = 1102u32;
+pub const CID_T_CREDITS_SCALE: u32 = 1103u32;
+pub const CID_T_CREDITS_OPACITY: u32 = 1104u32;
+pub const CID_T_LENS_DIRT: u32 = 1105u32;
+pub const CID_T_OVERLAY_OPACITY: u32 = 1106u32;
 // Cycles.
 pub const CID_C_FILTER: u32 = 41u32;
 pub const CID_C_PARTICLES: u32 = 42u32;
@@ -199,6 +215,9 @@ pub const CID_C_SPLIT_HIGHLIGHT: u32 = 264u32;
 // Finishing → FX emitters cycles: selected emitter preset (within its kind) and colour table.
 pub const CID_C_FX_PRESET: u32 = 270u32;
 pub const CID_C_FX_COLOR: u32 = 271u32;
+// Finishing -> Overlay image blend / fit cycles (M26).
+pub const CID_C_OVERLAY_BLEND: u32 = 280u32;
+pub const CID_C_OVERLAY_FIT: u32 = 281u32;
 // Toggles.
 pub const CID_G_DOF: u32 = 50u32;
 pub const CID_G_TRANSPARENT: u32 = 51u32;
@@ -266,6 +285,12 @@ pub const CID_B_FX_PLACE: u32 = 344u32;
 pub const CID_B_FX_CLEAR: u32 = 345u32;
 pub const CID_B_FX_ROW0: u32 = 346u32; // +0..7
 pub const CID_B_FX_DEL0: u32 = 354u32; // +0..7
+// Branding / overlay image file-picker buttons (M26): Studio -> Overlay "Load logo..." / "Clear
+// logo", Studio -> Finishing -> Overlay image "Load image..." / "Clear".
+pub const CID_B_LOGO_LOAD: u32 = 370u32;
+pub const CID_B_LOGO_CLEAR: u32 = 371u32;
+pub const CID_B_OVERLAY_LOAD: u32 = 372u32;
+pub const CID_B_OVERLAY_CLEAR: u32 = 373u32;
 
 // Info row ids (RK_INFO / RK_INFO2).
 pub const I_WORLD_TITLE: u32 = 1u32;
@@ -315,6 +340,7 @@ pub const I_LUT_INFO: u32 = 47u32;
 pub const I_FX_INFO: u32 = 48u32;
 pub const I_FX_PICK: u32 = 49u32;
 pub const I_FX_TIP: u32 = 50u32;
+pub const I_OVERLAY_IMG: u32 = 51u32;
 // Rig-info row ids (Finishing → Active effects; RK_RIGINFO).
 pub const R_STYLE: u32 = 10u32;
 pub const R_FILTER: u32 = 1u32;
@@ -326,6 +352,20 @@ pub const R_STAR: u32 = 6u32;
 pub const R_PARTICLES: u32 = 7u32;
 pub const R_GRAIN: u32 = 8u32;
 pub const R_VIGNETTE: u32 = 9u32;
+
+/// Finishing stack overview layer indices (fixed pipeline order; Studio -> Finishing top
+/// section). `STACK_COUNT` rows: camera filter, effect card, LUT, split/detail, lens dirt,
+/// overlay image, FX layer, FX emitters, particles.
+pub const STACK_FILTER: u32 = 0u32;
+pub const STACK_STYLE: u32 = 1u32;
+pub const STACK_LUT: u32 = 2u32;
+pub const STACK_GRADE: u32 = 3u32;
+pub const STACK_DIRT: u32 = 4u32;
+pub const STACK_OVERLAY: u32 = 5u32;
+pub const STACK_FX: u32 = 6u32;
+pub const STACK_EMITTERS: u32 = 7u32;
+pub const STACK_PARTICLES: u32 = 8u32;
+pub const STACK_COUNT: u64 = 9u64;
 
 /// Still output size presets shown as buttons in Studio → Render (incl. the 2160×3840 vertical
 /// preset for 9:16 story stills).
@@ -558,6 +598,7 @@ pub fn QuickState.set_studio_tab(mut q: QuickState, tab: u64) {
         q.studio_scroll = 0.0f32
     }
     q.studio_drag_id = 0u32
+    q.text_focus = TEXT_FIELD_NONE
 }
 
 /// Clears every live look override (preset defaults return; filter/FX/time stay).
@@ -687,6 +728,22 @@ pub fn QuickState.reset_all_settings(mut q: QuickState, presets: [scene.LookPres
     q.clip_reset_defaults()
     q.style_reset()
     q.grade_reset()
+    // Branding + display effects back to defaults (text placeholders, no logo / overlay image,
+    // scales 1.0, opacities 1.0, lens dirt 0).
+    q.credits_text = STILL_CREDITS_PLACEHOLDER
+    q.mark_text = STILL_MARK_PLACEHOLDER
+    q.refresh_brand_cache()
+    q.clear_logo()
+    q.logo_scale = 1.0f32
+    q.logo_opacity = 1.0f32
+    q.credits_scale = 1.0f32
+    q.credits_opacity = 1.0f32
+    q.lens_dirt = 0.0f32
+    q.clear_overlay_state()
+    q.overlay_opacity = 1.0f32
+    q.overlay_blend = OVERLAY_BLEND_NORMAL
+    q.overlay_fit = OVERLAY_FIT_CONTAIN
+    q.text_focus = TEXT_FIELD_NONE
     q.settings_rev += 1u64
 }
 
@@ -739,6 +796,18 @@ pub fn QuickState.to_settings(q: QuickState) -> AppSettings {
         last_world: q.last_world.clone(),
         recent_worlds: q.recent_worlds.clone(),
         fx_emitters: fx_saves_from_q(q),
+        credits_text: q.credits_text.clone(),
+        mark_text: q.mark_text.clone(),
+        logo_path: q.logo_path.clone(),
+        logo_scale: q.logo_scale,
+        logo_opacity: q.logo_opacity,
+        credits_scale: q.credits_scale,
+        credits_opacity: q.credits_opacity,
+        lens_dirt: q.lens_dirt,
+        overlay_image: q.overlay_image.clone(),
+        overlay_opacity: q.overlay_opacity,
+        overlay_blend: overlay_blend_id(q.overlay_blend).clone(),
+        overlay_fit: overlay_fit_id(q.overlay_fit).clone(),
     }
 }
 
@@ -816,6 +885,12 @@ pub fn studio_slider_label(id: u32) -> str {
     if id == CID_T_FX_LIFETIME { return "Lifetime" }
     if id == CID_T_FX_INTENSITY { return "Intensity" }
     if id == CID_T_FX_TWINKLE { return "Twinkle" }
+    if id == CID_T_LOGO_SCALE { return "Logo size" }
+    if id == CID_T_LOGO_OPACITY { return "Logo opacity" }
+    if id == CID_T_CREDITS_SCALE { return "Credits size" }
+    if id == CID_T_CREDITS_OPACITY { return "Credits opacity" }
+    if id == CID_T_LENS_DIRT { return "Lens dirt" }
+    if id == CID_T_OVERLAY_OPACITY { return "Opacity" }
     "Value"
 }
 
@@ -960,6 +1035,11 @@ pub fn studio_slider_min(id: u32) -> f32 {
     if id == CID_T_FX_LIFETIME { return FX_LIFETIME_MIN }
     if id == CID_T_FX_INTENSITY { return FX_INTENSITY_MIN }
     if id == CID_T_FX_TWINKLE { return FX_TWINKLE_MIN }
+    if id == CID_T_LOGO_SCALE { return 0.5f32 }
+    if id == CID_T_LOGO_OPACITY { return 0.1f32 }
+    if id == CID_T_CREDITS_SCALE { return 0.6f32 }
+    if id == CID_T_CREDITS_OPACITY { return 0.3f32 }
+    if id == CID_T_LENS_DIRT || id == CID_T_OVERLAY_OPACITY { return 0.0f32 }
     0.0f32
 }
 
@@ -1021,6 +1101,12 @@ pub fn studio_slider_max(id: u32) -> f32 {
     if id == CID_T_FX_LIFETIME { return FX_LIFETIME_MAX }
     if id == CID_T_FX_INTENSITY { return FX_INTENSITY_MAX }
     if id == CID_T_FX_TWINKLE { return FX_TWINKLE_MAX }
+    if id == CID_T_LOGO_SCALE { return 2.0f32 }
+    if id == CID_T_LOGO_OPACITY { return 1.0f32 }
+    if id == CID_T_CREDITS_SCALE { return 1.6f32 }
+    if id == CID_T_CREDITS_OPACITY { return 1.0f32 }
+    if id == CID_T_LENS_DIRT { return 1.2f32 }
+    if id == CID_T_OVERLAY_OPACITY { return 1.0f32 }
     1.0f32
 }
 
@@ -1053,6 +1139,7 @@ pub fn studio_slider_suffix(id: u32) -> str {
     if clip_slider_id(id) { return " b" }
     if id == CID_T_PATH_DURATION || id == CID_T_PATH_PLAYHEAD || id == CID_T_FX_LIFETIME { return " s" }
     if id == CID_T_FX_INTENSITY { return "×" }
+    if id == CID_T_LOGO_SCALE || id == CID_T_CREDITS_SCALE { return "×" }
     ""
 }
 
@@ -1078,6 +1165,12 @@ pub fn studio_slider_value(q: QuickState, id: u32) -> f32 {
     if id == CID_T_CLIP_TOP { return q.clip_top_off.to_f32() }
     if id == CID_T_PATH_DURATION { return q.path_duration() }
     if id == CID_T_PATH_PLAYHEAD { return q.path_time() }
+    if id == CID_T_LOGO_SCALE { return clamp_logo_scale(q.logo_scale) }
+    if id == CID_T_LOGO_OPACITY { return clamp_logo_opacity(q.logo_opacity) }
+    if id == CID_T_CREDITS_SCALE { return clamp_credits_scale(q.credits_scale) }
+    if id == CID_T_CREDITS_OPACITY { return clamp_credits_opacity(q.credits_opacity) }
+    if id == CID_T_LENS_DIRT { return clamp_lens_dirt(q.lens_dirt) }
+    if id == CID_T_OVERLAY_OPACITY { return clamp_overlay_opacity(q.overlay_opacity) }
     if id == CID_T_STYLE_AMOUNT { return style_clamp01(q.style_amount) }
     if id == CID_T_STYLE_PARAM { return style_clamp01(q.style_param) }
     let cw: i64 = custom_slider_which(id)
@@ -1179,6 +1272,12 @@ pub fn studio_slider_set(mut q: QuickState, id: u32, v: f32) {
         q.settings_rev += 1u64
         return
     }
+    if id == CID_T_LOGO_SCALE { q.logo_scale = clamp_logo_scale(val); q.settings_rev += 1u64; return }
+    if id == CID_T_LOGO_OPACITY { q.logo_opacity = clamp_logo_opacity(val); q.settings_rev += 1u64; return }
+    if id == CID_T_CREDITS_SCALE { q.credits_scale = clamp_credits_scale(val); q.settings_rev += 1u64; return }
+    if id == CID_T_CREDITS_OPACITY { q.credits_opacity = clamp_credits_opacity(val); q.settings_rev += 1u64; return }
+    if id == CID_T_LENS_DIRT { q.lens_dirt = clamp_lens_dirt(val); q.settings_rev += 1u64; return }
+    if id == CID_T_OVERLAY_OPACITY { q.overlay_opacity = clamp_overlay_opacity(val); q.settings_rev += 1u64; return }
     if id == CID_T_LUT_STRENGTH { q.lut_strength = val; q.settings_rev += 1u64; return }
     if id == CID_T_SPLIT_BALANCE { q.split_balance = val; q.settings_rev += 1u64; return }
     if id == CID_T_SPLIT_STRENGTH { q.split_strength = val; q.settings_rev += 1u64; return }
@@ -1308,6 +1407,12 @@ pub fn studio_slider_reset(mut q: QuickState, id: u32) {
         q.settings_rev += 1u64
         return
     }
+    if id == CID_T_LOGO_SCALE { q.logo_scale = 1.0f32; q.settings_rev += 1u64; return }
+    if id == CID_T_LOGO_OPACITY { q.logo_opacity = 1.0f32; q.settings_rev += 1u64; return }
+    if id == CID_T_CREDITS_SCALE { q.credits_scale = 1.0f32; q.settings_rev += 1u64; return }
+    if id == CID_T_CREDITS_OPACITY { q.credits_opacity = 1.0f32; q.settings_rev += 1u64; return }
+    if id == CID_T_LENS_DIRT { q.lens_dirt = 0.0f32; q.settings_rev += 1u64; return }
+    if id == CID_T_OVERLAY_OPACITY { q.overlay_opacity = 1.0f32; q.settings_rev += 1u64; return }
     if id == CID_T_LUT_STRENGTH { q.lut_strength = 1.0f32; q.settings_rev += 1u64; return }
     if id == CID_T_SPLIT_BALANCE { q.split_balance = split_balance_default(); q.settings_rev += 1u64; return }
     if id == CID_T_SPLIT_STRENGTH { q.split_strength = split_strength_default(); q.settings_rev += 1u64; return }
@@ -1444,6 +1549,8 @@ pub fn studio_cycle_label(id: u32) -> str {
     if id == CID_C_SPLIT_HIGHLIGHT { return "Highlight tint" }
     if id == CID_C_FX_PRESET { return "Preset" }
     if id == CID_C_FX_COLOR { return "Colour" }
+    if id == CID_C_OVERLAY_BLEND { return "Blend" }
+    if id == CID_C_OVERLAY_FIT { return "Fit" }
     "Cycle"
 }
 
@@ -1498,6 +1605,8 @@ pub fn studio_cycle_value(q: QuickState, id: u32) -> str {
         if sel < 0i64 { return "—" }
         return fx_color_title(q.fx_emitters.view_of()[sel.to_u64()].color_preset)
     }
+    if id == CID_C_OVERLAY_BLEND { return overlay_blend_title(q.overlay_blend) }
+    if id == CID_C_OVERLAY_FIT { return overlay_fit_title(q.overlay_fit) }
     ""
 }
 
@@ -1543,6 +1652,8 @@ pub fn studio_cycle_active(q: QuickState, id: u32) -> bool {
     if id == CID_C_SPLIT_SHADOW { return q.split_shadow != 0u64 }
     if id == CID_C_SPLIT_HIGHLIGHT { return q.split_highlight != 0u64 }
     if id == CID_C_FX_PRESET || id == CID_C_FX_COLOR { return fx_active(q) >= 0i64 }
+    if id == CID_C_OVERLAY_BLEND { return q.overlay_blend != OVERLAY_BLEND_NORMAL }
+    if id == CID_C_OVERLAY_FIT { return q.overlay_fit != OVERLAY_FIT_CONTAIN }
     false
 }
 
@@ -1626,6 +1737,12 @@ pub fn studio_cycle_step(mut q: QuickState, id: u32, prev: bool) {
         fx_cycle_preset(mut q, prev)
     } else if id == CID_C_FX_COLOR {
         fx_cycle_color(mut q, prev)
+    } else if id == CID_C_OVERLAY_BLEND {
+        q.overlay_blend = if prev { prev_overlay_blend(q.overlay_blend) } else { next_overlay_blend(q.overlay_blend) }
+        q.settings_rev += 1u64
+    } else if id == CID_C_OVERLAY_FIT {
+        q.overlay_fit = if prev { prev_overlay_fit(q.overlay_fit) } else { next_overlay_fit(q.overlay_fit) }
+        q.settings_rev += 1u64
     }
 }
 
@@ -1681,6 +1798,10 @@ pub fn studio_button_label(id: u32, arg: u32) -> str {
     if id == CID_B_FX_CLEAR { return "Clear emitters" }
     if id >= CID_B_FX_ROW0 && id < CID_B_FX_ROW0 + FX_LIST_VISIBLE.to_u32() { return "Emitter" }
     if id >= CID_B_FX_DEL0 && id < CID_B_FX_DEL0 + FX_LIST_VISIBLE.to_u32() { return "×" }
+    if id == CID_B_LOGO_LOAD { return "Load logo..." }
+    if id == CID_B_LOGO_CLEAR { return "Clear logo" }
+    if id == CID_B_OVERLAY_LOAD { return "Load image..." }
+    if id == CID_B_OVERLAY_CLEAR { return "Clear" }
     "Button"
 }
 
@@ -1706,6 +1827,8 @@ pub fn studio_button_active(q: QuickState, id: u32, arg: u32) -> bool {
     if id == CID_B_ANIM_RENDER { return q.anim_active }
     if id >= CID_B_FX_ROW0 && id < CID_B_FX_ROW0 + FX_LIST_VISIBLE.to_u32() { return q.fx_sel == arg.to_i64() }
     if id == CID_B_FX_PLACE { return q.fx_place_armed }
+    if id == CID_B_LOGO_CLEAR { return q.logo.w > 0u32 }
+    if id == CID_B_OVERLAY_CLEAR { return q.overlay.w > 0u32 }
     false
 }
 
@@ -1836,6 +1959,10 @@ pub fn studio_control_click(
     }
     if id == CID_B_FX_PLACE { fx_arm_place(mut q); return }
     if id == CID_B_FX_CLEAR { fx_clear(mut q); return }
+    if id == CID_B_LOGO_LOAD { q.logo_pick_requested = true; return }
+    if id == CID_B_LOGO_CLEAR { q.clear_logo(); return }
+    if id == CID_B_OVERLAY_LOAD { q.overlay_pick_requested = true; return }
+    if id == CID_B_OVERLAY_CLEAR { q.clear_overlay_state(); return }
     if id == CID_G_PATH_PREVIEW { q.path_preview_toggle(); return }
     if id == CID_G_CLIP {
         q.clip_enabled = !q.clip_enabled
@@ -1858,7 +1985,8 @@ pub fn studio_control_click(
         || id == CID_C_CLIP_SHAPE || id == CID_C_PATH_EASE || id == CID_C_ANIM_FPS
         || id == CID_C_STYLE_CARD || id == CID_C_STYLE_OUTLINE || id == CID_C_LUT
         || id == CID_C_SPLIT_SHADOW || id == CID_C_SPLIT_HIGHLIGHT
-        || id == CID_C_FX_PRESET || id == CID_C_FX_COLOR {
+        || id == CID_C_FX_PRESET || id == CID_C_FX_COLOR
+        || id == CID_C_OVERLAY_BLEND || id == CID_C_OVERLAY_FIT {
         studio_cycle_step(mut q, id, prev)
     }
 }
@@ -1948,6 +2076,132 @@ pub fn studio_rig_text(mut q: QuickState, id: u32, rig: LightRig) -> str {
         return q.fmt_txt[s].clone()
     }
     "—"
+}
+
+// ---------------------------------------------------------------------------
+// Finishing stack overview + inline branding text fields (M26)
+// ---------------------------------------------------------------------------
+
+pub fn stack_layer_label(layer: u32) -> str {
+    if layer == STACK_FILTER { return "Camera filter" }
+    if layer == STACK_STYLE { return "Effect card" }
+    if layer == STACK_LUT { return "LUT" }
+    if layer == STACK_GRADE { return "Split toning / detail" }
+    if layer == STACK_DIRT { return "Lens dirt" }
+    if layer == STACK_OVERLAY { return "Overlay image" }
+    if layer == STACK_FX { return "FX layer" }
+    if layer == STACK_EMITTERS { return "FX emitters" }
+    if layer == STACK_PARTICLES { return "Particles" }
+    "Layer"
+}
+
+/// Stack row action: 0 = read-only summary, 1 = On/Off toggle, 2 = "Clear" action.
+pub fn stack_layer_action(layer: u32) -> u32 {
+    if layer == STACK_STYLE || layer == STACK_LUT || layer == STACK_DIRT || layer == STACK_OVERLAY
+        || layer == STACK_FX {
+        return 1u32
+    }
+    if layer == STACK_EMITTERS { return 2u32 }
+    0u32
+}
+
+/// On/Off state of a togglable stack layer (see stack_layer_action).
+pub fn stack_layer_on(q: QuickState, layer: u32) -> bool {
+    if layer == STACK_STYLE { return q.custom_card_active() || q.style_kind != 0u64 }
+    if layer == STACK_LUT { return q.lut_idx != 0u64 }
+    if layer == STACK_DIRT { return q.lens_dirt > 0.005f32 }
+    if layer == STACK_OVERLAY { return q.overlay.w > 0u32 && q.overlay_on && q.overlay_opacity > 0.005f32 }
+    if layer == STACK_FX { return q.fx_layer != 0u64 }
+    false
+}
+
+/// Summary value of stack row `layer` (cached strings / slot-cached numbers; no per-frame
+/// allocation for numeric rows).
+pub fn stack_layer_value(mut q: QuickState, layer: u32) -> str {
+    if layer == STACK_FILTER { return filter_name(q.filter_idx) }
+    if layer == STACK_STYLE {
+        if q.custom_card_active() { return q.custom_cards.view_of()[q.style_custom.to_u64()].label.clone() }
+        return style_kind_title(q.style_kind)
+    }
+    if layer == STACK_LUT {
+        if q.lut_idx == 0u64 { return "None" }
+        return q.lut_sel_name.clone()
+    }
+    if layer == STACK_GRADE {
+        let split: bool = q.split_shadow != 0u64 || q.split_highlight != 0u64
+        let detail: bool = q.sharpen > 0.0005f32 || q.clarity > 0.0005f32
+        if split && detail { return "Split + Detail" }
+        if split { return "Split" }
+        if detail { return "Detail" }
+        return "Off"
+    }
+    if layer == STACK_DIRT { return fmt_cached(mut q, 83u32, q.lens_dirt, 2u8, "") }
+    if layer == STACK_OVERLAY {
+        if q.overlay.w == 0u32 { return "None" }
+        if !q.overlay_on { return "Off" }
+        return q.overlay_name.clone()
+    }
+    if layer == STACK_FX { return fx_layer_short(q.fx_layer) }
+    if layer == STACK_EMITTERS {
+        let n: f32 = q.fx_emitters.len().to_f32()
+        return fmt_cached(mut q, 84u32, n, 0u8, " emitters")
+    }
+    if layer == STACK_PARTICLES {
+        let k: u32 = q.particle_kind_effective()
+        if k == 0u32 { return "None" }
+        return particle_kind_title(k)
+    }
+    "-"
+}
+
+/// Click on stack row `layer`: Off toggles clear the corresponding control; Overlay image
+/// toggles its layer on/off; FX emitters "Clear" removes every emitter. Read-only rows no-op.
+pub fn stack_layer_click(mut q: QuickState, layer: u32) {
+    if layer == STACK_STYLE {
+        if stack_layer_on(q, layer) {
+            if q.style_custom >= 0i64 { q.style_custom = -1i64 }
+            q.style_set_kind(0u64)
+            q.style_amount = 0.0f32
+            q.settings_rev += 1u64
+        }
+        return
+    }
+    if layer == STACK_LUT {
+        if q.lut_idx != 0u64 {
+            q.lut_idx = 0u64
+            q.lut_refresh()
+            q.settings_rev += 1u64
+        }
+        return
+    }
+    if layer == STACK_DIRT {
+        q.lens_dirt = 0.0f32
+        q.settings_rev += 1u64
+        return
+    }
+    if layer == STACK_OVERLAY {
+        if q.overlay.w > 0u32 {
+            q.overlay_on = !q.overlay_on
+            q.settings_rev += 1u64
+        }
+        return
+    }
+    if layer == STACK_FX {
+        q.fx_layer = 0u64
+        q.settings_rev += 1u64
+        return
+    }
+    if layer == STACK_EMITTERS {
+        if q.fx_emitters.len() > 0u64 { fx_clear(mut q) }
+        return
+    }
+}
+
+/// Label of inline branding text field `id` (TEXT_FIELD_CREDITS / TEXT_FIELD_MARK).
+pub fn text_field_label(id: u32) -> str {
+    if id == TEXT_FIELD_CREDITS { return "Credits" }
+    if id == TEXT_FIELD_MARK { return "Mark" }
+    "Text"
 }
 
 // ---------------------------------------------------------------------------
@@ -2108,6 +2362,7 @@ pub fn studio_info_label(id: u32) -> str {
     if id == I_FX_INFO { return "FX emitters" }
     if id == I_FX_PICK { return "Place" }
     if id == I_FX_TIP { return "Showing" }
+    if id == I_OVERLAY_IMG { return "Overlay image" }
     "Info"
 }
 
@@ -2133,7 +2388,8 @@ pub fn studio_info_value(q: QuickState, info: StudioInfo, id: u32) -> str {
     if id == I_CAMERA_POS { return non_empty(info.camera_pos) }
     if id == I_CREDITS { return non_empty(info.credits) }
     if id == I_MARK { return non_empty(info.mark) }
-    if id == I_LOGO { return non_empty(info.logo) }
+    if id == I_LOGO { return non_empty(q.logo_info) }
+    if id == I_OVERLAY_IMG { return non_empty(q.overlay_info) }
     if id == I_PLACEHOLDER { return "credits · logo" }
     if id == I_OUT_DIR { return non_empty(info.out_dir) }
     if id == I_TARGET { return q.target_label() }
@@ -2211,14 +2467,14 @@ pub struct StudioRow {
     pub vis: bool,
 }
 
-pub const STUDIO_MAX_ROWS: u64 = 128u64;
+pub const STUDIO_MAX_ROWS: u64 = 160u64;
 
 /// Fixed-size (stack) row list for the active tab: no heap allocation per frame.
 pub struct StudioRows {
     pub n: u64,
     pub content_h: f32,
     pub max_scroll: f32,
-    pub items: [StudioRow; 128u64],
+    pub items: [StudioRow; 160u64],
 }
 
 priv struct RowBuilder {
@@ -2303,6 +2559,9 @@ pub fn studio_section_label(sec: u32) -> str {
     if sec == SEC_FIN_LUT { return "LUT" }
     if sec == SEC_FIN_FX { return "FX emitters" }
     if sec == SEC_FIN_GRADE { return "Split toning & detail" }
+    if sec == SEC_FIN_STACK { return "Finishing stack" }
+    if sec == SEC_FIN_OVERLAY { return "Overlay image" }
+    if sec == SEC_FIN_DIRT { return "Lens dirt" }
     if sec == SEC_OV_FRAME { return "Frame" }
     if sec == SEC_OV_BRAND { return "Branding" }
     if sec == SEC_REN_SIZE { return "Output size" }
@@ -2349,7 +2608,7 @@ pub fn studio_build_rows(q: QuickState, panel: Rect, view: Rect) -> StudioRows {
         kind: 0u32, id: 0u32, arg: 0u32, rect: Rect.new(0.0f32, 0.0f32, 0.0f32, 0.0f32), vis: false,
     }
     let rb = RowBuilder {
-        rows: StudioRows { n: 0u64, content_h: 0.0f32, max_scroll: 0.0f32, items: [zero_row; 128u64] },
+        rows: StudioRows { n: 0u64, content_h: 0.0f32, max_scroll: 0.0f32, items: [zero_row; 160u64] },
         x: panel.x + STUDIO_PAD,
         w: panel.w - 2.0f32 * STUDIO_PAD,
         y: 8.0f32,
@@ -2570,6 +2829,17 @@ pub fn studio_build_rows(q: QuickState, panel: Rect, view: Rect) -> StudioRows {
         }
     } else if tab == 3u64 {
         // ---- Finishing ---------------------------------------------------
+        // Finishing stack overview (M26): fixed pipeline order, compact rows with a summary and
+        // an On/Off toggle (or "Clear" for FX emitters) on the layers that map to a control.
+        rb_section(mut rb, SEC_FIN_STACK)
+        if section_open(q, SEC_FIN_STACK) {
+            let sl: u64 = 0u64
+            while sl < STACK_COUNT {
+                rb_row(mut rb, RK_STACK, 800u32 + sl.to_u32(), sl.to_u32(), 24.0f32)
+                sl += 1u64
+            }
+            rb.y += 6.0f32
+        }
         // Stylised effect card (M19): one active card; strength/param/outline rows appear when a
         // card is selected (outline only for Cel / Toon and Sketch).
         rb_section(mut rb, SEC_FIN_STYLE)
@@ -2673,6 +2943,21 @@ pub fn studio_build_rows(q: QuickState, panel: Rect, view: Rect) -> StudioRows {
             rb_row(mut rb, RK_SLIDER, CID_T_CLARITY, 0u32, STUDIO_ROW_H)
             rb.y += 6.0f32
         }
+        rb_section(mut rb, SEC_FIN_DIRT)
+        if section_open(q, SEC_FIN_DIRT) {
+            rb_row(mut rb, RK_SLIDER, CID_T_LENS_DIRT, 0u32, STUDIO_ROW_H)
+            rb.y += 6.0f32
+        }
+        rb_section(mut rb, SEC_FIN_OVERLAY)
+        if section_open(q, SEC_FIN_OVERLAY) {
+            rb_row(mut rb, RK_INFO, I_OVERLAY_IMG, 0u32, STUDIO_INFO_H)
+            rb_grid(mut rb, RK_BUTTON, CID_B_OVERLAY_LOAD, 0u32, 2u64, 2u64, 26.0f32, 6.0f32)
+            rb.y += 8.0f32
+            rb_row(mut rb, RK_SLIDER, CID_T_OVERLAY_OPACITY, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_CYCLE, CID_C_OVERLAY_BLEND, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_CYCLE, CID_C_OVERLAY_FIT, 0u32, STUDIO_ROW_H)
+            rb.y += 6.0f32
+        }
         rb_section(mut rb, SEC_FIN_FILTER)
         if section_open(q, SEC_FIN_FILTER) {
             rb_row(mut rb, RK_CYCLE, CID_C_FILTER, 0u32, STUDIO_ROW_H)
@@ -2709,9 +2994,19 @@ pub fn studio_build_rows(q: QuickState, panel: Rect, view: Rect) -> StudioRows {
         }
         rb_section(mut rb, SEC_OV_BRAND)
         if section_open(q, SEC_OV_BRAND) {
-            rb_row(mut rb, RK_INFO2, I_CREDITS, 0u32, STUDIO_INFO2_H)
-            rb_row(mut rb, RK_INFO, I_MARK, 0u32, STUDIO_INFO_H)
+            // Editable branding: Credits / Mark inline text fields (click to focus, type, Esc /
+            // Enter / click elsewhere blurs), logo image picker + sliders, placeholder info.
+            rb_row(mut rb, RK_TEXT, TEXT_FIELD_CREDITS, 0u32, 46.0f32)
+            rb_row(mut rb, RK_TEXT, TEXT_FIELD_MARK, 0u32, 46.0f32)
+            rb.y += 4.0f32
+            rb_grid(mut rb, RK_BUTTON, CID_B_LOGO_LOAD, 0u32, 2u64, 2u64, 26.0f32, 6.0f32)
+            rb.y += 8.0f32
             rb_row(mut rb, RK_INFO, I_LOGO, 0u32, STUDIO_INFO_H)
+            rb_row(mut rb, RK_SLIDER, CID_T_LOGO_SCALE, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_SLIDER, CID_T_LOGO_OPACITY, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_SLIDER, CID_T_CREDITS_SCALE, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_SLIDER, CID_T_CREDITS_OPACITY, 0u32, STUDIO_ROW_H)
+            rb.y += 4.0f32
             rb_row(mut rb, RK_INFO, I_PLACEHOLDER, 0u32, STUDIO_INFO_H)
             rb.y += 6.0f32
         }
@@ -3091,6 +3386,61 @@ priv fn draw_studio_row(
     } else if r.kind == RK_RIGINFO {
         let rig = q.current_rig()
         info_row(app, th, mut b, r.rect, studio_riginfo_label(r.id), studio_rig_text(mut q, r.id, rig))
+    } else if r.kind == RK_TEXT {
+        // Inline single-line text field: small label above a 24 px box; focused = accent border,
+        // selected fill and a 1.5 px caret right after the (cached, truncated) text.
+        let focused: bool = q.text_focus == r.id;
+        let label: str = text_field_label(r.id)
+        let txt: str = if r.id == TEXT_FIELD_CREDITS { q.credits_disp.clone() } else { q.mark_disp.clone() }
+        ui_text_left_mid(app, mut b, r.rect.x, r.rect.y + 8.0f32, label, 11.0f32, gpu.TEXT_REGULAR,
+                         if focused { th.text2 } else { th.text3 })
+        let bx: f32 = r.rect.x
+        let by: f32 = r.rect.y + 19.0f32
+        let bw: f32 = r.rect.w
+        let bh: f32 = 25.0f32
+        let fill: u32 = if focused { th.selected } else if hov { th.hover } else { th.surface2 }
+        ui_rect(mut b, bx, by, bw, bh, fill)
+        let accent: u32 = if th.light { th.accent_ink } else { th.accent }
+        let border: u32 = if focused { accent } else { th.hairline }
+        ui_outline_rect(mut b, bx, by, bw, bh, border)
+        if focused {
+            ui_rect(mut b, bx, by, 2.0f32, bh, accent)
+        }
+        let cy: f32 = by + bh * 0.5f32
+        let tx: f32 = bx + 8.0f32
+        let fg: u32 = if txt.len() > 0u64 { th.text1 } else { th.text3 }
+        let shown: str = if txt.len() > 0u64 { txt } else if focused { "" } else { "type text..." }
+        ui_text_left_mid(app, mut b, tx, cy, shown, 12.0f32, gpu.TEXT_REGULAR, fg)
+        if focused {
+            let (tw, _) = app.text_size(txt, 12.0f32, gpu.TEXT_REGULAR)
+            let cx0: f32 = tx + tw + 1.5f32
+            let cx: f32 = if cx0 > bx + bw - 5.0f32 { bx + bw - 5.0f32 } else { cx0 }
+            ui_rect(mut b, cx, cy - 7.0f32, 1.5f32, 14.0f32, th.text1)
+        }
+    } else if r.kind == RK_STACK {
+        // Finishing stack overview row: label left, summary right-aligned before the toggle
+        // zone, On/Off text (togglable) or "Clear" (FX emitters) in the right 46 px zone.
+        let layer: u32 = r.arg
+        let cy: f32 = r.rect.y + r.rect.h * 0.5f32
+        let act: u32 = stack_layer_action(layer)
+        let actionable: bool = act != 0u32
+        if hov && actionable {
+            ui_rect(mut b, r.rect.x - 4.0f32, r.rect.y + 1.0f32, r.rect.w + 8.0f32, r.rect.h - 2.0f32, th.hover)
+        }
+        let lbl_fg: u32 = if actionable { th.text2 } else { th.text3 }
+        ui_text_left_mid(app, mut b, r.rect.x, cy, stack_layer_label(layer), 11.5f32, gpu.TEXT_MEDIUM, lbl_fg)
+        let val: str = stack_layer_value(mut q, layer)
+        ui_text_right_mid(app, mut b, r.rect.right() - 48.0f32, cy, val, 10.5f32, gpu.TEXT_REGULAR, th.text3)
+        if act == 1u32 {
+            let on: bool = stack_layer_on(q, layer)
+            let accent: u32 = if th.light { th.accent_ink } else { th.accent }
+            let fg: u32 = if on { accent } else if hov { th.text2 } else { th.text3 }
+            ui_text_right_mid(app, mut b, r.rect.right(), cy, if on { "On" } else { "Off" }, 10.5f32, gpu.TEXT_MEDIUM, fg)
+        } else if act == 2u32 {
+            let hasn: bool = q.fx_emitters.len() > 0u64
+            let fg: u32 = if hasn && hov { th.text1 } else if hasn { th.text2 } else { th.text3 }
+            ui_text_right_mid(app, mut b, r.rect.right(), cy, "Clear", 10.5f32, gpu.TEXT_MEDIUM, fg)
+        }
     } else if r.kind == RK_MATSTATE {
         // Inventory state row: highlighted while selected; label is preformatted ("<state> · N").
         let idx: u64 = r.arg.to_u64()
@@ -3198,6 +3548,7 @@ pub fn studio_on_mouse_down(
     mut q: QuickState, lo: QuickLayout, mx: f32, my: f32, presets: [scene.LookPreset], now_ms: u64,
 ) {
     if hit(lo.rail, mx, my) {
+        q.text_focus = TEXT_FIELD_NONE
         let i: u64 = 0u64
         while i < STUDIO_TAB_COUNT {
             let r: Rect = studio_rail_item(lo, i)
@@ -3217,9 +3568,24 @@ pub fn studio_on_mouse_down(
         let r: StudioRow = rows.items[ri]
         ri += 1u64
         if !r.vis || !hit(r.rect, mx, my) { continue }
+        if r.kind != RK_TEXT { q.text_focus = TEXT_FIELD_NONE }
         if r.kind == RK_SECTION {
             toggle_section(mut q, r.arg)
+        } else if r.kind == RK_TEXT {
+            // Inline text field: clicking focuses it for typing (Event.Char) / Backspace editing.
+            q.press_id = r.id
+            q.press_flash = 0.12f32
+            q.text_focus = r.id
+            q.studio_drag_id = 0u32
+        } else if r.kind == RK_STACK {
+            q.text_focus = TEXT_FIELD_NONE
+            if stack_layer_action(r.arg) != 0u32 {
+                q.press_id = r.id
+                q.press_flash = 0.14f32
+                stack_layer_click(mut q, r.arg)
+            }
         } else if r.kind == RK_SLIDER {
+            q.text_focus = TEXT_FIELD_NONE
             let id: u32 = r.id
             let track: Rect = slider_track_rect(r.rect)
             let dbl: bool = q.last_click_id == id && now_ms >= q.last_click_ms && now_ms - q.last_click_ms <= 350u64

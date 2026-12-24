@@ -207,6 +207,28 @@ static LRESULT CALLBACK vx_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (msg == WM_SYSKEYUP) return DefWindowProcW(hwnd, msg, wp, lp);
         return 0;
 
+    case WM_CHAR: {
+        // Typed characters (WM_CHAR carries UTF-16 code units): drop control codes (Backspace /
+        // Enter / Tab arrive as key events and keep their key handling) and combine surrogate
+        // pairs into one UTF-32 code point in VX_EV_CHAR.a.
+        uint32_t cu = (uint32_t)(wp & 0xFFFFu);
+        if (cu < 0x20u || cu == 0x7Fu) return 0;
+        if (cu >= 0xD800u && cu <= 0xDBFFu) {
+            a->char_pending = cu;
+            return 0;
+        }
+        if (cu >= 0xDC00u && cu <= 0xDFFFu) {
+            uint32_t hi = a->char_pending;
+            a->char_pending = 0u;
+            if (hi < 0xD800u || hi > 0xDBFFu) return 0;
+            cu = 0x10000u + ((hi - 0xD800u) << 10) + (cu - 0xDC00u);
+        } else {
+            a->char_pending = 0u;
+        }
+        push_event(a, VX_EV_CHAR, 0u, (int32_t)cu, 0, 0, 0, 0u, 0u);
+        return 0;
+    }
+
     case WM_MOUSEMOVE:
         if (a->mouse_captured) {
             // Relative mode: accumulate the offset from the client-area center and recenter the
@@ -563,6 +585,167 @@ bool vx_open_folder_dialog(uint64_t handle, const char *title_utf8, char *out_ut
         if (SUCCEEDED(dlg->lpVtbl->GetOptions(dlg, &opts))) {
             opts = opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR;
             (void)dlg->lpVtbl->SetOptions(dlg, opts);
+        }
+        wchar_t wtitle[256];
+        if (utf8_to_wide(title_utf8, wtitle, 256)) {
+            (void)dlg->lpVtbl->SetTitle(dlg, wtitle);
+        }
+        hr = dlg->lpVtbl->Show(dlg, owner);
+        if (SUCCEEDED(hr)) {
+            IShellItem *item = NULL;
+            if (SUCCEEDED(dlg->lpVtbl->GetResult(dlg, &item)) && item) {
+                PWSTR wpath = NULL;
+                if (SUCCEEDED(item->lpVtbl->GetDisplayName(item, SIGDN_FILESYSPATH, &wpath)) && wpath) {
+                    char utf8[4096];
+                    int m = WideCharToMultiByte(CP_UTF8, 0u, wpath, -1, utf8, (int)sizeof(utf8), NULL, NULL);
+                    if (m > 0) {
+                        utf8[sizeof(utf8) - 1u] = '\0';
+                        copy_utf8_out(out_utf8, out_cap, utf8);
+                        ok = out_utf8[0] != '\0';
+                    }
+                    CoTaskMemFree(wpath);
+                }
+                item->lpVtbl->Release(item);
+            }
+        }
+        dlg->lpVtbl->Release(dlg);
+    }
+    if (did_init) CoUninitialize();
+    return ok;
+}
+
+// Copies a UTF-8 string into a fixed output buffer, used by the file picker.
+static bool file_pick_hook(char *out_utf8, size_t out_cap) {
+    wchar_t wpath[1024];
+    DWORD n = GetEnvironmentVariableW(L"VOXEL_TEST_FILE_PICK", wpath, 1024u);
+    if (n == 0u || n >= 1024u) return false;
+    char utf8[3072];
+    int m = WideCharToMultiByte(CP_UTF8, 0u, wpath, (int)n, utf8, (int)sizeof(utf8), NULL, NULL);
+    if (m <= 0) return false;
+    utf8[m < (int)sizeof(utf8) ? m : (int)sizeof(utf8) - 1] = '\0';
+    copy_utf8_out(out_utf8, out_cap, utf8);
+    return out_utf8 && out_utf8[0] != '\0';
+}
+
+// Parses a UTF-8 filter spec into COMDLG_FILTERSPEC groups:
+//   "*.png;*.jpg"                       -> { L"Images", <pattern> }, { L"All files", L"*.*" }
+//   "Label|*.png;*.jpg\nLabel2|*.*"     -> one group per line (up to 8)
+// Returns the number of groups written to `specs`/`wbuf`.
+static UINT build_file_filters(const char *filter_utf8, COMDLG_FILTERSPEC *specs, wchar_t *wbuf,
+                               size_t wcap, UINT max_groups) {
+    if (!filter_utf8 || filter_utf8[0] == '\0' || !specs || !wbuf || max_groups < 2u) return 0u;
+    UINT count = 0u;
+    size_t wpos = 0u;
+    const char *line = filter_utf8;
+    while (*line && count + 1u < max_groups) {
+        const char *end = line;
+        while (*end && *end != '\n' && *end != '\r') end++;
+        size_t len = (size_t)(end - line);
+        if (len > 0u) {
+            // Split optional "Label|patterns" on the first '|'. Without '|' the default label
+            // "Images" is used.
+            const char *bar = NULL;
+            for (size_t i = 0u; i < len; i++) {
+                if (line[i] == '|') { bar = line + i; break; }
+            }
+            const char *pat = line;
+            size_t pat_len = len;
+            char label_utf8[64];
+            const char *lab = "Images";
+            if (bar) {
+                size_t ll = (size_t)(bar - line);
+                if (ll > 0u && ll < sizeof(label_utf8)) {
+                    memcpy(label_utf8, line, ll);
+                    label_utf8[ll] = '\0';
+                    lab = label_utf8;
+                }
+                pat = bar + 1;
+                pat_len = len - ll - 1u;
+            }
+            if (pat_len > 0u) {
+                wchar_t wlab[64];
+                wchar_t wpat[512];
+                int nl = MultiByteToWideChar(CP_UTF8, 0u, lab, -1, wlab, 64);
+                int np = MultiByteToWideChar(CP_UTF8, 0u, pat, (int)pat_len, wpat, 511);
+                if (nl > 0 && np > 0) {
+                    wpat[np] = L'\0';
+                    size_t llen = (size_t)nl; // includes NUL
+                    size_t plen = (size_t)np + 1u;
+                    if (wpos + llen + plen <= wcap) {
+                        wchar_t *wl = wbuf + wpos;
+                        memcpy(wl, wlab, llen * sizeof(wchar_t));
+                        wpos += llen;
+                        wchar_t *wp = wbuf + wpos;
+                        memcpy(wp, wpat, plen * sizeof(wchar_t));
+                        wpos += plen;
+                        specs[count].pszName = wl;
+                        specs[count].pszSpec = wp;
+                        count++;
+                    }
+                }
+            }
+        }
+        line = end;
+        while (*line == '\n' || *line == '\r') line++;
+    }
+    if (count == 0u) return 0u;
+    // Always offer an "All files" fallback group when there is room.
+    if (count + 1u < max_groups && wpos + 12u + 6u <= wcap) {
+        static const wchar_t all_name[] = L"All files";
+        static const wchar_t all_pat[] = L"*.*";
+        wchar_t *wl = wbuf + wpos;
+        memcpy(wl, all_name, sizeof(all_name));
+        wpos += sizeof(all_name) / sizeof(wchar_t);
+        wchar_t *wp = wbuf + wpos;
+        memcpy(wp, all_pat, sizeof(all_pat));
+        wpos += sizeof(all_pat) / sizeof(wchar_t);
+        specs[count].pszName = wl;
+        specs[count].pszSpec = wp;
+        count++;
+    }
+    return count;
+}
+
+// Modal file picker for images (logo / overlay image). Same IFileOpenDialog setup as the folder
+// picker but FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM (no FOS_PICKFOLDERS) and COMDLG_FILTERSPEC
+// groups parsed from `filter_utf8` (see build_file_filters). Test hook: VOXEL_TEST_FILE_PICK.
+bool vx_open_file_dialog(uint64_t handle, const char *title_utf8, const char *filter_utf8,
+                         char *out_utf8, size_t out_cap) {
+    if (out_utf8 && out_cap > 0u) out_utf8[0] = '\0';
+    if (!out_utf8 || out_cap == 0u) return false;
+    if (file_pick_hook(out_utf8, out_cap)) return true;
+
+    VxApp *a = (VxApp *)(uintptr_t)handle;
+    HWND owner = (a && a->hwnd && IsWindow(a->hwnd)) ? a->hwnd : NULL;
+
+    HRESULT init_hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    bool did_init = SUCCEEDED(init_hr);
+    if (FAILED(init_hr) && init_hr != RPC_E_CHANGED_MODE) return false;
+
+    static const CLSID clsid_file_open_dialog = {
+        0xDC1C5A9Cu, 0xE88Au, 0x4ddeu, {0xA5u, 0xA1u, 0x60u, 0xF8u, 0x2Au, 0x20u, 0xAEu, 0xF7u}
+    };
+    static const IID iid_file_open_dialog = {
+        0xd57c7288u, 0xd4adu, 0x4768u, {0xbeu, 0x02u, 0x9du, 0x96u, 0x95u, 0x32u, 0xd9u, 0x60u}
+    };
+
+    bool ok = false;
+    IFileOpenDialog *dlg = NULL;
+    HRESULT hr = CoCreateInstance(&clsid_file_open_dialog, NULL, CLSCTX_INPROC_SERVER,
+                                  &iid_file_open_dialog, (void **)&dlg);
+    if (SUCCEEDED(hr) && dlg) {
+        DWORD opts = 0u;
+        if (SUCCEEDED(dlg->lpVtbl->GetOptions(dlg, &opts))) {
+            opts = (opts & ~(DWORD)FOS_PICKFOLDERS) |
+                   FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR;
+            (void)dlg->lpVtbl->SetOptions(dlg, opts);
+        }
+        COMDLG_FILTERSPEC specs[8];
+        wchar_t wbuf[1024];
+        UINT ng = build_file_filters(filter_utf8, specs, wbuf, 1024u, 8u);
+        if (ng > 0u) {
+            (void)dlg->lpVtbl->SetFileTypes(dlg, ng, specs);
+            (void)dlg->lpVtbl->SetFileTypeIndex(dlg, 1u);
         }
         wchar_t wtitle[256];
         if (utf8_to_wide(title_utf8, wtitle, 256)) {

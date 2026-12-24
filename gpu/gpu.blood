@@ -29,6 +29,8 @@ pub const EV_MOUSE_DOWN: u32 = 6u32
 pub const EV_MOUSE_UP: u32 = 7u32
 pub const EV_FOCUS: u32 = 8u32
 pub const EV_MOUSE_WHEEL: u32 = 9u32
+/// Typed character (WM_CHAR): a = UTF-32 code point; control chars and lone surrogates dropped.
+pub const EV_CHAR: u32 = 10u32
 
 /// VxEvent.flags bit: held-key auto-repeat on `Event.KeyDown`.
 pub const KEY_REPEAT: u32 = 1u32
@@ -190,6 +192,9 @@ pub enum Event {
     MouseUp { button: u8, x: i32, y: i32 },
     MouseWheel { delta: i32, x: i32, y: i32 },
     Focus { focused: bool },
+    /// Typed text character (WM_CHAR): a printable UTF-32 code point (control chars < 0x20 and
+    /// 0x7F dropped; Backspace/Enter arrive as KeyDown).
+    Char { cp: u32 },
 }
 
 /// Result of one `App.frame_end`: whether Present succeeded, whether the device was removed or
@@ -531,6 +536,21 @@ pub struct SceneParams {
     pub sharpen: f32,
     /// Wide-radius local-contrast clarity strength 0..1 (0 = off).
     pub clarity: f32,
+    /// User overlay image opacity 0..1 (0 = off; image uploaded with `App.set_overlay_image`).
+    pub overlay_opacity: f32,
+    /// Overlay image blend mode: 0 Normal, 1 Screen, 2 Add, 3 Multiply, 4 Overlay, 5 Soft Light
+    /// (rounded + clamped 0..5).
+    pub overlay_blend: f32,
+    /// Overlay image fit: 0 Fit (contain, centred), 1 Fill (cover, centre crop), 2 Stretch.
+    pub overlay_fit: f32,
+    /// Overlay image enabled flag: 0 = ignored, > 0.5 = composite the uploaded overlay texture
+    /// (the 1x1 transparent dummy is a no-op until `App.set_overlay_image`).
+    pub overlay_enabled: f32,
+    /// Overlay image source aspect (width / height; 1.0 when none).
+    pub overlay_aspect: f32,
+    /// Procedural lens dirt strength 0..1.2 (display-space dust/smudges/scratches lit by bright
+    /// areas; 0 = off, default 0).
+    pub lens_dirt: f32,
 }
 
 /// `SceneParams.particle_kind` values.
@@ -554,6 +574,20 @@ pub const STUDIO_WHITE_RGB: [f32; 3] = [2.05f32, 2.05f32, 2.10f32]
 
 /// Default light-leak phase (`SceneParams.leak_phase`, 0..1).
 pub const LEAK_PHASE_DEFAULT: f32 = 0.37f32
+
+/// `SceneParams.overlay_blend` values: Normal, Screen, Add, Multiply, Overlay, Soft Light.
+pub const OVERLAY_BLEND_NORMAL: f32 = 0.0f32
+pub const OVERLAY_BLEND_SCREEN: f32 = 1.0f32
+pub const OVERLAY_BLEND_ADD: f32 = 2.0f32
+pub const OVERLAY_BLEND_MULTIPLY: f32 = 3.0f32
+pub const OVERLAY_BLEND_OVERLAY: f32 = 4.0f32
+pub const OVERLAY_BLEND_SOFTLIGHT: f32 = 5.0f32
+/// `SceneParams.overlay_fit` values: Fit (contain), Fill (cover), Stretch.
+pub const OVERLAY_FIT_CONTAIN: f32 = 0.0f32
+pub const OVERLAY_FIT_COVER: f32 = 1.0f32
+pub const OVERLAY_FIT_STRETCH: f32 = 2.0f32
+/// Lens dirt strength upper clamp (`SceneParams.lens_dirt`, 0..1.2; 0 = off).
+pub const LENS_DIRT_MAX: f32 = 1.2f32
 
 /// `SceneParams.style_kind` values for the built-in stylised effect cards.
 pub const STYLE_NONE: f32 = 0.0f32
@@ -678,6 +712,12 @@ pub fn SceneParams.golden_hour(
         highlight_tint: [SPLIT_NEUTRAL, SPLIT_NEUTRAL, SPLIT_NEUTRAL],
         sharpen: 0.0f32,
         clarity: 0.0f32,
+        overlay_opacity: 1.0f32,
+        overlay_blend: OVERLAY_BLEND_NORMAL,
+        overlay_fit: OVERLAY_FIT_CONTAIN,
+        overlay_enabled: 0.0f32,
+        overlay_aspect: 1.0f32,
+        lens_dirt: 0.0f32,
     }
 }
 
@@ -771,6 +811,12 @@ pub fn SceneParams.noon(
         highlight_tint: [SPLIT_NEUTRAL, SPLIT_NEUTRAL, SPLIT_NEUTRAL],
         sharpen: 0.0f32,
         clarity: 0.0f32,
+        overlay_opacity: 1.0f32,
+        overlay_blend: OVERLAY_BLEND_NORMAL,
+        overlay_fit: OVERLAY_FIT_CONTAIN,
+        overlay_enabled: 0.0f32,
+        overlay_aspect: 1.0f32,
+        lens_dirt: 0.0f32,
     }
 }
 
@@ -865,6 +911,12 @@ pub fn SceneParams.overcast(
         highlight_tint: [SPLIT_NEUTRAL, SPLIT_NEUTRAL, SPLIT_NEUTRAL],
         sharpen: 0.0f32,
         clarity: 0.0f32,
+        overlay_opacity: 1.0f32,
+        overlay_blend: OVERLAY_BLEND_NORMAL,
+        overlay_fit: OVERLAY_FIT_CONTAIN,
+        overlay_enabled: 0.0f32,
+        overlay_aspect: 1.0f32,
+        lens_dirt: 0.0f32,
     }
 }
 
@@ -958,6 +1010,12 @@ pub fn scene_params_variant(p: view SceneParams, vp: [f32; 16], backdrop: u32) -
         highlight_tint: p.highlight_tint,
         sharpen: p.sharpen,
         clarity: p.clarity,
+        overlay_opacity: p.overlay_opacity,
+        overlay_blend: p.overlay_blend,
+        overlay_fit: p.overlay_fit,
+        overlay_enabled: p.overlay_enabled,
+        overlay_aspect: p.overlay_aspect,
+        lens_dirt: p.lens_dirt,
     }
 }
 
@@ -1055,8 +1113,14 @@ priv fn scene_params_raw(p: SceneParams) -> SceneParamsRaw {
         highlight_tint: p.highlight_tint,
         sharpen: p.sharpen,
         clarity: p.clarity,
-        pad7: [0.0f32, 0.0f32],
-        pad8: [0.0f32, 0.0f32, 0.0f32, 0.0f32],
+        overlay_opacity: p.overlay_opacity,
+        overlay_blend: p.overlay_blend,
+        overlay_fit: p.overlay_fit,
+        overlay_enabled: p.overlay_enabled,
+        overlay_aspect: p.overlay_aspect,
+        lens_dirt: p.lens_dirt,
+        pad9: [0.0f32, 0.0f32],
+        pad10: [0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32],
     }
 }
 
@@ -1276,6 +1340,8 @@ pub fn App.poll(a: App) -> Vec<Event> needs { Vx } {
             out.push(Event.MouseWheel { delta: r.a, x: r.x, y: r.y })
         } else if r.kind == EV_FOCUS {
             out.push(Event.Focus { focused: r.a != 0i32 })
+        } else if r.kind == EV_CHAR {
+            out.push(Event.Char { cp: r.a.to_u32() })
         }
         i += 1u64
     }
@@ -1403,6 +1469,30 @@ pub fn App.set_lut(a: App, rgba: Vec<u8>, size: u32) -> Result<(), GpuError> nee
 /// Restores the 1x1 dummy LUT at SRV slot 77 (LUT lookups become a no-op).
 pub fn App.clear_lut(a: App) -> bool needs { Vx } {
     Vx.clear_lut(a.handle)
+}
+
+/// Uploads a user overlay image (`w` x `h` straight RGBA8, top-down, raw display-sRGB bytes) to
+/// SRV heap slot 78 (post composite t6). `rgba.len()` must be `w * h * 4`, each side 1..16384.
+/// Replaces the previous image; call between frames (blocks on a fence). Composite samples it
+/// only when `SceneParams.overlay_enabled > 0.5` and `overlay_opacity > 0.0005`.
+pub fn App.set_overlay_image(a: App, rgba: [u8], w: u32, h: u32) -> Result<(), GpuError> needs { Vx } {
+    if w < 1u32 || h < 1u32 || w > 16384u32 || h > 16384u32 {
+        return .Err(GpuError.UploadFailed("overlay image size must be 1..16384 per side"))
+    }
+    let need: u64 = w.to_u64() * h.to_u64() * 4u64
+    if rgba.len() != need {
+        return .Err(GpuError.UploadFailed("overlay image buffer must be w*h*4 bytes"))
+    }
+    if !Vx.set_overlay_image(a.handle, rgba, w, h) {
+        return .Err(GpuError.UploadFailed(last_error_msg()))
+    }
+    .Ok(())
+}
+
+/// Restores the 1x1 transparent dummy overlay image at SRV slot 78 (the composite blend becomes
+/// a no-op for every blend mode because the source alpha is 0).
+pub fn App.clear_overlay_image(a: App) -> bool needs { Vx } {
+    Vx.clear_overlay_image(a.handle)
 }
 
 /// Draws a mesh with the world PSO using `model` (column-major 4x4; rigid or uniform scale).
@@ -1657,6 +1747,20 @@ pub fn App.open_folder_dialog(a: App, title: str) -> Option<str> needs { std.mem
     let c = std.ffi.CStr.from_str(title) catch { std.Malformed { .. } => { return .None } }
     let buf: [u8; 1024] = [0u8; 1024]
     let ok = Vx.open_folder_dialog(a.handle, c, mut buf, 1024u64)
+    if !ok { return .None }
+    fixed_path_str(buf)
+}
+
+/// Opens the native modal image/file picker (IFileOpenDialog, file mode, must exist) titled
+/// `title` with filter spec `filter` (UTF-8 wildcard list like "*.png;*.jpg;*.jpeg;*.webp;*.bmp"
+/// or newline-separated "Label|patterns" groups) and returns the picked file path, or None on
+/// cancel/error. Blocks the calling thread while the dialog is open (call between frames). Test
+/// hook: VOXEL_TEST_FILE_PICK=<path> returns that path without showing a dialog.
+pub fn App.open_file_dialog(a: App, title: str, filter: str) -> Option<str> needs { std.mem.Arena, Vx } {
+    let c = std.ffi.CStr.from_str(title) catch { std.Malformed { .. } => { return .None } }
+    let f = std.ffi.CStr.from_str(filter) catch { std.Malformed { .. } => { return .None } }
+    let buf: [u8; 1024] = [0u8; 1024]
+    let ok = Vx.open_file_dialog(a.handle, c, f, mut buf, 1024u64)
     if !ok { return .None }
     fixed_path_str(buf)
 }

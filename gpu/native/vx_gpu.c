@@ -28,7 +28,7 @@ _Static_assert(offsetof(VxWorldVertex, flags) == 15u, "VxWorldVertex.flags offse
 _Static_assert(offsetof(VxWorldVertex, uv) == 16u, "VxWorldVertex.uv offset");
 _Static_assert(offsetof(VxWorldVertex, layer) == 24u, "VxWorldVertex.layer offset");
 _Static_assert(offsetof(VxWorldVertex, tint) == 28u, "VxWorldVertex.tint offset");
-_Static_assert(sizeof(VxSceneParams) == 656u, "VxSceneParams ABI size");
+_Static_assert(sizeof(VxSceneParams) == 688u, "VxSceneParams ABI size");
 _Static_assert(offsetof(VxSceneParams, light_view_proj) == 168u, "VxSceneParams.light_view_proj offset");
 _Static_assert(offsetof(VxSceneParams, time_seconds) == 232u, "VxSceneParams.time_seconds offset");
 _Static_assert(offsetof(VxSceneParams, moon_dir) == 268u, "VxSceneParams.moon_dir offset");
@@ -42,7 +42,7 @@ _Static_assert(offsetof(VxSceneParams, tint_rgb) == 352u, "VxSceneParams.tint_rg
 _Static_assert(offsetof(VxSceneParams, halation) == 364u, "VxSceneParams.halation offset");
 _Static_assert(offsetof(VxSceneParams, dof_enabled) == 372u, "VxSceneParams.dof_enabled offset");
 _Static_assert(offsetof(VxSceneParams, tilt_shift) == 388u, "VxSceneParams.tilt_shift offset");
-_Static_assert(sizeof(VxSceneGpu) == 688u, "VxSceneGpu matches 688-byte cbuffer struct");
+_Static_assert(sizeof(VxSceneGpu) == 720u, "VxSceneGpu matches 720-byte cbuffer struct");
 _Static_assert(VX_SCENE_CB_BYTES >= sizeof(VxSceneGpu) && (VX_SCENE_CB_BYTES % 256u) == 0u,
                "VxSceneGpu fits its 256-byte-aligned cbuffer slot");
 _Static_assert(offsetof(VxSceneGpu, camera_pos) == 128u, "VxSceneGpu.camera_pos offset");
@@ -73,7 +73,9 @@ _Static_assert(offsetof(VxSceneGpu, style2) == 624u, "VxSceneGpu.style2 offset")
 _Static_assert(offsetof(VxSceneGpu, grade2) == 640u, "VxSceneGpu.grade2 offset");
 _Static_assert(offsetof(VxSceneGpu, split_sh) == 656u, "VxSceneGpu.split_sh offset");
 _Static_assert(offsetof(VxSceneGpu, split_hi) == 672u, "VxSceneGpu.split_hi offset");
-_Static_assert(sizeof(VxSceneGpu) == 688u, "VxSceneGpu matches 688-byte cbuffer struct");
+_Static_assert(offsetof(VxSceneGpu, overlay) == 688u, "VxSceneGpu.overlay offset");
+_Static_assert(offsetof(VxSceneGpu, lens_dirt) == 704u, "VxSceneGpu.lens_dirt offset");
+_Static_assert(sizeof(VxSceneGpu) == 720u, "VxSceneGpu matches 720-byte cbuffer struct");
 _Static_assert(sizeof(VxPtGpu) == 352u, "VxPtGpu matches 352-byte PtScene cbuffer struct");
 _Static_assert(offsetof(VxPtGpu, pt) == 304u, "VxPtGpu.pt offset");
 _Static_assert(offsetof(VxPtGpu, pt2) == 320u, "VxPtGpu.pt2 offset");
@@ -121,7 +123,13 @@ _Static_assert(offsetof(VxSceneParams, shadow_tint) == 600u, "VxSceneParams.shad
 _Static_assert(offsetof(VxSceneParams, highlight_tint) == 612u, "VxSceneParams.highlight_tint offset");
 _Static_assert(offsetof(VxSceneParams, sharpen) == 624u, "VxSceneParams.sharpen offset");
 _Static_assert(offsetof(VxSceneParams, clarity) == 628u, "VxSceneParams.clarity offset");
-_Static_assert(sizeof(VxSceneParams) == 656u, "VxSceneParams ABI size");
+_Static_assert(offsetof(VxSceneParams, overlay_opacity) == 632u, "VxSceneParams.overlay_opacity offset");
+_Static_assert(offsetof(VxSceneParams, overlay_blend) == 636u, "VxSceneParams.overlay_blend offset");
+_Static_assert(offsetof(VxSceneParams, overlay_fit) == 640u, "VxSceneParams.overlay_fit offset");
+_Static_assert(offsetof(VxSceneParams, overlay_enabled) == 644u, "VxSceneParams.overlay_enabled offset");
+_Static_assert(offsetof(VxSceneParams, overlay_aspect) == 648u, "VxSceneParams.overlay_aspect offset");
+_Static_assert(offsetof(VxSceneParams, lens_dirt) == 652u, "VxSceneParams.lens_dirt offset");
+_Static_assert(sizeof(VxSceneParams) == 688u, "VxSceneParams ABI size");
 _Static_assert(sizeof(VxLight) == 32u, "VxLight ABI size");
 _Static_assert(VX_MAX_LIGHTS * sizeof(VxLight) == VX_LIGHT_CB_BYTES, "light buffer holds VX_MAX_LIGHTS");
 _Static_assert(sizeof(VxFxEmitter) == 80u, "VxFxEmitter ABI size");
@@ -144,7 +152,8 @@ _Static_assert(VX_SRV_UI_IMAGE_SLOT + 1u == VX_SRV_GODRAY_SLOT, "god-ray SRV slo
 _Static_assert(VX_SRV_GODRAY_SLOT + 1u == VX_SRV_LDR_COLOR_SLOT, "LDR SRV slot follows the god-ray slot");
 _Static_assert(VX_SRV_LDR_COLOR_SLOT + 1u == VX_SRV_LDR_STYLED_SLOT, "styled LDR SRV slot follows the LDR slot");
 _Static_assert(VX_SRV_LDR_STYLED_SLOT + 1u == VX_SRV_LUT_SLOT, "LUT SRV slot follows the styled LDR slot");
-_Static_assert(VX_SRV_LUT_SLOT + 1u == VX_SRV_HEAP_CAP, "SRV heap ends with the LUT slot");
+_Static_assert(VX_SRV_LUT_SLOT + 1u == VX_SRV_OVERLAY_SLOT, "overlay image SRV slot follows the LUT slot");
+_Static_assert(VX_SRV_OVERLAY_SLOT + 1u == VX_SRV_HEAP_CAP, "SRV heap ends with the overlay image slot");
 
 static uint32_t overlay_rtv_slot(VxApp *a);
 static void ui_upload_dirty_atlas(VxApp *a);
@@ -159,6 +168,7 @@ static D3D12_CPU_DESCRIPTOR_HANDLE srv_cpu_handle(VxApp *a, uint32_t slot);
 static bool upload_begin(VxApp *a);
 static bool upload_end(VxApp *a);
 static bool lut_make_dummy(VxApp *a);
+static bool overlay_make_dummy(VxApp *a);
 static void barrier_transition(ID3D12GraphicsCommandList *cmd, ID3D12Resource *res, D3D12_RESOURCE_STATES before,
                                D3D12_RESOURCE_STATES after);
 
@@ -966,14 +976,15 @@ static bool ensure_fx_pipeline(VxApp *a) {
 }
 
 // HDR post chain: root constants b0 (12 dwords: threshold/intensity/sat/contrast, warmth/
-// vignette/aspect/exposure, blur dir + source texel), six 1-SRV tables (t0 source, t1 half
-// bloom, t2 quarter bloom, t3 scene depth for DOF/particles, t4 god rays, t5 LUT strip), root
-// CBV b1 (scene constants for DOF/filters/particles/LUT/split/sharpen) and one linear clamp
-// sampler s0. Passes that write the RGBA16F targets use bright/down/blur/godray PSOs;
-// composite_ps also composites the procedural atmosphere particles in linear HDR (after DOF,
-// pre-exposure); the final composite targets the swapchain (or still) sRGB RTV.
+// vignette/aspect/exposure, blur dir + source texel), seven 1-SRV tables (t0 source, t1 half
+// bloom, t2 quarter bloom, t3 scene depth for DOF/particles, t4 god rays, t5 LUT strip, t6 user
+// overlay image), root CBV b1 (scene constants for DOF/filters/particles/LUT/split/sharpen/
+// overlay/lens dirt) and one linear clamp sampler s0. Passes that write the RGBA16F targets use
+// bright/down/blur/godray PSOs; composite_ps also composites the procedural atmosphere particles
+// in linear HDR (after DOF, pre-exposure); the final composite targets the swapchain (or still)
+// sRGB RTV.
 static bool create_post_pipeline(VxApp *a) {
-    D3D12_ROOT_PARAMETER params[8];
+    D3D12_ROOT_PARAMETER params[9];
     memset(params, 0, sizeof(params));
     params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     params[0].Constants.ShaderRegister = 0u;
@@ -981,12 +992,13 @@ static bool create_post_pipeline(VxApp *a) {
     params[0].Constants.Num32BitValues = VX_POST_CONST_DWORDS;
     params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 
-    D3D12_DESCRIPTOR_RANGE ranges[6];
+    D3D12_DESCRIPTOR_RANGE ranges[7];
     memset(ranges, 0, sizeof(ranges));
-    for (uint32_t i = 0u; i < 6u; i++) {
+    for (uint32_t i = 0u; i < 7u; i++) {
         ranges[i].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
         ranges[i].NumDescriptors = 1u;
-        ranges[i].BaseShaderRegister = i; // t0 source, t1 half bloom, t2 quarter bloom, t3 depth, t4 god rays, t5 LUT
+        ranges[i].BaseShaderRegister = i; // t0 source, t1 half bloom, t2 quarter bloom, t3 depth,
+                                          // t4 god rays, t5 LUT, t6 overlay image
         ranges[i].RegisterSpace = 0u;
         ranges[i].OffsetInDescriptorsFromTableStart = 0u;
         params[1u + i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
@@ -994,10 +1006,10 @@ static bool create_post_pipeline(VxApp *a) {
         params[1u + i].DescriptorTable.pDescriptorRanges = &ranges[i];
         params[1u + i].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
     }
-    params[7].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
-    params[7].Descriptor.ShaderRegister = 1u;
-    params[7].Descriptor.RegisterSpace = 0u;
-    params[7].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    params[8].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+    params[8].Descriptor.ShaderRegister = 1u;
+    params[8].Descriptor.RegisterSpace = 0u;
+    params[8].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
     D3D12_STATIC_SAMPLER_DESC smp;
     memset(&smp, 0, sizeof(smp));
@@ -1014,7 +1026,7 @@ static bool create_post_pipeline(VxApp *a) {
 
     D3D12_ROOT_SIGNATURE_DESC rsd;
     memset(&rsd, 0, sizeof(rsd));
-    rsd.NumParameters = 8u;
+    rsd.NumParameters = 9u;
     rsd.pParameters = params;
     rsd.NumStaticSamplers = 1u;
     rsd.pStaticSamplers = &smp;
@@ -2665,6 +2677,8 @@ static bool init_gpu(VxApp *a, int32_t adapter_index, uint32_t flags) {
     // Initial LUT binding: 1x1 white dummy texel at SRV slot 77 (post composite t5 is always
     // bound; a real LUT arrives later via vx_set_lut).
     if (a->srv_heap && !lut_make_dummy(a)) vx_log("dummy LUT upload failed; %s", g_last_error);
+    // Initial overlay image binding: 1x1 transparent dummy at SRV slot 78 (post composite t6).
+    if (a->srv_heap && !overlay_make_dummy(a)) vx_log("dummy overlay upload failed; %s", g_last_error);
 
     if (create_ui_pipeline(a) && create_ui_resources(a)) {
         a->has_ui = true;
@@ -3479,6 +3493,152 @@ bool vx_clear_lut(uint64_t handle) {
     return lut_make_dummy(a);
 }
 
+// ---------------------------------------------------------------------------
+// User overlay image (SRV slot 78, post composite t6): RGBA8 UNORM, raw sRGB bytes
+// ---------------------------------------------------------------------------
+
+static void create_overlay_srv(VxApp *a, ID3D12Resource *res) {
+    if (!a || !a->device || !a->srv_heap || !res) return;
+    D3D12_SHADER_RESOURCE_VIEW_DESC srv;
+    memset(&srv, 0, sizeof(srv));
+    srv.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    srv.Texture2D.MostDetailedMip = 0u;
+    srv.Texture2D.MipLevels = 1u;
+    srv.Texture2D.PlaneSlice = 0u;
+    srv.Texture2D.ResourceMinLODClamp = 0.0f;
+    ID3D12Device_CreateShaderResourceView(a->device, res, &srv, srv_cpu_handle(a, VX_SRV_OVERLAY_SLOT));
+}
+
+// Creates a `w` x `h` R8G8B8A8_UNORM texture (raw sRGB display bytes, straight alpha), stages
+// `rgba` (tightly packed, top-down) through a 256-byte-row-pitch UPLOAD buffer, copies on the
+// upload command list, transitions to PIXEL_SHADER_RESOURCE, rebinds SRV slot 78 and releases
+// the previous overlay texture. On any failure the previous image stays bound.
+static bool overlay_upload_raw(VxApp *a, uint32_t w, uint32_t h, const uint8_t *rgba) {
+    if (!a || !a->device || !a->srv_heap || w == 0u || h == 0u || !rgba) {
+        vx_set_error("vx_set_overlay_image: invalid app handle or texture size");
+        return false;
+    }
+    uint64_t row = align_up_u64((uint64_t)w * 4u, 256u);
+    uint64_t total = row * (uint64_t)h;
+    ID3D12Resource *staging = create_buffer_resource(a->device, D3D12_HEAP_TYPE_UPLOAD,
+                                                     D3D12_RESOURCE_STATE_GENERIC_READ, total);
+    if (!staging) {
+        vx_set_error("vx_set_overlay_image: staging buffer allocation failed");
+        return false;
+    }
+    void *mapped = NULL;
+    if (FAILED(ID3D12Resource_Map(staging, 0u, NULL, &mapped)) || !mapped) {
+        vx_set_error("vx_set_overlay_image: Map(staging) failed");
+        COM_RELEASE(staging);
+        return false;
+    }
+    for (uint32_t y = 0u; y < h; y++) {
+        memcpy((uint8_t *)mapped + (size_t)y * (size_t)row, rgba + (size_t)y * (size_t)w * 4u,
+               (size_t)w * 4u);
+    }
+    ID3D12Resource_Unmap(staging, 0u, NULL);
+
+    D3D12_HEAP_PROPERTIES hp;
+    memset(&hp, 0, sizeof(hp));
+    hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+    hp.CreationNodeMask = 1u;
+    hp.VisibleNodeMask = 1u;
+    D3D12_RESOURCE_DESC td;
+    memset(&td, 0, sizeof(td));
+    td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    td.Width = w;
+    td.Height = h;
+    td.DepthOrArraySize = 1u;
+    td.MipLevels = 1u;
+    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    td.SampleDesc.Count = 1u;
+    td.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+    td.Flags = D3D12_RESOURCE_FLAG_NONE;
+    ID3D12Resource *res = NULL;
+    HRESULT hr = ID3D12Device_CreateCommittedResource(a->device, &hp, D3D12_HEAP_FLAG_NONE, &td,
+                                                      D3D12_RESOURCE_STATE_COPY_DEST, NULL,
+                                                      &IID_ID3D12Resource, (void **)&res);
+    if (FAILED(hr) || !res) {
+        vx_set_error("vx_set_overlay_image: CreateCommittedResource failed (0x%08lX)", (unsigned long)hr);
+        COM_RELEASE(res);
+        COM_RELEASE(staging);
+        return false;
+    }
+    if (!upload_begin(a)) {
+        COM_RELEASE(res);
+        COM_RELEASE(staging);
+        return false;
+    }
+    D3D12_TEXTURE_COPY_LOCATION src;
+    memset(&src, 0, sizeof(src));
+    src.pResource = staging;
+    src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    src.PlacedFootprint.Offset = 0u;
+    src.PlacedFootprint.Footprint.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    src.PlacedFootprint.Footprint.Width = w;
+    src.PlacedFootprint.Footprint.Height = h;
+    src.PlacedFootprint.Footprint.Depth = 1u;
+    src.PlacedFootprint.Footprint.RowPitch = (UINT)row;
+    D3D12_TEXTURE_COPY_LOCATION dst;
+    memset(&dst, 0, sizeof(dst));
+    dst.pResource = res;
+    dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    dst.SubresourceIndex = 0u;
+    ID3D12GraphicsCommandList_CopyTextureRegion(a->upload_cmd, &dst, 0u, 0u, 0u, &src, NULL);
+    barrier_transition(a->upload_cmd, res, D3D12_RESOURCE_STATE_COPY_DEST,
+                       D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    bool ok = upload_end(a);
+    COM_RELEASE(staging);
+    if (!ok) {
+        COM_RELEASE(res);
+        return false;
+    }
+    ID3D12Resource *old = a->overlay_tex;
+    a->overlay_tex = res;
+    create_overlay_srv(a, res);
+    COM_RELEASE(old);
+    return true;
+}
+
+// Uploads the 1x1 fully transparent dummy overlay image used as the initial SRV 78 binding
+// (t6 is always bound; source alpha 0 makes the blend a no-op for every mode).
+static bool overlay_make_dummy(VxApp *a) {
+    const uint8_t clear[4] = { 0u, 0u, 0u, 0u };
+    return overlay_upload_raw(a, 1u, 1u, clear);
+}
+
+bool vx_set_overlay_image(uint64_t handle, const uint8_t *rgba, size_t rgba_len, uint32_t w, uint32_t h) {
+    g_last_error[0] = '\0';
+    VxApp *a = app_from_handle(handle);
+    if (!a || !a->device) {
+        vx_set_error("vx_set_overlay_image: invalid app handle");
+        return false;
+    }
+    if (w == 0u || h == 0u || w > 16384u || h > 16384u) {
+        vx_set_error("vx_set_overlay_image: texture size %ux%u out of range (1..16384 per side)", w, h);
+        return false;
+    }
+    uint64_t need = (uint64_t)w * (uint64_t)h * 4u;
+    if (!rgba || (uint64_t)rgba_len != need) {
+        vx_set_error("vx_set_overlay_image: rgba buffer must be exactly %llu bytes (w*h*4)",
+                     (unsigned long long)need);
+        return false;
+    }
+    return overlay_upload_raw(a, w, h, rgba);
+}
+
+bool vx_clear_overlay_image(uint64_t handle) {
+    g_last_error[0] = '\0';
+    VxApp *a = app_from_handle(handle);
+    if (!a || !a->device) {
+        vx_set_error("vx_clear_overlay_image: invalid app handle");
+        return false;
+    }
+    return overlay_make_dummy(a);
+}
+
 // Custom effect-card root signature (created lazily on the first register): root constants b0 =
 // 24 DWORDs (6 float4: g_res, g_time_amt, g_p0, g_p1, g_col, g_extra), one 1-SRV descriptor
 // table t0 (pixel visibility: the graded LDR intermediate) and one static linear clamp sampler
@@ -3678,6 +3838,7 @@ static void release_app(VxApp *a) {
     for (uint32_t i = 0u; i < VX_MAX_CUSTOM_STYLES; i++) COM_RELEASE(a->custom_pso[i]);
     COM_RELEASE(a->custom_root_sig);
     COM_RELEASE(a->lut_tex);
+    COM_RELEASE(a->overlay_tex);
     COM_RELEASE(a->sky_pso);
     COM_RELEASE(a->sky_root_sig);
     COM_RELEASE(a->shadow_pso);
@@ -4076,10 +4237,11 @@ static void post_draw_fullscreen(VxApp *a, ID3D12PipelineState *pso, uint32_t rt
     if (t2_slot != UINT32_MAX) ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(cmd, 3u, srv_gpu_handle(a, t2_slot));
     if (t3_slot != UINT32_MAX) ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(cmd, 4u, srv_gpu_handle(a, t3_slot));
     if (t4_slot != UINT32_MAX) ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(cmd, 5u, srv_gpu_handle(a, t4_slot));
-    // t5 (LUT strip) is always bound: the dummy 1x1 texel when a pass does not use it, the real
-    // LUT (SRV 77) for composite_ps.
+    // t5 (LUT strip) and t6 (overlay image) are always bound: the 1x1 dummy texels when a pass
+    // does not use them, the real textures (SRV 77 / SRV 78) for composite_ps.
     ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(cmd, 6u, srv_gpu_handle(a, VX_SRV_LUT_SLOT));
-    ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(cmd, 7u, a->scene_cb_va);
+    ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(cmd, 7u, srv_gpu_handle(a, VX_SRV_OVERLAY_SLOT));
+    ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(cmd, 8u, a->scene_cb_va);
     ID3D12GraphicsCommandList_IASetPrimitiveTopology(cmd, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     ID3D12GraphicsCommandList_DrawInstanced(cmd, 3u, 1u, 0u, 0u);
     if (target) {
@@ -4446,7 +4608,7 @@ static void bind_world_state(VxApp *a, ID3D12PipelineState *pso, ID3D12RootSigna
     ID3D12GraphicsCommandList_IASetPrimitiveTopology(cmd, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 }
 
-// Packs VxSceneParams into the current back buffer's 768-byte VxSceneGpu CB slot (624-byte
+// Packs VxSceneParams into the current back buffer's 768-byte VxSceneGpu CB slot (720-byte
 // struct, zero-padded) and the per-frame light slot, and records the post/god-ray bindings.
 // Shared by vx_scene_begin (raster live/still, pt_mode = false) and the DXR path-traced still
 // path (pt_mode = true: shadow map validity off, DOF/tilt-shift off, FXAA off, pt flag set).
@@ -4674,6 +4836,24 @@ static void pack_scene_state(VxApp *a, const VxSceneParams *params, bool shadow_
     g.split_hi[1] = clampf(params->highlight_tint[1], 0.0f, 1.0f);
     g.split_hi[2] = clampf(params->highlight_tint[2], 0.0f, 1.0f);
     g.split_hi[3] = 0.0f;
+    // Branding / display effects tail: overlay image (opacity 0..1, blend 0..5, fit 0..2, enabled)
+    // and lens dirt (strength 0..1.2) + overlay source aspect (w/h) for fit/fill sampling.
+    {
+        uint32_t oblend = (uint32_t)(clampf(params->overlay_blend, 0.0f, 5.0f) + 0.5f);
+        if (oblend > 5u) oblend = 5u;
+        uint32_t ofit = (uint32_t)(clampf(params->overlay_fit, 0.0f, 2.0f) + 0.5f);
+        if (ofit > 2u) ofit = 2u;
+        float oop = clampf(params->overlay_opacity, 0.0f, 1.0f);
+        float oen = params->overlay_enabled > 0.5f ? 1.0f : 0.0f;
+        g.overlay[0] = oop;
+        g.overlay[1] = (float)oblend;
+        g.overlay[2] = (float)ofit;
+        g.overlay[3] = oen;
+        g.lens_dirt[0] = clampf(params->lens_dirt, 0.0f, 1.2f);
+        g.lens_dirt[1] = clampf(params->overlay_aspect, 0.01f, 100.0f);
+        g.lens_dirt[2] = 0.0f;
+        g.lens_dirt[3] = 0.0f;
+    }
     if (pt_mode) {
         // Path-traced stills: the post chain runs on the resolved PT image; DOF/tilt-shift need
         // the raster depth buffer (unavailable) so they are disabled, and FXAA is skipped

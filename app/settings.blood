@@ -45,6 +45,17 @@ namespace app
 ///   fx_emitters   3D FX emitter layers (sparks / orbs) placed in the scene: kind, preset, world
 ///                 position and parameter overrides; restored on start, normalized/clamped to
 ///                 16 emitters and the 4096-particle budget (fx_normalize_saves)
+///   credits_text / mark_text  editable branding text (M26; default "credits" / "logo": the
+///                 placeholder text shown in Gallery template stills and the Quick frame guide;
+///                 Clean/Cinema stills draw them only when they differ from the placeholder)
+///   logo_path     logo image path ("" = none; reloaded at startup when it exists)
+///   logo_scale / logo_opacity    logo/mark size 0.5..2.0 (default 1.0) and opacity 0.1..1.0 (1.0)
+///   credits_scale / credits_opacity  credits size 0.6..1.6 (default 1.0) and opacity 0.3..1.0
+///   lens_dirt     procedural display-space lens dirt 0..1.2 (default 0 = off)
+///   overlay_image user overlay image path ("" = none; reloaded at startup when it exists)
+///   overlay_opacity / overlay_blend / overlay_fit  overlay image opacity 0..1, blend mode id
+///                 ("normal" | "screen" | "add" | "multiply" | "overlay" | "softlight") and fit
+///                 ("fit" | "fill" | "stretch")
 @derive(std.Json, std.Eq, std.Show)
 pub struct AppSettings {
     pub theme: str = "system",
@@ -87,6 +98,18 @@ pub struct AppSettings {
     pub last_world: str = "",
     pub recent_worlds: Vec<str> = [],
     pub fx_emitters: Vec<FxEmitterSave> = [],
+    pub credits_text: str = "credits",
+    pub mark_text: str = "logo",
+    pub logo_path: str = "",
+    pub logo_scale: f32 = 1.0f32,
+    pub logo_opacity: f32 = 1.0f32,
+    pub credits_scale: f32 = 1.0f32,
+    pub credits_opacity: f32 = 1.0f32,
+    pub lens_dirt: f32 = 0.0f32,
+    pub overlay_image: str = "",
+    pub overlay_opacity: f32 = 1.0f32,
+    pub overlay_blend: str = "normal",
+    pub overlay_fit: str = "fit",
 }
 
 /// Max recent worlds kept in settings.json (most recent first).
@@ -273,6 +296,18 @@ pub fn normalize_settings(s: AppSettings) -> AppSettings {
         last_world: s.last_world.clone(),
         recent_worlds: s.recent_worlds.clone(),
         fx_emitters: s.fx_emitters.clone(),
+        credits_text: s.credits_text.clone(),
+        mark_text: s.mark_text.clone(),
+        logo_path: s.logo_path.clone(),
+        logo_scale: s.logo_scale,
+        logo_opacity: s.logo_opacity,
+        credits_scale: s.credits_scale,
+        credits_opacity: s.credits_opacity,
+        lens_dirt: s.lens_dirt,
+        overlay_image: s.overlay_image.clone(),
+        overlay_opacity: s.overlay_opacity,
+        overlay_blend: s.overlay_blend.clone(),
+        overlay_fit: s.overlay_fit.clone(),
     }
     out.theme = normalize_appearance(s.theme).clone()
     // Recent worlds: trim trailing separators, dedupe case-insensitively, cap at 8. last_world is
@@ -359,6 +394,27 @@ pub fn normalize_settings(s: AppSettings) -> AppSettings {
     // 3D FX emitters: restore preset defaults for missing/zero fields, clamp ranges, cap at 16
     // emitters and the 4096-particle budget.
     out.fx_emitters = fx_normalize_saves(s.fx_emitters.view_of())
+    // Branding + display effects (M26): trim paths, clamp sizes/opacities, normalize overlay
+    // blend/fit ids. Text fields keep their exact value ("" allowed; capped at the text-field
+    // byte budget so a hand-edited file cannot overflow the Studio field).
+    out.credits_text = utf8_truncate(s.credits_text, TEXT_FIELD_MAX_BYTES)
+    out.mark_text = utf8_truncate(s.mark_text, TEXT_FIELD_MAX_BYTES)
+    out.logo_path = path_trim_trailing(s.logo_path)
+    out.logo_scale = clamp_logo_scale(s.logo_scale)
+    out.logo_opacity = clamp_logo_opacity(s.logo_opacity)
+    out.credits_scale = clamp_credits_scale(s.credits_scale)
+    out.credits_opacity = clamp_credits_opacity(s.credits_opacity)
+    out.lens_dirt = clamp_lens_dirt(s.lens_dirt)
+    out.overlay_image = path_trim_trailing(s.overlay_image)
+    out.overlay_opacity = clamp_overlay_opacity(s.overlay_opacity)
+    match resolve_overlay_blend_arg(s.overlay_blend) {
+        .Some(b) => { out.overlay_blend = overlay_blend_id(b).clone() },
+        .None => { out.overlay_blend = overlay_blend_id(OVERLAY_BLEND_NORMAL).clone() },
+    }
+    match resolve_overlay_fit_arg(s.overlay_fit) {
+        .Some(f) => { out.overlay_fit = overlay_fit_id(f).clone() },
+        .None => { out.overlay_fit = overlay_fit_id(OVERLAY_FIT_CONTAIN).clone() },
+    }
     out
 }
 
