@@ -27,6 +27,125 @@ pub enum StillFormat {
     Webp,
 }
 
+/// Still renderer: Raster (default; full raster scene + post chain) or PathTrace (DXR 1.1
+/// path-traced stills with accumulation: sun/sky/emissive/point-light transport + bounces).
+/// The live viewport always stays on the raster renderer; PathTrace only affects offscreen stills
+/// and falls back to raster when DXR is unavailable.
+@derive(Eq, Show, Copy)
+pub enum Renderer {
+    Raster,
+    PathTrace,
+}
+
+/// Default / maximum path-trace samples per pixel (CLI `--pt-samples`, Studio cycle 8/16/32/64).
+pub const PT_SAMPLES_DEFAULT: u32 = 32u32;
+pub const PT_SAMPLES_MAX: u32 = 512u32;
+/// Default / maximum path-trace bounces (CLI `--pt-bounces`, Studio cycle 1/2/3).
+pub const PT_BOUNCES_DEFAULT: u32 = 2u32;
+pub const PT_BOUNCES_MAX: u32 = 4u32;
+
+/// Next renderer in the Studio cycle: Raster -> PathTrace -> Raster.
+pub fn next_renderer(r: Renderer) -> Renderer {
+    if r is .Raster { return .PathTrace }
+    .Raster
+}
+
+/// Previous renderer in the Studio cycle (reverse toggle).
+pub fn prev_renderer(r: Renderer) -> Renderer {
+    if r is .PathTrace { return .Raster }
+    .PathTrace
+}
+
+/// Settings/CLI id of a renderer ("raster" / "pathtrace").
+pub fn renderer_name(r: Renderer) -> str {
+    if r is .PathTrace { return "pathtrace" }
+    "raster"
+}
+
+/// Display label of a renderer for Studio rows and toasts.
+pub fn renderer_title(r: Renderer) -> str {
+    if r is .PathTrace { return "Path traced (DXR)" }
+    "Raster"
+}
+
+/// Parses `--renderer`: raster | pathtrace (aliases pt, path_traced, dxr), case-insensitive.
+pub fn resolve_renderer_arg(arg: str) -> Option<Renderer> {
+    let low = std.text.lower(arg)
+    if low == "raster" || low == "rasterizer" { return .Some(Renderer.Raster) }
+    if low == "pathtrace" || low == "pt" || low == "path_traced" || low == "path-traced" || low == "dxr" {
+        return .Some(Renderer.PathTrace)
+    }
+    .None
+}
+
+/// Parses `--pt-samples N`: integer 1..512 (path-traced accumulated samples per pixel).
+pub fn parse_pt_samples_arg(s: str) -> Option<u32> {
+    let .Some(v) = parse_i64(s) else { return .None }
+    if v < 1i64 || v > PT_SAMPLES_MAX.to_i64() { return .None }
+    .Some(v.to_u32())
+}
+
+/// Clamps a path-trace sample count into 1..512.
+pub fn clamp_pt_samples(n: u32) -> u32 {
+    if n < 1u32 { return 1u32 }
+    if n > PT_SAMPLES_MAX { return PT_SAMPLES_MAX }
+    n
+}
+
+/// Parses `--pt-bounces N`: integer 1..4 (path-trace bounces).
+pub fn parse_pt_bounces_arg(s: str) -> Option<u32> {
+    let .Some(v) = parse_i64(s) else { return .None }
+    if v < 1i64 || v > PT_BOUNCES_MAX.to_i64() { return .None }
+    .Some(v.to_u32())
+}
+
+/// Clamps a path-trace bounce count into 1..4.
+pub fn clamp_pt_bounces(n: u32) -> u32 {
+    if n < 1u32 { return 1u32 }
+    if n > PT_BOUNCES_MAX { return PT_BOUNCES_MAX }
+    n
+}
+
+/// Studio PT-samples cycle choices: 8 / 16 / 32 / 64.
+pub const PT_SAMPLE_CHOICES: [u32; 4] = [8u32, 16u32, 32u32, 64u32];
+/// Studio PT-bounces cycle choices: 1 / 2 / 3.
+pub const PT_BOUNCE_CHOICES: [u32; 3] = [1u32, 2u32, 3u32];
+
+fn cycle_choice(choices: [u32], cur: u32, prev: bool) -> u64 {
+    let n: u64 = choices.len()
+    let at: u64 = 0u64
+    let best: u64 = 0u64
+    let best_d: u32 = 0xFFFFFFFFu32
+    let i: u64 = 0u64
+    while i < n {
+        let c: u32 = choices[i]
+        let d: u32 = if c > cur { c - cur } else { cur - c }
+        if d < best_d {
+            best_d = d
+            best = i
+        }
+        if c == cur { at = i }
+        i += 1u64
+    }
+    if best_d == 0u32 {
+        if prev { (at + n - 1u64) % n } else { (at + 1u64) % n }
+    } else {
+        best
+    }
+}
+
+/// Next path-trace sample count in the Studio cycle (8 -> 16 -> 32 -> 64 -> 8, or reverse).
+pub fn pt_sample_cycle_step(cur: u32, prev: bool) -> u32 {
+    let choices: [u32; 4] = PT_SAMPLE_CHOICES
+    choices[cycle_choice(choices, cur, prev) % 4u64]
+}
+
+/// Next path-trace bounce count in the Studio cycle (1 -> 2 -> 3 -> 1, or reverse).
+pub fn pt_bounce_cycle_step(cur: u32, prev: bool) -> u32 {
+    let choices: [u32; 3] = PT_BOUNCE_CHOICES
+    choices[cycle_choice(choices, cur, prev) % 3u64]
+}
+
 /// Studio Format cycle: PNG -> JPG -> WebP -> PNG.
 pub fn next_format(f: StillFormat) -> StillFormat {
     if f is .Png { return .Jpg }
@@ -881,7 +1000,10 @@ priv fn render_still_encoded(
     mark: str, has_logo: bool, logo_w: u32, logo_h: u32, logo_rgba: [u8], format: StillFormat,
     quality: u32, samples: u32, transparent: bool,
 ) -> Result<Vec<u8>, str> needs { std.mem.Arena, gpu.Vx } {
-    let n_samples: u32 = clamp_samples(samples)
+    // Path-traced stills (params.pt_samples >= 1): the GPU accumulates pt_samples per pixel
+    // internally, so the CPU-side raster `samples` loop / view-proj jitter is skipped (one call).
+    let is_pt: bool = params.pt_samples >= 1.0f32
+    let n_samples: u32 = if is_pt { 1u32 } else { clamp_samples(samples) }
     let keep_alpha: bool = transparent
     let base_vp: [f32; 16] = params.view_proj
     let backdrop: u32 = if transparent { gpu.BACKDROP_TRANSPARENT } else { params.backdrop_kind }

@@ -25,7 +25,8 @@ pub struct EventRaw {
     h: u32
 }
 
-/// `VxStats`: 160 bytes, align 4 (no padding).
+/// `VxStats`: 164 bytes, align 4 (no padding). `dxr_tier` is the D3D12_RAYTRACING_TIER value
+/// reported by the device (0 unavailable, 10 = tier 1.0, 11 = tier 1.1).
 @repr(C) @derive(Eq, Show, abi.C)
 pub struct StatsRaw {
     adapter_name: [u8; 128]
@@ -35,6 +36,7 @@ pub struct StatsRaw {
     device_removed_count: u32
     present_mode: u32
     flags: u32
+    dxr_tier: u32
     last_frame_cpu_ms: f32
     last_frame_gpu_ms: f32
 }
@@ -58,7 +60,7 @@ pub struct WorldVertex {
     pub tint: u32
 }
 
-/// `VxSceneParams`: 512 bytes, align 4 (no padding), mirroring `VxSceneParams` in `vx_gpu.h`.
+/// `VxSceneParams`: 520 bytes, align 4 (no padding), mirroring `VxSceneParams` in `vx_gpu.h`.
 /// Linear HDR RGB colors (pre-exposure / pre-tonemap); column-major 4x4 matrices. The tail after
 /// `light_view_proj` carries the animation clock, HDR post/Bloom + grade controls, cloud deck
 /// settings and the moon/stars sky parameters, followed by the backdrop + mist band fields,
@@ -135,11 +137,15 @@ pub struct SceneParamsRaw {
     particle_speed: f32
     particle_bokeh: f32
     pad4: [f32; 1]
-    // Finishing FX tail: lens flare, light leak (+ phase) and star filter (512 B total).
+    // Finishing FX tail: lens flare, light leak (+ phase) and star filter (512 B at star_filter).
     lens_flare: f32
     leak: f32
     leak_phase: f32
     star_filter: f32
+    // DXR path-traced still tail (520 B total): pt_samples 0 = raster, 1..512 = DXR path traced;
+    // pt_bounces 1..4 (default 2).
+    pt_samples: f32
+    pt_bounces: f32
 }
 
 /// `VxLight`: 32 bytes, align 4 — one world-space coloured point light for `vx_set_lights`.

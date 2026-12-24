@@ -221,6 +221,7 @@ priv fn usage() -> str {
     s.push("             [--render <out.png>] [--size WxH] [--template clean|gallery|cinema]\n")
     s.push("             [--credits \"TITLE | BY AUTHOR\"] [--logo <path>] [--mark \"text\"] [--out <dir>]\n")
     s.push("             [--samples N] [--format png|jpg|webp] [--quality Q] [--transparent]\n")
+    s.push("             [--renderer raster|pathtrace] [--pathtrace] [--pt-samples N] [--pt-bounces N]\n")
     s.push("             [--batch <outdir>] [--batch-recipes a,b,c] [--batch-size WxH] [--headless]\n")
     s.push("  --world DIR   render a Minecraft Java world around the player/spawn instead of the demo\n")
     s.push("  --jar PATH    client jar with blockstates/models/textures (default: auto-detect)\n")
@@ -254,8 +255,14 @@ priv fn usage() -> str {
     s.push("                PATH, print 'still saved: <path> (WxH, samples N, N ms)' and exit 0\n")
     s.push("  --size WxH    still target size (default follows --aspect: 16:9 3840x2160, 1:1 2048x2048,\n")
     s.push("                4:5 2160x2700, 3:2 3240x2160, 9:16 2160x3840, 2.39:1 3840x1608)\n")
-    s.push("  --samples N   accumulation / supersampling samples 1..32 (default 1): N sub-pixel\n")
-    s.push("                Halton-jittered renders averaged in linear light (smoother edges/AA)\n")
+    s.push("  --samples N   raster accumulation samples 1..32 (default 1): N sub-pixel Halton-jittered\n")
+    s.push("                renders averaged in linear light (smoother edges/AA; ignored by pathtrace)\n")
+    s.push("  --renderer R  still renderer: raster (default; full raster + post chain) or pathtrace\n")
+    s.push("                (DXR 1.1 path-traced stills; live viewport always raster; falls back to\n")
+    s.push("                raster with a note on adapters without DXR 1.1 or with VX_NO_DXR=1)\n")
+    s.push("  --pathtrace   alias for --renderer pathtrace\n")
+    s.push("  --pt-samples N  path-traced accumulated samples per pixel 1..512 (default 32)\n")
+    s.push("  --pt-bounces N  path-trace bounces 1..4 (default 2; sun NEE cone + bounces to 4)\n")
     s.push("  --format F    still file format: png (default), jpg or webp; --render PATH also infers\n")
     s.push("                jpg/jpeg/webp from the extension (PNG otherwise)\n")
     s.push("  --quality Q   JPG quality 1..100 (default 92; WebP is lossless and ignores it)\n")
@@ -1870,7 +1877,16 @@ priv fn studio_info_build(
     info.data_dir = brief_text(texts.data_dir, 40u64)
     info.settings_file = brief_text(texts.settings_file, 40u64)
     info.device = texts.device
+    info.dxr = texts.dxr
     info
+}
+
+/// Human label of the DXR path-tracing capability for load/summary/Studio lines: "tier 1.1"
+/// when available, "unavailable" otherwise (tier 1.0 or lower also reads unavailable because
+/// the path tracer requires DXR 1.1).
+pub fn dxr_tier_label(dxr: bool, tier: u32) -> str {
+    if dxr { return "tier ${tier / 10u32}.${tier % 10u32}" }
+    "unavailable"
 }
 
 /// Renders one complete offscreen still of the current world view (no editor chrome): same
@@ -1883,7 +1899,7 @@ priv fn render_current_still(
     radius: i64, elapsed_s: f32, lights_on: bool, mesh_ids: [gpu.MeshId], mesh_origins: [[f32; 3]],
     trans_mesh_ids: [gpu.MeshId], trans_origins: [[f32; 3]], template: StillTemplate, credits: str,
     mark: str, has_logo: bool, logo_w: u32, logo_h: u32, logo_rgba: [u8],
-    has_water: bool, water_level_y: f32, fxaa_on: bool, particle_mode: i32,
+    has_water: bool, water_level_y: f32, fxaa_on: bool, particle_mode: i32, dxr_ok: bool,
 ) -> Result<Vec<u8>, str> needs { std.mem.Arena, gpu.Vx } {
     let eye: [f32; 3] = camera_shade_eye(
         q.camera_mode, q.pivot, q.azimuth, q.elevation_deg, q.distance, q.fly_pos,
@@ -1910,6 +1926,14 @@ priv fn render_current_still(
     )
     if !lights_on {
         params.godray_intensity = 0.0f32
+    }
+    // DXR path-traced stills: only when the renderer is PathTrace and the device reports DXR 1.1;
+    // otherwise pt_samples stays 0 = raster (graceful fallback on unsupported adapters).
+    if dxr_ok && q.renderer is .PathTrace {
+        params.pt_samples = clamp_pt_samples(q.pt_samples).to_f32()
+        params.pt_bounces = clamp_pt_bounces(q.pt_bounces).to_f32()
+    } else {
+        params.pt_samples = 0.0f32
     }
     let opaque: Vec<gpu.StillDraw> = Vec.with_capacity<gpu.StillDraw>(mesh_ids.len())
     let i: u64 = 0u64
@@ -1986,6 +2010,12 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     let has_quality_arg: bool = false
     let samples_arg: u32 = 1u32
     let has_samples_arg: bool = false
+    let renderer_arg: Renderer = Renderer.Raster
+    let has_renderer_arg: bool = false
+    let pt_samples_arg: u32 = PT_SAMPLES_DEFAULT
+    let has_pt_samples_arg: bool = false
+    let pt_bounces_arg: u32 = PT_BOUNCES_DEFAULT
+    let has_pt_bounces_arg: bool = false
     let transparent_arg: bool = false
     let has_transparent_arg: bool = false
     let batch_dir: str = ""
@@ -2290,6 +2320,45 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 }
             }
             ai += 1u64
+        } else if a == "--renderer" && ai + 1u64 < args.len() {
+            match resolve_renderer_arg(args[ai + 1u64]) {
+                .Some(r) => {
+                    renderer_arg = r
+                    has_renderer_arg = true
+                },
+                .None => {
+                    let _ = write_out("error: --renderer expects 'raster' or 'pathtrace'\n")
+                    return 2u8
+                },
+            }
+            ai += 1u64
+        } else if a == "--pathtrace" {
+            renderer_arg = Renderer.PathTrace
+            has_renderer_arg = true
+        } else if a == "--pt-samples" && ai + 1u64 < args.len() {
+            match parse_pt_samples_arg(args[ai + 1u64]) {
+                .Some(v) => {
+                    pt_samples_arg = v
+                    has_pt_samples_arg = true
+                },
+                .None => {
+                    let _ = write_out("error: --pt-samples expects an integer in 1..512\n")
+                    return 2u8
+                },
+            }
+            ai += 1u64
+        } else if a == "--pt-bounces" && ai + 1u64 < args.len() {
+            match parse_pt_bounces_arg(args[ai + 1u64]) {
+                .Some(v) => {
+                    pt_bounces_arg = v
+                    has_pt_bounces_arg = true
+                },
+                .None => {
+                    let _ = write_out("error: --pt-bounces expects an integer in 1..4\n")
+                    return 2u8
+                },
+            }
+            ai += 1u64
         } else if a == "--transparent" {
             transparent_arg = true
             has_transparent_arg = true
@@ -2530,6 +2599,8 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     let st0 = app.stats()
     let has_sky: bool = st0.sky
     let has_shadows: bool = st0.shadows
+    let dxr_ok: bool = st0.dxr
+    let dxr_avail_text: str = "DXR ${dxr_tier_label(st0.dxr, st0.dxr_tier)}"
     let short_name = short_adapter(st0.adapter_name)
     let mode_note: str = if tearing && !st0.present_tearing { " (tearing unsupported; vsync)" } else { "" }
     let open_msg: str = "opened ${st0.width}x${st0.height} on \""
@@ -2542,6 +2613,8 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         open_msg.push(", demo ")
         open_msg.push(demo)
     }
+    open_msg.push(", dxr: ")
+    open_msg.push(dxr_tier_label(st0.dxr, st0.dxr_tier))
     open_msg.push("\n")
     let _ = write_out(open_msg)
 
@@ -2654,6 +2727,33 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         q.transparent = loaded_settings.transparent
     } else {
         q.transparent = false
+    }
+    // Still renderer + DXR path-trace settings: CLI > loaded settings > defaults.
+    if has_renderer_arg {
+        q.renderer = renderer_arg
+    } else if !no_settings {
+        q.renderer = resolve_renderer_arg(loaded_settings.renderer) ?? Renderer.Raster
+    } else {
+        q.renderer = Renderer.Raster
+    }
+    if has_pt_samples_arg {
+        q.pt_samples = pt_samples_arg
+    } else if !no_settings {
+        q.pt_samples = clamp_pt_samples(loaded_settings.pt_samples)
+    } else {
+        q.pt_samples = PT_SAMPLES_DEFAULT
+    }
+    if has_pt_bounces_arg {
+        q.pt_bounces = pt_bounces_arg
+    } else if !no_settings {
+        q.pt_bounces = clamp_pt_bounces(loaded_settings.pt_bounces)
+    } else {
+        q.pt_bounces = PT_BOUNCES_DEFAULT
+    }
+    // Graceful fallback: DXR path tracing selected but the adapter has no DXR 1.1 -> stills use
+    // the raster renderer (exit 0); print one note so scripts/tests can see why.
+    if q.renderer is .PathTrace && !dxr_ok {
+        let _ = write_out("note: DXR 1.1 path tracing is unavailable on this adapter; stills fall back to raster\n")
     }
     if has_elev_arg {
         q.elevation_deg = elev_deg
@@ -3441,7 +3541,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 app, rs.tex_id, sw, sh, q, world_pivot, radius, still_clock, lights_on,
                 rs.mesh_ids.view_of(), rs.mesh_origins.view_of(), rs.trans_mesh_ids.view_of(),
                 rs.trans_origins.view_of(), tpl, credits_arg, mark_arg, has_logo, logo.w, logo.h,
-                logo.rgba.view_of(), rs.has_water, rs.water_level_y, fxaa_on, particle_mode,
+                logo.rgba.view_of(), rs.has_water, rs.water_level_y, fxaa_on, particle_mode, dxr_ok,
             )
             let enc_bytes: Vec<u8> = match enc_result {
                 .Ok(b) => b,
@@ -3486,7 +3586,12 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 let saved = save_still_bytes(dst, enc_bytes)
                 match saved {
                     .Ok(path) => {
-                        let line: str = "still saved: ${path} (${sw}x${sh}, samples ${q.samples}, ${still_ms} ms)\n"
+                        let still_pt: bool = q.renderer is .PathTrace && dxr_ok
+                        let line: str = if still_pt {
+                            "still saved: ${path} (${sw}x${sh}, pathtrace ${q.pt_samples} spp, ${still_ms} ms)\n"
+                        } else {
+                            "still saved: ${path} (${sw}x${sh}, samples ${q.samples}, ${still_ms} ms)\n"
+                        }
                         let _ = write_out(line)
                         if cli_still {
                             render_done = true
@@ -3577,7 +3682,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 rs.mesh_ids.view_of(), rs.mesh_origins.view_of(), rs.trans_mesh_ids.view_of(),
                 rs.trans_origins.view_of(), q.effective_template(), credits_arg, mark_arg, has_logo,
                 logo.w, logo.h, logo.rgba.view_of(), rs.has_water, rs.water_level_y, fxaa_on,
-                particle_mode,
+                particle_mode, dxr_ok,
             )
             match bres {
                 .Ok(bytes) => {
@@ -3650,7 +3755,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                     rs.mesh_ids.view_of(), rs.mesh_origins.view_of(), rs.trans_mesh_ids.view_of(),
                     rs.trans_origins.view_of(), q.effective_template(), credits_arg, mark_arg, has_logo,
                     logo.w, logo.h, logo.rgba.view_of(), rs.has_water, rs.water_level_y, fxaa_on,
-                    particle_mode,
+                    particle_mode, dxr_ok,
                 )
                 match bres {
                     .Ok(bytes) => {
@@ -3735,6 +3840,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                         data_dir: data_dir_show.clone(),
                         settings_file: settings_file_show.clone(),
                         device: short_name.clone(),
+                        dxr: dxr_avail_text.clone(),
                     }
                     studio_info = studio_info_build(
                         world_title, region_cx, region_cz, radius, rs, f, has_logo, logo.w, logo.h, move texts,
@@ -3814,6 +3920,8 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         summary.push(" translucent meshes, ")
         summary.push_u64(rs.lights_uploaded)
         summary.push(" lights")
+        summary.push(", dxr: ")
+        summary.push(dxr_tier_label(st.dxr, st.dxr_tier))
     } else if is_mesh {
         summary.push(", demo mesh, ")
         summary.push_u64(total_verts)

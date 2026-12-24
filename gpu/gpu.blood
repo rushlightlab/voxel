@@ -58,6 +58,13 @@ pub const STATS_FLAG_POST: u32 = 64u32
 pub const STATS_FLAG_BLOOM: u32 = 128u32
 // VxStats.flags bit: offscreen still renderer available and has rendered a frame.
 pub const STATS_FLAG_STILL: u32 = 256u32
+/// DXR 1.1 path tracing is available (raytracing tier >= 1.1, not disabled via VX_NO_DXR).
+pub const STATS_FLAG_DXR: u32 = 512u32
+
+/// Path-traced still limits (VxSceneParams.pt_samples / pt_bounces).
+pub const PT_MAX_SAMPLES: u32 = 512u32
+pub const PT_MAX_BOUNCES: u32 = 4u32
+pub const PT_SUN_ANGULAR_RADIUS: f32 = 0.014f32
 /// Largest width/height accepted by `App.still_render` (pixels per side, VX_STILL_MAX_EDGE).
 pub const STILL_MAX_EDGE: u32 = 8192u32
 
@@ -199,6 +206,10 @@ pub struct Stats {
     pub bloom: bool,
     /// True once the offscreen still renderer has completed a frame (`STATS_FLAG_STILL`).
     pub still: bool,
+    /// True when DXR 1.1 path-traced stills are available (`STATS_FLAG_DXR`).
+    pub dxr: bool,
+    /// D3D12 raytracing tier reported by the device (0 unavailable, 10 = 1.0, 11 = 1.1).
+    pub dxr_tier: u32,
     pub last_frame_cpu_ms: f32,
 }
 
@@ -416,6 +427,11 @@ pub struct SceneParams {
     pub leak_phase: f32,
     /// 0..1.5 6-point star-filter strength on bright highlights (half-res bloom streaks; 0 = off).
     pub star_filter: f32,
+    /// DXR path-traced still samples per pixel: 0 = raster renderer (default), 1..512 = DXR 1.1
+    /// path tracing with accumulation (offscreen stills only; the live viewport stays raster).
+    pub pt_samples: f32,
+    /// Path-trace bounces 1..4 (default 2; used when pt_samples >= 1).
+    pub pt_bounces: f32,
 }
 
 /// `SceneParams.particle_kind` values.
@@ -524,6 +540,8 @@ pub fn SceneParams.golden_hour(
         leak: 0.12f32,
         leak_phase: LEAK_PHASE_DEFAULT,
         star_filter: 0.15f32,
+        pt_samples: 0.0f32,
+        pt_bounces: 2.0f32,
     }
 }
 
@@ -599,6 +617,8 @@ pub fn SceneParams.noon(
         leak: 0.04f32,
         leak_phase: LEAK_PHASE_DEFAULT,
         star_filter: 0.10f32,
+        pt_samples: 0.0f32,
+        pt_bounces: 2.0f32,
     }
 }
 
@@ -675,6 +695,8 @@ pub fn SceneParams.overcast(
         leak: 0.06f32,
         leak_phase: 0.62f32,
         star_filter: 0.12f32,
+        pt_samples: 0.0f32,
+        pt_bounces: 2.0f32,
     }
 }
 
@@ -750,6 +772,8 @@ pub fn scene_params_variant(p: view SceneParams, vp: [f32; 16], backdrop: u32) -
         leak: p.leak,
         leak_phase: p.leak_phase,
         star_filter: p.star_filter,
+        pt_samples: p.pt_samples,
+        pt_bounces: p.pt_bounces,
     }
 }
 
@@ -827,6 +851,8 @@ priv fn scene_params_raw(p: SceneParams) -> SceneParamsRaw {
         leak: p.leak,
         leak_phase: p.leak_phase,
         star_filter: p.star_filter,
+        pt_samples: p.pt_samples,
+        pt_bounces: p.pt_bounces,
     }
 }
 
@@ -946,7 +972,7 @@ priv fn raw_event_zero() -> EventRaw {
 priv fn raw_stats_zero() -> StatsRaw {
     StatsRaw {
         adapter_name: [0u8; 128], width: 0u32, height: 0u32, frame_count: 0u32,
-        device_removed_count: 0u32, present_mode: 0u32, flags: 0u32,
+        device_removed_count: 0u32, present_mode: 0u32, flags: 0u32, dxr_tier: 0u32,
         last_frame_cpu_ms: 0.0f32, last_frame_gpu_ms: 0.0f32,
     }
 }
@@ -1271,7 +1297,7 @@ pub fn App.stats(a: App) -> Stats needs { Vx } {
             adapter_name: "", width: 0u32, height: 0u32, frame_count: 0u32,
             device_removed_count: 0u32, present_tearing: false, gradient: false, world: false,
             sky: false, shadows: false, world_blend: false, ui: false, post: false, bloom: false,
-            still: false, last_frame_cpu_ms: 0.0f32,
+            still: false, dxr: false, dxr_tier: 0u32, last_frame_cpu_ms: 0.0f32,
         }
     }
     Stats {
@@ -1290,6 +1316,8 @@ pub fn App.stats(a: App) -> Stats needs { Vx } {
         post: (raw.flags & STATS_FLAG_POST) != 0u32,
         bloom: (raw.flags & STATS_FLAG_BLOOM) != 0u32,
         still: (raw.flags & STATS_FLAG_STILL) != 0u32,
+        dxr: (raw.flags & STATS_FLAG_DXR) != 0u32,
+        dxr_tier: raw.dxr_tier,
         last_frame_cpu_ms: raw.last_frame_cpu_ms,
     }
 }

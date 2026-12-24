@@ -56,6 +56,11 @@ extern "C" {
 #define VX_STATS_FLAG_POST 0x40u // HDR scene target + post chain (bloom/ACES/grade) are active
 #define VX_STATS_FLAG_BLOOM 0x80u // bloom bright/blur/down passes are active (with POST)
 #define VX_STATS_FLAG_STILL 0x100u // offscreen still renderer is available and has rendered a frame
+#define VX_STATS_FLAG_DXR 0x200u   // DXR 1.1 path tracing is available (raytracing tier >= 1.1, not disabled)
+
+// DXR path-traced stills: max accumulated samples per pixel and max bounces accepted in VxSceneParams.
+#define VX_PT_MAX_SAMPLES 512u
+#define VX_PT_MAX_BOUNCES 4u
 
 // Offscreen still renderer: largest width/height accepted by vx_still_render (pixels per side).
 #define VX_STILL_MAX_EDGE 8192u
@@ -99,6 +104,7 @@ typedef struct VxStats {
     uint32_t device_removed_count;
     uint32_t present_mode;     // VX_PRESENT_*
     uint32_t flags;            // VX_STATS_FLAG_*
+    uint32_t dxr_tier;         // D3D12_RAYTRACING_TIER_* (0 unavailable, 10 = 1.0, 11 = 1.1)
     float last_frame_cpu_ms;   // CPU ms from vx_frame_begin to Present returning
     float last_frame_gpu_ms;   // reserved (0 for now)
 } VxStats;
@@ -127,7 +133,7 @@ typedef struct VxWorldVertex {
     uint32_t tint;
 } VxWorldVertex;
 
-// Scene look parameters (512 bytes, align 4, no padding), passed to vx_scene_begin. All colors
+// Scene look parameters (520 bytes, align 4, no padding), passed to vx_scene_begin. All colors
 // are linear HDR (pre-exposure / pre-tonemap) RGB. Matrices are column-major 4x4.
 //   view_proj[16]      camera view-projection (camera -> clip)
 //   camera_pos[3]      world-space eye position
@@ -211,6 +217,11 @@ typedef struct VxWorldVertex {
 //   leak               0..1.5 procedural light-leak strength (display-space edge blobs)
 //   leak_phase         0..1 leak placement/animation phase (default 0.37)
 //   star_filter        0..1.5 6-point star filter strength on bright highlights (half bloom)
+// DXR path-traced still tail (appended after the 512-byte record -> 520 bytes):
+//   pt_samples         path-traced samples per pixel for offscreen stills (0 = raster renderer,
+//                      default; 1..512 = DXR 1.1 path traced with accumulation). Ignored by the
+//                      live viewport (always raster). Falls back to raster when DXR is unavailable.
+//   pt_bounces         path-trace bounces 1..4 (default 2; used when pt_samples >= 1)
 typedef struct VxSceneParams {
     float view_proj[16];
     float camera_pos[3];
@@ -282,8 +293,10 @@ typedef struct VxSceneParams {
     float lens_flare;        // 496
     float leak;              // 500
     float leak_phase;        // 504
-    float star_filter;       // 508..511: 512 bytes total
-} VxSceneParams;
+    float star_filter;       // 508
+    float pt_samples;        // 512 path-traced samples per pixel (0 = raster; 1..512 = DXR)
+    float pt_bounces;        // 516 path-trace bounces (1..4; used when pt_samples >= 1)
+} VxSceneParams;             // 520 bytes total
 
 // World-space coloured local light for vx_set_lights (32 bytes, align 4). `pos` is the world
 // position (block centers), `radius` the influence radius in blocks, `color` linear RGB and

@@ -37,6 +37,7 @@ voxel [--world <folder>] [--jar <path>] [--radius N] [--demo mesh|gradient]
       [--render <out.png>] [--size WxH] [--template clean|gallery|cinema]
       [--credits "TITLE | BY AUTHOR"] [--logo <path.png>] [--mark "text"] [--out <dir>]
       [--samples N] [--format png|jpg|webp] [--quality Q] [--transparent]
+      [--renderer raster|pathtrace] [--pathtrace] [--pt-samples N] [--pt-bounces N]
       [--batch <outdir>] [--batch-recipes a,b,c] [--batch-size WxH] [--headless] [--clock S]
       [--mat RULE ...]
 ```
@@ -127,7 +128,15 @@ voxel [--world <folder>] [--jar <path>] [--radius N] [--demo mesh|gradient]
 - `--samples N` — accumulation / supersampling samples, 1..32 (default 1; exit 2 otherwise). N
   sub-pixel Halton(2,3)-jittered sub-frames are rendered through the full still pass chain and
   averaged in linear light (sRGB decoded per sample, averaged, encoded back) with coverage alpha
-  averaged alongside; `1` is the unjittered direct path (identical to the legacy still).
+  averaged alongside; `1` is the unjittered direct path (identical to the legacy still). Ignored for
+  path-traced stills (PT accumulates `pt_samples` on the GPU).
+- `--renderer raster|pathtrace` (alias `--pathtrace`) - offscreen still renderer (default
+  `raster`). `pathtrace` uses the DXR 1.1 path tracer (see Path-traced stills below); the live
+  viewport stays raster. Unsupported adapters / `VX_NO_DXR=1` print a note and fall back to raster
+  (exit 0).
+- `--pt-samples N` - path-traced accumulated samples per pixel, 1..512 (default 32; exit 2
+  otherwise).
+- `--pt-bounces N` - path-trace bounces, 1..4 (default 2; exit 2 otherwise).
 - `--format png|jpg|webp` — still file format (default: inferred from the `--render` / `--batch`
   path extension `.jpg`/`.jpeg`/`.webp`, else loaded settings, else PNG; exit 2 on other
   values). JPG is baseline 4:4:4 at `--quality` (alpha discarded; transparent mattes flattened
@@ -512,7 +521,9 @@ F9, wheel zoom over the viewport, RMB orbit/pan). Stills and `--frames` work unc
   `3840 × 1608`); Presentation — Template cycle, Aspect cycle, **Format** cycle
   (PNG → JPG → WebP; `‹` steps back), **Samples** cycle (1 / 4 / 8 / 16 accumulation
   sub-frames), **Transparent bg** toggle (alpha matte for stills; the live preview shows the
-  backdrop as black/clear while on), Output folder (wide); Save — amber `Render still` primary
+  backdrop as black/clear while on), **Renderer** cycle (Raster <-> Path traced (DXR)), **DXR
+  path tracing** info row (`DXR tier 1.2` / `unavailable`), and while PathTrace is selected
+  **PT samples** cycle (8 / 16 / 32 / 64) + **PT bounces** cycle (1 / 2 / 3), Output folder (wide); Save — amber `Render still` primary
   button (same request path as Render 4K / F9, uses the chosen size / template / aspect /
   format / samples / transparent / folder), `Render batch` button (one-recipe-per-frame queue:
   applies each of the 7 recipes in turn, renders at a 1280-long-edge preview of the recipe's
@@ -573,9 +584,11 @@ F9, wheel zoom over the viewport, RMB orbit/pan). Stills and `--frames` work unc
   = follow aspect), `still_w`/`still_h` (0 = aspect default), `out_dir` (override; `--out` takes
   precedence and the effective folder is written), `samples` (1..32, clamped), `format`
   (`png|jpg|webp`, unknown → `png`), `quality` (1..100, out of range → 92), `transparent`
-  (bool). Live slider tweaks, time-of-day and last-saved path are not persisted. CLI precedence:
-  `--format` > `--render` extension > settings > `png`; `--samples` / `--quality` /
-  `--transparent` > settings > defaults (1 / 92 / false).
+  (bool), `renderer` (`raster|pathtrace`, unknown -> `raster`), `pt_samples` (1..512, clamped)
+  and `pt_bounces` (1..4, clamped). Live slider tweaks, time-of-day and last-saved path are not
+  persisted. CLI precedence: `--format` > `--render` extension > settings > `png`; `--samples` /
+  `--quality` / `--transparent` / `--renderer` / `--pt-samples` / `--pt-bounces` > settings >
+  defaults (1 / 92 / false / raster / 32 / 2).
 - Saves happen on change (whenever a persisted control bumps `settings_rev`: Quick/Studio toggle,
   look/filter/FX/aspect/template/size/theme/reset, Ctrl+1/Ctrl+2) and on exit; the folder is
   created on demand. `--no-settings` disables both load and save. `Reset all settings` writes
@@ -1209,6 +1222,83 @@ window; all in `captures\`, gitignored):
   1280-long-edge and each recipe frame blocks briefly (GPU still ~50-150 ms); clipboard holds
   only the last in-app PNG still (not JPG/WebP or batch files); named shots / saved-shot list
   is still open; headless still creates a hidden Win32 window (not a windowless device path).
+
+## Path-traced stills (DXR 1.1, M16)
+
+Opt-in **path-traced offscreen stills** on DXR 1.1 hardware (RTX 3060 Laptop: raytracing tier 1.2).
+The live viewport and the default still renderer stay raster; `--renderer pathtrace` (alias
+`--pathtrace`) switches stills to the native DXR pipeline in `gpu/shaders/pathtrace.hlsl` +
+`pathtrace_resolve.hlsl`.
+
+- **Flags:** `--renderer raster|pathtrace` (aliases `pt`, `path_traced`, `path-traced`, `dxr`;
+  exit 2 otherwise), `--pathtrace` (alias for `--renderer pathtrace`), `--pt-samples N` (1..512,
+  default 32; exit 2 otherwise), `--pt-bounces N` (1..4, default 2; exit 2 otherwise). Precedence
+  is CLI > loaded settings > defaults. When the renderer is PathTrace the live still request
+  fills `SceneParams.pt_samples` / `pt_bounces`; the raster `--samples` CPU accumulation is
+  ignored for PT stills (PT accumulates its own `pt_samples` per pixel on the GPU). `--frames`,
+  the live viewport, recipes, `--batch`, the overlay/logo/format/transparent tail and the
+  output paths are shared with raster.
+- **Log / fallback:** the load line now reports `dxr: tier 1.2` (or `dxr: unavailable`) and the
+  summary repeats it; `Stats.dxr` / `Stats.dxr_tier` expose the same. When DXR 1.1 is missing,
+  `VX_NO_DXR=1` is set, pipeline init failed or there are no opaque draws, the app prints
+  `note: DXR 1.1 path tracing is unavailable on this adapter; stills fall back to raster` (and
+  the shim logs `still: path tracing unavailable (...); falling back to raster`), stills use the
+  raster renderer and exit 0. Saved PT stills print
+  `still saved: <path> (WxH, pathtrace N spp, M ms)`; raster stills keep
+  `(WxH, samples N, M ms)`.
+- **Studio → Render:** Presentation gains a **Renderer** cycle (`Raster` ↔ `Path traced (DXR)`,
+  active hairline for PT), a **DXR path tracing** read-only info row (`DXR tier 1.2` or
+  `unavailable`, rebuilt at the 0.5 s title cadence from `Stats`), and - only while the renderer
+  is `Path traced (DXR)` - **PT samples** cycle (8 / 16 / 32 / 64, default 32) and **PT bounces**
+  cycle (1 / 2 / 3, default 2). In-app `Render still`, `Render 4K` (F9), the Render-tab primary
+  button and the in-app `Render batch` queue all use the selected renderer (PT batch previews
+  render at the 1280-long-edge recipe preview size). `Reset all settings` restores Raster / 32 / 2.
+- **Settings:** `AppSettings` gains `renderer` (`"raster"` | `"pathtrace"`; unknown → `"raster"`),
+  `pt_samples` (clamped 1..512) and `pt_bounces` (clamped 1..4), saved/loaded with
+  `settings.json`; older partial files take the defaults `"raster"` / 32 / 2.
+- **What the path tracer renders:** unidirectional path tracing over the opaque + translucent
+  still draw lists (TLAS instances = draws, one BLAS per unique mesh from the cached unified
+  vertex/index buffers): camera rays with Halton(2,3) jitter, analytic sky / studio-white / solid
+  / gradient / transparent backdrops (sky includes the analytic gradient, sun halo+disc, moon,
+  stars and an approximate single-plane cloud layer), cone-sampled soft sun shadows, up to 64
+  local emissive point lights with real shadowed pools (lanterns/glowstone), textured sRGB
+  albedo + vertex tint, AO bits, emissive surface glow (gain ×3), metal flag (reduced diffuse +
+  GGX specular), cutout leaves/plants via AnyHit alpha test, cosine-weighted diffuse bounces up
+  to `pt_bounces`, and water/glass/ice as Fresnel reflection + tinted straight-through
+  transmission with transparent shadows and rippled water normals. `pt_samples` dispatches
+  accumulate into an RGBA32F buffer; the resolve pass writes linear HDR into the still HDR
+  target and the existing post chain applies bloom / god rays / FX / particles / exposure / ACES /
+  grade / vignette / grain, followed by the existing overlay, logo and readback tail (so
+  templates, credits, logo images, PNG/JPG/WebP, transparent matte and batch naming all work).
+  PT stills disable DOF/tilt-shift and FXAA (accumulation supplies anti-aliasing).
+- **Known gaps:** stills only (no live PT, no denoiser - residual grain in dark indirect areas at
+  16-32 spp; use 64+); BLAS/TLAS rebuilt per still (the unified geometry cache ~130 MB at
+  radius 5 is reused across stills and freed on mesh upload/destroy or exit); no DOF/tilt-shift
+  parity; lens-flare occlusion reads the unused PT depth (flare not occluded by geometry);
+  sky clouds are approximate (no volumetric cloud march, no mist band/cloud sea / cloud
+  spreads); no micro-PBR derived normals, foliage translucency, caustics, water absorption or
+  refraction bending; translucent shadows pass straight through; 4K PT uses a 133 MB transient
+  accumulation buffer; `VX_NO_DXR=1` exercises the raster fallback.
+- **Verification (CardyCraft radius 5, RTX 3060 Laptop, `--no-settings`, GPU still time /
+  end-to-end save time):** 1280×720 golden view: 16 spp 405/454 ms, 32 spp 615/664 ms, 64 spp
+  954/1009 ms; 1920×1080 32 spp 1142/1248 ms; raster 1280×720 still 17/56 ms; first PT still
+  builds the geometry cache (~130 MB, ~500 ms load-side copy; subsequent stills reuse it).
+  D3D12 debug layer (`VX_D3D12_DEBUG=1`): 0 errors and no new warnings for PT (only the
+  pre-existing "ClearRenderTargetView without a clear value" warnings from temporary still
+  targets, identical to raster). Memory: 20 s idle in Studio Render tab with PT selected flat
+  (468.9 MB private / 335.6 MB WS); five consecutive F9 PT stills at 1280×720 16 spp peaked at
+  881.8 → 899.1 → 913.2 → 913.2 → 913.2 MB and settled to ~687 MB after 2 s idle (bounded peak,
+  geometry cache retained). Captures: `m16-raster-golden.png` / `m16-pathtrace-golden.png`
+  (same golden-hour view: soft sun penumbra, sky-filled blue shadow bounce, warm/blue colour
+  bleed, soft cloud-sky approximation vs raster clouds/flare), `m16-pathtrace-diorama.png`
+  (1024×1024 gallery card on studio white: cutout trees, soft contact shadows; flat white
+  backdrop instead of raster mist cloud sea), `m16-pathtrace-night.png` (Starry Night, 64 spp:
+  real shadowed lantern light pools at the hub, emissive glow, stars/moon, star-filter
+  sparkles), `m16-ui-render-pt.png` (Studio Render tab: Renderer `Path traced (DXR)`, DXR tier
+  1.2, PT samples 32, PT bounces 2). Tests: +1 test (`pathtrace renderer: parsing, clamping,
+  studio cycles, settings, dxr label`) covering renderer arg parsing/titles/cycles, PT
+  samples/bounces parsing/clamping/Studio cycles, DXR tier label, settings round-trip +
+  normalization, Studio Render rows (PT rows only when PT selected) and reset defaults.
 
 ## Material overrides (M15)
 

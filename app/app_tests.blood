@@ -3457,6 +3457,102 @@ test "still samples + quality: parsing, clamping, cycles" {
     assert sample_count_title(1u32) == "1" && sample_count_title(4u32) == "4" && sample_count_title(8u32) == "8" && sample_count_title(16u32) == "16"
 }
 
+test "pathtrace renderer: parsing, clamping, studio cycles, settings, dxr label" {
+    // Renderer names / arg parsing.
+    assert renderer_name(Renderer.Raster) == "raster" && renderer_name(Renderer.PathTrace) == "pathtrace"
+    assert renderer_title(Renderer.Raster) == "Raster" && renderer_title(Renderer.PathTrace) == "Path traced (DXR)"
+    assert next_renderer(Renderer.Raster) is .PathTrace && next_renderer(Renderer.PathTrace) is .Raster
+    assert prev_renderer(Renderer.Raster) is .PathTrace && prev_renderer(Renderer.PathTrace) is .Raster
+    assert resolve_renderer_arg("raster") == .Some(Renderer.Raster)
+    assert resolve_renderer_arg("RASTER") == .Some(Renderer.Raster)
+    assert resolve_renderer_arg("pathtrace") == .Some(Renderer.PathTrace)
+    assert resolve_renderer_arg("PT") == .Some(Renderer.PathTrace)
+    assert resolve_renderer_arg("path_traced") == .Some(Renderer.PathTrace)
+    assert resolve_renderer_arg("dxr") == .Some(Renderer.PathTrace)
+    assert resolve_renderer_arg("bogus").is_none()
+    // pt samples 1..512.
+    assert parse_pt_samples_arg("1") == .Some(1u32) && parse_pt_samples_arg("32") == .Some(32u32)
+    assert parse_pt_samples_arg("512") == .Some(512u32)
+    assert parse_pt_samples_arg("0").is_none() && parse_pt_samples_arg("513").is_none()
+    assert parse_pt_samples_arg("-1").is_none() && parse_pt_samples_arg("x").is_none()
+    assert clamp_pt_samples(0u32) == 1u32 && clamp_pt_samples(32u32) == 32u32 && clamp_pt_samples(9999u32) == 512u32
+    // pt bounces 1..4.
+    assert parse_pt_bounces_arg("1") == .Some(1u32) && parse_pt_bounces_arg("4") == .Some(4u32)
+    assert parse_pt_bounces_arg("0").is_none() && parse_pt_bounces_arg("5").is_none() && parse_pt_bounces_arg("q").is_none()
+    assert clamp_pt_bounces(0u32) == 1u32 && clamp_pt_bounces(2u32) == 2u32 && clamp_pt_bounces(9u32) == 4u32
+    assert PT_SAMPLES_DEFAULT == 32u32 && PT_BOUNCES_DEFAULT == 2u32
+    // Studio cycles: 8/16/32/64 and 1/2/3.
+    assert pt_sample_cycle_step(8u32, false) == 16u32 && pt_sample_cycle_step(32u32, false) == 64u32
+    assert pt_sample_cycle_step(64u32, false) == 8u32 && pt_sample_cycle_step(8u32, true) == 64u32
+    assert pt_sample_cycle_step(50u32, false) == 64u32
+    assert pt_bounce_cycle_step(1u32, false) == 2u32 && pt_bounce_cycle_step(2u32, false) == 3u32
+    assert pt_bounce_cycle_step(3u32, false) == 1u32 && pt_bounce_cycle_step(1u32, true) == 3u32
+    // DXR tier label.
+    assert dxr_tier_label(true, 11u32) == "tier 1.1" && dxr_tier_label(true, 12u32) == "tier 1.2"
+    assert dxr_tier_label(false, 10u32) == "unavailable" && dxr_tier_label(false, 0u32) == "unavailable"
+    // QuickState defaults, Studio controls and settings round-trip.
+    let presets = scene.builtin_presets()
+    let q = QuickState.new()
+    assert q.renderer is .Raster && q.pt_samples == 32u32 && q.pt_bounces == 2u32
+    assert studio_cycle_label(CID_C_RENDERER) == "Renderer"
+    assert studio_cycle_value(q, CID_C_RENDERER) == "Raster" && !studio_cycle_active(q, CID_C_RENDERER)
+    assert studio_cycle_label(CID_C_PT_SAMPLES) == "PT samples" && studio_cycle_label(CID_C_PT_BOUNCES) == "PT bounces"
+    let rev0: u64 = q.settings_rev
+    studio_control_click(mut q, CID_C_RENDERER, 0u32, false, presets.view_of())
+    assert q.renderer is .PathTrace && studio_cycle_value(q, CID_C_RENDERER) == "Path traced (DXR)"
+    assert studio_cycle_active(q, CID_C_RENDERER)
+    studio_control_click(mut q, CID_C_PT_SAMPLES, 0u32, false, presets.view_of())
+    assert q.pt_samples == 64u32 && studio_cycle_value(q, CID_C_PT_SAMPLES) == "64"
+    studio_control_click(mut q, CID_C_PT_SAMPLES, 0u32, false, presets.view_of())
+    assert q.pt_samples == 8u32 && studio_cycle_active(q, CID_C_PT_SAMPLES)
+    studio_control_click(mut q, CID_C_PT_BOUNCES, 0u32, false, presets.view_of())
+    assert q.pt_bounces == 3u32 && studio_cycle_value(q, CID_C_PT_BOUNCES) == "3" && studio_cycle_active(q, CID_C_PT_BOUNCES)
+    assert q.settings_rev > rev0
+    let snap = q.to_settings()
+    assert snap.renderer == "pathtrace" && snap.pt_samples == 8u32 && snap.pt_bounces == 3u32
+    let back = decode_app_settings(encode_app_settings(snap))
+    assert back.renderer == "pathtrace" && back.pt_samples == 8u32 && back.pt_bounces == 3u32
+    // Normalization of bad renderer / out-of-range samples / bounces.
+    let bad = decode_app_settings("{\"renderer\":\"bogus\",\"pt_samples\":9999,\"pt_bounces\":0}")
+    assert bad.renderer == "raster" && bad.pt_samples == 512u32 && bad.pt_bounces == 1u32
+    let bad2 = decode_app_settings("{\"renderer\":\"pt\",\"pt_samples\":0,\"pt_bounces\":9}")
+    assert bad2.renderer == "pathtrace" && bad2.pt_samples == 1u32 && bad2.pt_bounces == 4u32
+    // Studio Render tab rows: Renderer + DXR info always; PT samples/bounces only in PT mode.
+    q.studio_tab = 5u64
+    q.studio_scroll = 0.0f32
+    let panel = Rect.new(48.0f32, 48.0f32, 320.0f32, 644.0f32)
+    let view = Rect.new(48.0f32, 88.0f32, 320.0f32, 605.0f32)
+    let rows = studio_build_rows(q, panel, view)
+    let has_renderer: bool = false
+    let has_dxr: bool = false
+    let has_pts: bool = false
+    let has_ptb: bool = false
+    let ri: u64 = 0u64
+    while ri < rows.n {
+        let rr = rows.items[ri]
+        if rr.kind == RK_CYCLE && rr.id == CID_C_RENDERER { has_renderer = true }
+        if rr.kind == RK_INFO && rr.id == I_DXR { has_dxr = true }
+        if rr.kind == RK_CYCLE && rr.id == CID_C_PT_SAMPLES { has_pts = true }
+        if rr.kind == RK_CYCLE && rr.id == CID_C_PT_BOUNCES { has_ptb = true }
+        ri += 1u64
+    }
+    assert has_renderer && has_dxr && has_pts && has_ptb
+    studio_control_click(mut q, CID_C_RENDERER, 0u32, false, presets.view_of())
+    assert q.renderer is .Raster
+    let rows2 = studio_build_rows(q, panel, view)
+    let has_pts2: bool = false
+    let ri2: u64 = 0u64
+    while ri2 < rows2.n {
+        let rr = rows2.items[ri2]
+        if rr.kind == RK_CYCLE && rr.id == CID_C_PT_SAMPLES { has_pts2 = true }
+        ri2 += 1u64
+    }
+    assert !has_pts2
+    // Reset all settings restores Raster / 32 / 2.
+    q.reset_all_settings(presets.view_of())
+    assert q.renderer is .Raster && q.pt_samples == 32u32 && q.pt_bounces == 2u32
+}
+
 test "halton sequence and sub-pixel sample jitter" {
     // Base 2: 1/2, 1/4, 3/4, 1/8, 5/8, 3/8, 7/8, 1/16.
     assert near(halton(1u64, 2u64), 0.5f32)

@@ -1,4 +1,4 @@
-// Offline-compiled signed DXIL (Shader Model 6.0) bytecode for gpu/shaders/water.hlsl.
+// Offline-compiled signed DXIL bytecode for gpu/shaders/water.hlsl.
 // Regenerate with: pwsh -File gpu/shaders/build.ps1 (dxc -T vs_6_0 / ps_6_0 -O3 -WX -Qstrip_debug -Qstrip_reflect).
 // Source SHA-256: 5f71f6b4a07d0954091b6780a5a683d36fb43042cdef2ad62c108b9f4b48b101
 // Runtime startup compiles 0 shaders and loads 0 external shader-compiler DLLs.

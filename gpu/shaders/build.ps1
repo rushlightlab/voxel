@@ -119,6 +119,20 @@ $targets = @(
             @{ Entry = 'composite_ps'; Profile = 'ps_6_0' },
             @{ Entry = 'fxaa_ps'; Profile = 'ps_6_0' }
         )
+    },
+    @{
+        Src = 'pathtrace_resolve.hlsl'; Inc = 'pathtrace_resolve_dxil.inc'
+        Specs = @(
+            @{ Entry = 'resolve_vs'; Profile = 'vs_6_0' },
+            @{ Entry = 'resolve_ps'; Profile = 'ps_6_0' }
+        )
+    },
+    @{
+        Src = 'pathtrace.hlsl'; Inc = 'pathtrace_dxil.inc'
+        Lib = $true
+        Specs = @(
+            @{ Entry = 'pathtrace_lib'; Profile = 'lib_6_3' }
+        )
     }
 )
 
@@ -133,7 +147,12 @@ foreach ($target in $targets) {
         $entry = $spec.Entry
         $profile = $spec.Profile
         $dxil = Join-Path $tmp "$entry.dxil"
-        & $dxc -T $profile -E $entry -O3 -WX -Qstrip_debug -Qstrip_reflect -Fo $dxil $src
+        if ($target.Lib) {
+            # Raytracing library: all exports (RayGen/Miss/ClosestHit/AnyHit) compiled in one blob.
+            & $dxc -T $profile -O3 -WX -Qstrip_debug -Qstrip_reflect -Fo $dxil $src
+        } else {
+            & $dxc -T $profile -E $entry -O3 -WX -Qstrip_debug -Qstrip_reflect -Fo $dxil $src
+        }
         if ($LASTEXITCODE -ne 0) { throw "dxc failed for $entry ($profile), exit $LASTEXITCODE" }
         $bytes = [IO.File]::ReadAllBytes($dxil)
         if ($bytes.Length -lt 28 -or $bytes[0] -ne 0x44 -or $bytes[1] -ne 0x58 -or $bytes[2] -ne 0x42 -or $bytes[3] -ne 0x43) {
@@ -145,7 +164,7 @@ foreach ($target in $targets) {
     $bodyText = $body.ToString().Replace("`r`n", "`n")
     $profiles = ($target.Specs | ForEach-Object { $_.Profile }) -join ' / '
     $header = @(
-        "// Offline-compiled signed DXIL (Shader Model 6.0) bytecode for gpu/shaders/$($target.Src)."
+        "// Offline-compiled signed DXIL bytecode for gpu/shaders/$($target.Src)."
         "// Regenerate with: pwsh -File gpu/shaders/build.ps1 (dxc -T $profiles -O3 -WX -Qstrip_debug -Qstrip_reflect)."
         "// Source SHA-256: $srcHash"
         '// Runtime startup compiles 0 shaders and loads 0 external shader-compiler DLLs.'

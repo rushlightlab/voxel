@@ -20,6 +20,9 @@ namespace app
 ///   format    still file format "png" | "jpg" | "webp"
 ///   quality   JPG quality 1..100 (default 92; WebP is lossless)
 ///   transparent transparent-background alpha matte for stills
+///   renderer  still renderer: "raster" (default) | "pathtrace" (DXR 1.1 path-traced stills)
+///   pt_samples path-trace accumulated samples per pixel 1..512 (default 32)
+///   pt_bounces path-trace bounces 1..4 (default 2)
 @derive(std.Json, std.Eq, std.Show)
 pub struct AppSettings {
     pub theme: str = "system",
@@ -36,6 +39,9 @@ pub struct AppSettings {
     pub format: str = "png",
     pub quality: u32 = 92u32,
     pub transparent: bool = false,
+    pub renderer: str = "raster",
+    pub pt_samples: u32 = 32u32,
+    pub pt_bounces: u32 = 2u32,
 }
 
 /// Normalized appearance mode: "system", "dark" or "light" (anything else -> "system").
@@ -79,6 +85,9 @@ pub fn normalize_settings(s: AppSettings) -> AppSettings {
         format: s.format.clone(),
         quality: s.quality,
         transparent: s.transparent,
+        renderer: s.renderer.clone(),
+        pt_samples: s.pt_samples,
+        pt_bounces: s.pt_bounces,
     }
     out.theme = normalize_appearance(s.theme).clone()
     match resolve_look_arg(s.look) {
@@ -119,6 +128,13 @@ pub fn normalize_settings(s: AppSettings) -> AppSettings {
     if s.quality < 1u32 || s.quality > 100u32 {
         out.quality = STILL_QUALITY_DEFAULT
     }
+    // Renderer + path-trace settings: unknown renderer -> raster, samples 1..512, bounces 1..4.
+    match resolve_renderer_arg(s.renderer) {
+        .Some(r) => { out.renderer = renderer_name(r).clone() },
+        .None => { out.renderer = "raster" },
+    }
+    out.pt_samples = clamp_pt_samples(s.pt_samples)
+    out.pt_bounces = clamp_pt_bounces(s.pt_bounces)
     out
 }
 

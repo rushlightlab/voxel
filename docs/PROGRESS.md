@@ -92,7 +92,7 @@ is left uncommitted:
 | **M4** Realism + core finishing | Partial | HDR RGBA16F pipeline + 7-pass post (bloom ½+¼, exposure, ACES, contrast/saturation/warmth/vignette), water + glass/ice shader (fresnel, analytic sky/sun reflection, depth refraction + Beer-Lambert absorption, rippled normals), sky fbm clouds + moon + stars, `--elev` (`m5-water.png`, `m5-sky.png`, `m5-night.png`). Studio backdrops (StudioWhite/Solid/Gradient) + mist band/cloud sea, 10 camera filters + grain/halation/mono/lift/tint, DOF + tilt-shift, 8 preset rigs wired to chip + `--preset`/`--filter` (`still-diorama-card.png`, `m6-diorama.png`, `m6-noir.png`, `m6-pastel.png`, `m6-snow-spires.png`). Emissive blocks as coloured local lights (658 emissive candidates radius 4, nearest 64 uploaded per frame), backlit foliage translucency, quarter-res god rays, `--azimuth`/`--time`/`--lights` flags (`m7-lights-night.png`, `m7-godrays-golden.png`, `m7-foliage-golden.png`, `m7-lights-ui.png`). Realism pass 5 done: water SSR + caustics + foam + underwater tint + calm/ocean moods, derived micro-PBR relief/specular + metal family (`VERTEX_METAL`, 1,213 metal blocks), FXAA LDR intermediate pass (`m8-water-golden.png`, `m8-water-day.png`, `m8-water-calm-night.png`, `m8-fxaa-on/off.png`). |
 | **M5** Editor + Quick + Finishing UI | Partial | Quick mode UI over the live world: top bar, chips, dock, **working Light slider**, preset chip, aspect chip (16:9 ↔ 1:1 guide), hover/press states, DirectWrite Geist text, dark/light themes (`m5-ui.png`, `m5-ui-1x1.png`). **Not yet:** Studio rail + panels, popovers, Finishing stack UI, Recipes, Find-a-shot, watermarks UI, adapter selector, persistence, shortcuts beyond RMB/wheel/F9. |
 | **M6** Output | Mostly | Real offscreen still up to 8192, templates/border/dim/credits/logo overlays, `Render 4K` + `F9` + toast, CLI `--render/--size/--template/--credits/--logo/--mark/--out` (`still-golden.png`, `still-card-1x1.png`, `still-cinema-odd.png`); M14: `--samples` 1..32 linear-light accumulation, PNG/JPG/WebP + quality, transparent-background alpha matte (`--transparent`), 7-recipe batch (CLI `--batch`/`--batch-recipes`/`--batch-size` + in-app queue), `--headless`, clipboard copy + open folder, `--clock` deterministic stills (`m14-*` captures). **Not yet:** named shots list (save/re-render one/all), time-budget accumulation/progress/cancel, EXR/16-bit output, Studio quality slider, lossy WebP. |
-| **M7** Octane-class + extras | Not started | DXR 1.1 path-traced stills, stylised effect cards / custom HLSL cards, volumetric clouds, weather particles, camera paths/video, EXR, real-time RT experiments, LOD, legacy decoders (1.13–1.17, 1.8–1.12.2), entity rendering. |
+| **M7** Octane-class + extras | Partial | DXR 1.1 path-traced stills Phase 1 landed 2026-12-23 (`--renderer pathtrace`, see Extras checklist; raster remains default/live/fallback). Still open: denoiser, BLAS cache, DOF/cloud/mist parity, stylised effect cards / custom HLSL cards, camera paths/video, EXR, real-time RT experiments, LOD, legacy asset layout, entity rendering. |
 
 ---
 
@@ -217,8 +217,37 @@ is left uncommitted:
       exact 284,402 PNG bytes; JPG/WebP/batch clears the copy buffer.)
 
 ### Extras / M7
-- [ ] **DXR 1.1 path-traced still** (BVH over loaded meshes, sun/sky/emissive area lights, GGX, cutouts,
-      accumulation + denoise, raster fallback).
+- [x] **DXR 1.1 path-traced stills (Phase 1)** (2026-12-23, M16): opt-in offscreen still renderer
+      (`--renderer raster|pathtrace`, `--pathtrace`, `--pt-samples N` 1..512 default 32, `--pt-bounces N`
+      1..4 default 2; `SceneParams.pt_samples`/`pt_bounces`, `VxSceneGpu.pt`; `Stats.dxr`/`dxr_tier`,
+      `VX_STATS_FLAG_DXR`; load line `dxr: tier 1.2`; RTX 3060 tier 1.2; `VX_NO_DXR=1` + no-DXR raster
+      fallback with note, exit 0). Native: DXR-qualified raytracing state object
+      (`pathtrace_dxil.inc` lib_6_3 exports RayGen/Miss/ClosestHit/AnyHit, hit group
+      `TriangleHitGroup`, payload 48 B, recursion 8), global root sig (per-sample `VxPtGpu` CBV ring
+      512x512 B, 64-light CBV, unified vertex/index/mesh-record root SRVs, texarray+TLAS table,
+      accumulation root UAV), SBT (3x64 B), resolve PSO (`pathtrace_resolve.hlsl`, RGBA32F acc ->
+      RGBA16F still HDR), geometry cache (~109.5+20.5 MB at radius 5, keyed by mesh revision), per-still
+      BLAS per unique mesh + TLAS over opaque+translucent draws with UAV barriers, per-sample
+      DispatchRays + accumulate, existing `run_post` (bloom/god rays/FX/particles/exposure/ACES/grade)
+      + overlay/logo/readback tail unchanged (DOF/tilt-shift off, FXAA off in PT). Transport: Halton
+      jittered primary (persp+ortho), analytic sky + backdrop kinds + approximate single-plane clouds,
+      sun cone NEE soft shadows (0.014 rad), 64 point lights NEE with shortened shadow rays, GGX
+      specular, emissive x3, metal flag, AnyHit alpha cutouts, cosine hemisphere bounces up to 4,
+      water/glass/ice Fresnel reflection + tinted straight-through transmission + ripple normals with
+      transparent shadows, primary-hit fog, transparent alpha coverage. App: Studio Render `Renderer`
+      cycle + `DXR path tracing` info row + `PT samples` (8/16/32/64) / `PT bounces` (1/2/3) rows when
+      PT selected; settings `renderer`/`pt_samples`/`pt_bounces` round-trip; in-app F9/Render still/
+      batch use the selected renderer; PT log `still saved: ... (WxH, pathtrace N spp, M ms)`. Verified:
+      188 tests (+1), check ok, lint 0, debug layer 0 errors (only pre-existing clear-value warnings),
+      raster `--frames 60`/demos unchanged, fallback + bad flags exit 2, PT transparent matte, batch
+      subset + settings persistence, 20 s idle flat (468.9 MB), 5x F9 PT peak bounded (881.8 -> 913.2
+      MB, settles 687 MB). Timings (CardyCraft radius 5, GPU/save): 720p 16 spp 405/454 ms, 32 spp
+      615/664 ms, 64 spp 954/1009 ms; 1080p 32 spp 1142/1248 ms. Captures `m16-raster-golden.png`,
+      `m16-pathtrace-golden.png`, `m16-pathtrace-diorama.png`, `m16-pathtrace-night.png`,
+      `m16-ui-render-pt.png`. Still open: denoiser (residual grain at 16-32 spp), BLAS/TLAS cache across
+      stills (rebuilt per still), DOF/tilt-shift parity, volumetric clouds/mist band parity, micro-PBR
+      derived normals, foliage translucency, caustics/water absorption/refraction bending, lens-flare
+      occlusion in PT, live PT viewport, 4K transient accumulation (133 MB).
 - [ ] Stylised effect cards (cel/outline, pixelate, posterize, halftone, dither, CRT, RGB split, watercolour).
 - [ ] Custom `.vxshader` HLSL post-effect cards.
 - [ ] Camera paths/timeline + image sequence / MP4 export.

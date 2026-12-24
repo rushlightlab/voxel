@@ -74,10 +74,14 @@
 #define VX_SHADOW_LIGHT_DWORDS 16u // light_view_proj[16]
 #define VX_SHADOW_MODEL_DWORDS 16u // model[16]
 #define VX_POST_CONST_DWORDS 12u   // p0 (threshold/intensity/sat/contrast), p1 (warm/vig/aspect/exp), p2 (dir, texel)
-#define VX_SCENE_CB_BYTES 768u     // per-frame SceneConstants slot (one per back buffer, 256-aligned; struct is 576 B)
+#define VX_SCENE_CB_BYTES 768u     // per-frame SceneConstants slot (one per back buffer, 256-aligned; struct is 592 B)
 #define VX_SCENE_CB_SLOTS VX_SWAPCHAIN_BUFFERS
 #define VX_LIGHT_CB_BYTES 2048u    // per-frame local light buffer: 64 x VxLight (32 B each)
 #define VX_LIGHT_CB_SLOTS VX_SWAPCHAIN_BUFFERS
+#define VX_PT_CB_BYTES 512u        // per-sample path-trace constant slot (VxPtGpu is 352 B, 256-aligned)
+#define VX_PT_CB_SLOTS 512u        // == VX_PT_MAX_SAMPLES
+#define VX_PT_HEAP_SLOTS 2u        // PT descriptor heap: 0 = texture array SRV (t3), 1 = TLAS SRV (t4)
+#define VX_PT_SUN_CONE_RAD 0.014f  // sun angular half-angle (rad) for soft penumbra shadows
 
 typedef struct VxPendingEvents {
     VxEvent items[VX_MAX_PENDING_EVENTS];
@@ -132,7 +136,46 @@ typedef struct VxSceneGpu {
     float particles[4];        // 528  x particle_size, y particle_speed, z particle_bokeh, w reserved
     float lens_sun[4];         // 544  x sun_uv.x, y sun_uv.y, z sun_visible, w screen_aspect (flare)
     float fx[4];               // 560  x lens_flare (0..1.5), y leak (0..1.5), z leak_phase (0..1), w star_filter (0..1.5)
-} VxSceneGpu;
+    float pt[4];               // 576  x pt_samples, y pt_bounces, z path_traced flag (1 = DXR ran), w reserved
+} VxSceneGpu;                  // 592 bytes (fits the 768-byte CB slot)
+
+// Path-tracer per-sample constants (352 bytes, every field 16-byte aligned). Mirrors cbuffer
+// PtScene in gpu/shaders/pathtrace.hlsl byte-for-byte. A fresh sample_index slot is written for
+// each DispatchRays (pt_cb ring of VX_PT_CB_SLOTS x VX_PT_CB_BYTES mapped UPLOAD memory).
+typedef struct VxPtGpu {
+    float inv_view_proj[16]; // 0    column-major inverse camera view-proj
+    float camera_pos[4];     // 64   xyz = eye
+    float sun_dir[4];        // 80   xyz = unit vector toward the sun
+    float sun_color[4];      // 96
+    float sky_zenith[4];     // 112
+    float sky_horizon[4];    // 128
+    float ground_color[4];   // 144
+    float fog[4];            // 160  rgb = fog colour, w = fog start
+    float fog2[4];           // 176  x = fog end, yzw reserved
+    float mist_color[4];     // 192  rgb = mist colour, w = mist density
+    float mist[4];           // 208  x = mist base Y, y = mist falloff, z = backdrop kind, w = ortho flag
+    float moon[4];           // 224  xyz = moon dir, w = moon intensity
+    float sky_extra[4];      // 240  x = stars, y = time seconds, z = aspect, w reserved
+    float backdrop_a[4];     // 256
+    float backdrop_b[4];     // 272
+    float extra[4];          // 288  x = emissive_gain, y = leaf_translucency, z = ambient_strength, w = water_level
+    float pt[4];             // 304  x = width, y = height, z = pt_bounces, w = sample_index
+    float pt2[4];            // 320  x = active light count, y = sun cone cos, z/w reserved
+    float clouds[4];         // 336  x = cloud_altitude, y = cloud_thickness, z = cloud_speed, w reserved
+} VxPtGpu;                   // 352 bytes
+
+// One per-instance record read by the hit shaders (structured buffer, 64 B). The unified
+// vertex/index caches hold every live mesh concatenated (256-byte aligned per mesh); indices stay
+// local to their mesh and are offset by vertex_offset in the hit shader.
+typedef struct VxPtMeshRecord {
+    uint32_t index_offset;  // offset into the unified index buffer (uint32 units)
+    uint32_t vertex_offset; // offset into the unified vertex buffer (VxWorldVertex units)
+    uint32_t tri_count;
+    uint32_t pad;
+    float r0[4];            // model matrix row 0 (world = r0*x + r1*y + r2*z + r0.w)
+    float r1[4];            // row 1
+    float r2[4];            // row 2
+} VxPtMeshRecord;           // 64 bytes
 
 // One uploaded Texture2DArray: DEFAULT-heap sRGB texture with a full mip chain, SRV in slot
 // `srv_slot` of the app's shader-visible SRV heap.
@@ -278,6 +321,28 @@ typedef struct VxApp {
     ID3D12CommandAllocator *upload_alloc;
     ID3D12GraphicsCommandList *upload_cmd;
     uint64_t upload_fence_value;
+
+    // --- DXR 1.1 path-traced stills (offscreen only; raster viewport untouched) ---
+    bool dxr_ok;                    // ray tracing tier >= 1.1, VX_NO_DXR not set, pipeline created
+    uint32_t dxr_tier;              // D3D12_RAYTRACING_TIER_* reported by the device (0/10/11)
+    bool pt_ready;                  // state object + root sigs + resolve PSO + SBT ready
+    ID3D12StateObject *pt_state;    // raytracing state object (pathtrace_dxil.inc library)
+    ID3D12RootSignature *pt_global_rs;  // global root signature of the raytracing shaders
+    ID3D12RootSignature *pt_resolve_rs; // resolve pass root signature (root CBV b0 + root SRV t0)
+    ID3D12PipelineState *pt_resolve_pso;
+    ID3D12DescriptorHeap *pt_heap;  // 2-slot shader-visible heap: 0 = albedo texarray, 1 = TLAS
+    ID3D12Resource *pt_sbt;         // 3 x 64 B shader binding table (raygen, miss, hitgroup)
+    ID3D12Resource *pt_cb;          // VX_PT_CB_SLOTS x VX_PT_CB_BYTES mapped UPLOAD per-sample constants
+    uint8_t *pt_cb_mapped;
+    ID3D12Resource *pt_lights_cb;   // 2048 B mapped UPLOAD local-light copy for PtLights (b1)
+    uint8_t *pt_lights_cb_mapped;
+    uint64_t mesh_revision;         // bumped on every mesh upload/destroy (PT geometry cache key)
+    ID3D12Resource *pt_cache_vb;    // unified vertex buffer (all live meshes, DEFAULT, NON_PIXEL_SHADER_RESOURCE)
+    ID3D12Resource *pt_cache_ib;    // unified index buffer (all live meshes, DEFAULT, NON_PIXEL_SHADER_RESOURCE)
+    uint64_t pt_cache_rev;          // mesh_revision the cache was built from
+    bool pt_cache_valid;
+    uint32_t pt_cache_voff[VX_MAX_MESHES]; // per-slot vertex offset (VxWorldVertex units)
+    uint32_t pt_cache_ioff[VX_MAX_MESHES]; // per-slot index offset (uint32 units)
 
     // --- Resource tables ---
     VxMesh meshes[VX_MAX_MESHES];

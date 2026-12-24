@@ -995,6 +995,8 @@ pub fn rig_to_params(
         leak: rig.leak,
         leak_phase: rig.leak_phase,
         star_filter: rig.star_filter,
+        pt_samples: 0.0f32,
+        pt_bounces: PT_BOUNCES_DEFAULT.to_f32(),
     }
 }
 
@@ -1766,6 +1768,11 @@ pub struct QuickState {
     pub samples: u32,
     pub quality: u32,
     pub transparent: bool,
+    /// Still renderer (Raster default / PathTrace DXR 1.1 stills), path-trace samples per pixel
+    /// (1..512, default 32) and bounces (1..4, default 2). Persisted in settings.json.
+    pub renderer: Renderer,
+    pub pt_samples: u32,
+    pub pt_bounces: u32,
     /// True when the last in-app still was a PNG whose bytes are kept for "Copy last still" / Ctrl+C.
     pub can_copy_png: bool,
     /// Set by "Copy last still" and Ctrl+C (drained by the app loop, which uses the clipboard).
@@ -1888,6 +1895,9 @@ pub fn QuickState.new() -> QuickState {
         samples: 1u32,
         quality: STILL_QUALITY_DEFAULT,
         transparent: false,
+        renderer: Renderer.Raster,
+        pt_samples: PT_SAMPLES_DEFAULT,
+        pt_bounces: PT_BOUNCES_DEFAULT,
         can_copy_png: false,
         copy_requested: false,
         open_folder_requested: false,

@@ -1,4 +1,4 @@
-// Offline-compiled signed DXIL (Shader Model 6.0) bytecode for gpu/shaders/shadow.hlsl.
+// Offline-compiled signed DXIL bytecode for gpu/shaders/shadow.hlsl.
 // Regenerate with: pwsh -File gpu/shaders/build.ps1 (dxc -T vs_6_0 -O3 -WX -Qstrip_debug -Qstrip_reflect).
 // Source SHA-256: 5ee24efe97e304779788149034de2be4c3c0ffe5d10f674c74dc8ceb0f6f7670
 // Runtime startup compiles 0 shaders and loads 0 external shader-compiler DLLs.

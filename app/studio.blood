@@ -135,6 +135,10 @@ pub const CID_C_SAMPLES: u32 = 47u32;
 pub const CID_C_MAT_CLASS: u32 = 48u32;
 pub const CID_C_MAT_TEX: u32 = 49u32;
 pub const CID_C_MAT_COLOR: u32 = 53u32;
+// Render tab cycles: still renderer (Raster / Path traced (DXR)) + path-trace samples / bounces.
+pub const CID_C_RENDERER: u32 = 54u32;
+pub const CID_C_PT_SAMPLES: u32 = 55u32;
+pub const CID_C_PT_BOUNCES: u32 = 56u32;
 // Toggles.
 pub const CID_G_DOF: u32 = 50u32;
 pub const CID_G_TRANSPARENT: u32 = 51u32;
@@ -198,7 +202,7 @@ pub const I_ACCENT: u32 = 22u32;
 pub const I_DATA_DIR: u32 = 23u32;
 pub const I_SETTINGS_FILE: u32 = 24u32;
 pub const I_SHOTS: u32 = 25u32;
-// Materials tab info rows.
+pub const I_DXR: u32 = 26u32;
 pub const I_MAT_STATE: u32 = 30u32;
 pub const I_MAT_PAGE: u32 = 31u32;
 pub const I_MAT_SCOPE: u32 = 32u32;
@@ -568,6 +572,9 @@ pub fn QuickState.reset_all_settings(mut q: QuickState, presets: [scene.LookPres
     q.samples = 1u32
     q.quality = STILL_QUALITY_DEFAULT
     q.transparent = false
+    q.renderer = Renderer.Raster
+    q.pt_samples = PT_SAMPLES_DEFAULT
+    q.pt_bounces = PT_BOUNCES_DEFAULT
     q.settings_rev += 1u64
 }
 
@@ -590,6 +597,9 @@ pub fn QuickState.to_settings(q: QuickState) -> AppSettings {
         format: format_name(q.still_format).clone(),
         quality: q.quality,
         transparent: q.transparent,
+        renderer: renderer_name(q.renderer).clone(),
+        pt_samples: q.pt_samples,
+        pt_bounces: q.pt_bounces,
     }
 }
 
@@ -1005,6 +1015,9 @@ pub fn studio_cycle_label(id: u32) -> str {
     if id == CID_C_TEMPLATE { return "Template" }
     if id == CID_C_FORMAT { return "Format" }
     if id == CID_C_SAMPLES { return "Samples" }
+    if id == CID_C_RENDERER { return "Renderer" }
+    if id == CID_C_PT_SAMPLES { return "PT samples" }
+    if id == CID_C_PT_BOUNCES { return "PT bounces" }
     if id == CID_C_MAT_CLASS { return "Class" }
     if id == CID_C_MAT_TEX { return "Texture" }
     if id == CID_C_MAT_COLOR { return "Light colour" }
@@ -1019,6 +1032,9 @@ pub fn studio_cycle_value(q: QuickState, id: u32) -> str {
     if id == CID_C_TEMPLATE { return template_title(q.effective_template()) }
     if id == CID_C_FORMAT { return format_title(q.still_format) }
     if id == CID_C_SAMPLES { return sample_count_title(q.samples) }
+    if id == CID_C_RENDERER { return renderer_title(q.renderer) }
+    if id == CID_C_PT_SAMPLES { return sample_count_title(q.pt_samples) }
+    if id == CID_C_PT_BOUNCES { return sample_count_title(q.pt_bounces) }
     if id == CID_C_MAT_CLASS {
         match mat_active_rule(q) {
             .Some(r) => { return mat_class_title(r.class) },
@@ -1052,6 +1068,9 @@ pub fn studio_cycle_active(q: QuickState, id: u32) -> bool {
         return true
     }
     if id == CID_C_SAMPLES { return q.samples > 1u32 }
+    if id == CID_C_RENDERER { return q.renderer is .PathTrace }
+    if id == CID_C_PT_SAMPLES { return q.pt_samples != PT_SAMPLES_DEFAULT }
+    if id == CID_C_PT_BOUNCES { return q.pt_bounces != PT_BOUNCES_DEFAULT }
     if id == CID_C_MAT_CLASS {
         match mat_active_rule(q) {
             .Some(r) => { return !(r.class is .Auto) },
@@ -1102,6 +1121,15 @@ pub fn studio_cycle_step(mut q: QuickState, id: u32, prev: bool) {
         q.settings_rev += 1u64
     } else if id == CID_C_SAMPLES {
         q.samples = sample_cycle_step(q.samples, prev)
+        q.settings_rev += 1u64
+    } else if id == CID_C_RENDERER {
+        q.renderer = if prev { prev_renderer(q.renderer) } else { next_renderer(q.renderer) }
+        q.settings_rev += 1u64
+    } else if id == CID_C_PT_SAMPLES {
+        q.pt_samples = pt_sample_cycle_step(q.pt_samples, prev)
+        q.settings_rev += 1u64
+    } else if id == CID_C_PT_BOUNCES {
+        q.pt_bounces = pt_bounce_cycle_step(q.pt_bounces, prev)
         q.settings_rev += 1u64
     } else if id == CID_C_MAT_CLASS {
         mat_cycle_class(mut q, prev)
@@ -1255,8 +1283,8 @@ pub fn studio_control_click(
         return
     }
     if id == CID_C_FILTER || id == CID_C_PARTICLES || id == CID_C_FX || id == CID_C_ASPECT || id == CID_C_TEMPLATE
-        || id == CID_C_FORMAT || id == CID_C_SAMPLES || id == CID_C_MAT_CLASS || id == CID_C_MAT_TEX
-        || id == CID_C_MAT_COLOR {
+        || id == CID_C_FORMAT || id == CID_C_SAMPLES || id == CID_C_RENDERER || id == CID_C_PT_SAMPLES
+        || id == CID_C_PT_BOUNCES || id == CID_C_MAT_CLASS || id == CID_C_MAT_TEX || id == CID_C_MAT_COLOR {
         studio_cycle_step(mut q, id, prev)
     }
 }
@@ -1359,10 +1387,11 @@ pub struct StudioInfo {
     pub data_dir: str,
     pub settings_file: str,
     pub device: str,
+    pub dxr: str,
 }
 
 /// Static/slow-changing strings for `StudioInfo` (credits, mark, output folder, data folder,
-/// settings path, renderer) grouped so call sites cannot transpose them.
+/// settings path, renderer, DXR availability) grouped so call sites cannot transpose them.
 @derive(Eq, Show)
 pub struct StudioStrings {
     pub credits: str,
@@ -1371,6 +1400,7 @@ pub struct StudioStrings {
     pub data_dir: str,
     pub settings_file: str,
     pub device: str,
+    pub dxr: str,
 }
 
 pub fn StudioInfo.new() -> StudioInfo {
@@ -1393,6 +1423,7 @@ pub fn StudioInfo.new() -> StudioInfo {
         data_dir: "",
         settings_file: "",
         device: "",
+        dxr: "",
     }
 }
 
@@ -1455,6 +1486,7 @@ pub fn studio_info_label(id: u32) -> str {
     if id == I_DATA_DIR { return "Data folder" }
     if id == I_SETTINGS_FILE { return "Settings file" }
     if id == I_SHOTS { return "Shot candidates" }
+    if id == I_DXR { return "DXR path tracing" }
     if id == I_MAT_STATE { return "Editing" }
     if id == I_MAT_PAGE { return "States" }
     if id == I_MAT_SCOPE { return "Scope" }
@@ -1490,6 +1522,7 @@ pub fn studio_info_value(q: QuickState, info: StudioInfo, id: u32) -> str {
     if id == I_DATA_DIR { return non_empty(info.data_dir) }
     if id == I_SETTINGS_FILE { return non_empty(info.settings_file) }
     if id == I_SHOTS { return if q.shot_n == 0u64 { "none" } else { q.shot_labels[0u64].clone() } }
+    if id == I_DXR { return non_empty(info.dxr) }
     if id == I_MAT_STATE { return non_empty(q.mat_state_label) }
     if id == I_MAT_PAGE { return non_empty(q.mat_page_label) }
     if id == I_MAT_SCOPE { return non_empty(q.mat_scope_summary) }
@@ -1851,6 +1884,13 @@ pub fn studio_build_rows(q: QuickState, panel: Rect, view: Rect) -> StudioRows {
             rb_row(mut rb, RK_CYCLE, CID_C_FORMAT, 0u32, STUDIO_ROW_H)
             rb_row(mut rb, RK_CYCLE, CID_C_SAMPLES, 0u32, STUDIO_ROW_H)
             rb_row(mut rb, RK_TOGGLE, CID_G_TRANSPARENT, 0u32, STUDIO_ROW_H)
+            rb.y += 4.0f32
+            rb_row(mut rb, RK_CYCLE, CID_C_RENDERER, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_INFO, I_DXR, 0u32, STUDIO_INFO_H)
+            if q.renderer is .PathTrace {
+                rb_row(mut rb, RK_CYCLE, CID_C_PT_SAMPLES, 0u32, STUDIO_ROW_H)
+                rb_row(mut rb, RK_CYCLE, CID_C_PT_BOUNCES, 0u32, STUDIO_ROW_H)
+            }
             rb.y += 4.0f32
             rb_row(mut rb, RK_INFO2, I_OUT_DIR, 0u32, STUDIO_INFO2_H)
             rb.y += 6.0f32
