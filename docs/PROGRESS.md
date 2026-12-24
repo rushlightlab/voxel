@@ -219,10 +219,61 @@ is left uncommitted:
       wave geometry/planar mirror/ocean generator), suggestion has 4 outcomes + surface-only
       recompute on load/reload (not remesh), gradient-backdrop looks show lower colour at low
       orbit elevation, no preset thumbnails/user-editable presets.
+- [x] **App UX pass: home/empty state, world picker, recent worlds, live world switching, System theme**
+      (2026-12-23, M22): `app/home.blood` (pure/tested) — `HomeState`/`HomeLayout`/`HomeAction`,
+      `home_layout` (centered 560 px card: amber mark + "Voxel" 28 px, "Open a Minecraft world to start",
+      hint, amber **Open folder…**, quiet **Try the demo scene**, inline danger error line, up to 5 recent
+      rows name + dim path + `Open →`, footer `Assets: <jar>` + `Voxel 0.1 · Blood`; dark/light themes,
+      hover states, scrim over the gradient demo backdrop), `home_on_event` (clicks, Enter = open folder),
+      `draw_home`, QuickState recents helpers (`set_recents`/`record_recent`/`remove_recent`, cached labels +
+      short paths). Startup precedence `choose_start_mode` (pure): explicit `--world` > explicit
+      `--demo mesh|gradient` > settings `last_world` (exists, not `--home`, not `--no-settings`) > **home**
+      (no args now opens home, not the mesh demo); new `--home` flag; `--help` updated. Native
+      (`vx_win32.c`/`vx_gpu.h`/`abi.blood`/`gpu.blood`/`package.blood` libs `ole32 oleaut32 advapi32 uuid`):
+      `vx_open_folder_dialog` (modal `IFileOpenDialog`, `FOS_PICKFOLDERS|FOS_FORCEFILESYSTEM|FOS_PATHMUSTEXIST|
+      FOS_NOCHANGEDIR`, STA COM init/uninit balanced, UTF-8 path out safely truncated, owner = app hwnd,
+      env test hook `VOXEL_TEST_WORLD_PICK=<folder>`), `vx_system_light_theme` (`RegGetValueW`
+      `AppsUseLightTheme`: 1/0/-1), `WM_DROPFILES` + `vx_take_dropped_path` (drag-drop folder on home/world).
+      Blood API `App.open_folder_dialog(title) -> Option<str>`, `App.take_dropped_path()`, `system_light_theme()`.
+      World load split into `prepare_world` (validate: root/level.dat/jar/pack/tints/regions — nothing
+      touched on error) + `commit_world` (region load, Orbit reset, clip off, suggestions/shots recomputed,
+      world chip label, load report); `init_mesh_demo` for the home demo button. **World chip**: real
+      `world_name` shortened to ~24 bytes UTF-8-safe + ` ▾` (`world_chip_label`; "Christmas Island" hard-code
+      removed); click world chip (Quick & Studio) → folder picker → **live switch** in the running app
+      (`world switched: <old> -> <new> (N ms)` + full load report, toast, rollback to previous world if the
+      region load itself fails; per-world state reset, material rules + settings kept, `last_world`/recents
+      updated + persisted); Studio → World new "Open world" section (amber **Open world…**, `Recent worlds
+      N saved` info row, up to 5 recent buttons loading that path). Settings: `last_world: str`,
+      `recent_worlds: Vec<str>` (trim, case-insensitive `/`≡`\` dedupe, cap 8; old files → "" / []).
+      System theme: `resolve_theme_name(appearance, system_light)` / `appearance_summary(...)` (System+1 →
+      Light, System+0/-1 → Dark, explicit overrides), `q.system_light` refreshed at title cadence while
+      System, Studio Settings "Resolved theme" shows `Light/Dark (System)`, home uses the same theme.
+      Verified: 216 tests (+7), check ok, lint 0, build ok, `--frames 10 --home --headless` exit 0, demos
+      exit 0, CardyCraft `--frames 10` exit 0; `VX_D3D12_DEBUG=1` home 20 frames 0 messages/0 errors,
+      world 0 errors (20 pre-existing ClearRenderTargetView warnings); memory flat 20 s idle home 255.8 MB
+      (spread 0.0), world 413.0 MB (spread 0.0); 3 live chip switches 416.2 → 380.9 → 390.6 → 388.7 →
+      381.8 MB settled; scripted `target\m22-ui-test.ps1` exit 0 (home invalid pick → inline error; home
+      Open folder… → Skyfrost load in 417 ms + F9 still; chip click CardyCraft → Skyfrost in 464 ms +
+      F9 + WM_CLOSE exit 0; temp-LOCALAPPDATA recents/last_world persistence, no-args reopen last world,
+      `--home` override, missing recent → inline error + removed + last_world cleared, Studio recent row
+      click switch 442 ms, home Try the demo scene → demo mesh, no leftover voxel); captures
+      `m22-home.png`, `m22-home-light.png`, `m22-home-error.png`, `m22-home-recents.png`,
+      `m22-home-missing.png`, `m22-after-load.png`, `m22-ui-chip.png` / `m22-switch.png`,
+      `m22-reopen-last.png`, `m22-ui-world-tab.png`. Still open: drag-drop not scripted (native path only),
+      recent display names not persisted (folder leaf until reloaded), no recent thumbnails / per-world
+      settings / "Close world", synchronous ~0.45 s switch hitch, modal picker blocks the frame loop,
+      byte-based chip truncation.
 - [ ] **Overlay / watermark layers** in UI (title/byline/mark editing, size/opacity, logo path picker) driving
       the still layout.
-- [ ] **Settings persistence** (`%LOCALAPPDATA%\Voxel\settings.json`), Appearance System/Dark/Light default,
-      recent worlds, adapter selector, output folder picker, open-folder dialogs.
+- [~] **Settings persistence** (`%LOCALAPPDATA%\Voxel\settings.json`), Appearance System/Dark/Light default,
+      recent worlds, adapter selector, output folder picker, open-folder dialogs. **Done:** settings.json
+      persistence (M12) + `last_world` / `recent_worlds` (cap 8, case-insensitive dedupe) round-trip;
+      Appearance → System follows Windows `AppsUseLightTheme` via `gpu.system_light_theme()`
+      (1 → light, 0/-1 → dark, live-refreshed; `--theme` explicit override; Studio "Resolved theme" row
+      shows `Light/Dark (System)`); native folder picker `App.open_folder_dialog` (`IFileOpenDialog`,
+      `VOXEL_TEST_WORLD_PICK` hook) + drag-drop (`WM_DROPFILES`); home screen, recent worlds, reopened
+      last world (M22 below). **Still open:** adapter selector, output folder picker (output dir is still
+      `--out` / settings `out_dir`), per-world settings, recent thumbnails.
 - [x] **Camera modes + region streaming** (2026-12-23): Orbit / Fly / Iso (`Tab`/`C` cycle, `--camera`,
       `--center`/`--center-chunk`/`--fly`), Shift+RMB/MMB pan, Fly WASD/QE + RMB look + Shift×4/Ctrl×0.25 +
       wheel speed, Iso ortho orbit + wheel `iso_size`, Home spawn/player, `[`/`]` time, `H` hide UI, stills in

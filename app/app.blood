@@ -228,13 +228,17 @@ priv fn usage() -> str {
     s.push("  --world DIR   render a Minecraft Java world around the player/spawn instead of the demo\n")
     s.push("  --jar PATH    client jar with blockstates/models/textures (default: auto-detect)\n")
     s.push("  --radius N    chunk radius around the pivot in world mode (default: 4, max: 8)\n")
-    s.push("  --demo NAME   mesh (default: textured voxel scene) or gradient (first-light shader)\n")
+    s.push("  --demo NAME   mesh (textured voxel scene) or gradient (first-light shader); without\n")
+    s.push("                --world/--demo and with no usable last_world the app opens on the home screen\n")
     s.push("  --adapter N   DXGI adapter index from the list (default: Auto / high performance)\n")
     s.push("  --w N         client width in pixels (default: 1280)\n")
     s.push("  --h N         client height in pixels (default: 720)\n")
     s.push("  --frames N    exit after N presented frames (default: 0 = until closed)\n")
     s.push("  --tearing     present without vsync with ALLOW_TEARING when supported\n")
-    s.push("  --theme NAME  Quick mode UI theme: dark (default) or light\n")
+    s.push("  --theme NAME  UI theme override: system (default: follows Windows AppsUseLightTheme),\n")
+    s.push("                dark or light\n")
+    s.push("  --home        start on the home screen (Open a Minecraft world) even when settings.json\n")
+    s.push("                has a recent last_world; --world PATH and --demo still win\n")
     s.push("  --aspect A    output frame: 16:9 (default full frame), 1:1, 4:5, 3:2, 9:16 or 2.39:1\n")
     s.push("  --recipe ID   apply a recipe bundle (look + filter + FX + frame + camera + tweaks):\n")
     s.push("                diorama_card, cinematic_vista, close_up_portrait, night_hub_poster,\n")
@@ -344,6 +348,11 @@ priv fn usage() -> str {
     s.push("            double-click a slider resets; Studio -> Materials (M) edits material rules live\n")
     s.push("  world streaming: the region (radius chunks) reloads around the camera focus when it\n")
     s.push("            moves past (radius*16 - 24) blocks from the region center chunk\n")
+    s.push("  world picker: click the top-bar world chip (Quick or Studio) or Studio -> World\n")
+    s.push("            'Open world…' to pick another folder and load it live; drop a world folder\n")
+    s.push("            on the window; home screen: Enter = open folder, recent rows = reopen\n")
+    s.push("  env: VOXEL_TEST_WORLD_PICK=<folder>  test hook: the folder picker returns this path\n")
+    s.push("            without showing a dialog (scripted UI tests)\n")
     return s
 }
 
@@ -354,7 +363,8 @@ priv fn err_line(msg: str) -> bool needs { std.sys.Stdio } {
     write_out(s)
 }
 
-priv fn anvil_err_label(e: anvil.Error) -> str {
+/// Human-readable label for an `anvil.Error` (surfaced on the home card / stdout "error: world: ...").
+pub fn anvil_err_label(e: anvil.Error) -> str {
     match e {
         .Io => "I/O error",
         .Nbt => "NBT parse error",
@@ -2505,11 +2515,408 @@ priv fn anim_render_next(
     1u32
 }
 
+// ---------------------------------------------------------------------------
+// World load pipeline (reused by the CLI --world / reopened last_world start, the home screen
+// pick/recent rows and live world switching from the world chip / Studio -> World)
+// ---------------------------------------------------------------------------
+
+/// Detail message of a `gpu.GpuError`.
+priv fn gpu_err_detail(e: gpu.GpuError) -> str {
+    match e {
+        .CreateFailed(m) => m.clone(),
+        .UploadFailed(m) => m.clone(),
+        .StillFailed(m) => m.clone(),
+        .LightFailed(m) => m.clone(),
+    }
+}
+
+/// Procedural mesh-demo GPU resources (`--demo mesh` / home "Try the demo scene").
+@derive(Copy)
+priv struct MeshDemo {
+    tex_id: gpu.TexArrayId,
+    platform_id: gpu.MeshId,
+    props_id: gpu.MeshId,
+    verts: u64,
+    indices: u64,
+}
+
+/// Uploads the mesh-demo texture array + platform/props meshes into `app` and writes the
+/// "uploaded N texture layers ..." log line into `out_msg`. Call between frames.
+priv fn init_mesh_demo(app: gpu.App, mut out_msg: str) -> Result<MeshDemo, str> needs { std.mem.Arena, gpu.Vx } {
+    let rgba = build_texture_rgba()
+    let tex_id = gpu.TexArrayId { raw: 0u64 }
+    match app.texarray_create(TEX_SIZE, TEX_SIZE, TEX_LAYERS, rgba.view_of()) {
+        .Ok(t) => { tex_id = t },
+        .Err(e) => { return .Err("texture array upload failed: ${gpu_err_detail(e)}") },
+    }
+    let plat = build_platform_mesh()
+    let platform_id = gpu.MeshId { raw: 0u64 }
+    match app.mesh_upload(plat.0.view_of(), plat.1.view_of()) {
+        .Ok(m) => { platform_id = m },
+        .Err(e) => {
+            let _ = app.texarray_destroy(tex_id)
+            return .Err("platform mesh upload failed: ${gpu_err_detail(e)}")
+        },
+    }
+    let props = build_props_mesh()
+    let props_id = gpu.MeshId { raw: 0u64 }
+    match app.mesh_upload(props.0.view_of(), props.1.view_of()) {
+        .Ok(m) => { props_id = m },
+        .Err(e) => {
+            let _ = app.mesh_destroy(platform_id)
+            let _ = app.texarray_destroy(tex_id)
+            return .Err("props mesh upload failed: ${gpu_err_detail(e)}")
+        },
+    }
+    let verts: u64 = plat.0.len() + props.0.len()
+    let indices: u64 = plat.1.len() + props.1.len()
+    out_msg.push("uploaded ${TEX_LAYERS} texture layers (${TEX_SIZE}x${TEX_SIZE} sRGB), mesh ${platform_id.raw} (${plat.0.len()} verts), mesh ${props_id.raw} (${props.0.len()} verts)\n")
+    .Ok(MeshDemo { tex_id: tex_id, platform_id: platform_id, props_id: props_id, verts: verts, indices: indices })
+}
+
+/// Home-card footer "Assets: <jar>" line: the client jar for the most recent world's version
+/// when readable, else the auto-detected `.minecraft` jar, else the "not found" hint. Shortened
+/// once at startup (never rebuilt per frame).
+priv fn home_assets_line(last_world: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    let found: bool = false
+    let path: str = ""
+    if last_world.len() > 0u64 && jar_exists(last_world) {
+        let lr: Result<anvil.LevelInfo, anvil.Error> = try { .Ok(anvil.read_level_info(last_world)?) } catch {
+            e => { .Err(e) }
+        }
+        match lr {
+            .Ok(info) => {
+                if info.version_name.len() > 0u64 {
+                    match resolve_world_jar(info.version_name) {
+                        .Some(j) => {
+                            found = true
+                            path = j
+                        },
+                        .None => {},
+                    }
+                }
+            },
+            .Err(_) => {},
+        }
+    }
+    if !found {
+        match resolve_world_jar("") {
+            .Some(j) => {
+                found = true
+                path = j
+            },
+            .None => {},
+        }
+    }
+    if found { return "Assets: ${brief_text(path, 52u64)}" }
+    "Assets: not found — pass --jar"
+}
+
+/// A validated world ready to load: everything that can fail without touching the running
+/// app's GPU resources or editor state (folder resolution, level.dat, client jar, asset pack,
+/// tint lookup, region list).
+priv struct PreparedWorld {
+    root: str,
+    info: anvil.LevelInfo,
+    jar: str,
+    pack: mcdata.Pack,
+    tints: mesh.TintLookup,
+    regions: Vec<anvil.RegionFile>,
+    region_dir: str,
+}
+
+/// Runtime metadata of the loaded world (assigned into the app loop's locals on success).
+priv struct WorldRuntime {
+    world_dir: str,
+    region_dir: str,
+    world_name: str,
+    world_title: str,
+    world_jar: str,
+    pack: mcdata.Pack,
+    tint_lookup: mesh.TintLookup,
+    regions: Vec<anvil.RegionFile>,
+    world_pivot: [f32; 3],
+    region_cx: i32,
+    region_cz: i32,
+    region_anchor_y: f32,
+}
+
+/// Framing options for a world load. Initial CLI loads honor --center/--center-chunk/--fly/
+/// --camera; live switches and home picks use `world_opts_fresh` (pivot at the new player/spawn,
+/// Orbit camera with default framing, clip off, per-world editor state reset).
+@derive(Copy)
+priv struct WorldOpts {
+    radius: i32,
+    has_center: bool,
+    center_x: i64,
+    center_z: i64,
+    has_center_chunk: bool,
+    center_chunk_x: i64,
+    center_chunk_z: i64,
+    has_fly: bool,
+    fly_x: f32,
+    fly_y: f32,
+    fly_z: f32,
+    camera_arg_set: bool,
+    camera_arg: CameraMode,
+    reset_editor: bool,
+}
+
+/// Default "fresh world" options for live switches / home picks.
+priv fn world_opts_fresh(radius: i32) -> WorldOpts {
+    WorldOpts {
+        radius: radius,
+        has_center: false,
+        center_x: 0i64,
+        center_z: 0i64,
+        has_center_chunk: false,
+        center_chunk_x: 0i64,
+        center_chunk_z: 0i64,
+        has_fly: false,
+        fly_x: 0.0f32,
+        fly_y: 0.0f32,
+        fly_z: 0.0f32,
+        camera_arg_set: false,
+        camera_arg: CameraMode.Orbit,
+        reset_editor: true,
+    }
+}
+
+/// Phase 1 of a world load (no GPU / editor state touched): resolve the picked folder to a world
+/// root, read level.dat, resolve + read the client jar, build the asset pack + tint lookup and
+/// list regions. Returns a human-readable reason on failure (callers print "error: world: ...").
+priv fn prepare_world(picked: str, jar_override: str) -> Result<PreparedWorld, str> needs { std.sys.Fs, std.sys.Env } {
+    let root = anvil.resolve_world_root(picked) catch {
+        e => { return .Err("${anvil_err_label(e)} (${picked})") },
+    }
+    let info = anvil.read_level_info(root) catch {
+        e => { return .Err("level.dat: ${anvil_err_label(e)}") },
+    }
+    let jar: str = ""
+    if jar_override.len() > 0u64 {
+        if !jar_exists(jar_override) { return .Err("jar not found: ${jar_override}") }
+        jar = jar_override.clone()
+    } else {
+        match resolve_world_jar(info.version_name) {
+            .Some(p) => { jar = p },
+            .None => {
+                return .Err("could not find a client jar under %APPDATA%\\.minecraft\\versions (pass --jar <path>)")
+            },
+        }
+    }
+    let jar_bytes = std.sys.Fs.read(jar) catch {
+        std.sys.IoError { .. } => { return .Err("could not read jar: ${jar}") },
+    }
+    let pack = match mcdata.Pack.from_jar(jar_bytes.view_of()) {
+        .Ok(p) => p,
+        .Err(_) => { return .Err("not a readable client jar: ${jar}") },
+    }
+    let tints: mesh.TintLookup = mesh.TintLookup.from_tints(mcdata.Tints.from_pack(pack))
+    let regions = anvil.find_regions(root) catch {
+        e => { return .Err("regions: ${anvil_err_label(e)}") },
+    }
+    let rdir: str = anvil.region_dir_of(root)
+    .Ok(PreparedWorld {
+        root: root, info: info, jar: jar, pack: pack, tints: tints, regions: regions, region_dir: rdir,
+    })
+}
+
+/// Phase 2: install the validated world into `rs` + `q` and load the initial region. `report`
+/// receives the full human-readable load report (the same lines the startup load always printed;
+/// callers write it to stdout). On error returns the reason: the previous region's GPU meshes
+/// have already been released by `load_region`, so a failed live switch is rolled back by the
+/// caller re-preparing the previous world.
+priv fn commit_world(
+    mut rs: RegionState, app: gpu.App, mut q: QuickState, move pw: PreparedWorld, opts: WorldOpts,
+    suggest_muted: bool, lights_on: bool, st0: gpu.Stats, has_sky: bool, has_shadows: bool,
+    mut report: str,
+) -> Result<WorldRuntime, str> needs { std.sys.Fs, std.sys.Clock, std.mem.Arena, std.tasks.Tasks, gpu.Vx } {
+    let info = pw.info
+    let world_name: str = info.name.clone()
+    let world_title: str = "${info.name} · ${info.version_name}"
+    let pivot_x: f64 = if info.has_player { info.player_x } else { info.spawn_x.to_f64() }
+    let pivot_y: f64 = if info.has_player { info.player_y } else { info.spawn_y.to_f64() }
+    let pivot_z: f64 = if info.has_player { info.player_z } else { info.spawn_z.to_f64() }
+    let pivot_src: str = if info.has_player { "player" } else { "spawn" }
+    if opts.has_center {
+        pivot_x = opts.center_x.to_f32().to_f64() + 0.5f64
+        pivot_z = opts.center_z.to_f32().to_f64() + 0.5f64
+        pivot_src = "--center"
+    } else if opts.has_center_chunk {
+        pivot_x = (opts.center_chunk_x * 16i64 + 8i64).to_f32().to_f64()
+        pivot_z = (opts.center_chunk_z * 16i64 + 8i64).to_f32().to_f64()
+        pivot_src = "--center-chunk"
+    }
+    let region_anchor_y: f32 = pivot_y.to_f32()
+    // Camera orbit/iso pivot starts at the player/spawn (or --center) position; the region is
+    // centered on its chunk (or the --fly position's chunk when only --fly is given).
+    q.pivot = [pivot_x.to_f32(), region_anchor_y, pivot_z.to_f32()]
+    q.pivot_base_y = region_anchor_y
+    q.refresh_clip_label()
+    let region_cx: i32 = floor_div16(floor_to_i32(pivot_x))
+    let region_cz: i32 = floor_div16(floor_to_i32(pivot_z))
+    if opts.has_fly && !opts.has_center && !opts.has_center_chunk {
+        region_cx = floor_div16(floor_to_i32(opts.fly_x.to_f64()))
+        region_cz = floor_div16(floor_to_i32(opts.fly_z.to_f64()))
+    }
+    let world_pivot: [f32; 3] = [
+        (region_cx * 16i32 + 8i32).to_f32(), region_anchor_y, (region_cz * 16i32 + 8i32).to_f32(),
+    ]
+    // On the initial load keep the shadow/light anchor at the camera pivot (the player/spawn
+    // framing used by all existing stills); after a streaming reload it follows the new region
+    // center chunk so the shadow frustum always covers the loaded region.
+    if !opts.has_fly || opts.has_center || opts.has_center_chunk {
+        world_pivot = [pivot_x.to_f32(), region_anchor_y, pivot_z.to_f32()]
+    }
+    // Home focus targets: spawn block center and the embedded player position.
+    q.home_spawn = [info.spawn_x.to_f32() + 0.5f32, info.spawn_y.to_f32(), info.spawn_z.to_f32() + 0.5f32]
+    q.home_player = [info.player_x.to_f32(), info.player_y.to_f32(), info.player_z.to_f32()]
+    q.has_player = info.has_player
+    q.home_idx = 1u64
+
+    // Live switch / home pick: reset per-world editor state BEFORE the region load so the new
+    // world is loaded clip-off with default Orbit framing (material rules + app settings stay).
+    if opts.reset_editor {
+        q.camera_mode = CameraMode.Orbit
+        q.orbit_drag = false
+        q.dragging_slider = false
+        q.studio_drag_id = 0u32
+        q.reset_camera()
+        q.path_clear()
+        q.clip_reset_defaults()
+        q.clip_dirty = false
+        q.ui_hidden = false
+        keys_clear(mut q.keys)
+    }
+
+    let rad: i32 = opts.radius
+    let light_pivot: [f32; 3] = if opts.has_fly { [opts.fly_x, opts.fly_y, opts.fly_z] } else { q.pivot }
+    let t_load = std.sys.Clock.now()
+    match load_region(
+        mut rs, app, pw.region_dir, pw.pack, pw.tints, pw.regions, region_cx, region_cz, rad, light_pivot,
+        q.mat_rules.view_of(), q.clip_region(),
+    ) {
+        .Ok(_) => {},
+        .Err(m) => { return .Err(m) },
+    }
+    q.clip_dirty = false
+    let load_total_ms: u64 = (std.sys.Clock.now() - t_load) / 1_000_000u64
+
+    // Load report (identical lines to the original inline startup load).
+    let pxs = "${q.pivot[0u64]}"
+    let pys = "${q.pivot[1u64]}"
+    let pzs = "${q.pivot[2u64]}"
+    report.push("world: ${world_name} (${info.version_name})  root: ${pw.root}\n")
+    report.push("jar: ${pw.jar}\n")
+    report.push("pivot: (${pxs}, ${pys}, ${pzs}) ${pivot_src}, region chunk (${region_cx}, ${region_cz})\n")
+    report.push("chunks: ${rs.chunks_loaded} loaded, ${rs.chunks_meshed} meshed (radius ${rad})\n")
+    report.push("sections: ${rs.sections} total, ${rs.nonempty} non-empty\n")
+    report.push("states: ${rs.state_total} (${rs.state_opaque} opaque cubes, ${rs.state_cutout} cutout, ${rs.state_trans} translucent)\n")
+    report.push("geometry: ${rs.quads} quads, ${rs.verts} vertices, ${rs.indices} indices\n")
+    report.push("translucent: ${rs.trans_quads} quads, ${rs.trans_verts} vertices, ${rs.trans_mesh_ids.len()} meshes (${rs.state_water} water states: ${rs.trans_kinds})\n")
+    report.push("textures: ${rs.layers} layers (${rs.missing_textures} missing), ${rs.missing_models} missing models\n")
+    let lights_line: str = "lights: ${rs.lights_total} emissive blocks (${rs.light_types}), "
+    if lights_on {
+        lights_line.push("${rs.lights_uploaded} uploaded (max 64)\n")
+    } else {
+        lights_line.push("0 uploaded (disabled by --lights off)\n")
+    }
+    report.push(lights_line)
+    let water_line: str = "water: "
+    if rs.has_water {
+        water_line.push("${rs.water_blocks} blocks, level Y ${rs.water_level_y} (caustics/foam/SSR)\n")
+    } else {
+        water_line.push("none (caustics off)\n")
+    }
+    report.push(water_line)
+    report.push("metal: ${rs.metal_blocks} blocks (${rs.state_metal} states)\n")
+    report.push(shots_line(rs.shot_cands))
+    report.push(region_suggest_line(rs))
+    let post_line: str = "post: golden hour, exposure 0.56, ACES"
+    if st0.post { post_line.push(", HDR scene") } else { post_line.push(", HDR scene off") }
+    if st0.bloom { post_line.push(", bloom 1/2+1/4") } else { post_line.push(", bloom off") }
+    if has_sky { post_line.push(", sky on") } else { post_line.push(", sky off") }
+    if has_shadows { post_line.push(", shadows: on 2048") } else { post_line.push(", shadows: off") }
+    if st0.world_blend { post_line.push(", translucent water/glass on") } else { post_line.push(", translucent blend off") }
+    post_line.push("\n")
+    report.push(post_line)
+    if rs.table.missing_model_names.len() > 0u64 {
+        report.push("missing models: ")
+        let mni: u64 = 0u64
+        while mni < rs.table.missing_model_names.len() && mni < 12u64 {
+            if mni > 0u64 { report.push(", ") }
+            report.push(rs.table.missing_model_names.view_of()[mni])
+            mni += 1u64
+        }
+        if rs.table.missing_model_names.len() > 12u64 { report.push(", ...") }
+        report.push("\n")
+    }
+    report.push("load: decode ${rs.decode_ms} ms, bake ${rs.bake_ms} ms, mesh ${rs.mesh_ms} ms, upload ${rs.upload_ms} ms\n")
+    report.push(region_line(rs, region_cx, region_cz, load_total_ms))
+    if clip_active(rs.clip) { report.push(clip_line(rs, load_total_ms)) }
+    if rs.rules.len() > 0u64 {
+        let en_n: u64 = 0u64
+        let ei2: u64 = 0u64
+        while ei2 < rs.rules.len() {
+            if rs.rules.view_of()[ei2].enabled { en_n += 1u64 }
+            ei2 += 1u64
+        }
+        report.push("materials: ${rs.rules.len()} rules loaded (${en_n} enabled, ${rs.mat_ov.rules.len()} mesh overrides)\n")
+    }
+
+    // Adopt the resolved rules (connected CLI rules now carry their captured positions) and
+    // install the region inventory + texture list into the Materials tab state.
+    q.mat_rules = rs.rules.clone()
+    q.set_material_context(rs.state_counts.view_of(), rs.tex_names.view_of())
+    refresh_material_view(mut q)
+
+    // Camera: initial CLI load honors --camera / --fly; a fresh switch keeps the Orbit reset.
+    if !opts.reset_editor {
+        if opts.camera_arg_set { q.camera_mode = opts.camera_arg }
+        if opts.has_fly {
+            q.camera_mode = CameraMode.Fly
+            q.fly_pos = [opts.fly_x, opts.fly_y, opts.fly_z]
+            let (yaw, pitch) = fly_look_at(q.fly_pos, world_pivot)
+            q.fly_yaw = yaw
+            q.fly_pitch = pitch
+        } else if q.camera_mode is .Fly {
+            let (pos, yaw, pitch) = fly_from_orbit(q.pivot, q.azimuth, q.elevation_deg, q.distance)
+            q.fly_pos = pos
+            q.fly_yaw = yaw
+            q.fly_pitch = pitch
+        }
+    }
+    // Find-a-shot candidates + world-mood look suggestion for the loaded region.
+    q.set_shots(rs.shot_cands.view_of())
+    q.offer_suggestion(
+        suggest_look(region_mood_stats(rs)),
+        SuggestionGate { enabled: q.suggest_enabled, muted: suggest_muted },
+    )
+    // Top-bar world chip shows the real world name (shortened, UTF-8 safe).
+    q.set_world_name(world_name)
+    .Ok(WorldRuntime {
+        world_dir: pw.root,
+        region_dir: pw.region_dir,
+        world_name: world_name,
+        world_title: world_title,
+        world_jar: pw.jar,
+        pack: pw.pack,
+        tint_lookup: pw.tints,
+        regions: pw.regions,
+        world_pivot: world_pivot,
+        region_cx: region_cx,
+        region_cz: region_cz,
+        region_anchor_y: region_anchor_y,
+    })
+}
+
 priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.mem.Arena, std.tasks.Tasks, gpu.Vx, std.sys.Process } {
     let args = std.os.args()
     let demo: str = "mesh"
+    let has_demo_arg: bool = false
     let world_arg: str = ""
     let world_mode: bool = false
+    let home_flag: bool = false
     let jar_arg: str = ""
     let radius: i64 = 4i64
     let adapter_index: i32 = -1i32
@@ -2654,6 +3061,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             let d: str = args[ai + 1u64]
             if d == "mesh" || d == "gradient" {
                 demo = d.clone()
+                has_demo_arg = true
             } else {
                 let _ = write_out("error: --demo expects 'mesh' or 'gradient'\n")
                 return 2u8
@@ -3218,6 +3626,8 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             ai += 1u64
         } else if a == "--studio" {
             studio_flag = true
+        } else if a == "--home" {
+            home_flag = true
         } else if a == "--no-settings" {
             no_settings = true
         } else if a == "--tearing" {
@@ -3316,7 +3726,25 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     } else {
         ""
     }
-    let is_mesh: bool = demo == "mesh"
+    // Startup precedence (pure helper, tested): explicit --world > explicit --demo mesh|gradient
+    // > settings last_world (when it still exists and --home was not passed) > home screen.
+    let last_world_saved: str = if no_settings { "" } else { loaded_settings.last_world.clone() }
+    let last_world_exists: bool = last_world_saved.len() > 0u64 && jar_exists(last_world_saved)
+    let start_ctx: StartContext = StartContext {
+        has_world_arg: world_mode, has_demo_arg: has_demo_arg, home_flag: home_flag,
+        last_exists: last_world_exists,
+    }
+    let start_mode: u32 = choose_start_mode(start_ctx, demo, last_world_saved)
+    let home_mode: bool = start_mode == START_HOME
+    if start_mode == START_WORLD {
+        world_mode = true
+        if world_arg.len() == 0u64 { world_arg = last_world_saved.clone() }
+    } else if start_mode == START_DEMO_MESH {
+        demo = "mesh"
+    } else if start_mode == START_DEMO_GRADIENT {
+        demo = "gradient"
+    }
+    let is_mesh: bool = !home_mode && !world_mode && demo == "mesh"
 
     // 1. Adapter list.
     let list = gpu.adapters()
@@ -3370,7 +3798,9 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     open_msg.push(st0.adapter_name)
     open_msg.push("\"")
     open_msg.push(mode_note)
-    if world_mode {
+    if home_mode {
+        open_msg.push(", home")
+    } else if world_mode {
         open_msg.push(", world mode")
     } else {
         open_msg.push(", demo ")
@@ -3480,6 +3910,14 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         q.appearance = theme_arg.clone()
     } else if !no_settings {
         q.appearance = normalize_appearance(loaded_settings.theme).clone()
+    }
+    // System appearance: read the Windows AppsUseLightTheme flag once at startup (refreshed at
+    // the title cadence below when appearance is "system"). Recent worlds + last_world come from
+    // settings.json (skipped with --no-settings).
+    q.system_light = gpu.system_light_theme()
+    if !no_settings {
+        q.set_recents(loaded_settings.recent_worlds.view_of())
+        q.last_world = last_world_saved.clone()
     }
     q.out_dir = out_dir_arg_override.clone()
     // Still output format / samples / quality / transparent matte: CLI flag > infer from the
@@ -3696,306 +4134,105 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     // World-mood suggestion muting: an explicit --preset or --recipe counts as an explicit choice.
     let suggest_muted: bool = has_preset_arg || has_recipe_arg
 
-    // 3a. World mode: load chunks -> intern states -> bake models + textures -> mesh + upload.
+    // 3a. World mode: prepare (validation, no GPU state touched) then commit (region load +
+    // editor state). The same helpers drive live world switching and home-screen picks below.
     if world_mode {
-        world_dir = anvil.resolve_world_root(world_arg) catch {
-            e => {
-                let _ = err_line("world: ${anvil_err_label(e)} (${world_arg})")
-                app.destroy()
-                return 1u8
-            }
-        }
-        let info = anvil.read_level_info(world_dir) catch {
-            e => {
-                let _ = err_line("level.dat: ${anvil_err_label(e)}")
-                app.destroy()
-                return 1u8
-            }
-        }
-        world_name = info.name.clone()
-        world_title = "${info.name} · ${info.version_name}"
-        let pivot_x: f64 = if info.has_player { info.player_x } else { info.spawn_x.to_f64() }
-        let pivot_y: f64 = if info.has_player { info.player_y } else { info.spawn_y.to_f64() }
-        let pivot_z: f64 = if info.has_player { info.player_z } else { info.spawn_z.to_f64() }
-        let pivot_src: str = if info.has_player { "player" } else { "spawn" }
-        if has_center_arg {
-            pivot_x = center_x.to_f32().to_f64() + 0.5f64
-            pivot_z = center_z.to_f32().to_f64() + 0.5f64
-            pivot_src = "--center"
-        } else if has_center_chunk_arg {
-            pivot_x = (center_chunk_x * 16i64 + 8i64).to_f32().to_f64()
-            pivot_z = (center_chunk_z * 16i64 + 8i64).to_f32().to_f64()
-            pivot_src = "--center-chunk"
-        }
-        region_anchor_y = pivot_y.to_f32()
-        // Camera orbit/iso pivot starts at the player/spawn (or --center) position; the region
-        // is centered on its chunk (or the --fly position's chunk when only --fly is given).
-        q.pivot = [pivot_x.to_f32(), region_anchor_y, pivot_z.to_f32()]
-        q.pivot_base_y = region_anchor_y
-        q.refresh_clip_label()
-        region_cx = floor_div16(floor_to_i32(pivot_x))
-        region_cz = floor_div16(floor_to_i32(pivot_z))
-        if has_fly_arg && !has_center_arg && !has_center_chunk_arg {
-            region_cx = floor_div16(floor_to_i32(fly_x.to_f64()))
-            region_cz = floor_div16(floor_to_i32(fly_z.to_f64()))
-        }
-        world_pivot = [
-            (region_cx * 16i32 + 8i32).to_f32(),
-            region_anchor_y,
-            (region_cz * 16i32 + 8i32).to_f32(),
-        ]
-        // On the initial load keep the shadow/light anchor at the camera pivot (the player/spawn
-        // framing used by all existing stills); after a streaming reload it follows the new
-        // region center chunk so the shadow frustum always covers the loaded region.
-        if !has_fly_arg || has_center_arg || has_center_chunk_arg {
-            world_pivot = [pivot_x.to_f32(), region_anchor_y, pivot_z.to_f32()]
-        }
-        // Home focus targets: spawn block center and the embedded player position.
-        q.home_spawn = [
-            info.spawn_x.to_f32() + 0.5f32, info.spawn_y.to_f32(), info.spawn_z.to_f32() + 0.5f32,
-        ]
-        q.home_player = [info.player_x.to_f32(), info.player_y.to_f32(), info.player_z.to_f32()]
-        q.has_player = info.has_player
-        q.home_idx = 1u64
-
-        if jar_arg.len() > 0u64 {
-            if !jar_exists(jar_arg) {
-                let _ = err_line("jar not found: ${jar_arg}")
-                app.destroy()
-                return 1u8
-            }
-            world_jar = jar_arg.clone()
-        } else {
-            match resolve_world_jar(info.version_name) {
-                .Some(p) => { world_jar = p },
-                .None => {
-                    let _ = err_line("could not find a client jar under %APPDATA%\\.minecraft\\versions (pass --jar <path>)")
-                    app.destroy()
-                    return 1u8
-                },
-            }
-        }
-        let jar_bytes = std.sys.Fs.read(world_jar) catch {
-            std.sys.IoError { .. } => {
-                let _ = err_line("could not read jar: ${world_jar}")
-                app.destroy()
-                return 1u8
-            }
-        }
-        pack = match mcdata.Pack.from_jar(jar_bytes.view_of()) {
+        let pw = match prepare_world(world_arg, jar_arg) {
             .Ok(p) => p,
-            .Err(_) => {
-                let _ = err_line("not a readable client jar: ${world_jar}")
-                app.destroy()
-                return 1u8
-            },
-        }
-        // Biome grass/foliage/water tints built once from the pack colormaps + biome table.
-        tint_lookup = mesh.TintLookup.from_tints(mcdata.Tints.from_pack(pack))
-        regions = anvil.find_regions(world_dir) catch {
-            e => {
-                let _ = err_line("regions: ${anvil_err_label(e)}")
-                app.destroy()
-                return 1u8
-            }
-        }
-        region_dir = anvil.region_dir_of(world_dir)
-        let rad = radius.to_i32()
-        let light_pivot: [f32; 3] = if has_fly_arg {
-            [fly_x, fly_y, fly_z]
-        } else {
-            q.pivot
-        }
-        let t_load = std.sys.Clock.now()
-        match load_region(
-            mut rs, app, region_dir, pack, tint_lookup, regions, region_cx, region_cz, rad, light_pivot,
-            q.mat_rules.view_of(), q.clip_region(),
-        ) {
-            .Ok(_) => {},
             .Err(m) => {
-                let _ = err_line(m)
-                cleanup_meshes(app, rs.mesh_ids, rs.trans_mesh_ids, rs.tex_id)
+                let _ = err_line("world: ${m}")
                 app.destroy()
                 return 1u8
             },
         }
-        q.clip_dirty = false
-        let load_total_ms: u64 = (std.sys.Clock.now() - t_load) / 1_000_000u64
-
-        let pxs = "${q.pivot[0u64]}"
-        let pys = "${q.pivot[1u64]}"
-        let pzs = "${q.pivot[2u64]}"
-        let load_msg: str = "world: ${world_name} (${info.version_name})  root: ${world_dir}\n"
-        load_msg.push("jar: ${world_jar}\n")
-        load_msg.push("pivot: (${pxs}, ${pys}, ${pzs}) ${pivot_src}, region chunk (${region_cx}, ${region_cz})\n")
-        load_msg.push("chunks: ${rs.chunks_loaded} loaded, ${rs.chunks_meshed} meshed (radius ${rad})\n")
-        load_msg.push("sections: ${rs.sections} total, ${rs.nonempty} non-empty\n")
-        load_msg.push("states: ${rs.state_total} (${rs.state_opaque} opaque cubes, ${rs.state_cutout} cutout, ${rs.state_trans} translucent)\n")
-        load_msg.push("geometry: ${rs.quads} quads, ${rs.verts} vertices, ${rs.indices} indices\n")
-        load_msg.push("translucent: ${rs.trans_quads} quads, ${rs.trans_verts} vertices, ${rs.trans_mesh_ids.len()} meshes (${rs.state_water} water states: ${rs.trans_kinds})\n")
-        load_msg.push("textures: ${rs.layers} layers (${rs.missing_textures} missing), ${rs.missing_models} missing models\n")
-        let lights_line: str = "lights: ${rs.lights_total} emissive blocks (${rs.light_types}), "
-        if lights_on {
-            lights_line.push("${rs.lights_uploaded} uploaded (max 64)\n")
-        } else {
-            lights_line.push("0 uploaded (disabled by --lights off)\n")
+        let init_opts: WorldOpts = WorldOpts {
+            radius: radius.to_i32(),
+            has_center: has_center_arg,
+            center_x: center_x,
+            center_z: center_z,
+            has_center_chunk: has_center_chunk_arg,
+            center_chunk_x: center_chunk_x,
+            center_chunk_z: center_chunk_z,
+            has_fly: has_fly_arg,
+            fly_x: fly_x,
+            fly_y: fly_y,
+            fly_z: fly_z,
+            camera_arg_set: camera_arg_set,
+            camera_arg: camera_arg,
+            reset_editor: false,
         }
-        load_msg.push(lights_line)
-        let water_line: str = "water: "
-        if rs.has_water {
-            water_line.push("${rs.water_blocks} blocks, level Y ${rs.water_level_y} (caustics/foam/SSR)\n")
-        } else {
-            water_line.push("none (caustics off)\n")
-        }
-        load_msg.push(water_line)
-        load_msg.push("metal: ${rs.metal_blocks} blocks (${rs.state_metal} states)\n")
-        load_msg.push(shots_line(rs.shot_cands))
-        load_msg.push(region_suggest_line(rs))
-        let post_line: str = "post: golden hour, exposure 0.56, ACES"
-        if st0.post { post_line.push(", HDR scene") } else { post_line.push(", HDR scene off") }
-        if st0.bloom { post_line.push(", bloom 1/2+1/4") } else { post_line.push(", bloom off") }
-        if has_sky { post_line.push(", sky on") } else { post_line.push(", sky off") }
-        if has_shadows { post_line.push(", shadows: on 2048") } else { post_line.push(", shadows: off") }
-        if st0.world_blend { post_line.push(", translucent water/glass on") } else { post_line.push(", translucent blend off") }
-        post_line.push("\n")
-        load_msg.push(post_line)
-        if rs.table.missing_model_names.len() > 0u64 {
-            load_msg.push("missing models: ")
-            let mni: u64 = 0u64
-            while mni < rs.table.missing_model_names.len() && mni < 12u64 {
-                if mni > 0u64 { load_msg.push(", ") }
-                load_msg.push(rs.table.missing_model_names.view_of()[mni])
-                mni += 1u64
-            }
-            if rs.table.missing_model_names.len() > 12u64 {
-                load_msg.push(", ...")
-            }
-            load_msg.push("\n")
-        }
-        load_msg.push("load: decode ${rs.decode_ms} ms, bake ${rs.bake_ms} ms, mesh ${rs.mesh_ms} ms, upload ${rs.upload_ms} ms\n")
-        load_msg.push(region_line(rs, region_cx, region_cz, load_total_ms))
-        if clip_active(rs.clip) {
-            load_msg.push(clip_line(rs, load_total_ms))
-        }
-        if rs.rules.len() > 0u64 {
-            let en_n: u64 = 0u64
-            let ei2: u64 = 0u64
-            while ei2 < rs.rules.len() {
-                if rs.rules.view_of()[ei2].enabled { en_n += 1u64 }
-                ei2 += 1u64
-            }
-            load_msg.push("materials: ${rs.rules.len()} rules loaded (${en_n} enabled, ${rs.mat_ov.rules.len()} mesh overrides)\n")
-        }
-        let _ = write_out(load_msg)
-
-        // CLI --mat rules: a connected capture with an empty position list means the seed matched
-        // no block of the loaded region -> report and exit 2.
-        let ck: u64 = persisted_rule_count
-        while ck < rs.rules.len() {
-            let rr = rs.rules.view_of()[ck].clone()
-            if rr.scope_kind is .Connected && rr.positions.len() == 0u64 {
-                let _ = err_line("--mat: connected rule for '${rr.selector}' found no block at seed (${rr.seed_x}, ${rr.seed_y}, ${rr.seed_z})")
+        let world_report: str = ""
+        match commit_world(
+            mut rs, app, mut q, move pw, init_opts, suggest_muted, lights_on, st0, has_sky, has_shadows,
+            mut world_report,
+        ) {
+            .Ok(rt) => {
+                world_dir = rt.world_dir
+                region_dir = rt.region_dir
+                world_name = rt.world_name
+                world_title = rt.world_title
+                world_jar = rt.world_jar
+                pack = rt.pack
+                tint_lookup = rt.tint_lookup
+                regions = rt.regions
+                world_pivot = rt.world_pivot
+                region_cx = rt.region_cx
+                region_cz = rt.region_cz
+                region_anchor_y = rt.region_anchor_y
+                let _ = write_out(world_report)
+                // CLI --mat rules: a connected capture with an empty position list means the seed
+                // matched no block of the loaded region -> report and exit 2.
+                let ck: u64 = persisted_rule_count
+                while ck < rs.rules.len() {
+                    let rr = rs.rules.view_of()[ck].clone()
+                    if rr.scope_kind is .Connected && rr.positions.len() == 0u64 {
+                        let _ = err_line("--mat: connected rule for '${rr.selector}' found no block at seed (${rr.seed_x}, ${rr.seed_y}, ${rr.seed_z})")
+                        cleanup_meshes(app, rs.mesh_ids, rs.trans_mesh_ids, rs.tex_id)
+                        app.destroy()
+                        return 2u8
+                    }
+                    ck += 1u64
+                }
+                // Find a shot: frame candidate N (1-based) from `--shot N`.
+                if has_shot_arg {
+                    let want: u64 = shot_arg.to_u64() - 1u64
+                    if shot_arg >= 1i64 && want < q.shot_n {
+                        q.apply_shot(want)
+                    } else {
+                        let _ = err_line("--shot ${shot_arg}: only ${q.shot_n} shot candidates in the loaded region")
+                        cleanup_meshes(app, rs.mesh_ids, rs.trans_mesh_ids, rs.tex_id)
+                        app.destroy()
+                        return 2u8
+                    }
+                }
+                // Successful load: remember the world root (settings last_world + recent worlds).
+                q.record_recent(world_dir, world_name)
+            },
+            .Err(m) => {
+                let _ = err_line("world: ${m}")
                 cleanup_meshes(app, rs.mesh_ids, rs.trans_mesh_ids, rs.tex_id)
                 app.destroy()
-                return 2u8
-            }
-            ck += 1u64
-        }
-        // Adopt the resolved rules (connected CLI rules now carry their captured positions) and
-        // install the region inventory + texture list into the Materials tab state.
-        q.mat_rules = rs.rules.clone()
-        q.set_material_context(rs.state_counts.view_of(), rs.tex_names.view_of())
-        refresh_material_view(mut q)
-
-        // Initial camera mode from --camera / --fly (after q.pivot / world_pivot are known).
-        if camera_arg_set {
-            q.camera_mode = camera_arg
-        }
-        if has_fly_arg {
-            q.camera_mode = CameraMode.Fly
-            q.fly_pos = [fly_x, fly_y, fly_z]
-            let (yaw, pitch) = fly_look_at(q.fly_pos, world_pivot)
-            q.fly_yaw = yaw
-            q.fly_pitch = pitch
-        } else if q.camera_mode is .Fly {
-            let (pos, yaw, pitch) = fly_from_orbit(q.pivot, q.azimuth, q.elevation_deg, q.distance)
-            q.fly_pos = pos
-            q.fly_yaw = yaw
-            q.fly_pitch = pitch
-        }
-        // Find a shot: store the ranked candidates in QuickState (chip label, Studio list) and
-        // optionally frame candidate N (1-based) from `--shot N`.
-        q.set_shots(rs.shot_cands.view_of())
-        // World-mood look suggestion: offer the suggested look for this region (chip + Studio row).
-        q.offer_suggestion(
-            suggest_look(region_mood_stats(rs)),
-            SuggestionGate { enabled: q.suggest_enabled, muted: suggest_muted },
-        )
-        if has_shot_arg {
-            let want: u64 = shot_arg.to_u64() - 1u64
-            if shot_arg >= 1i64 && want < q.shot_n {
-                q.apply_shot(want)
-            } else {
-                let _ = err_line("--shot ${shot_arg}: only ${q.shot_n} shot candidates in the loaded region");
-                cleanup_meshes(app, rs.mesh_ids, rs.trans_mesh_ids, rs.tex_id);
-                app.destroy();
-                return 2u8;
-            }
+                return 1u8
+            },
         }
     } else if is_mesh {
         // 3b. Mesh demo uploads: procedural texture array + two static meshes (between frames).
-        let rgba = build_texture_rgba()
-        tex_id = app.texarray_create(TEX_SIZE, TEX_SIZE, TEX_LAYERS, rgba.view_of()) catch {
-            e => {
-                let detail: str = match e {
-                    .CreateFailed(m) => m,
-                    .UploadFailed(m) => m,
-                    .StillFailed(m) => m, .LightFailed(m) => m,
-                }
-                let msg: str = "error: texture array upload failed: "
-                msg.push(detail)
-                msg.push("\n")
-                let _ = write_out(msg)
+        let demo_msg: str = ""
+        match init_mesh_demo(app, mut demo_msg) {
+            .Ok(d) => {
+                tex_id = d.tex_id
+                platform_id = d.platform_id
+                props_id = d.props_id
+                total_verts = d.verts
+                total_indices = d.indices
+                let _ = write_out(demo_msg)
+            },
+            .Err(m) => {
+                let _ = err_line(m)
                 app.destroy()
                 return 1u8
-            }
+            },
         }
-        let plat = build_platform_mesh()
-        platform_id = app.mesh_upload(plat.0.view_of(), plat.1.view_of()) catch {
-            e => {
-                let detail: str = match e {
-                    .CreateFailed(m) => m,
-                    .UploadFailed(m) => m,
-                    .StillFailed(m) => m, .LightFailed(m) => m,
-                }
-                let msg: str = "error: platform mesh upload failed: "
-                msg.push(detail)
-                msg.push("\n")
-                let _ = write_out(msg)
-                app.destroy()
-                return 1u8
-            }
-        }
-        let props = build_props_mesh()
-        props_id = app.mesh_upload(props.0.view_of(), props.1.view_of()) catch {
-            e => {
-                let detail: str = match e {
-                    .CreateFailed(m) => m,
-                    .UploadFailed(m) => m,
-                    .StillFailed(m) => m, .LightFailed(m) => m,
-                }
-                let msg: str = "error: props mesh upload failed: "
-                msg.push(detail)
-                msg.push("\n")
-                let _ = write_out(msg)
-                app.destroy()
-                return 1u8
-            }
-        }
-        total_verts = plat.0.len() + props.0.len()
-        total_indices = plat.1.len() + props.1.len()
-        let upload_msg: str = "uploaded ${TEX_LAYERS} texture layers (${TEX_SIZE}x${TEX_SIZE} sRGB), mesh ${platform_id.raw} (${plat.0.len()} verts), mesh ${props_id.raw} (${props.0.len()} verts)\n"
-        let _ = write_out(upload_msg)
     }
 
     // 4. Render loop.
@@ -4046,15 +4283,25 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     let light_picks: Vec<LightPick> = Vec.with_capacity<LightPick>(rs.light_cands.len())
     let frame_lights: Vec<gpu.Light> = Vec.with_capacity<gpu.Light>(LIGHT_UPLOAD_MAX)
     let status_left: str = ""
+    // Home screen state + footer "Assets: ..." line (built once; hidden when not on home).
+    let hs: HomeState = HomeState.new()
+    let assets_line: str = if home_mode { home_assets_line(last_world_saved) } else { "" }
 
     while running {
-        // Layout for hit-testing the events of this frame (only the world editor handles events;
-        // skipping it in demo modes also keeps those loops allocation-free).
+        // Layout for hit-testing the events of this frame (only the world editor and the home
+        // screen handle events; skipping it in demo modes also keeps those loops allocation-free).
         let lo_events: Option<QuickLayout> = if world_mode {
             Option.Some(QuickLayout.compute(app, q, cur_w.to_f32(), cur_h.to_f32()))
         } else {
             Option.None
         }
+        let lo_home: HomeLayout = if home_mode {
+            home_layout(cur_w.to_f32(), cur_h.to_f32(), hs.error_show.len() > 0u64, q.recent_worlds.len())
+        } else {
+            home_layout(0.0f32, 0.0f32, false, 0u64)
+        }
+        let home_action: HomeAction = HomeAction.None
+        let home_act_set: bool = false
         let events = app.poll()
         let ei: u64 = 0u64
         while ei < events.len() {
@@ -4086,9 +4333,214 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                     .None => {},
                 }
             }
+            if running && home_mode {
+                let ha: HomeAction = home_on_event(mut hs, ev, lo_home)
+                match ha {
+                    .None => {},
+                    _ => {
+                        if !home_act_set {
+                            home_action = ha
+                            home_act_set = true
+                        }
+                    },
+                }
+            }
             ei += 1u64
         }
         if app.should_quit() { running = false }
+        if !running { break }
+        // --- Pending world loads / mode switches (home actions, world chip, Studio "Open
+        //     world…", recent rows, drag & drop). Runs between frames so the modal folder picker
+        //     blocks cleanly and the next frame already renders the new world / demo. ---
+        let load_target: str = ""
+        let home_remove_idx: i64 = -1i64
+        if home_mode {
+            match home_action {
+                .OpenFolder => {
+                    match app.open_folder_dialog("Open a Minecraft world") {
+                        .Some(p) => { load_target = p },
+                        .None => {},
+                    }
+                },
+                .OpenRecent { idx } => {
+                    if idx < q.recent_worlds.len() {
+                        let p: str = q.recent_worlds.view_of()[idx].clone()
+                        if jar_exists(p) {
+                            load_target = p
+                        } else {
+                            let msg: str = "World folder not found: ${p}"
+                            hs.set_error(msg)
+                            let _ = err_line("world: ${msg}")
+                            home_remove_idx = idx.to_i64()
+                        }
+                    }
+                },
+                .OpenDemo => {
+                    let demo_msg: str = ""
+                    match init_mesh_demo(app, mut demo_msg) {
+                        .Ok(d) => {
+                            tex_id = d.tex_id
+                            platform_id = d.platform_id
+                            props_id = d.props_id
+                            total_verts = d.verts
+                            total_indices = d.indices
+                            let _ = write_out(demo_msg)
+                            home_mode = false
+                            is_mesh = true
+                            let _ = app.set_title("Voxel · demo mesh")
+                        },
+                        .Err(m) => {
+                            let _ = err_line(m)
+                            hs.set_error(m)
+                        },
+                    }
+                },
+                .None => {},
+            }
+        } else if world_mode {
+            let want_dialog: bool = q.open_world_requested
+            q.open_world_requested = false
+            if q.pending_world_path.len() > 0u64 {
+                load_target = q.pending_world_path.clone()
+                q.pending_world_path = ""
+                want_dialog = false
+            }
+            if want_dialog && load_target.len() == 0u64 {
+                // World chip click / Studio "Open world…": release capture, then modal picker.
+                let _ = app.set_mouse_capture(false)
+                q.orbit_drag = false
+                q.dragging_slider = false
+                match app.open_folder_dialog("Open a Minecraft world") {
+                    .Some(p) => { load_target = p },
+                    .None => {},
+                }
+            }
+        }
+        if home_remove_idx >= 0i64 {
+            q.remove_recent(home_remove_idx.to_u64())
+        }
+        // Drag & drop anywhere: a dropped folder triggers the same load path (home pick or live
+        // switch); a dropped file is passed through and reported as not a world inline.
+        match app.take_dropped_path() {
+            .Some(dp) => { load_target = dp },
+            .None => {},
+        }
+        if load_target.len() > 0u64 {
+            // Live world load: prepare (validate; nothing touched on failure) -> commit (region
+            // load + reset per-world editor state). Failure keeps the old world (rolled back by
+            // re-preparing it) or stays on home with the anvil reason inline.
+            let old_name: str = world_name.clone()
+            let old_root: str = world_dir.clone()
+            let old_jar: str = world_jar.clone()
+            let t_sw0 = std.sys.Clock.now()
+            match prepare_world(load_target, "") {
+                .Ok(pw) => {
+                    let sw_opts: WorldOpts = world_opts_fresh(radius.to_i32())
+                    let sw_report: str = ""
+                    match commit_world(
+                        mut rs, app, mut q, move pw, sw_opts, suggest_muted, lights_on, st0, has_sky,
+                        has_shadows, mut sw_report,
+                    ) {
+                        .Ok(rt) => {
+                            world_dir = rt.world_dir
+                            region_dir = rt.region_dir
+                            world_name = rt.world_name
+                            world_title = rt.world_title
+                            world_jar = rt.world_jar
+                            pack = rt.pack
+                            tint_lookup = rt.tint_lookup
+                            regions = rt.regions
+                            world_pivot = rt.world_pivot
+                            region_cx = rt.region_cx
+                            region_cz = rt.region_cz
+                            region_anchor_y = rt.region_anchor_y
+                            let sw_ms: u64 = (std.sys.Clock.now() - t_sw0) / 1_000_000u64
+                            if home_mode {
+                                home_mode = false
+                                world_mode = true
+                                is_mesh = false
+                                hs.clear_error()
+                                let hl: str = "home: opening world ${world_name} (${sw_ms} ms)\n"
+                                let _ = write_out(hl)
+                            } else {
+                                let line: str = "world switched: ${old_name} -> ${world_name} (${sw_ms} ms)\n"
+                                let _ = write_out(line)
+                                q.show_toast("Opened ${brief_text(world_name, 28u64)}", true, 2.5f32)
+                            }
+                            t_start = std.sys.Clock.now()
+                            last_title_ns = t_start
+                            title_window_start = t_start
+                            title_frames = 0u64
+                            status_left = ""
+                            studio_info_dirty = true
+                            studio_info_focus = [1.0e9f32, 1.0e9f32, 1.0e9f32]
+                            let _ = write_out(sw_report)
+                            // Successful load: last_world + recent worlds (settings_rev persists).
+                            q.record_recent(world_dir, world_name)
+                        },
+                        .Err(m) => {
+                            let _ = err_line("world: ${m}")
+                            if home_mode {
+                                let shown: str = "Could not open world: ${m}"
+                                hs.set_error(shown)
+                            } else {
+                                q.show_toast("Could not open world", false, 3.0f32)
+                                // Roll back: reload the previous world into the freed region.
+                                if old_root.len() > 0u64 {
+                                    match prepare_world(old_root, old_jar) {
+                                        .Ok(opw) => {
+                                            let rr: str = ""
+                                            match commit_world(
+                                                mut rs, app, mut q, move opw, world_opts_fresh(radius.to_i32()),
+                                                suggest_muted, lights_on, st0, has_sky, has_shadows, mut rr,
+                                            ) {
+                                                .Ok(rt2) => {
+                                                    world_dir = rt2.world_dir
+                                                    region_dir = rt2.region_dir
+                                                    world_name = rt2.world_name
+                                                    world_title = rt2.world_title
+                                                    world_jar = rt2.world_jar
+                                                    pack = rt2.pack
+                                                    tint_lookup = rt2.tint_lookup
+                                                    regions = rt2.regions
+                                                    world_pivot = rt2.world_pivot
+                                                    region_cx = rt2.region_cx
+                                                    region_cz = rt2.region_cz
+                                                    region_anchor_y = rt2.region_anchor_y
+                                                    let _ = write_out(rr)
+                                                    studio_info_dirty = true
+                                                    studio_info_focus = [1.0e9f32, 1.0e9f32, 1.0e9f32]
+                                                },
+                                                .Err(m2) => {
+                                                    let _ = err_line("world: ${m2}")
+                                                    fail_msg = "world reload failed"
+                                                    exit_code = 3u8
+                                                    running = false
+                                                },
+                                            }
+                                        },
+                                        .Err(m2) => {
+                                            let _ = err_line("world: ${m2}")
+                                            fail_msg = "world reload failed"
+                                            exit_code = 3u8
+                                            running = false
+                                        },
+                                    }
+                                }
+                            }
+                        },
+                    }
+                },
+                .Err(m) => {
+                    let _ = err_line("world: ${m}")
+                    if home_mode {
+                        hs.set_error(m)
+                    } else {
+                        q.show_toast("Could not open world", false, 3.0f32)
+                    }
+                },
+            }
+        }
         if !running { break }
         if max_frames > 0u64 && frames_done >= max_frames { break }
 
@@ -4360,7 +4812,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             if !q.ui_hidden {
                 let lo = QuickLayout.compute(app, q, cur_w.to_f32(), cur_h.to_f32())
                 ui_batch.clear()
-                let theme: Theme = theme_for(resolve_theme_name(q.appearance))
+                let theme: Theme = theme_for(resolve_theme_name(q.appearance, q.system_light))
                 if q.studio {
                     draw_studio(app, theme, mut ui_batch, mut q, lo, status_left, "Auto quality: High", studio_info)
                 } else {
@@ -4368,6 +4820,16 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 }
                 let _ = app.ui_draw(ui_batch)
             }
+        } else if home_mode {
+            // Home / empty state: gradient demo backdrop + centered themed card drawn with the UI
+            // batch in the same frame (no world / GPU meshes required). Same System/Light/Dark
+            // theme resolution as the world UI.
+            let _ = app.draw(elapsed_s);
+            let hl: HomeLayout = home_layout(cur_w.to_f32(), cur_h.to_f32(), hs.error_show.len() > 0u64, q.recent_worlds.len())
+            ui_batch.clear()
+            let theme: Theme = theme_for(resolve_theme_name(q.appearance, q.system_light))
+            draw_home(app, theme, mut ui_batch, hs, hl, q.recent_labels.view_of(), q.recent_short.view_of(), assets_line)
+            let _ = app.ui_draw(ui_batch)
         } else if !is_mesh {
             let _ = app.draw(elapsed_s)
         } else {
@@ -4841,9 +5303,18 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             last_title_ns = now2
             title_window_start = now2
             title_frames = 0u64
+            // System appearance follows Windows live: re-read AppsUseLightTheme at the same
+            // twice-a-second cadence while appearance is "system" (one cheap registry read).
+            if normalize_appearance(q.appearance) == "system" {
+                let sl: i32 = gpu.system_light_theme()
+                if sl != q.system_light {
+                    q.system_light = sl
+                    studio_info_dirty = true
+                }
+            }
             // Studio read-only info strings: rebuilt only when world/presentation state changed
             // or the camera focus actually moved (idle = zero string builds).
-            if q.studio {
+            if world_mode && q.studio {
                 let f = camera_focus(q.camera_mode, q.pivot, q.fly_pos)
                 let moved: bool = studio_info_dirty || fabs_f(f[0u64] - studio_info_focus[0u64]) > 0.02f32
                     || fabs_f(f[1u64] - studio_info_focus[1u64]) > 0.02f32
@@ -4949,6 +5420,8 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         summary.push(" verts, ")
         summary.push_u64(total_indices)
         summary.push(" indices, shadowed world PSO, HDR post")
+    } else if home_mode {
+        summary.push(", home screen, gradient backdrop + UI card")
     } else {
         summary.push(", demo gradient, gradient shader")
     }

@@ -3,6 +3,10 @@
 // the WndProc fills while vx_app_poll drains it. No GDI painting: D3D12 owns the client area.
 #include "vx_internal.h"
 
+#include <objbase.h>
+#include <shobjidl.h>
+#include <winreg.h>
+
 static INIT_ONCE g_win_once = INIT_ONCE_STATIC_INIT;
 static bool g_class_ready = false;
 
@@ -258,6 +262,30 @@ static LRESULT CALLBACK vx_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if ((wp & 0xFFF0u) == SC_KEYMENU) return 0;
         return DefWindowProcW(hwnd, msg, wp, lp);
 
+    case WM_DROPFILES: {
+        // Drag & drop: keep the first dropped path (UTF-8, safely truncated) for the next poll.
+        HDROP hd = (HDROP)(void *)wp;
+        wchar_t wpath[1024];
+        UINT n = DragQueryFileW(hd, 0u, wpath, 1024u);
+        if (n > 0u && n < 1024u) {
+            char utf8[2048];
+            int m = WideCharToMultiByte(CP_UTF8, 0u, wpath, (int)n, utf8, (int)sizeof(utf8) - 1, NULL, NULL);
+            if (m > 0) {
+                utf8[m] = '\0';
+                size_t len = (size_t)m;
+                if (len >= sizeof(a->drop_path)) {
+                    len = sizeof(a->drop_path) - 1u;
+                    while (len > 0u && ((unsigned char)utf8[len] & 0xC0u) == 0x80u) len--;
+                }
+                memcpy(a->drop_path, utf8, len);
+                a->drop_path[len] = '\0';
+                a->drop_pending = true;
+            }
+        }
+        DragFinish(hd);
+        return 0;
+    }
+
     default:
         return DefWindowProcW(hwnd, msg, wp, lp);
     }
@@ -308,6 +336,7 @@ bool vx_win32_create_window(VxApp *a, const char *title_utf8, uint32_t w, uint32
         return false;
     }
     a->hwnd = hwnd;
+    (void)DragAcceptFiles(hwnd, TRUE);
 
     RECT cr;
     if (GetClientRect(hwnd, &cr)) {
@@ -466,4 +495,124 @@ bool vx_clipboard_copy_png(const uint8_t *bytes, size_t len) {
     }
     CloseClipboard();
     return ok;
+}
+
+// ---------------------------------------------------------------------------
+// World picker dialog, System theme lookup, drag-drop path poll
+// ---------------------------------------------------------------------------
+
+// Copies a UTF-8 string into a fixed output buffer, NUL-terminated and truncated on a code-point
+// boundary (never splits a multi-byte sequence).
+static void copy_utf8_out(char *out, size_t out_cap, const char *src) {
+    if (!out || out_cap == 0u) return;
+    out[0] = '\0';
+    if (!src) return;
+    size_t n = strlen(src);
+    if (n >= out_cap) {
+        n = out_cap - 1u;
+        while (n > 0u && ((unsigned char)src[n] & 0xC0u) == 0x80u) n--;
+    }
+    if (n > 0u) memcpy(out, src, n);
+    out[n] = '\0';
+}
+
+// Test hook: VOXEL_TEST_WORLD_PICK=<path> makes vx_open_folder_dialog return <path> as if the
+// user had picked it (no dialog is shown). Unset/empty disables the hook.
+static bool test_world_pick(char *out_utf8, size_t out_cap) {
+    wchar_t wpath[1024];
+    DWORD n = GetEnvironmentVariableW(L"VOXEL_TEST_WORLD_PICK", wpath, 1024u);
+    if (n == 0u || n >= 1024u) return false;
+    char utf8[3072];
+    int m = WideCharToMultiByte(CP_UTF8, 0u, wpath, (int)n, utf8, (int)sizeof(utf8), NULL, NULL);
+    if (m <= 0) return false;
+    utf8[m < (int)sizeof(utf8) ? m : (int)sizeof(utf8) - 1] = '\0';
+    copy_utf8_out(out_utf8, out_cap, utf8);
+    return out_utf8 && out_utf8[0] != '\0';
+}
+
+// Modal folder picker: IFileOpenDialog (FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM |
+// FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR), owner = the app window. On OK the picked folder's
+// filesystem path is written to out_utf8 as UTF-8 (NUL-terminated, safely truncated). Returns
+// false on cancel/error. Blocks the UI thread while open (the frame loop pauses).
+bool vx_open_folder_dialog(uint64_t handle, const char *title_utf8, char *out_utf8, size_t out_cap) {
+    if (out_utf8 && out_cap > 0u) out_utf8[0] = '\0';
+    if (!out_utf8 || out_cap == 0u) return false;
+    if (test_world_pick(out_utf8, out_cap)) return true;
+
+    VxApp *a = (VxApp *)(uintptr_t)handle;
+    HWND owner = (a && a->hwnd && IsWindow(a->hwnd)) ? a->hwnd : NULL;
+
+    HRESULT init_hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    bool did_init = SUCCEEDED(init_hr);
+    if (FAILED(init_hr) && init_hr != RPC_E_CHANGED_MODE) return false;
+
+    // Well-known GUIDs (avoids depending on uuid.lib / IID_PPV_ARGS macros in C).
+    static const CLSID clsid_file_open_dialog = {
+        0xDC1C5A9Cu, 0xE88Au, 0x4ddeu, {0xA5u, 0xA1u, 0x60u, 0xF8u, 0x2Au, 0x20u, 0xAEu, 0xF7u}
+    };
+    static const IID iid_file_open_dialog = {
+        0xd57c7288u, 0xd4adu, 0x4768u, {0xbeu, 0x02u, 0x9du, 0x96u, 0x95u, 0x32u, 0xd9u, 0x60u}
+    };
+
+    bool ok = false;
+    IFileOpenDialog *dlg = NULL;
+    HRESULT hr = CoCreateInstance(&clsid_file_open_dialog, NULL, CLSCTX_INPROC_SERVER,
+                                  &iid_file_open_dialog, (void **)&dlg);
+    if (SUCCEEDED(hr) && dlg) {
+        DWORD opts = 0u;
+        if (SUCCEEDED(dlg->lpVtbl->GetOptions(dlg, &opts))) {
+            opts = opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR;
+            (void)dlg->lpVtbl->SetOptions(dlg, opts);
+        }
+        wchar_t wtitle[256];
+        if (utf8_to_wide(title_utf8, wtitle, 256)) {
+            (void)dlg->lpVtbl->SetTitle(dlg, wtitle);
+        }
+        hr = dlg->lpVtbl->Show(dlg, owner);
+        if (SUCCEEDED(hr)) {
+            IShellItem *item = NULL;
+            if (SUCCEEDED(dlg->lpVtbl->GetResult(dlg, &item)) && item) {
+                PWSTR wpath = NULL;
+                if (SUCCEEDED(item->lpVtbl->GetDisplayName(item, SIGDN_FILESYSPATH, &wpath)) && wpath) {
+                    char utf8[4096];
+                    int m = WideCharToMultiByte(CP_UTF8, 0u, wpath, -1, utf8, (int)sizeof(utf8), NULL, NULL);
+                    if (m > 0) {
+                        utf8[sizeof(utf8) - 1u] = '\0';
+                        copy_utf8_out(out_utf8, out_cap, utf8);
+                        ok = out_utf8[0] != '\0';
+                    }
+                    CoTaskMemFree(wpath);
+                }
+                item->lpVtbl->Release(item);
+            }
+        }
+        dlg->lpVtbl->Release(dlg);
+    }
+    if (did_init) CoUninitialize();
+    return ok;
+}
+
+// Reads HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\AppsUseLightTheme:
+// returns 1 for the light app theme, 0 for dark, -1 when the value is missing/unreadable.
+int32_t vx_system_light_theme(void) {
+    DWORD value = 0u;
+    DWORD size = (DWORD)sizeof(value);
+    LONG r = RegGetValueW(HKEY_CURRENT_USER,
+                          L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                          L"AppsUseLightTheme", RRF_RT_REG_DWORD, NULL, &value, &size);
+    if (r != ERROR_SUCCESS) return -1;
+    return value != 0u ? 1 : 0;
+}
+
+// Polls the first path dropped on the window since the last call (WM_DROPFILES). Copies the
+// UTF-8 path into out_utf8 (NUL-terminated, safely truncated) and clears the pending drop.
+bool vx_take_dropped_path(uint64_t handle, char *out_utf8, size_t out_cap) {
+    if (out_utf8 && out_cap > 0u) out_utf8[0] = '\0';
+    if (!out_utf8 || out_cap == 0u) return false;
+    VxApp *a = (VxApp *)(uintptr_t)handle;
+    if (!a || !a->drop_pending) return false;
+    copy_utf8_out(out_utf8, out_cap, a->drop_path);
+    a->drop_pending = false;
+    a->drop_path[0] = '\0';
+    return out_utf8[0] != '\0';
 }

@@ -2626,6 +2626,23 @@ pub fn apply_fx(rig: LightRig, layer: u64) -> LightRig {
 pub struct QuickState {
     /// Active look id ("golden_hour" by default) shown in the top-bar chip.
     pub look_id: str,
+    // --- World picker / recent worlds (app/home.blood, settings.json) ---
+    /// Cached top-bar world chip label ("<World Name> ▾", shortened to ~24 bytes, UTF-8 safe).
+    pub world_label: str,
+    /// Set by clicking the top-bar world chip (Quick & Studio) or Studio → World "Open world…":
+    /// the app loop opens the native folder picker and loads the picked world live.
+    pub open_world_requested: bool,
+    /// Set by a Studio recent-world row (drained by the app loop, which loads that path live).
+    pub pending_world_path: str,
+    /// Recent world root paths (most recent first, max 8) + cached display labels/paths for the
+    /// home card and Studio → World rows (pre-shortened, never rebuilt per frame).
+    pub recent_worlds: Vec<str>,
+    pub recent_labels: Vec<str>,
+    pub recent_short: Vec<str>,
+    /// Most recent successfully loaded world root (settings `last_world`; "" = none).
+    pub last_world: str,
+    /// Windows AppsUseLightTheme flag cached for "System" appearance: 1 light, 0 dark, -1 unknown.
+    pub system_light: i32,
     // --- World-mood look suggestion (M20) ---
     /// Suggested look id for the loaded world's block mix (empty until a region is loaded or
     /// after the user picks any look/preset).
@@ -2867,6 +2884,14 @@ pub struct QuickState {
 pub fn QuickState.new() -> QuickState {
     QuickState {
         look_id: "golden_hour",
+        world_label: "Open world ▾",
+        open_world_requested: false,
+        pending_world_path: "",
+        recent_worlds: Vec.new<str>(),
+        recent_labels: Vec.new<str>(),
+        recent_short: Vec.new<str>(),
+        last_world: "",
+        system_light: -1i32,
         suggested_look: "",
         suggestion_active: false,
         suggestion_txt: "",
@@ -3351,7 +3376,7 @@ pub fn QuickLayout.compute(app: gpu.App, q: QuickState, w: f32, h: f32) -> Quick
     let mark = Rect.new(16.0f32, 14.0f32, 20.0f32, 20.0f32)
     let word_x: f32 = 44.0f32
     let (word_w, _) = app.text_size("Voxel", 15.0f32, gpu.TEXT_SEMIBOLD)
-    let world_label: str = "Christmas Island ▾"
+    let world_label: str = q.world_label.clone()
     let world_w: f32 = chip_width(app, world_label)
     let world_x: f32 = word_x + word_w + 18.0f32
     let world_chip = Rect.new(world_x, 10.0f32, world_w, CHIP_H)
@@ -3467,6 +3492,19 @@ pub fn QuickLayout.compute(app: gpu.App, q: QuickState, w: f32, h: f32) -> Quick
         panel: panel,
         panel_view: panel_view,
     }
+}
+
+/// Top-bar world chip label for a world display name: shortened to ~24 bytes on a UTF-8 code
+/// point boundary with a trailing ellipsis, then " ▾" ("Skyfrost Tree - Floating… ▾"). Falls back
+/// to "Open world ▾" when no world name is known. Call on world load/switch only (allocates).
+pub fn world_chip_label(name: str) -> str {
+    if name.len() == 0u64 { return "Open world ▾" }
+    "${brief_text(name, 24u64)} ▾"
+}
+
+/// Sets the cached top-bar world chip label from a world display name.
+pub fn QuickState.set_world_name(mut q: QuickState, name: str) {
+    q.world_label = world_chip_label(name)
 }
 
 /// Top-bar look chip label ("Golden Hour ▾", …).
@@ -3601,6 +3639,9 @@ pub fn QuickState.on_event(
                     q.set_studio(false)
                 } else if hit(lo.studio_toggle, q.mouse_x, q.mouse_y) {
                     q.set_studio(true)
+                } else if hit(lo.world_chip, q.mouse_x, q.mouse_y) {
+                    // World chip (Quick & Studio): open the native folder picker -> live switch.
+                    q.open_world_requested = true
                 } else if hit(lo.look_chip, q.mouse_x, q.mouse_y) {
                     q.next_look(presets)
                 } else if hit(lo.render_btn, q.mouse_x, q.mouse_y) {
@@ -3799,8 +3840,8 @@ pub fn draw_topbar(
     ui_rect(mut b, lo.mark.x + 8.0f32, lo.mark.y + 8.0f32, 4.0f32, 4.0f32, th.accent)
     ui_text_left_mid(app, mut b, lo.wordmark_x, TOPBAR_H * 0.5f32, "Voxel", 15.0f32, gpu.TEXT_SEMIBOLD, th.text1)
 
-    // World chip (static quiet chip) + look preset chip (cycles looks).
-    chip(app, th, mut b, lo.world_chip.x, lo.world_chip.y, lo.world_chip.w, lo.world_chip.h, "Christmas Island ▾", ChipState { hovered: hovered(q, lo.world_chip), active: false })
+    // World chip (shows the loaded world's name; click opens the folder picker) + look chip.
+    chip(app, th, mut b, lo.world_chip.x, lo.world_chip.y, lo.world_chip.w, lo.world_chip.h, q.world_label, ChipState { hovered: hovered(q, lo.world_chip), active: false })
     let look_lbl: str = look_chip_label(q)
     chip(app, th, mut b, lo.look_chip.x, lo.look_chip.y, lo.look_chip.w, lo.look_chip.h, look_lbl, ChipState { hovered: hovered(q, lo.look_chip), active: true })
 

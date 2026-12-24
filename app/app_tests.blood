@@ -3019,19 +3019,19 @@ test "theme resolve: System resolves to dark today, Dark/Light explicit" {
     assert normalize_appearance("DARK") == "dark"
     assert normalize_appearance("light") == "light"
     assert normalize_appearance("neon") == "system"
-    assert resolve_theme_name("system") == "dark"
-    assert resolve_theme_name("dark") == "dark"
-    assert resolve_theme_name("light") == "light"
-    assert resolve_theme_name("garbage") == "dark"
-    assert !theme_for(resolve_theme_name("system")).light
-    assert !theme_for(resolve_theme_name("dark")).light
-    assert theme_for(resolve_theme_name("light")).light
-    assert appearance_summary("system") == "Dark (System)"
-    assert appearance_summary("dark") == "Dark"
-    assert appearance_summary("light") == "Light"
+    assert resolve_theme_name("system", 0i32) == "dark"
+    assert resolve_theme_name("dark", 0i32) == "dark"
+    assert resolve_theme_name("light", 0i32) == "light"
+    assert resolve_theme_name("garbage", 0i32) == "dark"
+    assert !theme_for(resolve_theme_name("system", 0i32)).light
+    assert !theme_for(resolve_theme_name("dark", 1i32)).light
+    assert theme_for(resolve_theme_name("light", 0i32)).light
+    assert appearance_summary("system", 0i32) == "Dark (System)"
+    assert appearance_summary("dark", 0i32) == "Dark"
+    assert appearance_summary("light", 0i32) == "Light"
     // Default appearance on a fresh state is System.
     let q = QuickState.new()
-    assert q.appearance == "system" && resolve_theme_name(q.appearance) == "dark"
+    assert q.appearance == "system" && resolve_theme_name(q.appearance, 0i32) == "dark"
 }
 
 test "fov view-projection: 45 deg matches default, wider fov changes perspective scale" {
@@ -6597,4 +6597,280 @@ test "new look rigs keep backdrop/mist/water/particle/FX fields through time_in_
     assert q.filter_idx == 0u64 && near(q.time_hours, 10.5f32)
     assert q.current_rig().particle_kind == 1u32 && q.current_rig().particle_amount >= 0.9f32
     assert q.current_rig().mist_density == look_rig("snowfall").mist_density
+}
+
+// ---------------------------------------------------------------------------
+// M22 App UX pass: home screen, recent worlds, live world switching helpers, System theme
+// ---------------------------------------------------------------------------
+
+test "m22 theme resolve: System follows the Windows light flag, explicit overrides" {
+    assert resolve_theme_name("system", 1i32) == "light"
+    assert resolve_theme_name("system", 0i32) == "dark"
+    assert resolve_theme_name("system", -1i32) == "dark"
+    assert resolve_theme_name("System", 1i32) == "light"
+    assert resolve_theme_name("dark", 1i32) == "dark"
+    assert resolve_theme_name("light", 0i32) == "light"
+    assert resolve_theme_name("light", -1i32) == "light"
+    assert resolve_theme_name("garbage", 1i32) == "light"
+    assert theme_for(resolve_theme_name("system", 1i32)).light
+    assert !theme_for(resolve_theme_name("system", 0i32)).light
+    assert !theme_for(resolve_theme_name("system", -1i32)).light
+    assert theme_for(resolve_theme_name("light", 0i32)).light
+    assert appearance_summary("system", 1i32) == "Light (System)"
+    assert appearance_summary("system", 0i32) == "Dark (System)"
+    assert appearance_summary("system", -1i32) == "Dark (System)"
+    assert appearance_summary("light", 0i32) == "Light"
+    assert appearance_summary("dark", 1i32) == "Dark"
+    // Studio Settings "Resolved theme" row reads the QuickState system flag.
+    let info = StudioInfo.new()
+    let q = QuickState.new()
+    assert q.system_light == -1i32
+    q.appearance = "system"
+    q.system_light = 1i32
+    assert studio_info_label(I_THEME) == "Resolved theme"
+    assert studio_info_value(q, info, I_THEME) == "Light (System)"
+    q.system_light = 0i32
+    assert studio_info_value(q, info, I_THEME) == "Dark (System)"
+    q.appearance = "dark"
+    q.system_light = 1i32
+    assert studio_info_value(q, info, I_THEME) == "Dark"
+    q.appearance = "light"
+    q.system_light = 0i32
+    assert studio_info_value(q, info, I_THEME) == "Light"
+}
+
+test "m22 recent worlds: add/dedupe/cap/order + path compare" {
+    assert path_trim_trailing("C:\\worlds\\a\\") == "C:\\worlds\\a"
+    assert path_trim_trailing("C:\\worlds\\a///") == "C:\\worlds\\a"
+    assert path_trim_trailing("C:\\") == "C:\\"
+    assert path_eq_ci("C:\\Worlds\\Winter\\", "c:/worlds/winter")
+    assert !path_eq_ci("C:\\Worlds\\Winter", "C:\\Worlds\\Winter2")
+    assert recent_leaf_name("C:\\worlds\\Winter\\") == "Winter"
+    let l0: Vec<str> = []
+    let l1 = recent_worlds_add(l0.view_of(), "C:\\w\\A\\")
+    assert l1.len() == 1u64 && l1[0u64] == "C:\\w\\A"
+    let l2 = recent_worlds_add(l1.view_of(), "C:\\w\\B")
+    assert l2.len() == 2u64 && l2[0u64] == "C:\\w\\B" && l2[1u64] == "C:\\w\\A"
+    // Case-insensitive dedupe moves the existing entry to the front without duplicating.
+    let l3 = recent_worlds_add(l2.view_of(), "c:/W/a/")
+    assert l3.len() == 2u64 && l3[0u64] == "c:/W/a" && l3[1u64] == "C:\\w\\B"
+    // Cap at 8: adding more drops the oldest.
+    let many: Vec<str> = []
+    let i: u64 = 0u64
+    while i < 10u64 {
+        let p = "C:\\w\\w${i}"
+        many = recent_worlds_add(many.view_of(), p)
+        i += 1u64
+    }
+    assert many.len() == 8u64
+    assert many[0u64] == "C:\\w\\w9" && many[7u64] == "C:\\w\\w2"
+    // normalize_recent_worlds: empties dropped, duplicates (ci) collapsed, order kept.
+    let raw: [str] = ["", "C:\\a", "C:\\a\\", "D:\\b", "d:/B/", "E:\\c"]
+    let nn = normalize_recent_worlds(raw)
+    assert nn.len() == 3u64 && nn[0u64] == "C:\\a" && nn[1u64] == "D:\\b" && nn[2u64] == "E:\\c"
+    // Adding an empty path just normalizes the existing list.
+    assert recent_worlds_add(nn.view_of(), "").len() == 3u64
+}
+
+test "m22 settings: last_world + recent_worlds round-trip, defaults for old files" {
+    let d = AppSettings {}
+    assert d.last_world == "" && d.recent_worlds.len() == 0u64
+    // Missing keys in an older settings file default to none/empty.
+    let old = decode_app_settings("{\"theme\":\"light\"}")
+    assert old.last_world == "" && old.recent_worlds.len() == 0u64 && old.theme == "light"
+    assert decode_app_settings("{\"recent_worlds\":\"oops\"}") == AppSettings {}
+    assert decode_app_settings("{\"last_world\":5}") == AppSettings {}
+    let s = AppSettings {
+        theme: "system",
+        last_world: "C:\\worlds\\B\\",
+        recent_worlds: ["C:\\worlds\\B\\", "c:/worlds/b", "C:\\worlds\\A", "", "C:\\w\\1", "C:\\w\\2", "C:\\w\\3", "C:\\w\\4", "C:\\w\\5", "C:\\w\\6", "C:\\w\\7"],
+    }
+    let back = decode_app_settings(encode_app_settings(s))
+    assert back.last_world == "C:\\worlds\\B"
+    assert back.recent_worlds.len() == 8u64
+    assert back.recent_worlds[0u64] == "C:\\worlds\\B" && back.recent_worlds[1u64] == "C:\\worlds\\A"
+    assert back.recent_worlds[7u64] == "C:\\w\\6"
+    // QuickState snapshot round-trips recents + last_world; record/remove helpers behave.
+    let q = QuickState.new()
+    let init_paths: Vec<str> = ["C:\\worlds\\A", "D:\\worlds\\B\\"]
+    q.set_recents(init_paths.view_of())
+    assert q.recent_worlds.len() == 2u64 && q.recent_labels[0u64] == "A" && q.recent_short[1u64] == "D:\\worlds\\B"
+    q.record_recent("C:\\worlds\\C", "Winter Wonderland")
+    assert q.recent_worlds[0u64] == "C:\\worlds\\C" && q.recent_labels[0u64] == "Winter Wonderland"
+    assert q.last_world == "C:\\worlds\\C" && q.recent_worlds.len() == 3u64
+    q.record_recent("c:/worlds/a/", "A again")
+    assert q.recent_worlds.len() == 3u64 && q.recent_worlds[0u64] == "c:/worlds/a" && q.recent_labels[0u64] == "A again"
+    let snap = q.to_settings()
+    assert snap.last_world == "c:/worlds/a" && snap.recent_worlds.len() == 3u64
+    let rt = decode_app_settings(encode_app_settings(snap))
+    assert rt.last_world == "c:/worlds/a" && rt.recent_worlds == snap.recent_worlds
+    // Removing the last_world entry clears last_world and drops the row.
+    q.remove_recent(0u64)
+    assert q.recent_worlds.len() == 2u64 && q.last_world == "" && q.recent_worlds[0u64] == "C:\\worlds\\C"
+    // record_recent caps at 8 (most recent first) and falls back to the folder leaf name.
+    let k: u64 = 0u64
+    while k < 12u64 {
+        q.record_recent("C:\\cap\\w${k}", "")
+        k += 1u64
+    }
+    assert q.recent_worlds.len() == 8u64 && q.recent_worlds[0u64] == "C:\\cap\\w11" && q.recent_labels[0u64] == "w11"
+    assert q.last_world == "C:\\cap\\w11"
+}
+
+test "m22 world chip label: real world name, UTF-8 safe truncation to ~24 bytes + caret" {
+    assert world_chip_label("") == "Open world ▾"
+    assert world_chip_label("Christmas Island") == "Christmas Island ▾"
+    assert world_chip_label("Skyfrost Tree - Floating Island") == "Skyfrost Tree - Floating… ▾"
+    // Multi-byte characters are never split mid-code-point (é = 2 bytes, 雪 = 3 bytes).
+    let ten = "éééééééééé"
+    assert world_chip_label(ten) == "éééééééééé ▾"
+    let thirteen = "ééééééééééééé"
+    assert world_chip_label(thirteen) == "éééééééééééé… ▾"
+    let snow8 = "雪雪雪雪雪雪雪雪"
+    assert world_chip_label(snow8) == "雪雪雪雪雪雪雪雪 ▾"
+    let snow9 = "雪雪雪雪雪雪雪雪雪"
+    assert world_chip_label(snow9) == "雪雪雪雪雪雪雪雪… ▾"
+    // QuickState caches the label (default "Open world ▾" before any world is loaded).
+    let q = QuickState.new()
+    assert q.world_label == "Open world ▾"
+    q.set_world_name("Skyfrost Tree - Floating Island")
+    assert q.world_label == "Skyfrost Tree - Floating… ▾"
+    q.set_world_name("")
+    assert q.world_label == "Open world ▾"
+    // New state defaults for the picker/recents fields.
+    assert !q.open_world_requested && q.pending_world_path == "" && q.last_world == ""
+    assert q.recent_worlds.len() == 0u64 && q.recent_labels.len() == 0u64 && q.recent_short.len() == 0u64
+}
+
+test "m22 startup precedence: --world > --demo > last_world > home" {
+    let none = StartContext { has_world_arg: false, has_demo_arg: false, home_flag: false, last_exists: false }
+    assert choose_start_mode(none, "mesh", "") == START_HOME
+    let with_world = StartContext { has_world_arg: true, has_demo_arg: false, home_flag: false, last_exists: true }
+    assert choose_start_mode(with_world, "mesh", "C:\\w") == START_WORLD
+    let with_demo = StartContext { has_world_arg: false, has_demo_arg: true, home_flag: false, last_exists: true }
+    assert choose_start_mode(with_demo, "mesh", "C:\\w") == START_DEMO_MESH
+    assert choose_start_mode(with_demo, "gradient", "C:\\w") == START_DEMO_GRADIENT
+    let reopen = StartContext { has_world_arg: false, has_demo_arg: false, home_flag: false, last_exists: true }
+    assert choose_start_mode(reopen, "mesh", "C:\\w") == START_WORLD
+    assert START_WORLD == 1u32 && START_HOME == 0u32
+    // last_world empty / missing folder / --home -> home screen.
+    assert choose_start_mode(reopen, "mesh", "") == START_HOME
+    let missing = StartContext { has_world_arg: false, has_demo_arg: false, home_flag: false, last_exists: false }
+    assert choose_start_mode(missing, "mesh", "C:\\gone") == START_HOME
+    let forced = StartContext { has_world_arg: false, has_demo_arg: false, home_flag: true, last_exists: true }
+    assert choose_start_mode(forced, "mesh", "C:\\w") == START_HOME
+    // --world still wins over --home; --demo wins over --home/last_world.
+    let w_home = StartContext { has_world_arg: true, has_demo_arg: false, home_flag: true, last_exists: true }
+    assert choose_start_mode(w_home, "mesh", "C:\\w") == START_WORLD
+    let d_home = StartContext { has_world_arg: false, has_demo_arg: true, home_flag: true, last_exists: true }
+    assert choose_start_mode(d_home, "gradient", "C:\\w") == START_DEMO_GRADIENT
+}
+
+test "m22 home layout + events: centered card, buttons/recent/Enter actions, inline anvil error" {
+    let lo = home_layout(1280.0f32, 720.0f32, false, 0u64)
+    // Card centered horizontally and vertically.
+    assert near(lo.card.x, (1280.0f32 - lo.card.w) * 0.5f32)
+    assert near_tol(lo.card.y, (720.0f32 - lo.card.h) * 0.5f32, 1.0f32)
+    assert near(lo.card.w, HOME_CARD_W) && lo.recent_n == 0u64
+    // Every control lies inside the card; buttons sit side by side with a gap.
+    assert hit(lo.card, lo.open_btn.x + 1.0f32, lo.open_btn.y + 1.0f32)
+    assert hit(lo.card, lo.demo_btn.x + 1.0f32, lo.demo_btn.y + 1.0f32)
+    assert lo.open_btn.x + lo.open_btn.w <= lo.demo_btn.x
+    assert lo.demo_btn.x + lo.demo_btn.w <= lo.card.x + lo.card.w
+    assert lo.open_btn.y > lo.hint2_y && lo.open_btn.y + lo.open_btn.h < lo.footer_hline_y
+    assert lo.footer_y + 16.0f32 <= lo.card.y + lo.card.h
+    // With 5 recent worlds the card grows and still fits inside a 1280x720 window.
+    let lo5 = home_layout(1280.0f32, 720.0f32, false, 5u64)
+    assert lo5.recent_n == 5u64 && lo5.card.h > lo.card.h
+    assert lo5.card.y >= 12.0f32 && lo5.card.y + lo5.card.h <= 720.0f32 - 12.0f32
+    let i: u64 = 0u64
+    while i < 5u64 {
+        assert lo5.recent[i].y + lo5.recent[i].h <= lo5.footer_hline_y
+        assert lo5.recent[i].x >= lo5.card.x && lo5.recent[i].x + lo5.recent[i].w <= lo5.card.x + lo5.card.w
+        if i > 0u64 { assert lo5.recent[i].y >= lo5.recent[i - 1u64].y + HOME_RECENT_H }
+        i += 1u64
+    }
+    // More than 5 recents clamps to the 5 visible rows; error line reserves space above them.
+    assert home_layout(1280.0f32, 720.0f32, false, 8u64).recent_n == 5u64
+    let lo_err = home_layout(1280.0f32, 720.0f32, true, 1u64)
+    assert lo_err.card.h > home_layout(1280.0f32, 720.0f32, false, 1u64).card.h
+    assert lo_err.error_y > lo_err.open_btn.y + lo_err.open_btn.h && lo_err.error_y + 18.0f32 <= lo_err.recent_header_y
+    // Events: click Open folder…, Try the demo scene, a recent row; hover moves; Enter opens folder.
+    let hs = HomeState.new()
+    let a_open = home_on_event(mut hs, gpu.Event.MouseDown { button: gpu.MOUSE_LEFT, x: (lo.open_btn.x + 10.0f32).to_i32(), y: (lo.open_btn.y + 10.0f32).to_i32() }, lo)
+    assert a_open is .OpenFolder
+    let a_demo = home_on_event(mut hs, gpu.Event.MouseDown { button: gpu.MOUSE_LEFT, x: (lo.demo_btn.x + 10.0f32).to_i32(), y: (lo.demo_btn.y + 10.0f32).to_i32() }, lo)
+    assert a_demo is .OpenDemo
+    let a_rec = home_on_event(mut hs, gpu.Event.MouseDown { button: gpu.MOUSE_LEFT, x: (lo5.recent[2].x + 20.0f32).to_i32(), y: (lo5.recent[2].y + 20.0f32).to_i32() }, lo5)
+    match a_rec {
+        .OpenRecent { idx } => { assert idx == 2u64 },
+        _ => { assert false },
+    }
+    let a_none = home_on_event(mut hs, gpu.Event.MouseDown { button: gpu.MOUSE_LEFT, x: 2i32, y: 2i32 }, lo5)
+    assert a_none is .None
+    let a_right = home_on_event(mut hs, gpu.Event.MouseDown { button: gpu.MOUSE_RIGHT, x: (lo.open_btn.x + 10.0f32).to_i32(), y: (lo.open_btn.y + 10.0f32).to_i32() }, lo)
+    assert a_right is .None
+    let a_enter = home_on_event(mut hs, gpu.Event.KeyDown { vk: HOME_KEY_ENTER, repeat: false }, lo)
+    assert a_enter is .OpenFolder
+    let a_rep = home_on_event(mut hs, gpu.Event.KeyDown { vk: HOME_KEY_ENTER, repeat: true }, lo)
+    assert a_rep is .None
+    let _ = home_on_event(mut hs, gpu.Event.MouseMove { x: 300i32, y: 200i32 }, lo)
+    assert hs.has_mouse && near(hs.mouse_x, 300.0f32) && near(hs.mouse_y, 200.0f32)
+    // Inline error: anvil-world validation reasons are surfaced on the home card.
+    assert anvil_err_label(anvil.Error.NotAWorld) == "not a Minecraft world (no level.dat found)"
+    assert anvil_err_label(anvil.Error.AmbiguousWorld) == "several folders hold a level.dat; pick the world folder directly"
+    assert anvil_err_label(anvil.Error.Io) == "I/O error"
+    assert anvil_err_label(anvil.Error.Nbt) == "NBT parse error"
+    hs.set_error("Could not open world: ${anvil_err_label(anvil.Error.NotAWorld)} (C:\\nope)")
+    assert hs.error_show.starts_with("Could not open world: not a Minecraft world")
+    assert hs.error_show.len() <= 86u64 + 4u64
+    hs.clear_error()
+    assert hs.error_show == "" && hs.error_text == ""
+}
+
+test "m22 Studio World tab: Open world button + recent rows + click routing" {
+    let panel = Rect.new(48.0f32, 48.0f32, 320.0f32, 644.0f32)
+    let view = Rect.new(48.0f32, 88.0f32, 320.0f32, 604.0f32)
+    let presets = scene.builtin_presets()
+    let q = QuickState.new()
+    q.studio_tab = 0u64
+    let rows0 = studio_build_rows(q, panel, view)
+    let has_open: bool = false
+    let ri: u64 = 0u64
+    while ri < rows0.n {
+        let r = rows0.items[ri]
+        if r.kind == RK_PRIMARY && r.id == CID_B_OPEN_WORLD && r.vis { has_open = true }
+        ri += 1u64
+    }
+    assert has_open
+    assert studio_button_label(CID_B_OPEN_WORLD, 0u32) == "Open world…"
+    assert studio_section_label(SEC_WORLD_OPEN) == "Open world"
+    assert studio_button_label(CID_B_RECENT0, 0u32) == "Recent world"
+    studio_control_click(mut q, CID_B_OPEN_WORLD, 0u32, false, presets.view_of())
+    assert q.open_world_requested
+    let init_paths: Vec<str> = ["C:\\worlds\\A", "C:\\worlds\\B"]
+    q.set_recents(init_paths.view_of())
+    let rows1 = studio_build_rows(q, panel, view)
+    let rec0: u64 = 0u64
+    let rec1: u64 = 0u64
+    ri = 0u64
+    while ri < rows1.n {
+        let r = rows1.items[ri]
+        if r.kind == RK_BUTTON && r.id == CID_B_RECENT0 && r.arg == 0u32 { rec0 = rec0 + 1u64 }
+        if r.kind == RK_BUTTON && r.id == CID_B_RECENT0 + 1u32 && r.arg == 1u32 { rec1 = rec1 + 1u64 }
+        ri += 1u64
+    }
+    assert rec0 == 1u64 && rec1 == 1u64
+    studio_control_click(mut q, CID_B_RECENT0 + 1u32, 1u32, false, presets.view_of())
+    assert q.pending_world_path == "C:\\worlds\\B"
+    // Out-of-range recent index is ignored; empty list shows the "none yet" info value.
+    let q0 = QuickState.new()
+    studio_control_click(mut q0, CID_B_RECENT0, 0u32, false, presets.view_of())
+    assert q0.pending_world_path == ""
+    let i0 = StudioInfo.new()
+    assert studio_info_label(I_RECENT_WORLDS) == "Recent worlds"
+    assert studio_info_value(q0, i0, I_RECENT_WORLDS) == "none yet"
+    assert studio_info_value(q, i0, I_RECENT_WORLDS) == "2 saved"
+    // World info rows are still present on the World tab.
+    assert studio_info_label(I_WORLD_TITLE) == "World"
 }

@@ -10,11 +10,12 @@ the render loop, and from M5 the **Quick mode** UI shell over the live world. `m
 | File | Contents |
 |---|---|
 | `package.blood` | Deps: `gpu` (`allow_ffi`), `anvil`, `mcdata`, `mesh`, `scene`, `image` (logo decode; still encode PNG / JPG / WebP). Entry `app.main`. |
-| `app.blood` | CLI flags, DXGI adapter list, window/device creation, world loading (`RegionState` + `load_region`: chunks → registry → bake → mesh → upload; reusable across streaming reloads, old GPU meshes destroyed before re-upload), the render loop (camera tick + region re-center check → shadow → sky/world → translucent → UI), still triggers (Render 4K / F9 / `--render`), title bar, load report (`lights: ...`, `water: ...`, `metal: ...`, concise `region: center chunk (cx, cz), ...` line on every load/reload), summary, exit codes. Also owns the emissive light collection: `collect_emissive_into` scans loaded sections with `mcdata.emissive_for` (block centers, 512 nearest the camera focus, reusable buffer), `select_lights_into` picks the nearest 64 to the camera each frame and uploads via `gpu.App.set_lights`; `--lights off` uploads none and zeroes god rays. |
+| `app.blood` | CLI flags, DXGI adapter list, window/device creation, world loading (`RegionState` + `load_region`: chunks → registry → bake → mesh → upload; reusable across streaming reloads, old GPU meshes destroyed before re-upload; two-phase `prepare_world` (validation: folder root, level.dat, jar read + pack build, tint lookup, regions) → `commit_world` (region load + editor state + load report) reused by the CLI/`last_world` start, home-screen picks and live world switching), home-screen and mesh-demo (`init_mesh_demo`) modes, the render loop (pending world load / mode switch drain → camera tick + region re-center check → shadow → sky/world → translucent → UI), still triggers (Render 4K / F9 / `--render`), title bar, load report (`lights: ...`, `water: ...`, `metal: ...`, concise `region: center chunk (cx, cz), ...` line on every load/reload), summary, exit codes. Also owns the emissive light collection: `collect_emissive_into` scans loaded sections with `mcdata.emissive_for` (block centers, 512 nearest the camera focus, reusable buffer), `select_lights_into` picks the nearest 64 to the camera each frame and uploads via `gpu.App.set_lights`; `--lights off` uploads none and zeroes god rays. |
 | `camera.blood` | Pure camera model shared by the live loop and stills: `CameraMode` (Orbit / Fly / Iso, `next`, `label`, `hint`, `resolve_camera_arg`, `camera_chip_label`), Orbit/Iso pan + clamping (`orbit_pan`, `iso_pan`, `orbit_blocks_per_px`, `iso_blocks_per_px`, `clamp_pivot_y`), Fly look/move (`fly_forward`, `fly_right`, `fly_look`, `fly_look_at`, `fly_move_vector`, speed step, `fly_from_orbit`, `orbit_from_fly`), iso zoom, view-projections with explicit vertical FOV (`orbit_view_proj_fov`, `fly_view_proj_fov`, `iso_view_proj` ortho D3D 0..1 + aspect, `camera_view_proj_fov`, `camera_still_view_proj_fov`, `fov_rad_from_deg`; `FOV_MIN_DEG` 25 / `FOV_MAX_DEG` 80), `camera_shade_eye` / `camera_focus` / `camera_focus_dist`, Home focus cycle (`home_step`), time step (`time_step_hours`), region re-center (`recenter_threshold`, `recenter_chunk`), 256-bit held-key helpers (`key_set`, `key_is`, `keys_clear`) and the virtual-key constants (incl. `KEY_1`/`KEY_2` for Ctrl+1/Ctrl+2). |
 | `clip.blood` | Diorama clip region model (M17, pure/tested): `ClipShape` constants (`CLIP_SHAPE_CYLINDER`/`CLIP_SHAPE_BOX`), `ClipRegion` (`enabled`, `shape`, `cx`, `cz`, `radius`, `half_w`, `half_d`, `bottom_y`, `top_y`), `ClipBounds`, `ClipArg`, `clip_active`, `clip_contains` (block cell = centre `+0.5`), `clip_chunk_maybe_intersects`, `clip_bounds`, `clip_from_pivot` (Y = `[floor(pivot.y)+bottom_off, floor(pivot.y)+top_off]`), `clip_region_make`, `clip_same`, `clip_to_mesh` (→ `mesh.MeshClip`), `clip_describe`/`clip_fmt`, `resolve_clip_shape_arg`, settings normalizers and CLI parsers (`parse_clip_arg`, `parse_clip_y_arg`, `parse_clip_center_arg`). Default framing: cylinder r=26, −14/+34. |
 | `studio.blood` | Studio workspace shell + live overrides + panel widgets: `LookTweaks` (per-field `has_*` flags + absolute values, Exposure as a multiplier; `apply_tweaks`, `tweak_count`, `tweaks_any`), tab/section/control-id constants, `SIZE_PRESETS` (8: 1080p → 8K incl. 1024/2048/4096 squares + 2160×3840 vertical), `studio_build_rows` (fixed-size stack array of `StudioRow`s with screen rects + `vis` clip flag from the shared scroll offset — same list drives hit-testing and drawing; Look → Recipes grid `CID_B_RECIPE0..6`, World → Find a shot list `CID_B_SHOT0..4` + `CID_B_SHOT_NEXT`), `QuickState` Studio helpers (`set_studio`, `set_studio_tab`, `toggle_section`, `reset_tweaks`, `dof_on`, `focus_dist`, `effective_template`, `cycle_template`, `set_size_preset`, `size_preset_active`, `target_label`, `home_goto`, `reset_camera`, `reset_all_settings`, `to_settings`), slider specs/value mapping/clamping/reset (`studio_slider_*`, `slider_track_rect`), cycle/toggle/button logic (`studio_control_click` incl. recipes + shots, `studio_cycle_step` incl. prev/next aspect, `particle_kind_title`), slot-cached number formatting (`fmt_cached`, `studio_slider_text`, `studio_rig_text` — no per-frame string building), `StudioInfo`/`StudioStrings` read-only info strings, path/format helpers (`path_basename`, `brief_text`, `format_block_pos`, `round_dec`, `wrap_deg_180`), widgets (`panel_slider`, `panel_toggle`, `panel_cycle`, `panel_button`, `section_header`, `info_row`, `info_wide`, `studio_dot`), `draw_studio` + rail/row drawing, and interaction (`studio_on_mouse_down`, `studio_on_mouse_drag`, `studio_on_wheel`, `studio_scroll_clamped`, `studio_wheel_scroll`). |
-| `settings.blood` | App-level `settings.json` (`%LOCALAPPDATA%\Voxel\settings.json`): `AppSettings` (`@derive(std.Json)`: `theme` system/dark/light, `studio_on`, `look`, `filter`, `fx_layer`, `aspect`, `template` ("" = follow aspect), `still_w`/`still_h` (0 = default), `out_dir` override, `samples` 1..32, `format` png/jpg/webp, `quality` 1..100, `transparent`), `normalize_settings`, `normalize_appearance`, `resolve_theme_name` (System → dark today; no OS registry API in std), `appearance_summary`, `encode_app_settings`, `decode_app_settings` (corrupt / wrong-typed JSON → defaults), `app_data_dir`, `settings_file_path`, `load_app_settings`, `save_app_settings`. |
+| `settings.blood` | App-level `settings.json` (`%LOCALAPPDATA%\Voxel\settings.json`): `AppSettings` (`@derive(std.Json)`: `theme` system/dark/light, `studio_on`, `look`, `filter`, `fx_layer`, `aspect`, `template` ("" = follow aspect), `still_w`/`still_h` (0 = default), `out_dir` override, `samples` 1..32, `format` png/jpg/webp, `quality` 1..100, `transparent`, `renderer`/`pt_samples`/`pt_bounces`/`pt_denoise`, clip fields, style fields, `last_world` (most recent world root, "" = none), `recent_worlds` (Vec<str>, most recent first, deduped case-insensitively, max 8)), `normalize_settings`, `normalize_appearance`, `resolve_theme_name(appearance, system_light)` (System follows Windows `AppsUseLightTheme`: 1 → light, 0/-1 → dark; explicit dark/light override), `appearance_summary(appearance, system_light)` ("Light (System)" / "Dark (System)" / "Light" / "Dark"), pure recent-worlds helpers (`path_trim_trailing`, `path_eq_ci`, `recent_worlds_add`, `normalize_recent_worlds`, `recent_leaf_name`, `RECENT_WORLDS_MAX` = 8), startup precedence (`StartContext`, `choose_start_mode`, `START_HOME`/`START_WORLD`/`START_DEMO_MESH`/`START_DEMO_GRADIENT`), `encode_app_settings`, `decode_app_settings` (corrupt / wrong-typed JSON → defaults), `app_data_dir`, `settings_file_path`, `load_app_settings`, `save_app_settings`. |
+| `home.blood` | Home / empty-state screen (M22): `HomeState` (hover + inline error line, `set_error`/`clear_error` cache a pre-shortened display string), `HomeAction` (None / OpenFolder / OpenDemo / OpenRecent), `HomeLayout` + `home_layout(w, h, has_error, recent_n)` (centered 560 px card: mark/title/subtitle/hint, Open folder… + Try the demo scene buttons, error line, up to 5 recent rows, assets/version footer), `home_on_event` (hover, left clicks on the buttons / recent rows, Enter = open folder), `draw_home` (scrim + themed card drawn with the UI batch), and the QuickState recent-world helpers `set_recents` / `record_recent` / `remove_recent` (cached `recent_worlds` / `recent_labels` / `recent_short`, `last_world`, `settings_rev`). |
 | `materials.blood` | Material overrides (M15): `MaterialRule` (selector, `ScopeKind` World/Single/Box/Connected + positions, `MaterialClass` Auto/Water/Glass/Ice/Emissive/Metal/Foliage/Snow/Stone, texture layer, tint multiplier, emissive light colour/power/intensity/radius), `normalize_material_rule` / `normalize_material_rules`, `materials.json` codec (`encode_material_rules`, `decode_material_rules`, `material_file_path`, `load_material_rules`, `save_material_rules` — corrupt/missing → `[]`), `rule_matches_name` / `rule_scope_contains` / `rule_matches_block` (ordered rules, later wins per aspect), `extra_material_textures`, `compile_material_overrides` (`mesh.MatOverrides` bound to the table), `flood_connected` / `flood_connected_info` / `resolve_connected_rule` / `resolve_material_rules` (6-neighbour same-state fill, cap 100k, sorted positions), `material_light_for` / `rule_light_scan_flags` (light intensity/radius/colour, class Emissive on non-emissive blocks, Water/Glass/Ice/Snow/Stone switch emitters off), `rule_kind_touched` / `material_kind_for` (water/metal scan class overrides), `scan_state_counts` (block-name inventory sorted by count, preformatted labels), `raycast_blocks` (voxel DDA) + `apply_material_pick`, `parse_material_rule_arg` (`--mat` syntax), Studio editor state helpers on `QuickState` (`set_material_context`, `mat_select_state`, `mat_select_rule`, `mat_ensure_rule`, `mat_cycle_class`/`_texture`/`_color`, `mat_toggle_emissive`, `mat_choose_scope_world`, `mat_arm_pick`, `mat_slider_value`/`_set`/`_reset`, `mat_toggle_rule`, `mat_delete_rule`, `mat_clear_rules`, `refresh_material_view`, `mat_rule_summary`, `mat_pick_hint`). See "Material overrides (M15)". |
 | `theme.blood` | Design tokens from `docs/ui-drafts.md` ("Colors — dark and light themes"): `Theme.dark()` / `Theme.light()` / `theme_for(name)`, RGBA8 packing helpers (`rgba`, `rgb`, `with_alpha`), `clamp01`, `lerpf`. |
 | `ui.blood` | 2D primitives over `gpu.UiBatch` (rects, rounded rects via CPU triangle fans, circles, panels, outlines, text helpers) and the Voxel widgets: `chip`, `primary_button`, `plain_text_toggle`, `slider`, plus `Rect` + `hit(rect, x, y)`. |
@@ -37,7 +38,7 @@ voxel [--world <folder>] [--jar <path>] [--radius N] [--demo mesh|gradient]
       [--fly X Y Z] [--time H] [--lights on|off] [--fxaa on|off]
       [--particles on|off|snow|dust|embers] [--weather none|snow|dust|embers]
       [--fx off|flare|leak|star|all] [--style KIND[,AMOUNT[,PARAM]]] [--style-color R,G,B]
-      [--suggest on|off] [--studio] [--no-settings]
+      [--suggest on|off] [--studio] [--home] [--no-settings]
       [--render <out.png>] [--size WxH] [--template clean|gallery|cinema]
       [--credits "TITLE | BY AUTHOR"] [--logo <path.png>] [--mark "text"] [--out <dir>]
       [--samples N] [--format png|jpg|webp] [--quality Q] [--transparent]
@@ -51,6 +52,12 @@ voxel [--world <folder>] [--jar <path>] [--radius N] [--demo mesh|gradient]
       [--video OUT.mp4] [--fps N]
 ```
 
+- **Startup precedence** (pure `choose_start_mode` in `settings.blood`, M22): explicit
+  `--world DIR` → load it; else explicit `--demo mesh|gradient` → run the demo; else settings
+  `last_world` when it is non-empty, still exists on disk and `--home` was not passed → reopen
+  the last world; else the **home screen**. With no arguments the app therefore opens on home
+  (not the old mesh demo); `--no-settings` never reads `last_world` → home unless `--world` /
+  `--demo`. See "Home screen, world picker, recent worlds, live switching, System theme (M22)".
 - `--world DIR` — render a Minecraft Java world around the player/spawn (the only mode with the
   Quick/Studio UI shell). `--jar`, `--radius` (0..8, default 4) as before.
 - `--clip SPEC` — diorama clip region (world mode; see "Diorama clip region (M17)"): `cylinder,R`
@@ -97,10 +104,14 @@ voxel [--world <folder>] [--jar <path>] [--radius N] [--demo mesh|gradient]
   with `--render` or `--batch`.
 - `--fps N` — animation frame rate 1..120 (default 24; the Studio FPS cycle offers 12/24/30/60).
 - `--studio` — start in Studio mode (48 px rail + 320 px panel over the world) instead of Quick.
+- `--home` — force the home screen (Open a Minecraft world card) even when settings.json has a
+  usable `last_world`; explicit `--world` and `--demo` still win. Works with `--frames N` /
+  `--headless` (the home loop respects both).
 - `--no-settings` — skip loading and saving `%LOCALAPPDATA%\Voxel\settings.json` and
   `%LOCALAPPDATA%\Voxel\materials.json` (deterministic captures/smoke runs). Without it the app
   loads `settings.json` + material rules on startup and writes them when a persisted setting /
-  rule changes and on exit; CLI flags override loaded settings.
+  rule changes and on exit; CLI flags override loaded settings. Also disables `last_world` /
+  `recent_worlds` (no recents, no reopen, home unless `--world`/`--demo`).
 - `--mat RULE` — per-block / per-zone material override rule (repeatable, world mode; see
   "Material overrides (M15)"): `SELECTOR:key=value,...`, e.g.
   `--mat "blue_stained_glass:class=water,scope=connected,at=500,70,900"` (flood-fills the seed's
@@ -116,9 +127,14 @@ voxel [--world <folder>] [--jar <path>] [--radius N] [--demo mesh|gradient]
   win aspect by aspect; connected scopes flood-fill the loaded region once at load (seed air or
   missing → exit 2); bad syntax → exit 2 with a message.
 - `--demo mesh|gradient` — demo modes, unchanged (no UI drawn; mesh demo renders through the
-  HDR/post chain).
-- `--theme dark|light` — UI theme tokens (default: settings `theme`, which defaults to `system`
-  → dark today); overrides the loaded setting for this run.
+  HDR/post chain). Still reachable from the home card via **Try the demo scene** (uploads the
+  demo atlas + platform/props meshes into the running window and switches to the mesh demo).
+- `--theme dark|light` — explicit UI theme override for this run (CLI > settings `theme` >
+  `system`). `system` resolves through `gpu.system_light_theme()` (`AppsUseLightTheme`):
+  1 → Light palette, 0 / -1 → Dark palette; explicit `dark`/`light` always wins. The OS value
+  is read once at startup and re-read at the 2×/s title cadence while appearance is `system`
+  (live OS theme changes switch the UI without a restart). Home screen and world UI share the
+  same resolution.
 - `--aspect A` — initial output frame, one of the six presets: `16:9` (default full viewport,
   no guide, Clean template, 3840×2160), `1:1` (square guide, Gallery template, 2048×2048),
   `4:5` (portrait guide, Clean, 2160×2700), `3:2` (landscape guide, Clean, 3240×2160), `9:16`
@@ -511,6 +527,237 @@ Layout follows `docs/ui-drafts.md` "Draft 1 — Quick mode", scaled to the live 
   with the active one highlighted) plus `Next shot`; with no candidates it shows
   `Shot candidates: none`.
 
+## Home screen, world picker, recent worlds, live switching, System theme (M22)
+
+PLAN §1.2 "the first 30 seconds" (launch → Open a world: folder picker, drag-drop, or recent),
+§9.1 empty state, §8.2 app settings (Appearance System default, recent worlds, reopen last
+world).
+
+### Startup state machine
+
+`choose_start_mode` (pure, tested) decides from `StartContext { has_world_arg, has_demo_arg,
+home_flag, last_exists }`, the demo name and settings `last_world`:
+
+| Priority | Condition | Mode |
+|---|---|---|
+| 1 | explicit `--world PATH` | world (CLI options honored as before: `--center`, `--fly`, `--camera`, `--shot`, `--mat`, …) |
+| 2 | explicit `--demo mesh\|gradient` | demo (unchanged, no UI) |
+| 3 | settings `last_world` non-empty, exists on disk, `--home` not passed, `--no-settings` not passed | world (reopen last world; CLI framing defaults) |
+| 4 | otherwise | **home screen** |
+
+With no arguments the app opens on home (previously the mesh demo). `--home` forces home even
+with a usable `last_world` (`--world`/`--demo` still win); `--no-settings` has no `last_world`
+or recents → home unless `--world`/`--demo`. A `last_world` whose folder was deleted falls
+through to home (the stale entry stays in recents until clicked, which shows the inline error
+and removes it).
+
+### Home screen (empty state)
+
+Drawn in a new `home_mode` loop branch: `App.draw(elapsed)` renders the first-light gradient
+backdrop, a black 110-alpha scrim calms it, then `draw_home` adds one centered card (flat
+`surface1`, 1 px hairline, radius 14, no shadow) with the UI batch — no world / GPU meshes
+required (text atlas + gradient path only; works on home and in both themes):
+
+- **Mark + title:** 32 px amber rounded tile with a `surface1` cut-out + amber core (the top-bar
+  viewfinder-cube motif at 1.6×), `Voxel` 28 px semibold.
+- **Copy:** `Open a Minecraft world to start` (15 px medium) + two-line hint `Reads your world
+  folder and the assets from your own .minecraft —` / `nothing is uploaded or bundled.`
+  (12 px text3).
+- **Actions:** amber primary **Open folder…** (`primary_button`, hover `accent_hover`) + quiet
+  **Try the demo scene** (`surface2` fill, hairline border, radius 8, hover `hover` + text1).
+- **Inline error line:** danger dot + message under the buttons when a pick fails (`HomeState`
+  keeps a pre-shortened `error_show`, no per-frame string building); cleared on the next
+  successful load.
+- **Recent worlds:** up to 5 rows from settings `recent_worlds` (settings stores up to 8): name
+  (cached display label, folder leaf after restart) 13 px medium text1 + path 11 px text3
+  (pre-shortened to 56 bytes) + right-aligned `Open →`; hover lifts fill to `hover` and border
+  to `hairline_strong`. Clicking loads that world; a missing folder shows `World folder not
+  found: <path>` inline, logs `error: world: World folder not found: ...`, removes the entry
+  from recents (and clears `last_world` when it matched) and persists.
+- **Footer:** hairline + `Assets: <jar>` (the client jar for the last world's version when
+  readable, else the auto-detected `.minecraft` jar, else `not found — pass --jar`;
+  pre-shortened to 52 bytes) left, `Voxel 0.1 · Blood` right.
+- **Card metrics:** width 560 (clamped to `w - 32`), height 261 with no recents (`+48 + n·52 +
+  (n−1)·6` for the recent block, `+28` for the error line), centered horizontally and vertically
+  and clamped 12 px from the top on short windows. `home_layout` is shared by draw and
+  hit-testing.
+- **Input:** hover (`MouseMove`), left click on Open folder… / Try the demo scene / a recent
+  row, **Enter** = open folder; Esc does nothing on home; the window close button / Alt+F4 quits
+  (same as world mode). `--frames N`, `--headless` and `--theme` work on home.
+
+**Transitions out of home** (between frames, before the next `frame_begin`): Open folder… →
+`App.open_folder_dialog("Open a Minecraft world")` (native modal `IFileOpenDialog`, folder mode,
+owner = app hwnd; `VOXEL_TEST_WORLD_PICK=<folder>` env hook returns a path without a dialog for
+scripted tests) → `prepare_world` (validate: folder root, level.dat, jar, pack, tint lookup,
+regions) → `commit_world` (region load, Orbit camera reset, clip off, suggestions/shots
+recomputed, world chip label) → `world_mode = true`, `home_mode = false`; on failure the anvil
+reason is shown inline and the app stays on home (stdout `error: world: ...`). Try the demo
+scene → `init_mesh_demo` uploads the demo texture array + platform/props into the running
+window (`tex_id`/`platform_id`/`props_id`) and switches to the existing mesh-demo draw path.
+Drag & drop a folder anywhere on home (or in world mode) follows the same load path.
+
+### World picker + live world switching
+
+- **World chip (Quick & Studio top bar):** `q.world_label` now shows the loaded world's
+  display name from level.dat, shortened to ~24 bytes on a UTF-8 code-point boundary via
+  `brief_text` + ` ▾` (`world_chip_label`: e.g. `Skyfrost Tree - Floating… ▾`, `Christmas
+  Island ▾`, `Open world ▾` when unknown); the chip width is measured from that label so
+  `look_chip` and the rest of the top bar shift with it. The old hard-coded
+  `"Christmas Island ▾"` is gone.
+- **Click the world chip** (Quick or Studio) → `q.open_world_requested` → the app loop releases
+  mouse capture, calls `App.open_folder_dialog("Open a Minecraft world")`, and on a pick runs
+  the live load. Cancel does nothing.
+- **Studio → World → Open world** section (new top section): amber primary **Open world…**
+  (`CID_B_OPEN_WORLD`, same dialog/switch path), a `Recent worlds` info row (`N saved` /
+  `none yet`) and up to 5 recent-world buttons (`CID_B_RECENT0..4`, labels from
+  `q.recent_labels`); clicking a row sets `q.pending_world_path` and loads that world directly.
+- **Live load flow** (`app.blood` loop, between frames):
+  1. `prepare_world(path, "")` — resolves the world root, reads level.dat, auto-detects the
+     client jar for the world version, reads + parses the jar into a `mcdata.Pack`, builds the
+     tint lookup and lists the region files. **Nothing in the running app is touched**, so any
+     validation error keeps the old world untouched and only prints `error: world: <reason>` +
+     shows a status-bar toast `Could not open world`.
+  2. `commit_world(...)` with `world_opts_fresh(radius)` — resets per-world editor state
+     (`camera_mode = Orbit`, `reset_camera()` default framing azimuth 0.72 / elev 38° /
+     distance 40 / FOV 45 / iso 60 / fly speed, clears held keys, camera path cleared, clip
+     reset to off + re-centered on the pivot, `ui_hidden = false`), keeps **material rules**
+     (`q.mat_rules` is handed to `load_region`, resolved rules adopted back) and all app
+     settings (look, filter, FX, aspect, template, theme, recents), sets pivot to the new
+     player/spawn, loads the region (reusing `rs`: old GPU meshes + texture array destroyed,
+     registry/set/table/rules/overlays/tints repacked for the new jar, buffers reused),
+     refreshes `q.home_spawn`/`home_player`/`has_player`, installs the new Materials inventory,
+     shots + world-mood suggestion, and updates the world chip label.
+  3. On success: loop locals (`world_dir`, `region_dir`, `world_name`, `world_title`,
+     `world_jar`, `pack`, `tint_lookup`, `regions`, `world_pivot`, `region_cx/cz`,
+     `region_anchor_y`) are swapped, stdout prints `world switched: <old> -> <new> (N ms)` (home
+     picks print `home: opening world <name> (N ms)`) followed by the normal full load report
+     (`world: ...`, `jar: ...`, `pivot: ...`, …), loop timing resets, `studio_info` refreshes,
+     a toast `Opened <name>` shows, and `q.record_recent(world_dir, world_name)` updates
+     `last_world` + `recent_worlds` and bumps `settings_rev` (persisted to settings.json).
+  4. If `load_region` itself fails (e.g. texture upload OOM after the old meshes were already
+     released): stdout `error: world: <reason>`, toast shown, the **previous world is
+     re-prepared and committed** to roll back; if that also fails the app reports
+     `world reload failed` and exits 3.
+- **Drag & drop:** the Win32 window calls `DragAcceptFiles(hwnd, TRUE)`; `WM_DROPFILES` stores
+  the first dropped path (UTF-8, 1024-byte buffer) and `vx_take_dropped_path` is polled once
+  per frame (`App.take_dropped_path()` → `Option<str>`, allocation-free when nothing was
+  dropped). A drop triggers the same load path in world mode (switch) and on home (pick); a
+  dropped file is reported as not-a-world inline/toast.
+- **Memory:** 3 live switches via the world chip (CardyCraft → Skyfrost Tree ×3):
+  private bytes 416.2 → 380.9 → 390.6 → 388.7 → 381.8 MB settled (bounded; the lighter
+  Skyfrost world replaces the heavier CardyCraft region). Old meshes/texture array are
+  destroyed by `reset_region_runtime` inside `load_region`; no mesh/texarray handles leak.
+
+### Recent worlds + settings
+
+- `AppSettings` adds `last_world: str = ""` and `recent_worlds: Vec<str> = []` (JSON:
+  `"last_world"`, `"recent_worlds"`). Old settings files without the keys decode to none/empty;
+  wrong-typed values fall back to defaults. Normalization trims trailing `\`/`/` (keeping roots
+  like `C:\`), dedupes recent entries case-insensitively (`/` ≡ `\`), drops empties and caps at
+  `RECENT_WORLDS_MAX = 8`.
+- `QuickState` holds `recent_worlds`, `recent_labels` (name, ≤ 30 bytes / leaf fallback),
+  `recent_short` (path, ≤ 56 bytes), `last_world`, `world_label`, `open_world_requested`,
+  `pending_world_path`, `system_light`; `to_settings()` snapshots the two new fields.
+  `set_recents` fills from settings at startup; `record_recent(path, name)` moves the world to
+  the front (dedupe, cap 8, keeps cached labels of other rows), sets `last_world` and bumps
+  `settings_rev`; `remove_recent(idx)` drops a row and clears `last_world` when it matched. Both
+  are called for every successful load (CLI `--world`, reopened `last_world`, home pick, world
+  chip, Studio Open world, Studio recent row, drop).
+
+### System theme
+
+- `gpu.system_light_theme() -> i32` (Win32 `RegGetValueW` on
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\AppsUseLightTheme`:
+  1 light / 0 dark / -1 missing-error) is read once at startup into `q.system_light` and
+  refreshed at the 2×/s title cadence while appearance is `system` (live OS theme changes do
+  not need a restart).
+- `resolve_theme_name(appearance, system_light)`: explicit `dark`/`light` override; `system` +
+  1 → Light palette, `system` + 0/-1 → Dark palette. Used by the world UI (Quick + Studio) and
+  the home card. `--theme dark|light` stays an explicit override for the run; config/
+  `settings.json` `theme` is `system|dark|light`.
+- Studio → Settings → `Resolved theme` (`appearance_summary(q.appearance, q.system_light)`)
+  shows `Light (System)` / `Dark (System)` for System and `Light` / `Dark` for explicit picks.
+  `Reset all settings` keeps recents/last_world.
+
+### Verification (M22)
+
+- **Tests:** 216 workspace tests green (+7 new in `app_tests.blood`: 10 new asserts groups —
+  theme resolve with system flag + Studio resolved-theme row, recent worlds add/dedupe/cap/
+  order/path compare, settings round-trip + old-file defaults + QuickState record/remove/cap,
+  world chip label UTF-8 truncation, startup precedence matrix, home layout geometry + event
+  routing + inline anvil error labels, Studio World tab rows/click routing). Updated the
+  existing `theme resolve` test to the new `(appearance, system_light)` signature
+  (system+0 → dark preserved). `blood check gpu app` ok, `blood lint gpu app` 0 findings,
+  `blood build app.main -o target\voxel.exe` ok.
+- **Smoke:** `--no-settings --home --frames 10 --headless` exit 0 (10 frames, summary `home
+  screen, gradient backdrop + UI card`); `--demo mesh --frames 10 --no-settings` exit 0;
+  `--frames 10 --world CardyCraft --no-settings --w 640 --h 360 --headless` exit 0.
+- **D3D12 debug layer (`VX_D3D12_DEBUG=1 VX_LOG=1`):** home 20 frames — `0 stored messages, 0
+  errors, 0 warnings`; CardyCraft and Skyfrost 20 frames — `0 errors, 20 warnings` (all the
+  pre-existing `ClearRenderTargetView` "no clear value at resource creation" warnings).
+- **Memory (private bytes):** home idle 20 s flat **255.8 MB** (spread 0.0 MB); CardyCraft
+  world idle 20 s flat **413.0 MB** (spread 0.0 MB); 3 live chip switches **416.2 → 380.9 →
+  390.6 → 388.7 → 381.8 MB** settled. `target\m22-mem-test.ps1` / `m22-mem-test.out`.
+- **Scripted UI (`target\m22-ui-test.ps1`, 1264×721 client after `MoveWindow 1280×760`, env
+  `VOXEL_TEST_WORLD_PICK`, `target\m22-ui-test.out`):**
+  - (a1) `--no-settings --home` + pick `C:\Windows`: click Open folder… → `error: world: not a
+    Minecraft world (no level.dat found) (C:\Windows)`, app alive on home, inline error shown,
+    WM_CLOSE exit 0.
+  - (a2) `--no-settings --home` + pick Skyfrost Tree: click Open folder… → stdout `home:
+    opening world Skyfrost Tree - Floating Island Winter Server Spawn (417 ms)` + full `world:`
+    report, alive, F9 saved 3840×2160 still (`still saved: ...`), WM_CLOSE exit 0.
+  - (b) `--world CardyCraft --no-settings` + pick Skyfrost Tree: click world chip (client
+    130,24) → `world switched: Christmas Island -> Skyfrost Tree - Floating Island Winter
+    Server Spawn (464 ms)` + `world: ...` + new jar `1.21.11`, alive, `still saved:` after F9,
+    WM_CLOSE exit 0; chip reads `Skyfrost Tree - Floating… ▾`; private bytes flat across the
+    switch (419–421 MB).
+  - (c) temp `LOCALAPPDATA` (no `--no-settings`): load CardyCraft, chip-switch to Skyfrost,
+    close → `settings.json` has `last_world = ...\skyfrost-tree--53072`, `recent_worlds` =
+    [skyfrost, resolved CardyCraft root]; relaunch with no args → `opened ..., world mode` +
+    `world: Skyfrost Tree...`; relaunch `--home` → `opened ..., home` (no world load);
+    hand-edited `last_world`/recent pointing to a missing folder → home (last_world missing);
+    click the recent row → `error: world: World folder not found: C:\m22-no-such-world`,
+    inline error, row removed, `last_world` cleared in settings.json, exit 0.
+  - (d) `--studio` (World tab clicked at client 24,79): click a Studio recent row → `world
+    switched: Christmas Island -> Skyfrost Tree ... (442 ms)`, exit 0.
+  - (e) `--no-settings --home --frames 10 --headless` exit 0.
+  - Also checked: home **Try the demo scene** click → `uploaded 4 texture layers ...` demo mesh
+    summary, exit 0; the real `IFileOpenDialog` opened titled "Open a Minecraft world" with
+    folder mode ("Select Folder") when the test hook env var was unset (observed during a failed
+    click test), owner = the Voxel window.
+- **Captures (`captures\`):** `m22-home.png` (home, dark, no recents: centered card, mark +
+  Voxel, subtitle/hint, amber Open folder…, quiet Try the demo scene, assets + version footer),
+  `m22-home-light.png` (`--theme light`), `m22-home-error.png` (invalid pick → inline danger
+  line, stays on home), `m22-home-recents.png` (3 recents: name + dim path + Open →, error-free;
+  later copy shows `m22-no-such-world` row), `m22-home-missing.png` (missing recent clicked:
+  inline error + row removed), `m22-after-load.png` (world loaded from the home card, Quick UI
+  with real chip), `m22-ui-chip.png` / `m22-switch.png` (Quick UI over Skyfrost Tree after the
+  chip click: chip `Skyfrost Tree - Floating… ▾`, look chip, suggested chip, dock),
+  `m22-reopen-last.png` (relaunch with no args reopening last_world), `m22-ui-world-tab.png`
+  (Studio World tab: `Open world` section, amber `Open world…`, `Recent worlds 2 saved`, two
+  recent rows, then World info).
+
+### Known gaps / notes (M22)
+
+- Drag & drop is implemented natively (`DragAcceptFiles` + `WM_DROPFILES` →
+  `vx_take_dropped_path`, polled every frame on home and in world mode) but is not covered by a
+  scripted test (a cross-process `WM_DROPFILES` needs a real shell `HDROP`; only the native
+  polling path is compile-checked).
+- Recent display names are not persisted: after a restart the home card and Studio rows show
+  the folder leaf until the world is loaded once (which records the level.dat name again).
+- No recent-world thumbnails, no per-world settings/last camera/look (all app settings are
+  global; only the world root is remembered), no "remove from recents" button besides clicking
+  a missing folder, no "Close world" back to home (relaunch or `--home`).
+- Live switches are synchronous (a ~0.4–0.5 s hitch at radius 4 while the region loads); the
+  picker is a blocking modal dialog on the UI thread (frame loop pauses while open).
+- Studio World recent rows show up to 5 of the 8 stored entries (home also 5); no paging.
+- The world chip truncation is byte-based (~24 bytes) rather than pixel-measured.
+- The home footer's `Assets:` jar is resolved once at startup (version of `last_world` when
+  readable else newest `.minecraft` jar); it is not re-detected after a pick without restart
+  (the world load itself always resolves the right jar).
+- The Windows theme is polled at the 2×/s title cadence while appearance is `system` (no
+  `WM_SETTINGCHANGE` listener).
+
 ## Studio mode
 
 Studio mode (`Quick | Studio` toggle in the top bar, `Ctrl+2` / `Ctrl+1`, or `--studio`) is a
@@ -629,7 +876,9 @@ F9, wheel zoom over the viewport, RMB orbit/pan). Stills and `--frames` work unc
   `Open folder` button (opens/creates the effective output folder in Explorer via
   ShellExecuteW), Last saved (wide; file name of the last in-app still, set after a save; also
   printed to stdout and shown in the status-bar toast).
-- **Settings:** Appearance `System / Dark / Light` buttons (instant; `System` resolves to dark
+- **Settings:** Appearance `System / Dark / Light` buttons (instant; since M22 `System` follows
+  the Windows `AppsUseLightTheme` flag: 1 → light, 0/-1 → dark, live-refreshed at the title
+  cadence; previously System always resolved to dark
   today — the std library exposes no Windows registry API for `AppsUseLightTheme`, so the OS
   setting is not read yet), Resolved theme row (`Dark (System)` / `Dark` / `Light`), Application
   (Renderer = short adapter, Quality `High (auto)`, Accent `Amber #E6A23C`), Data (Data folder
@@ -683,15 +932,24 @@ F9, wheel zoom over the viewport, RMB orbit/pan). Stills and `--frames` work unc
   `pt_bounces` (1..4, clamped), `pt_denoise` (bool, default true), `clip_enabled` (default false), `clip_shape`
   (`cylinder|box`, unknown -> cylinder), `clip_radius` (1..512, out of range -> 26),
   `clip_half_w` / `clip_half_d` (1..512, -> 28 / 22), `clip_bottom_off` / `clip_top_off`
-  (−200..200, inverted -> −14 / 34; default −14 / 34). Live slider tweaks, time-of-day,
-  clip center and last-saved path are not persisted (the clip re-centers on the pivot at start).
+  (−200..200, inverted -> −14 / 34; default −14 / 34), `last_world` (world root of the most
+  recent successful load; `""` = none; trailing separators trimmed; existence checked at
+  startup, a deleted folder simply falls through to home), `recent_worlds` (world roots most
+  recent first, trimmed, deduped case-insensitively with `/` ≡ `\`, capped at 8). Live slider
+  tweaks, time-of-day, clip center, last-saved path and recent display names are not persisted
+  (the clip re-centers on the pivot at start; recent labels fall back to the folder leaf).
   CLI precedence: `--format` > `--render` extension > settings > `png`; `--samples` /
   `--quality` / `--transparent` / `--renderer` / `--pt-samples` / `--pt-bounces` /
   `--pt-denoise` > settings > defaults (1 / 92 / false / raster / 32 / 2 / on).
 - Saves happen on change (whenever a persisted control bumps `settings_rev`: Quick/Studio toggle,
-  look/filter/FX/aspect/template/size/theme/reset, Ctrl+1/Ctrl+2) and on exit; the folder is
-  created on demand. `--no-settings` disables both load and save. `Reset all settings` writes
-  defaults (except Studio mode) immediately.
+  look/filter/FX/aspect/template/size/theme/reset, Ctrl+1/Ctrl+2, world load / live switch /
+  recent removal) and on exit; the folder is created on demand. `--no-settings` disables both
+  load and save. `Reset all settings` writes defaults (except Studio mode and the recent-world
+  history, which are kept) immediately.
+- **Appearance → System** (M22): `Resolved theme` in Studio → Settings shows
+  `Light (System)` / `Dark (System)` when appearance is System (from the QuickState
+  `system_light` flag) and `Light` / `Dark` for explicit picks; `--theme` stays an explicit
+  override for the run.
 
 ## Stills: Render 4K, F9 and CLI `--render`
 

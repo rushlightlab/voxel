@@ -61,6 +61,7 @@ pub const SEC_CAM_DOF: u32 = 11u32;
 pub const SEC_CAM_NAV: u32 = 12u32;
 pub const SEC_CAM_CLIP: u32 = 13u32;
 pub const SEC_CAM_PATH: u32 = 14u32;
+pub const SEC_WORLD_OPEN: u32 = 27u32;
 pub const SEC_WORLD_INFO: u32 = 20u32;
 pub const SEC_WORLD_ACTIONS: u32 = 21u32;
 pub const SEC_WORLD_SHOTS: u32 = 22u32;
@@ -202,6 +203,10 @@ pub const CID_B_OPEN_FOLDER: u32 = 114u32;
 pub const CID_B_RECIPE0: u32 = 120u32; // +0..6 (recipe index)
 pub const CID_B_SHOT0: u32 = 130u32; // +0..4 (shot candidate index)
 pub const CID_B_SHOT_NEXT: u32 = 135u32;
+// World picker (Studio → World): "Open world…" (native folder picker -> live switch) and the
+// recent-world rows (ids 226..230, arg = recent index 0..4).
+pub const CID_B_OPEN_WORLD: u32 = 225u32;
+pub const CID_B_RECENT0: u32 = 226u32; // +0..4
 // Materials tab buttons: state pager, pick block, scope buttons (0 World, 1 Single, 2 Connected,
 // 3 Box), clear all rules.
 pub const CID_B_MAT_PREV: u32 = 140u32;
@@ -258,6 +263,7 @@ pub const I_STYLE_SUMMARY: u32 = 40u32;
 pub const I_SUGGEST_LOOK: u32 = 41u32;
 pub const I_PRESET_FEATURED: u32 = 42u32;
 pub const I_PRESET_CLASSICS: u32 = 43u32;
+pub const I_RECENT_WORLDS: u32 = 44u32;
 // Rig-info row ids (Finishing → Active effects; RK_RIGINFO).
 pub const R_STYLE: u32 = 10u32;
 pub const R_FILTER: u32 = 1u32;
@@ -666,6 +672,8 @@ pub fn QuickState.to_settings(q: QuickState) -> AppSettings {
         style_amount: q.style_amount,
         style_param: q.style_param,
         style_outline: q.style_outline.to_u32(),
+        last_world: q.last_world.clone(),
+        recent_worlds: q.recent_worlds.clone(),
     }
 }
 
@@ -1355,6 +1363,8 @@ pub fn studio_button_label(id: u32, arg: u32) -> str {
     if id >= CID_B_FX0 && id < CID_B_FX0 + 5u32 { return fx_layer_short(arg.to_u64()) }
     if id >= CID_B_SIZE0 && id < CID_B_SIZE0 + 8u32 { return size_preset_label(arg.to_u64()) }
     if id == CID_B_SHOT_NEXT { return "Next shot" }
+    if id == CID_B_OPEN_WORLD { return "Open world…" }
+    if id >= CID_B_RECENT0 && id < CID_B_RECENT0 + 5u32 { return "Recent world" }
     if id == CID_B_RESET_TWEAKS { return "Reset overrides" }
     if id == CID_B_MODE_ORBIT { return "Orbit" }
     if id == CID_B_MODE_FLY { return "Fly" }
@@ -1440,6 +1450,19 @@ pub fn studio_control_click(
     }
     if id == CID_B_SHOT_NEXT {
         q.next_shot()
+        return
+    }
+    if id == CID_B_OPEN_WORLD {
+        // Studio → World "Open world…": the app loop opens the native folder picker.
+        q.open_world_requested = true
+        return
+    }
+    if id >= CID_B_RECENT0 && id < CID_B_RECENT0 + 5u32 {
+        // Studio → World recent row: load that world root live (app loop drains the path).
+        let i: u64 = arg.to_u64()
+        if i < q.recent_worlds.len() {
+            q.pending_world_path = q.recent_worlds.view_of()[i].clone()
+        }
         return
     }
     if id >= CID_B_FX0 && id < CID_B_FX0 + 5u32 {
@@ -1727,6 +1750,7 @@ pub fn studio_info_label(id: u32) -> str {
     if id == I_SUGGEST_LOOK { return "For this world" }
     if id == I_PRESET_FEATURED { return "Featured" }
     if id == I_PRESET_CLASSICS { return "Classics" }
+    if id == I_RECENT_WORLDS { return "Recent worlds" }
     if id == I_CAMERA_POS { return "Camera position" }
     if id == I_CREDITS { return "Credits" }
     if id == I_MARK { return "Mark" }
@@ -1772,6 +1796,10 @@ pub fn studio_info_value(q: QuickState, info: StudioInfo, id: u32) -> str {
     if id == I_SUGGEST_LOOK { return non_empty(info.suggested) }
     if id == I_PRESET_FEATURED { return "12 modern looks" }
     if id == I_PRESET_CLASSICS { return "10 classic looks" }
+    if id == I_RECENT_WORLDS {
+        if q.recent_worlds.len() == 0u64 { return "none yet" }
+        return "${q.recent_worlds.len()} saved"
+    }
     if id == I_CAMERA_POS { return non_empty(info.camera_pos) }
     if id == I_CREDITS { return non_empty(info.credits) }
     if id == I_MARK { return non_empty(info.mark) }
@@ -1780,7 +1808,7 @@ pub fn studio_info_value(q: QuickState, info: StudioInfo, id: u32) -> str {
     if id == I_OUT_DIR { return non_empty(info.out_dir) }
     if id == I_TARGET { return q.target_label() }
     if id == I_LAST_SAVED { return non_empty(q.last_saved_name) }
-    if id == I_THEME { return appearance_summary(q.appearance) }
+    if id == I_THEME { return appearance_summary(q.appearance, q.system_light) }
     if id == I_QUALITY { return "High (auto)" }
     if id == I_DEVICE { return non_empty(info.device) }
     if id == I_ACCENT { return "Amber #E6A23C" }
@@ -1910,6 +1938,7 @@ pub fn studio_section_label(sec: u32) -> str {
     if sec == SEC_CAM_NAV { return "Navigation" }
     if sec == SEC_CAM_CLIP { return "Clip region" }
     if sec == SEC_CAM_PATH { return "Camera path & animation" }
+    if sec == SEC_WORLD_OPEN { return "Open world" }
     if sec == SEC_WORLD_INFO { return "World info" }
     if sec == SEC_WORLD_ACTIONS { return "Actions" }
     if sec == SEC_WORLD_SHOTS { return "Find a shot" }
@@ -1973,6 +2002,24 @@ pub fn studio_build_rows(q: QuickState, panel: Rect, view: Rect) -> StudioRows {
     let tab: u64 = q.studio_tab % STUDIO_TAB_COUNT
     if tab == 0u64 {
         // ---- World -------------------------------------------------------
+        // Open world (native folder picker -> live switch) + up to 5 recent-world rows.
+        rb_section(mut rb, SEC_WORLD_OPEN)
+        if section_open(q, SEC_WORLD_OPEN) {
+            rb_row(mut rb, RK_PRIMARY, CID_B_OPEN_WORLD, 0u32, STUDIO_PRIMARY_H + 4.0f32)
+            rb.y += 6.0f32
+            let rn: u64 = q.recent_worlds.len()
+            rb_row(mut rb, RK_INFO, I_RECENT_WORLDS, 0u32, STUDIO_INFO_H)
+            if rn > 0u64 {
+                let rlim: u64 = if rn > 5u64 { 5u64 } else { rn }
+                let rj: u64 = 0u64
+                while rj < rlim {
+                    rb_row(mut rb, RK_BUTTON, CID_B_RECENT0 + rj.to_u32(), rj.to_u32(), STUDIO_BTN_H + 2.0f32)
+                    rb.y += 6.0f32
+                    rj += 1u64
+                }
+            }
+            rb.y += 6.0f32
+        }
         rb_section(mut rb, SEC_WORLD_INFO)
         if section_open(q, SEC_WORLD_INFO) {
             rb_row(mut rb, RK_INFO2, I_WORLD_TITLE, 0u32, STUDIO_INFO2_H)
@@ -2578,6 +2625,11 @@ priv fn draw_studio_row(
         if r.id >= CID_B_SHOT0 && r.id < CID_B_SHOT0 + 5u32 {
             let si: u64 = r.arg.to_u64()
             if si < q.shot_n && q.shot_labels[si].len() > 0u64 { lbl = q.shot_labels[si].clone() }
+        }
+        if r.id >= CID_B_RECENT0 && r.id < CID_B_RECENT0 + 5u32 {
+            // Recent-world rows show the cached display name (pre-shortened, no per-frame build).
+            let si: u64 = r.arg.to_u64()
+            if si < q.recent_labels.len() && q.recent_labels[si].len() > 0u64 { lbl = q.recent_labels[si].clone() }
         }
         panel_button(
             app, th, mut b, r.rect, lbl, false, hov, pressed,

@@ -34,6 +34,9 @@ namespace app
 ///   style_amount  effect card strength 0..1 (default 0.8)
 ///   style_param   effect card param 0..1 (default 0.5)
 ///   style_outline Cel/Sketch outline colour 0 Black / 1 Ink navy / 2 Neon amber / 3 White
+///   last_world    world root path of the most recent successful load ("" = none; reopened on
+///                 start unless --home / --world / --demo is given)
+///   recent_worlds recent world root paths, most recent first (deduped case-insensitively, max 8)
 @derive(std.Json, std.Eq, std.Show)
 pub struct AppSettings {
     pub theme: str = "system",
@@ -65,6 +68,121 @@ pub struct AppSettings {
     pub style_amount: f32 = 0.8f32,
     pub style_param: f32 = 0.5f32,
     pub style_outline: u32 = 0u32,
+    pub last_world: str = "",
+    pub recent_worlds: Vec<str> = [],
+}
+
+/// Max recent worlds kept in settings.json (most recent first).
+pub const RECENT_WORLDS_MAX: u64 = 8u64
+
+/// Trims trailing '\' / '/' from a path (keeps roots like "C:\" and "/").
+pub fn path_trim_trailing(path: str) -> str {
+    let bytes: [u8] = path
+    let n: u64 = bytes.len
+    while n > 0u64 {
+        let c: u8 = bytes[n - 1u64]
+        if c != 92u8 && c != 47u8 { break }
+        if n == 1u64 { break }
+        if n == 3u64 && bytes[1u64] == 58u8 { break }
+        n -= 1u64
+    }
+    path[0u64..n].clone()
+}
+
+/// Case-insensitive Windows path comparison: '/' and '\' are equivalent and trailing separators
+/// are ignored.
+pub fn path_eq_ci(a: str, b: str) -> bool {
+    let an = std.text.lower(path_trim_trailing(a))
+    let bn = std.text.lower(path_trim_trailing(b))
+    let ab: [u8] = an
+    let bb: [u8] = bn
+    if ab.len != bb.len { return false }
+    let i: u64 = 0u64
+    while i < ab.len {
+        let x: u8 = ab[i]
+        let y: u8 = bb[i]
+        if x == 47u8 { x = 92u8 }
+        if y == 47u8 { y = 92u8 }
+        if x != y { return false }
+        i += 1u64
+    }
+    true
+}
+
+/// Pure recent-worlds update: moves `path` to the front (case-insensitive dedupe, trailing
+/// separators trimmed), drops empty entries and caps the list at `RECENT_WORLDS_MAX` (8).
+pub fn recent_worlds_add(list: [str], path: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new<str>()
+    let p: str = path_trim_trailing(path)
+    if p.len() == 0u64 { return normalize_recent_worlds(list) }
+    out.push(p.clone())
+    let i: u64 = 0u64
+    while i < list.len() {
+        let e: str = path_trim_trailing(list[i])
+        if e.len() > 0u64 && !path_eq_ci(e, p) && out.len() < RECENT_WORLDS_MAX {
+            out.push(e.clone())
+        }
+        i += 1u64
+    }
+    out
+}
+
+/// Normalizes a decoded recent-worlds list: trims trailing separators, drops empty and duplicate
+/// entries (case-insensitive), keeps order and caps at `RECENT_WORLDS_MAX` (8).
+pub fn normalize_recent_worlds(list: [str]) -> Vec<str> {
+    let out: Vec<str> = Vec.new<str>()
+    let i: u64 = 0u64
+    while i < list.len() && out.len() < RECENT_WORLDS_MAX {
+        let e: str = path_trim_trailing(list[i])
+        if e.len() > 0u64 {
+            let dup: bool = false
+            let j: u64 = 0u64
+            while j < out.len() {
+                if path_eq_ci(out[j], e) { dup = true }
+                j += 1u64
+            }
+            if !dup { out.push(e.clone()) }
+        }
+        i += 1u64
+    }
+    out
+}
+
+/// Fallback display name for a recent-world path (folder leaf).
+pub fn recent_leaf_name(path: str) -> str {
+    let b: str = path_trim_trailing(path)
+    let leaf: str = path_basename(b)
+    if leaf.len() == 0u64 { return b.clone() }
+    leaf
+}
+
+/// Startup mode decisions (see `choose_start_mode`).
+pub const START_HOME: u32 = 0u32
+pub const START_WORLD: u32 = 1u32
+pub const START_DEMO_MESH: u32 = 2u32
+pub const START_DEMO_GRADIENT: u32 = 3u32
+
+/// Launch flags feeding the startup precedence decision (grouped so the booleans cannot be
+/// transposed).
+@derive(Eq, Show, Copy)
+pub struct StartContext {
+    pub has_world_arg: bool,
+    pub has_demo_arg: bool,
+    pub home_flag: bool,
+    pub last_exists: bool,
+}
+
+/// Pure startup precedence: explicit `--world` wins; else explicit `--demo mesh|gradient`; else
+/// settings `last_world` when it is non-empty, exists on disk and `--home` was not passed
+/// (reopen last world on start); else the home screen.
+pub fn choose_start_mode(ctx: StartContext, demo: str, last_world: str) -> u32 {
+    if ctx.has_world_arg { return START_WORLD }
+    if ctx.has_demo_arg {
+        if demo == "gradient" { return START_DEMO_GRADIENT }
+        return START_DEMO_MESH
+    }
+    if !ctx.home_flag && last_world.len() > 0u64 && ctx.last_exists { return START_WORLD }
+    START_HOME
 }
 
 /// Normalized appearance mode: "system", "dark" or "light" (anything else -> "system").
@@ -75,19 +193,23 @@ pub fn normalize_appearance(name: str) -> str {
     "system"
 }
 
-/// Resolves an appearance mode to the concrete theme name ("dark" or "light"). "System" reads
-/// no OS setting yet (the std library exposes no registry API), so it resolves to "dark" today.
-pub fn resolve_theme_name(appearance: str) -> str {
-    if normalize_appearance(appearance) == "light" { return "light" }
-    "dark"
+/// Resolves an appearance mode to the concrete theme name ("dark" or "light"). "System" follows
+/// the Windows AppsUseLightTheme flag passed as `system_light` (1 = light, 0 / -1 = dark);
+/// explicit "dark" / "light" override it.
+pub fn resolve_theme_name(appearance: str, system_light: i32) -> str {
+    let a: str = normalize_appearance(appearance)
+    if a == "light" { return "light" }
+    if a == "dark" { return "dark" }
+    if system_light == 1i32 { "light" } else { "dark" }
 }
 
-/// Human label for the resolved appearance ("Dark (System)" for System).
-pub fn appearance_summary(appearance: str) -> str {
+/// Human label for the resolved appearance: "Light (System)" / "Dark (System)" for System,
+/// "Light" / "Dark" for explicit modes.
+pub fn appearance_summary(appearance: str, system_light: i32) -> str {
     let a: str = normalize_appearance(appearance)
     if a == "light" { return "Light" }
     if a == "dark" { return "Dark" }
-    "Dark (System)"
+    if resolve_theme_name("system", system_light) == "light" { "Light (System)" } else { "Dark (System)" }
 }
 
 /// Normalizes decoded settings: invalid enum-ish strings fall back to defaults, the FX layer
@@ -123,8 +245,15 @@ pub fn normalize_settings(s: AppSettings) -> AppSettings {
         style_amount: s.style_amount,
         style_param: s.style_param,
         style_outline: s.style_outline,
+        last_world: s.last_world.clone(),
+        recent_worlds: s.recent_worlds.clone(),
     }
     out.theme = normalize_appearance(s.theme).clone()
+    // Recent worlds: trim trailing separators, dedupe case-insensitively, cap at 8. last_world is
+    // trimmed as well (existence is checked at startup, not here, so deleted folders simply fall
+    // through to the home screen).
+    out.last_world = path_trim_trailing(s.last_world)
+    out.recent_worlds = normalize_recent_worlds(s.recent_worlds.view_of())
     match resolve_look_arg(s.look) {
         .Some(id) => { out.look = id },
         .None => { out.look = "golden_hour" },

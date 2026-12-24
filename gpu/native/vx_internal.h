@@ -215,6 +215,9 @@ typedef struct VxApp {
     int32_t cap_cy;
     float cap_dx;
     float cap_dy;
+    // Drag & drop (WM_DROPFILES): first dropped path (UTF-8), polled by vx_take_dropped_path.
+    char drop_path[1024];
+    bool drop_pending;
 
     // --- Device / swapchain (vx_gpu.c) ---
     ID3D12Device *device;

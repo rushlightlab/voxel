@@ -1397,6 +1397,44 @@ pub fn App.copy_png(a: App, bytes: [u8]) -> bool needs { Vx } {
     Vx.clipboard_copy_png(bytes)
 }
 
+/// Decodes a NUL-terminated UTF-8 path buffer (cap 1024); None on empty/malformed input.
+priv fn fixed_path_str(buf: [u8; 1024]) -> Option<str> {
+    let n: u64 = 0u64
+    while n < 1024u64 && buf[n] != 0u8 {
+        n += 1u64
+    }
+    if n == 0u64 { return .None }
+    let bytes: [u8] = buf[0u64..n]
+    let s = std.bytes.to_str(bytes) catch { std.Malformed { .. } => { return .None } }
+    .Some(s)
+}
+
+/// Opens the native modal folder picker (IFileOpenDialog, folder mode) titled `title` and
+/// returns the picked folder path, or None on cancel/error. Blocks the calling thread while the
+/// dialog is open (call between frames). Test hook: VOXEL_TEST_WORLD_PICK=<path> returns that
+/// path without showing a dialog.
+pub fn App.open_folder_dialog(a: App, title: str) -> Option<str> needs { std.mem.Arena, Vx } {
+    let c = std.ffi.CStr.from_str(title) catch { std.Malformed { .. } => { return .None } }
+    let buf: [u8; 1024] = [0u8; 1024]
+    let ok = Vx.open_folder_dialog(a.handle, c, mut buf, 1024u64)
+    if !ok { return .None }
+    fixed_path_str(buf)
+}
+
+/// Windows app theme from the registry: 1 = light apps, 0 = dark, -1 = unknown/missing.
+pub fn system_light_theme() -> i32 needs { Vx } {
+    Vx.system_light_theme()
+}
+
+/// Returns and clears the first path dropped on the window (WM_DROPFILES) since the last call
+/// (folder/file drag & drop). None when nothing was dropped.
+pub fn App.take_dropped_path(a: App) -> Option<str> needs { Vx } {
+    let buf: [u8; 1024] = [0u8; 1024]
+    let ok = Vx.take_dropped_path(a.handle, mut buf, 1024u64)
+    if !ok { return .None }
+    fixed_path_str(buf)
+}
+
 /// Waits for GPU idle, destroys the window, and releases all resources (idempotent).
 pub fn App.destroy(mut a: App) needs { Vx } {
     if a.handle != 0u64 {

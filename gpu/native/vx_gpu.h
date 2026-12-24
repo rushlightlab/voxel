@@ -562,6 +562,24 @@ uint64_t vx_still_render(uint64_t handle, uint64_t tex_id, uint32_t width, uint3
 /// UTF-8 NUL-terminated. Returns true when the shell accepted the request.
 bool vx_open_folder(const char *path_utf8);
 
+/// Modal world-folder picker: IFileOpenDialog with FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM |
+/// FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR, owned by the app window for `handle` (0 = no owner).
+/// `title_utf8` is the dialog title (UTF-8 NUL-terminated). On OK writes the picked folder's
+/// filesystem path to `out_utf8` as UTF-8 (NUL-terminated, truncated on a code-point boundary to
+/// `out_cap`). Returns false on cancel/error. Blocks the calling (UI) thread while open.
+/// Test hook: when the env var VOXEL_TEST_WORLD_PICK is set to a non-empty path, that path is
+/// returned as if picked (no dialog is shown; used by scripted UI tests).
+bool vx_open_folder_dialog(uint64_t handle, const char *title_utf8, char *out_utf8, size_t out_cap);
+
+/// Windows app theme (HKCU\...\Themes\Personalize\AppsUseLightTheme): 1 = light, 0 = dark,
+/// -1 = value missing/unreadable.
+int32_t vx_system_light_theme(void);
+
+/// Polls the first path dropped on the window (WM_DROPFILES) since the last call: writes the
+/// UTF-8 path into `out_utf8` (NUL-terminated, safely truncated) and clears the pending drop.
+/// Returns false when nothing was dropped.
+bool vx_take_dropped_path(uint64_t handle, char *out_utf8, size_t out_cap);
+
 /// Copies PNG file bytes to the Windows clipboard under the registered "PNG" format (pasted as an
 /// image by browsers, Word, Slack, Discord, etc.). `bytes`/`len` must be a complete PNG file.
 /// Returns false on invalid input or when the clipboard cannot be opened/allocated.

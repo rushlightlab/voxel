@@ -1,0 +1,410 @@
+/// `app.home`: the first-run / empty-state screen shown when Voxel starts without a world (no
+/// `--world`, no usable `last_world`, or `--home`): the gradient demo backdrop, one centered
+/// themed card (mark + "Voxel" + "Open a Minecraft world to start" + hint, amber **Open folder…**
+/// primary action, quiet **Try the demo scene** button, up to 5 recent worlds, inline error line)
+/// and a footer with the detected Minecraft assets path + version tag. Follows docs/ui-drafts.md
+/// "Draft 4 — First run (no world open)" and the dark/light tokens from app/theme.blood.
+///
+/// Also hosts the QuickState recent-world helpers (`set_recents` / `record_recent` /
+/// `remove_recent`) shared by the home screen and Studio → World.
+namespace app
+
+/// Enter key on the home screen opens the folder picker (same as clicking Open folder…).
+pub const HOME_KEY_ENTER: i32 = 13i32
+/// Card width and recent-world list limits (settings store up to 8; home shows the newest 5).
+pub const HOME_CARD_W: f32 = 560.0f32
+pub const HOME_RECENT_MAX: u64 = 5u64
+pub const HOME_RECENT_H: f32 = 52.0f32
+pub const HOME_RECENT_GAP: f32 = 6.0f32
+
+/// What a click / key press on the home screen asks the app loop to do.
+@derive(Eq, Show, Copy)
+pub enum HomeAction {
+    None,
+    OpenFolder,
+    OpenDemo,
+    OpenRecent {
+        idx: u64
+    },
+}
+
+/// Mutable home-screen interaction state (hover position + inline error line).
+pub struct HomeState {
+    pub mouse_x: f32,
+    pub mouse_y: f32,
+    pub has_mouse: bool,
+    /// Full inline error message ("" = none) and its pre-shortened display form (no per-frame
+    /// string building while visible).
+    pub error_text: str,
+    pub error_show: str,
+}
+
+pub fn HomeState.new() -> HomeState {
+    HomeState {
+        mouse_x: -1.0f32,
+        mouse_y: -1.0f32,
+        has_mouse: false,
+        error_text: "",
+        error_show: "",
+    }
+}
+
+/// Shows an inline error line on the home card ("<reason>").
+pub fn HomeState.set_error(mut hs: HomeState, msg: str) {
+    hs.error_text = msg.clone()
+    hs.error_show = brief_text(msg, 86u64)
+}
+
+pub fn HomeState.clear_error(mut hs: HomeState) {
+    hs.error_text = ""
+    hs.error_show = ""
+}
+
+/// Home card layout for a client area of `w` x `h`: the card is horizontally and vertically
+/// centered (clamped 12 px from the top on short windows); every child row is stacked from the
+/// card top-left so draw and hit-testing share the exact rects.
+@derive(Eq, Show)
+pub struct HomeLayout {
+    pub w: f32,
+    pub h: f32,
+    pub card: Rect,
+    pub inner_x: f32,
+    pub inner_w: f32,
+    pub mark: Rect,
+    pub title_x: f32,
+    pub title_cy: f32,
+    pub subtitle_y: f32,
+    pub hint1_y: f32,
+    pub hint2_y: f32,
+    pub open_btn: Rect,
+    pub demo_btn: Rect,
+    pub error_y: f32,
+    pub recent_header_y: f32,
+    pub recent: [Rect; 5],
+    pub recent_n: u64,
+    pub footer_hline_y: f32,
+    pub footer_y: f32,
+}
+
+/// Computes the centered home card layout. `has_error` reserves one error line under the
+/// buttons; `recent_n` is the number of recent entries (clamped to 5).
+pub fn home_layout(w: f32, h: f32, has_error: bool, recent_n: u64) -> HomeLayout {
+    let n: u64 = if recent_n > HOME_RECENT_MAX { HOME_RECENT_MAX } else { recent_n }
+    let ch: f32 = 28.0f32
+    ch += 32.0f32
+    ch += 16.0f32 + 22.0f32
+    ch += 4.0f32 + 2.0f32 * 17.0f32
+    ch += 20.0f32 + 36.0f32
+    if has_error { ch += 10.0f32 + 18.0f32 }
+    if n > 0u64 {
+        ch += 22.0f32 + 18.0f32 + 8.0f32
+        ch += n.to_f32() * HOME_RECENT_H + (n - 1u64).to_f32() * HOME_RECENT_GAP
+    }
+    ch += 20.0f32 + 1.0f32 + 10.0f32 + 16.0f32 + 22.0f32
+    let cw: f32 = HOME_CARD_W
+    if cw > w - 32.0f32 { cw = w - 32.0f32 }
+    if cw < 320.0f32 { cw = 320.0f32 }
+    let cx: f32 = ((w - cw) * 0.5f32).to_i32().to_f32()
+    let cy: f32 = ((h - ch) * 0.5f32).to_i32().to_f32()
+    if cy < 12.0f32 { cy = 12.0f32 }
+    let card = Rect.new(cx, cy, cw, ch)
+    let pad: f32 = 28.0f32
+    let inner_x: f32 = card.x + pad
+    let inner_w: f32 = card.w - 2.0f32 * pad
+    let y: f32 = card.y + 28.0f32
+    let mark = Rect.new(inner_x, y, 32.0f32, 32.0f32)
+    let title_x: f32 = inner_x + 32.0f32 + 12.0f32
+    let title_cy: f32 = y + 16.0f32
+    y += 32.0f32 + 16.0f32
+    let subtitle_y: f32 = y
+    y += 22.0f32 + 4.0f32
+    let hint1_y: f32 = y
+    let hint2_y: f32 = y + 17.0f32
+    y += 2.0f32 * 17.0f32 + 20.0f32
+    let open_btn = Rect.new(inner_x, y, 152.0f32, 36.0f32)
+    let demo_btn = Rect.new(inner_x + 152.0f32 + 10.0f32, y, 176.0f32, 36.0f32)
+    y += 36.0f32
+    let error_y: f32 = y + 10.0f32
+    if has_error { y += 10.0f32 + 18.0f32 }
+    let recent_header_y: f32 = y + 22.0f32
+    let zero_r = Rect.new(0.0f32, 0.0f32, 0.0f32, 0.0f32)
+    let recent: [Rect; 5] = [zero_r; 5]
+    if n > 0u64 {
+        y = recent_header_y + 18.0f32 + 8.0f32
+        let i: u64 = 0u64
+        while i < n {
+            let ry: f32 = y + i.to_f32() * (HOME_RECENT_H + HOME_RECENT_GAP)
+            recent[i] = Rect.new(inner_x, ry, inner_w, HOME_RECENT_H)
+            i += 1u64
+        }
+        y += n.to_f32() * HOME_RECENT_H + (n - 1u64).to_f32() * HOME_RECENT_GAP
+    }
+    let footer_hline_y: f32 = y + 20.0f32
+    let footer_y: f32 = footer_hline_y + 1.0f32 + 10.0f32
+    HomeLayout {
+        w: w,
+        h: h,
+        card: card,
+        inner_x: inner_x,
+        inner_w: inner_w,
+        mark: mark,
+        title_x: title_x,
+        title_cy: title_cy,
+        subtitle_y: subtitle_y,
+        hint1_y: hint1_y,
+        hint2_y: hint2_y,
+        open_btn: open_btn,
+        demo_btn: demo_btn,
+        error_y: error_y,
+        recent_header_y: recent_header_y,
+        recent: recent,
+        recent_n: n,
+        footer_hline_y: footer_hline_y,
+        footer_y: footer_y,
+    }
+}
+
+priv fn home_hovered(hs: HomeState, r: Rect) -> bool {
+    hs.has_mouse && hit(r, hs.mouse_x, hs.mouse_y)
+}
+
+/// Decodes one home-screen input event: hover position, left clicks on Open folder… / Try the
+/// demo scene / the recent-world rows, and Enter = open folder. Esc / window close are handled by
+/// the app loop (Esc does nothing on home; the window close button quits).
+pub fn home_on_event(mut hs: HomeState, ev: gpu.Event, lo: HomeLayout) -> HomeAction {
+    let act: HomeAction = HomeAction.None
+    match ev {
+        gpu.Event.MouseMove { x, y } => {
+            hs.mouse_x = x.to_f32()
+            hs.mouse_y = y.to_f32()
+            hs.has_mouse = true
+        }
+        gpu.Event.MouseDown { button, x, y } => {
+            hs.mouse_x = x.to_f32()
+            hs.mouse_y = y.to_f32()
+            hs.has_mouse = true
+            if button == gpu.MOUSE_LEFT {
+                if hit(lo.open_btn, hs.mouse_x, hs.mouse_y) {
+                    return HomeAction.OpenFolder
+                }
+                if hit(lo.demo_btn, hs.mouse_x, hs.mouse_y) {
+                    return HomeAction.OpenDemo
+                }
+                let i: u64 = 0u64
+                while i < lo.recent_n {
+                    if hit(lo.recent[i], hs.mouse_x, hs.mouse_y) {
+                        return HomeAction.OpenRecent { idx: i }
+                    }
+                    i += 1u64
+                }
+            }
+        }
+        gpu.Event.KeyDown { vk, repeat } => {
+            if !repeat && vk == HOME_KEY_ENTER { act = HomeAction.OpenFolder }
+        }
+        _ => {}
+    }
+    act
+}
+
+/// Quiet secondary button (surface2 fill, hairline border, radius 8, 13 px medium): hover lifts
+/// the fill to `hover` and the label to text1 (light theme hover darkens).
+priv fn home_quiet_button(
+    app: gpu.App, th: Theme, mut b: gpu.UiBatch, r: Rect, label: str, hover: bool,
+) needs { std.mem.Arena, gpu.Vx } {
+    let fill: u32 = if hover { th.hover } else { th.surface2 }
+    let border: u32 = if hover { th.hairline_strong } else { th.hairline }
+    ui_panel(mut b, r.x, r.y, r.w, r.h, 8.0f32, fill, border)
+    let fg: u32 = if hover { th.text1 } else { th.text2 }
+    ui_text_centered(app, mut b, r.x, r.y, r.w, r.h, label, 13.0f32, gpu.TEXT_MEDIUM, fg)
+}
+
+/// Draws the home overlay into `b` (call after `App.draw(elapsed)` in the same frame): a soft
+/// scrim over the gradient backdrop, the centered card (mark, title, subtitle, hint, buttons,
+/// inline error line, recent-world rows, assets footer). `names` / `paths` are the cached short
+/// display strings from QuickState (`recent_labels` / `recent_short`); `assets` is the
+/// pre-shortened "Assets: …" line.
+pub fn draw_home(
+    app: gpu.App, th: Theme, mut b: gpu.UiBatch, hs: HomeState, lo: HomeLayout, names: [str], paths: [str],
+    assets: str,
+) needs { std.mem.Arena, gpu.Vx } {
+    // Calm the first-light gradient so the card is the only focal point.
+    ui_rect(mut b, 0.0f32, 0.0f32, lo.w, lo.h, rgba(0u8, 0u8, 0u8, 110u8))
+
+    // --- Card: flat surface1 + 1 px hairline, radius 14, no shadow ---
+    ui_panel(mut b, lo.card.x, lo.card.y, lo.card.w, lo.card.h, 14.0f32, th.surface1, th.hairline)
+
+    // Mark: 32 px amber rounded tile with a surface cut-out and amber core (top-bar motif, 1.6x).
+    let m = lo.mark
+    ui_round_rect(mut b, m.x, m.y, m.w, m.h, 8.0f32, th.accent)
+    ui_round_rect(mut b, m.x + 8.0f32, m.y + 8.0f32, 16.0f32, 16.0f32, 4.0f32, th.surface1)
+    ui_rect(mut b, m.x + 12.75f32, m.y + 12.75f32, 6.5f32, 6.5f32, th.accent)
+    ui_text_left_mid(app, mut b, lo.title_x, lo.title_cy, "Voxel", 28.0f32, gpu.TEXT_SEMIBOLD, th.text1)
+
+    // Subtitle + one quiet hint line (two lines so it stays scannable).
+    ui_text_left_mid(
+        app, mut b, lo.inner_x, lo.subtitle_y + 11.0f32, "Open a Minecraft world to start", 15.0f32,
+        gpu.TEXT_MEDIUM, th.text1,
+    )
+    ui_text(
+        app, mut b, lo.inner_x, lo.hint1_y,
+        "Reads your world folder and the assets from your own .minecraft —", 12.0f32, gpu.TEXT_REGULAR,
+        th.text3,
+    )
+    ui_text(
+        app, mut b, lo.inner_x, lo.hint2_y, "nothing is uploaded or bundled.", 12.0f32, gpu.TEXT_REGULAR,
+        th.text3,
+    )
+
+    // Actions: primary amber Open folder… + quiet Try the demo scene.
+    primary_button(
+        app, th, mut b, lo.open_btn.x, lo.open_btn.y, lo.open_btn.w, lo.open_btn.h, "Open folder…",
+        PressState { hovered: home_hovered(hs, lo.open_btn), pressed: false },
+    )
+    home_quiet_button(
+        app, th, mut b, lo.demo_btn, "Try the demo scene", home_hovered(hs, lo.demo_btn),
+    )
+
+    // Inline error line (danger dot + message) under the buttons when the last pick failed.
+    if hs.error_show.len() > 0u64 {
+        ui_circle(mut b, lo.inner_x + 4.0f32, lo.error_y + 9.0f32, 3.0f32, th.danger)
+        ui_text_left_mid(
+            app, mut b, lo.inner_x + 14.0f32, lo.error_y + 9.0f32, hs.error_show, 12.0f32,
+            gpu.TEXT_MEDIUM, th.danger,
+        )
+    }
+
+    // Recent worlds: name (text1 medium) + path (text3) in a quiet surface2 row.
+    if lo.recent_n > 0u64 {
+        ui_text_left_mid(
+            app, mut b, lo.inner_x, lo.recent_header_y + 9.0f32, "Recent worlds", 12.0f32,
+            gpu.TEXT_MEDIUM, th.text2,
+        )
+        let i: u64 = 0u64
+        while i < lo.recent_n {
+            let r = lo.recent[i]
+            let hov: bool = home_hovered(hs, r)
+            let fill: u32 = if hov { th.hover } else { th.surface2 }
+            let border: u32 = if hov { th.hairline_strong } else { th.hairline }
+            ui_panel(mut b, r.x, r.y, r.w, r.h, 8.0f32, fill, border)
+            let nm: str = if i < names.len() { names[i] } else { "" }
+            let pth: str = if i < paths.len() { paths[i] } else { "" }
+            ui_text_left_mid(app, mut b, r.x + 14.0f32, r.y + 18.0f32, nm, 13.0f32, gpu.TEXT_MEDIUM, th.text1)
+            ui_text_left_mid(app, mut b, r.x + 14.0f32, r.y + 36.0f32, pth, 11.0f32, gpu.TEXT_REGULAR, th.text3)
+            let open_fg: u32 = if hov { th.text1 } else { th.text3 }
+            ui_text_right_mid(app, mut b, r.right() - 14.0f32, r.y + r.h * 0.5f32, "Open →", 11.5f32, gpu.TEXT_MEDIUM, open_fg)
+            i += 1u64
+        }
+    }
+
+    // Footer: hairline, detected assets line (left), version tag (right).
+    ui_hline(mut b, lo.inner_x, lo.footer_hline_y, lo.inner_w, th.hairline)
+    ui_text_left_mid(app, mut b, lo.inner_x, lo.footer_y + 8.0f32, assets, 11.0f32, gpu.TEXT_REGULAR, th.text3)
+    ui_text_right_mid(
+        app, mut b, lo.inner_x + lo.inner_w, lo.footer_y + 8.0f32, "Voxel 0.1 · Blood", 11.0f32,
+        gpu.TEXT_REGULAR, th.text3,
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Recent worlds on QuickState (shared by home + Studio → World + settings.json)
+// ---------------------------------------------------------------------------
+
+/// Replaces the recent-world list (from settings.json at startup): paths are trimmed and
+/// deduped, labels fall back to the folder leaf. Display strings are pre-shortened here so the
+/// home screen and Studio rows never build strings per frame.
+pub fn QuickState.set_recents(mut q: QuickState, paths: [str]) {
+    q.recent_worlds.clear()
+    q.recent_labels.clear()
+    q.recent_short.clear()
+    let i: u64 = 0u64
+    while i < paths.len() && q.recent_worlds.len() < RECENT_WORLDS_MAX {
+        let p: str = path_trim_trailing(paths[i])
+        if p.len() > 0u64 {
+            let dup: bool = false
+            let j: u64 = 0u64
+            while j < q.recent_worlds.len() {
+                if path_eq_ci(q.recent_worlds.view_of()[j], p) { dup = true }
+                j += 1u64
+            }
+            if !dup {
+                q.recent_worlds.push(p.clone())
+                q.recent_labels.push(brief_text(recent_leaf_name(p), 30u64))
+                q.recent_short.push(brief_text(p, 56u64))
+            }
+        }
+        i += 1u64
+    }
+}
+
+/// Records a successful world load: moves `path` to the front of the recent list (case-insensitive
+/// dedupe, cap 8) with display name `name` (folder leaf when empty), sets `last_world` and bumps
+/// `settings_rev` so the app loop persists settings.json.
+pub fn QuickState.record_recent(mut q: QuickState, path: str, name: str) {
+    let p: str = path_trim_trailing(path)
+    if p.len() == 0u64 { return }
+    let new_name: str = if name.len() > 0u64 { name.clone() } else { recent_leaf_name(p) }
+    let old_worlds = q.recent_worlds.clone()
+    let old_labels = q.recent_labels.clone()
+    let old_short = q.recent_short.clone()
+    // Order + case-insensitive dedupe + cap come from the pure settings helper.
+    let new_worlds = recent_worlds_add(old_worlds.view_of(), p)
+    q.recent_worlds.clear()
+    q.recent_labels.clear()
+    q.recent_short.clear()
+    let i: u64 = 0u64
+    while i < new_worlds.len() {
+        let e = new_worlds.view_of()[i]
+        if i == 0u64 {
+            q.recent_worlds.push(e.clone())
+            q.recent_labels.push(brief_text(new_name, 30u64))
+            q.recent_short.push(brief_text(p, 56u64))
+        } else {
+            // Other entries inherit their cached display strings from the matching old row.
+            let lbl: str = ""
+            let sh: str = ""
+            let j: u64 = 0u64
+            while j < old_worlds.len() {
+                if path_eq_ci(old_worlds.view_of()[j], e) {
+                    if j < old_labels.len() { lbl = old_labels.view_of()[j].clone() }
+                    if j < old_short.len() { sh = old_short.view_of()[j].clone() }
+                }
+                j += 1u64
+            }
+            q.recent_worlds.push(e.clone())
+            if lbl.len() > 0u64 { q.recent_labels.push(lbl) } else { q.recent_labels.push(brief_text(recent_leaf_name(e), 30u64)) }
+            if sh.len() > 0u64 { q.recent_short.push(sh) } else { q.recent_short.push(brief_text(e, 56u64)) }
+        }
+        i += 1u64
+    }
+    q.last_world = p.clone()
+    q.settings_rev += 1u64
+}
+
+/// Removes recent entry `idx` (e.g. its folder is gone), clears `last_world` when it pointed at
+/// the same path and bumps `settings_rev` so settings.json is rewritten.
+pub fn QuickState.remove_recent(mut q: QuickState, idx: u64) {
+    if idx >= q.recent_worlds.len() { return }
+    let gone = q.recent_worlds.view_of()[idx].clone()
+    let old_worlds = q.recent_worlds.clone()
+    let old_labels = q.recent_labels.clone()
+    let old_short = q.recent_short.clone()
+    q.recent_worlds.clear()
+    q.recent_labels.clear()
+    q.recent_short.clear()
+    let i: u64 = 0u64
+    while i < old_worlds.len() {
+        if i != idx {
+            q.recent_worlds.push(old_worlds.view_of()[i].clone())
+            let lbl: str = if i < old_labels.len() { old_labels.view_of()[i].clone() } else { "" }
+            q.recent_labels.push(lbl)
+            let sh: str = if i < old_short.len() { old_short.view_of()[i].clone() } else { "" }
+            q.recent_short.push(sh)
+        }
+        i += 1u64
+    }
+    if q.last_world.len() > 0u64 && path_eq_ci(q.last_world, gone) {
+        q.last_world = ""
+    }
+    q.settings_rev += 1u64
+}
