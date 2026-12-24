@@ -1,15 +1,17 @@
 # Voxel — Progress Tracker
 
 Working checklist against [PLAN.md](PLAN.md). Updated as each slice lands; the git log is the source of truth
-for exact code. Latest verified state: **M24 legacy asset-pack layout + end-to-end legacy render complete** (see
-below). Earlier: M15 material overrides (selector + World/Single/Box/Connected scopes -> class/texture/tint/light
-overrides, Studio Materials tab, `--mat` CLI, `materials.json`) and legacy world decoders (1.13-1.17 paletted +
-1.8-1.12.2 Blocks/Data/Add + flattening table in `anvil/flatten.blood`). **231 workspace tests green**, check ok,
-lint 0 on `mcdata`/`anvil`/`app` (and `mesh`/`gpu`/`tools/scan`), CardyCraft radius-5 run exit 0 unchanged
-(889,845 opaque + 6,920 translucent quads, 121 chunks, 118 layers, 0 missing, 64 lights, 1.20.4 jar, no legacy
-lines), legacy 1.8.9 fixture world renders with 0 missing models / 111 texture layers (90,379 quads, 81 chunks),
-debug layer clean, memory flat (307.5 MB private over 20 s idle on the legacy world), RTX 3060 Laptop via own
-D3D12 device. Next flagship: DXR path-traced stills.
+for exact code. Latest verified state: **M25 3D FX emitter layers complete + Blood toolchain upgraded to 0.0.22**
+(2026-12-24). 3D world-space HDR particles (`fx.hlsl` instanced billboards): Sparks (Ember burst, Campfire sparks,
+Magic sparkle, Welding spray) and Orbs (Fireflies, Floating orbs, Fairy dust), additive into the HDR scene with
+depth test (bloom/DOF aware), Studio Finishing "FX emitters" editor (add buttons, list, Place in viewport click-pick,
+preset/colour cycles, sliders), `--fx-emitter SPEC` CLI, `settings.json` persistence (`fx_emitters`). Toolchain:
+Blood **0.0.22** (`blood 0.0.22 (#bf91a928, store vintage #97d9c993)`), Windows x86-64 release archive; workspace
+pin + `package.lock` (abi/image/zip -> v0.0.22) updated, no source changes needed (see
+[blood-windows-setup.md](blood-windows-setup.md)). **236 workspace tests green**, check ok, scoped lint 0, build ok,
+raster / DXR path-traced / legacy 1.8.9 fixture stills and debug-layer run pass on 0.0.22; earlier: M24 legacy
+asset-pack layout + 1.8.9 fixture render, DXR denoiser/clouds/mist, 22 presets, custom `.vxshader` cards + LUT +
+split tone, UX home/picker/recents, camera path + MP4, material overrides, Diorama clip region.
 
 ## Test worlds (community downloads, `C:\Users\Abraham\Downloads\worlds\_extracted\`)
 

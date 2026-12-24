@@ -9,6 +9,29 @@ RTX 3060 Laptop + Radeon iGPU, VS 2022 Build Tools, Windows SDK 10.0.26100, WSL2
 > [Verified run log](#verified-run-log-2026-12-23) at the end for exact versions, timings and deviations from this
 > guide. The guide text below is kept as the reference procedure.
 
+> **Upgraded to v0.0.22 on 2026-12-24.** Release `v0.0.22` ships a Windows x86-64 archive
+> (`blood-0.0.22-windows-x86_64.zip`, SHA-256 `52292dd17861f8f33edab7b8f395e52487d184c5da01c6e2392d2cb2132cfbff`,
+> verified), so the WSL bootstrap below is no longer needed for upgrades. Steps used:
+> 1. Download the archive + `UPGRADE.md` + `api-diff.txt` from the GitHub release into `.toolchain/blood-0.0.22/`
+>    and verify their SHA-256 hashes against the release notes.
+> 2. Replace `%LOCALAPPDATA%\Programs\Blood` with the extracted package **cleanly** (the 0.0.19 install is backed
+>    up at `.toolchain/blood-0.0.19-install-backup/`). The 0.0.22 package ships `share/blood/std-store` (K2
+>    sysroot) and no `std-store.current`; merging over the old install leaves `std-store-0.0.19-*` +
+>    `std-store.current` behind and `blood load` fails with "K2 sysroot manifest does not authenticate".
+> 3. Bump `workspace.blood` `toolchain` to `"0.0.22"` and run `blood pkg update` (re-pins the locked first-party
+>    deps `abi`, `image`, `zip` from `refs/tags/v0.0.19` → `refs/tags/v0.0.22` in `package.lock`).
+> 4. `blood load .` rebuilds the local store (store vintage `#97d9c993`, cache format 34). If anything looks off
+>    after the bump (stale cache from the previous compiler), delete `.blood/` and re-run `blood load .` — the
+>    local store is rebuilt from scratch in ~10 s.
+>
+> No source changes were needed: with 0.0.22 the workspace is `check` ok, scoped `lint` 0, **236 tests green**,
+> `blood build app.main` ok, and raster / DXR path-traced / legacy-world stills and the debug-layer run all pass.
+> 0.0.22 breaking changes reviewed against this codebase: cross-package `priv` field reads (`sealed_field_read`) —
+> none in our packages; `std.dbg_site`/`expect_at`, `std.sys.Stat.nlink`, `HpackError`, `pkg/tls`/`quic`,
+> `Mutex.with_try`, `std.meta` removals — not used; `pkg/regex.PatternInfo` — not used directly (only via
+> `pkg/zip`/`image`/`abi`, which are updated by the lockfile bump). Rollback: restore the backup dir and revert the
+> `workspace.blood`/`package.lock` pin.
+
 ---
 
 ## 1. Why a bootstrap is needed
