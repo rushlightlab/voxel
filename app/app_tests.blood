@@ -859,13 +859,13 @@ test "still output naming, slugs and path helpers" {
 
     let golden = StillName.new("Christmas Island", "golden_hour", "20261223-050329")
     let blue = StillName.new("Christmas Island", "blue_hour", "20261223-050329")
-    assert still_file_name(golden, 0u64) == "voxel-christmas-island-golden-hour-20261223-050329.png"
-    assert still_file_name(blue, 1u64) == "voxel-christmas-island-blue-hour-20261223-050329-2.png"
-    assert still_file_name(blue, 4u64) == "voxel-christmas-island-blue-hour-20261223-050329-5.png"
-    assert still_output_path("captures", golden, 0u64)
+    assert still_file_name_fmt(golden, 0u64, StillFormat.Png) == "voxel-christmas-island-golden-hour-20261223-050329.png"
+    assert still_file_name_fmt(blue, 1u64, StillFormat.Png) == "voxel-christmas-island-blue-hour-20261223-050329-2.png"
+    assert still_file_name_fmt(blue, 4u64, StillFormat.Png) == "voxel-christmas-island-blue-hour-20261223-050329-5.png"
+    assert still_output_path_fmt("captures", golden, 0u64, StillFormat.Png)
         == "captures/voxel-christmas-island-golden-hour-20261223-050329.png"
     let short = StillName.new("w", "p", "s")
-    assert still_output_path("C:\\Pictures\\Voxel", short, 0u64)
+    assert still_output_path_fmt("C:\\Pictures\\Voxel", short, 0u64, StillFormat.Png)
         == "C:\\Pictures\\Voxel/voxel-w-p-s.png"
 
     assert path_dir("captures\\still-golden-4k.png") == "captures"
@@ -3399,4 +3399,331 @@ test "find a shot: set_shots, apply_shot framing, cycling, clamp and Fly/Iso swi
         ri += 1u64
     }
     assert has_shot0 && has_next
+}
+
+test "still output formats: parse, extensions, titles, naming" {
+    assert resolve_format_arg("png") == .Some(StillFormat.Png)
+    assert resolve_format_arg("JPG") == .Some(StillFormat.Jpg)
+    assert resolve_format_arg("jpeg") == .Some(StillFormat.Jpg)
+    assert resolve_format_arg("WebP") == .Some(StillFormat.Webp)
+    assert resolve_format_arg("gif").is_none()
+    assert resolve_format_arg("").is_none()
+    assert format_name(StillFormat.Png) == "png" && format_name(StillFormat.Jpg) == "jpg" && format_name(StillFormat.Webp) == "webp"
+    assert format_ext(StillFormat.Webp) == "webp"
+    assert format_title(StillFormat.Jpg) == "JPG" && format_title(StillFormat.Webp) == "WebP" && format_title(StillFormat.Png) == "PNG"
+    assert next_format(StillFormat.Png) is .Jpg && next_format(StillFormat.Jpg) is .Webp && next_format(StillFormat.Webp) is .Png
+    assert prev_format(StillFormat.Png) is .Webp && prev_format(StillFormat.Webp) is .Jpg && prev_format(StillFormat.Jpg) is .Png
+    // Path extension inference for --render.
+    assert format_for_path("captures\\out.jpg") == .Some(StillFormat.Jpg)
+    assert format_for_path("captures/out.jpeg") == .Some(StillFormat.Jpg)
+    assert format_for_path("out.WEBP") == .Some(StillFormat.Webp)
+    assert format_for_path("out.png") == .Some(StillFormat.Png)
+    assert format_for_path("out.bmp").is_none()
+    assert format_for_path("out").is_none()
+    assert format_for_path("dir.jpg/out").is_none()
+    assert format_for_path("").is_none()
+    // In-app naming follows the format; JPG/WebP extensions.
+    let nm = StillName.new("Christmas Island", "golden_hour", "20261223-050329")
+    assert still_file_name_fmt(nm, 0u64, StillFormat.Jpg) == "voxel-christmas-island-golden-hour-20261223-050329.jpg"
+    assert still_file_name_fmt(nm, 2u64, StillFormat.Webp) == "voxel-christmas-island-golden-hour-20261223-050329-3.webp"
+    assert still_file_name_fmt(nm, 0u64, StillFormat.Png) == "voxel-christmas-island-golden-hour-20261223-050329.png"
+    assert still_output_path_fmt("captures", nm, 0u64, StillFormat.Webp) == "captures/voxel-christmas-island-golden-hour-20261223-050329.webp"
+}
+
+test "still samples + quality: parsing, clamping, cycles" {
+    assert parse_samples_arg("1") == .Some(1u32)
+    assert parse_samples_arg("8") == .Some(8u32)
+    assert parse_samples_arg("32") == .Some(32u32)
+    assert parse_samples_arg("0").is_none()
+    assert parse_samples_arg("33").is_none()
+    assert parse_samples_arg("-4").is_none()
+    assert parse_samples_arg("x").is_none()
+    assert parse_samples_arg("").is_none()
+    assert clamp_samples(0u32) == 1u32 && clamp_samples(1u32) == 1u32 && clamp_samples(16u32) == 16u32 && clamp_samples(99u32) == 32u32
+    assert parse_quality_arg("1") == .Some(1u32) && parse_quality_arg("92") == .Some(92u32) && parse_quality_arg("100") == .Some(100u32)
+    assert parse_quality_arg("0").is_none() && parse_quality_arg("101").is_none() && parse_quality_arg("q").is_none()
+    assert clamp_quality(0u32) == 1u32 && clamp_quality(55u32) == 55u32 && clamp_quality(500u32) == 100u32
+    assert STILL_QUALITY_DEFAULT == 92u32 && STILL_SAMPLES_MAX == 32u32
+    // Studio samples cycle: 1 -> 4 -> 8 -> 16 -> 1, reverse wraps the other way.
+    assert sample_cycle_step(1u32, false) == 4u32
+    assert sample_cycle_step(4u32, false) == 8u32
+    assert sample_cycle_step(8u32, false) == 16u32
+    assert sample_cycle_step(16u32, false) == 1u32
+    assert sample_cycle_step(1u32, true) == 16u32
+    assert sample_cycle_step(8u32, true) == 4u32
+    assert sample_count_title(1u32) == "1" && sample_count_title(4u32) == "4" && sample_count_title(8u32) == "8" && sample_count_title(16u32) == "16"
+}
+
+test "halton sequence and sub-pixel sample jitter" {
+    // Base 2: 1/2, 1/4, 3/4, 1/8, 5/8, 3/8, 7/8, 1/16.
+    assert near(halton(1u64, 2u64), 0.5f32)
+    assert near(halton(2u64, 2u64), 0.25f32)
+    assert near(halton(3u64, 2u64), 0.75f32)
+    assert near(halton(4u64, 2u64), 0.125f32)
+    assert near(halton(5u64, 2u64), 0.625f32)
+    assert near(halton(6u64, 2u64), 0.375f32)
+    assert near(halton(7u64, 2u64), 0.875f32)
+    assert near(halton(8u64, 2u64), 0.0625f32)
+    // Base 3: 1/3, 2/3, 1/9, 4/9, 7/9, 2/9.
+    assert near(halton(1u64, 3u64), 1.0f32 / 3.0f32)
+    assert near(halton(2u64, 3u64), 2.0f32 / 3.0f32)
+    assert near(halton(3u64, 3u64), 1.0f32 / 9.0f32)
+    assert near(halton(4u64, 3u64), 4.0f32 / 9.0f32)
+    assert near(halton(5u64, 3u64), 7.0f32 / 9.0f32)
+    assert near(halton(6u64, 3u64), 2.0f32 / 9.0f32)
+    assert halton(1u64, 1u64) == 0.0f32
+    assert halton(0u64, 2u64) == 0.0f32
+    // Jitter: sample 0 = (0.5-0.5, 1/3-0.5) = (0, -1/6); all in [-0.5, 0.5).
+    let j0 = sample_jitter(0u64)
+    assert near(j0.0, 0.0f32) && near(j0.1, 1.0f32 / 3.0f32 - 0.5f32)
+    let sx: f32 = 0.0f32
+    let sy: f32 = 0.0f32
+    let k: u64 = 0u64
+    while k < 256u64 {
+        let (jx, jy) = sample_jitter(k)
+        assert jx >= -0.5f32 && jx < 0.5f32 && jy >= -0.5f32 && jy < 0.5f32
+        sx += jx
+        sy += jy
+        k += 1u64
+    }
+    // The jitter cloud is centred on 0 (low-discrepancy mean within ~0.006 px for 256 samples).
+    assert near_tol(sx / 256.0f32, 0.0f32, 0.006f32)
+    assert near_tol(sy / 256.0f32, 0.0f32, 0.006f32)
+}
+
+test "jitter_view_proj shifts clip x/y by sub-pixel offsets scaled by 2/W" {
+    let vp: [f32; 16] = [
+        1.0f32, 0.0f32, 0.0f32, 0.0f32,
+        2.0f32, 2.0f32, 0.0f32, 0.0f32,
+        3.0f32, 3.0f32, 3.0f32, 0.0f32,
+        4.0f32, 5.0f32, 6.0f32, 1.0f32,
+    ]
+    // Zero jitter returns the matrix unchanged.
+    let same = jitter_view_proj(vp, 0.0f32, 0.0f32, 1920u32, 1080u32)
+    let zi: u64 = 0u64
+    while zi < 16u64 {
+        assert same[zi] == vp[zi]
+        zi += 1u64
+    }
+    // Non-zero jitter: row0 += jx*2/w * row3, row1 -= jy*2/h * row3, rows 2/3 unchanged.
+    let jx: f32 = 0.375f32
+    let jy: f32 = -0.25f32
+    let w: u32 = 1920u32
+    let h: u32 = 1080u32
+    let out = jitter_view_proj(vp, jx, jy, w, h)
+    let jxn: f32 = jx * 2.0f32 / w.to_f32()
+    let jyn: f32 = jy * 2.0f32 / h.to_f32()
+    let c: u64 = 0u64
+    while c < 4u64 {
+        let k: u64 = c * 4u64
+        assert near_tol(out[k], vp[k] + jxn * vp[k + 3u64], 0.00001f32)
+        assert near_tol(out[k + 1u64], vp[k + 1u64] - jyn * vp[k + 3u64], 0.00001f32)
+        assert out[k + 2u64] == vp[k + 2u64]
+        assert out[k + 3u64] == vp[k + 3u64]
+        c += 1u64
+    }
+    // Offsets scale with 2/W: halving the x offset halves the row0 delta.
+    let out2 = jitter_view_proj(vp, jx * 0.5f32, 0.0f32, w, h)
+    assert near_tol(out2[12u64] - vp[12u64], (out[12u64] - vp[12u64]) * 0.5f32, 0.00001f32)
+    // Projection check (identity view-projection): pixel offset equals (jx, jy) px, y down.
+    let ident: [f32; 16] = [
+        1.0f32, 0.0f32, 0.0f32, 0.0f32,
+        0.0f32, 1.0f32, 0.0f32, 0.0f32,
+        0.0f32, 0.0f32, 1.0f32, 0.0f32,
+        0.0f32, 0.0f32, 0.0f32, 1.0f32,
+    ]
+    let jvp = jitter_view_proj(ident, 0.25f32, 0.4f32, 800u32, 600u32)
+    // clip x' = x + jx*2/W, clip y' = y - jy*2/H, w = 1 -> pixel delta (jx, jy).
+    let ndc_dx: f32 = jvp[12u64]
+    let ndc_dy: f32 = -jvp[13u64]
+    assert near_tol(ndc_dx * 0.5f32 * 800.0f32, 0.25f32, 0.0001f32)
+    assert near_tol(ndc_dy * 0.5f32 * 600.0f32, 0.4f32, 0.0001f32)
+    // Zero width/height guard: unchanged.
+    let z = jitter_view_proj(vp, 0.3f32, 0.3f32, 0u32, 720u32)
+    assert z[12u64] == vp[12u64]
+}
+
+test "srgb <-> linear helpers round-trip and linear-light accumulation" {
+    assert srgb_u8_to_linear(0u8) == 0.0f32
+    assert near_tol(srgb_u8_to_linear(255u8), 1.0f32, 0.00001f32)
+    assert near_tol(srgb_u8_to_linear(128u8), 0.21586f32, 0.0005f32)
+    assert near_tol(srgb_u8_to_linear(10u8), 10.0f32 / 255.0f32 / 12.92f32, 0.00001f32)
+    assert linear_to_srgb_u8(0.0f32) == 0u8
+    assert linear_to_srgb_u8(1.0f32) == 255u8
+    assert linear_to_srgb_u8(-1.0f32) == 0u8 && linear_to_srgb_u8(2.0f32) == 255u8
+    assert linear_to_srgb_u8(0.5f32) == 188u8
+    assert linear_to_srgb_u8(0.21586f32) == 128u8
+    let c: u32 = 0u32
+    while c < 256u32 {
+        assert linear_to_srgb_u8(srgb_u8_to_linear(c.to_u8())) == c.to_u8()
+        c += 1u32
+    }
+    let lut = srgb_linear_lut()
+    assert lut[0u64] == 0.0f32 && lut[255u64] == srgb_u8_to_linear(255u8) && lut[128u64] == srgb_u8_to_linear(128u8)
+    // Two-sample accumulation averages in linear light: black + white -> linear 0.5 (sRGB 188),
+    // not the sRGB-byte midpoint 128. Alpha averages as coverage.
+    let acc: Vec<f32> = Vec.filled(8u64, 0.0f32)
+    let a: Vec<u8> = Vec.filled(8u64, 0u8)
+    let b: Vec<u8> = Vec.filled(8u64, 0u8)
+    a[3u64] = 255u8
+    a[7u64] = 255u8
+    b[0u64] = 255u8
+    b[1u64] = 255u8
+    b[2u64] = 255u8
+    b[4u64] = 255u8
+    b[5u64] = 128u8
+    b[7u64] = 255u8
+    accumulate_sample(mut acc.slice_mut(0u64, 8u64), a.view_of(), lut)
+    accumulate_sample(mut acc.slice_mut(0u64, 8u64), b.view_of(), lut)
+    let res = resolve_accumulated(acc.view_of(), 2u32, false)
+    assert res.len() == 8u64
+    assert res[0u64] == 188u8 && res[1u64] == 188u8 && res[2u64] == 188u8
+    assert res[3u64] == 255u8
+    let g_mid: u8 = linear_to_srgb_u8(0.5f32 * srgb_u8_to_linear(128u8))
+    assert res[4u64] == 188u8 && res[5u64] == g_mid && res[6u64] == 0u8
+    assert res[7u64] == 255u8
+    // keep_alpha = true averages coverage: pixel 0 (255 + 0) / 2 = 128, pixel 1 = 255.
+    let res_a = resolve_accumulated(acc.view_of(), 2u32, true)
+    assert res_a[3u64] == 128u8 && res_a[7u64] == 255u8
+    // Single-sample resolve is an exact identity for every RGBA8 pixel.
+    let one: Vec<u8> = Vec.filled(4u64, 0u8)
+    one[0u64] = 17u8
+    one[1u64] = 128u8
+    one[2u64] = 254u8
+    one[3u64] = 77u8
+    let acc1: Vec<f32> = Vec.filled(4u64, 0.0f32)
+    accumulate_sample(mut acc1.slice_mut(0u64, 4u64), one.view_of(), lut)
+    let res1 = resolve_accumulated(acc1.view_of(), 1u32, true)
+    assert res1[0u64] == 17u8 && res1[1u64] == 128u8 && res1[2u64] == 254u8 && res1[3u64] == 77u8
+}
+
+test "batch naming, recipe order and preview sizes" {
+    let all = batch_default_recipes()
+    assert all.len() == 7u64
+    let i: u64 = 0u64
+    while i < 7u64 {
+        assert all.view_of()[i] == i
+        i += 1u64
+    }
+    assert RECIPE_IDS[0u64] == "diorama_card" && RECIPE_IDS[1u64] == "cinematic_vista" && RECIPE_IDS[6u64] == "vertical_story"
+    assert batch_file_name(1u64, "diorama_card", StillFormat.Png) == "1-diorama_card.png"
+    assert batch_file_name(5u64, "ocean_view", StillFormat.Jpg) == "5-ocean_view.jpg"
+    assert batch_file_name(7u64, "vertical_story", StillFormat.Webp) == "7-vertical_story.webp"
+    assert batch_output_path("captures\\batch", 2u64, "cinematic_vista", StillFormat.Png) == "captures\\batch/2-cinematic_vista.png"
+    assert batch_output_path("captures\\batch", 4u64, "snow_postcard", StillFormat.Jpg) == "captures\\batch/4-snow_postcard.jpg"
+    // --batch-recipes subset parsing: order kept, duplicates skipped, unknown/empty rejected.
+    match parse_batch_recipes_arg("ocean_view, diorama_card") {
+        .Some(v) => { assert v.len() == 2u64 && v[0u64] == 5u64 && v[1u64] == 0u64 },
+        .None => { assert false },
+    }
+    match parse_batch_recipes_arg("snow_postcard,snow_postcard,night_hub_poster") {
+        .Some(v) => { assert v.len() == 2u64 && v[0u64] == 4u64 && v[1u64] == 3u64 },
+        .None => { assert false },
+    }
+    assert parse_batch_recipes_arg("ocean_view,nope").is_none()
+    assert parse_batch_recipes_arg("").is_none()
+    assert parse_batch_recipes_arg(" , ").is_none()
+    // In-app batch preview sizes at a 1280 px long edge (each recipe's own aspect).
+    assert batch_preview_size(FrameAspect.Wide16x9, 1280u32) == (1280u32, 720u32)
+    assert batch_preview_size(FrameAspect.Square1x1, 1280u32) == (1280u32, 1280u32)
+    assert batch_preview_size(FrameAspect.Portrait4x5, 1280u32) == (1024u32, 1280u32)
+    assert batch_preview_size(FrameAspect.Landscape3x2, 1280u32) == (1280u32, 853u32)
+    assert batch_preview_size(FrameAspect.Tall9x16, 1280u32) == (720u32, 1280u32)
+    assert batch_preview_size(FrameAspect.Cinema239, 1280u32) == (1280u32, 536u32)
+    assert batch_preview_size(FrameAspect.Wide16x9, 0u32) == (1u32, 1u32)
+}
+
+test "studio render tab: format/samples/transparent/batch/copy/open controls" {
+    let presets = scene.builtin_presets()
+    let q = QuickState.new()
+    // Format cycle: PNG -> JPG -> WebP -> PNG (left-arrow = previous).
+    assert studio_cycle_label(CID_C_FORMAT) == "Format"
+    assert studio_cycle_value(q, CID_C_FORMAT) == "PNG" && !studio_cycle_active(q, CID_C_FORMAT)
+    studio_control_click(mut q, CID_C_FORMAT, 0u32, false, presets.view_of())
+    assert q.still_format is .Jpg && studio_cycle_value(q, CID_C_FORMAT) == "JPG" && studio_cycle_active(q, CID_C_FORMAT)
+    studio_control_click(mut q, CID_C_FORMAT, 0u32, false, presets.view_of())
+    assert q.still_format is .Webp && studio_cycle_value(q, CID_C_FORMAT) == "WebP"
+    studio_control_click(mut q, CID_C_FORMAT, 0u32, false, presets.view_of())
+    assert q.still_format is .Png
+    studio_control_click(mut q, CID_C_FORMAT, 0u32, true, presets.view_of())
+    assert q.still_format is .Webp
+    q.still_format = StillFormat.Png
+    // Samples cycle: 1 -> 4 -> 8 -> 16 -> 1; previous goes back; settings_rev bumps.
+    let rev0: u64 = q.settings_rev
+    assert studio_cycle_label(CID_C_SAMPLES) == "Samples"
+    assert studio_cycle_value(q, CID_C_SAMPLES) == "1" && !studio_cycle_active(q, CID_C_SAMPLES)
+    studio_control_click(mut q, CID_C_SAMPLES, 0u32, false, presets.view_of())
+    assert q.samples == 4u32 && studio_cycle_value(q, CID_C_SAMPLES) == "4" && studio_cycle_active(q, CID_C_SAMPLES)
+    studio_control_click(mut q, CID_C_SAMPLES, 0u32, false, presets.view_of())
+    assert q.samples == 8u32
+    studio_control_click(mut q, CID_C_SAMPLES, 0u32, false, presets.view_of())
+    assert q.samples == 16u32
+    studio_control_click(mut q, CID_C_SAMPLES, 0u32, false, presets.view_of())
+    assert q.samples == 1u32
+    studio_control_click(mut q, CID_C_SAMPLES, 0u32, true, presets.view_of())
+    assert q.samples == 16u32
+    assert q.settings_rev > rev0
+    // Transparent bg toggle + labels.
+    assert studio_toggle_label(CID_G_TRANSPARENT) == "Transparent bg"
+    assert !q.transparent
+    studio_control_click(mut q, CID_G_TRANSPARENT, 0u32, false, presets.view_of())
+    assert q.transparent
+    studio_control_click(mut q, CID_G_TRANSPARENT, 0u32, false, presets.view_of())
+    assert !q.transparent
+    // Copy / open-folder buttons set drain flags; Copy is highlighted only when PNG bytes exist.
+    assert studio_button_label(CID_B_BATCH, 0u32) == "Render batch"
+    assert studio_button_label(CID_B_COPY_STILL, 0u32) == "Copy last still"
+    assert studio_button_label(CID_B_OPEN_FOLDER, 0u32) == "Open folder"
+    studio_control_click(mut q, CID_B_COPY_STILL, 0u32, false, presets.view_of())
+    assert q.copy_requested
+    studio_control_click(mut q, CID_B_OPEN_FOLDER, 0u32, false, presets.view_of())
+    assert q.open_folder_requested
+    assert !studio_button_active(q, CID_B_COPY_STILL, 0u32)
+    q.can_copy_png = true
+    assert studio_button_active(q, CID_B_COPY_STILL, 0u32)
+    // Render batch starts the queue.
+    assert !q.batch_active && !studio_button_active(q, CID_B_BATCH, 0u32)
+    studio_control_click(mut q, CID_B_BATCH, 0u32, false, presets.view_of())
+    assert q.batch_active && q.batch_pos == 0u64 && q.batch_saved == 0u64 && studio_button_active(q, CID_B_BATCH, 0u32)
+    // Render tab rows include all new controls (full 605 px viewport).
+    q.studio_tab = 5u64
+    q.studio_scroll = 0.0f32
+    let panel = Rect.new(48.0f32, 48.0f32, 320.0f32, 644.0f32)
+    let view = Rect.new(48.0f32, 88.0f32, 320.0f32, 605.0f32)
+    let rows = studio_build_rows(q, panel, view)
+    let has_fmt: bool = false
+    let has_smp: bool = false
+    let has_tr: bool = false
+    let has_batch: bool = false
+    let has_copy: bool = false
+    let has_open: bool = false
+    let ri: u64 = 0u64
+    while ri < rows.n {
+        let rr = rows.items[ri]
+        if rr.kind == RK_CYCLE && rr.id == CID_C_FORMAT { has_fmt = true }
+        if rr.kind == RK_CYCLE && rr.id == CID_C_SAMPLES { has_smp = true }
+        if rr.kind == RK_TOGGLE && rr.id == CID_G_TRANSPARENT { has_tr = true }
+        if rr.kind == RK_BUTTON && rr.id == CID_B_BATCH { has_batch = true }
+        if rr.kind == RK_BUTTON && rr.id == CID_B_COPY_STILL { has_copy = true }
+        if rr.kind == RK_BUTTON && rr.id == CID_B_OPEN_FOLDER { has_open = true }
+        ri += 1u64
+    }
+    assert has_fmt && has_smp && has_tr && has_batch && has_copy && has_open
+    // Settings snapshot persists format/samples/quality/transparent and round-trips.
+    q.still_format = StillFormat.Webp
+    q.samples = 8u32
+    q.quality = 88u32
+    q.transparent = true
+    let snap = q.to_settings()
+    assert snap.format == "webp" && snap.samples == 8u32 && snap.quality == 88u32 && snap.transparent
+    let back = decode_app_settings(encode_app_settings(snap))
+    assert back.format == "webp" && back.samples == 8u32 && back.quality == 88u32 && back.transparent
+    // Reset all settings restores PNG / 1 sample / quality 92 / opaque.
+    q.reset_all_settings(presets.view_of())
+    assert q.still_format is .Png && q.samples == 1u32 && q.quality == 92u32 && !q.transparent
+    // Settings normalization: samples clamp, unknown format -> png, bad quality -> 92.
+    let bad = decode_app_settings("{\"samples\":999,\"format\":\"bmp\",\"quality\":0,\"transparent\":true}")
+    assert bad.samples == 32u32 && bad.format == "png" && bad.quality == 92u32 && bad.transparent
+    let zero = decode_app_settings("{\"samples\":0}")
+    assert zero.samples == 1u32
 }

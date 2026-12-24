@@ -23,8 +23,11 @@ flags add HDR surface emission, foliage flags add backlit translucency, and loca
 coloured diffuse pools (+ water glints). It also owns a synchronous **offscreen
 still renderer** (`vx_still_render`): one complete frame at any `W×H` up to 8192 per side
 through the same pass chain on temporary targets, an overlay-only UI batch + optional logo
-image, and a readback to tightly packed RGBA8. No runtime shader compilation and no
-`d3dcompiler` DLL.
+image, and a readback to tightly packed RGBA8 (with a real alpha channel for the **Transparent**
+backdrop kind 4: sky writes alpha 0, world/water coverage alpha 1, composite/FXAA carry coverage
+alpha to the readback). `VX_APP_HIDDEN` creates the window hidden for headless CLI renders, and
+the Win32 shim also exposes `vx_open_folder` (ShellExecuteW) and `vx_clipboard_copy_png`
+(registered "PNG" clipboard format). No runtime shader compilation and no `d3dcompiler` DLL.
 
 ## Layout
 
@@ -56,7 +59,7 @@ image, and a readback to tightly packed RGBA8. No runtime shader compilation and
 | `gpu/gpu.blood` | Safe Blood API: adapters, `App.create` / `create_with_flags`, events, frame loop, gradient draw, mesh/texture upload, shadow + scene draws, `SceneParams` (incl. HDR post/cloud slab altitude/thickness/cover/speed, particle kind/amount/size/speed/bokeh, finishing FX `lens_flare`/`leak`/`leak_phase`/`star_filter`, moon/star, backdrop/mist, camera-filter and DOF/tilt-shift fields) + presets (`golden_hour`, `noon`, `overcast`), `BACKDROP_*` / `PARTICLE_*` / `STUDIO_WHITE_RGB` / `LEAK_PHASE_DEFAULT` constants, 2D UI batch (`UiVertex`, `UiBatch`, `App.ui_draw`, `App.text_size`, `App.batch_text`), relative mouse capture, stats, destroy. |
 
 `gpu/package.blood` compiles `native/vx_win32.c` + `native/vx_gpu.c` + `native/vx_text.c` with
-Clang (`-std=c23`) and links `d3d12 dxgi dxguid dwmapi user32 gdi32 dwrite`. `app` depends on
+Clang (`-std=c23`) and links `d3d12 dxgi dxguid dwmapi user32 gdi32 dwrite shell32`. `app` depends on
 `gpu` with `allow_ffi: true` and its `main` runs `provide { …, gpu.Vx } { run() }`.
 
 ## Conventions (camera, matrices, winding, depth)
@@ -198,7 +201,7 @@ Layout (float4-aligned, matches the HLSL cbuffers byte-for-byte):
 | 320 | `backdrop_a[4]` | `float4` | rgb = linear HDR backdrop colour A (Solid fill / Gradient top) |
 | 336 | `backdrop_b[4]` | `float4` | rgb = linear HDR backdrop colour B (Gradient bottom) |
 | 352 | `mist_color[4]` | `float4` | rgb = linear HDR mist colour, w = mist_density (0 off) |
-| 368 | `mist[4]` | `float4` | x = mist_base_y, y = mist_falloff, z = backdrop_kind (0..3), w reserved |
+| 368 | `mist[4]` | `float4` | x = mist_base_y, y = mist_falloff, z = backdrop_kind (0..4; 4 = Transparent), w reserved |
 | 384 | `filters[4]` | `float4` | x = mono, y = lift, z = gamma, w = halation |
 | 400 | `grade_tint[4]` | `float4` | rgb = tint_rgb multiplier, w = grain |
 | 416 | `dof[4]` | `float4` | x = dof_enabled, y = dof_focus, z = dof_aperture, w = dof_max_blur (px @720p) |
@@ -248,7 +251,7 @@ default 0.37), `star_filter` @508 (0..1.5) (512 B total).
 (`sky_extra.zw`), and clamps the post/sky/backdrop/mist/filter/DOF ranges (vignette ≤ 0.9,
 cloud cover 0..1, cloud_speed ±4, cloud_altitude/thickness 0..512, particle_kind rounded and
 clamped 0..3, particle_amount/bokeh 0..1, particle_size 0.25..4, particle_speed 0.05..4,
-warmth ±0.5, backdrop_kind 0..3, mist_density 0..1.2, mist_falloff 0.01..512, mono 0..1,
+warmth ±0.5, backdrop_kind 0..4, mist_density 0..1.2, mist_falloff 0.01..512, mono 0..1,
 lift 0..0.5, gamma 0.25..4, halation/grain 0..1, tint_rgb 0.25..4 with an all-zero triple
 treated as neutral (1,1,1), dof_aperture 0..4, dof_max_blur 0..64, tilt_shift 0..1,
 emissive_gain 0..8, leaf_translucency 0..2, godray_intensity 0..1, godray_decay 0.5..0.995,
@@ -288,9 +291,11 @@ sun).
   position, then emits **linear HDR** (no exposure/ACES here):
   - **backdrop override** (`g_mist.z = backdrop_kind`): when non-zero, atmosphere/sun/moon/
     stars/clouds are skipped and the PS returns `StudioWhite` = (2.05, 2.05, 2.10) linear
-    (after exposure/ACES it reads as clean near-white), `Solid` = `backdrop_a.rgb`, or
+    (after exposure/ACES it reads as clean near-white), `Solid` = `backdrop_a.rgb`,
     `Gradient` = smoothstep mix of `backdrop_b` (bottom, `dir.y = -1`) → `backdrop_a` (top,
-    `dir.y = +1`). `0` = the procedural sky below;
+    `dir.y = +1`), or `Transparent` (kind 4) = `(0, 0, 0, 0)` (black RGB + alpha 0 so the RGBA
+    still composites without a fringe; the HDR scene clear also uses alpha 0 and world/water
+    fragments write coverage alpha 1). `0` = the procedural sky below;
   - horizon→zenith gradient (`pow(saturate(dir.y), 0.32)`), blend below the horizon into the
     fog/haze color, sun-azimuth warm scatter along the horizon band, broad halo + tight core +
     soft sun disc;
@@ -572,13 +577,22 @@ sun).
        saturated; attenuated in deep blacks (`0.72 + 0.28 * smoothstep(0, 0.22, maxc)`) and
        blended as a screen-weighted add `c = saturate(c + leak * (1 - 0.30 * c))`.
      - **Grain**: animated hash noise at `floor(uv * screen) + floor(time * 24) * (17.13, 31.71)`,
-       `± grain * 0.16 * (1.20 - 0.70 * luma)` (stronger in shadows), saturate. Output goes to
-       the **LDR intermediate** (`ldr_color`, RTV slot 10, `B8G8R8A8_UNORM_SRGB`; SRV slot 75 as
-       a UNORM view) when `fxaa` is on, else straight to the swapchain sRGB RTV.
+       `± grain * 0.16 * (1.20 - 0.70 * luma)` (stronger in shadows), saturate.
+     **Alpha:** composite reads `hdr_scene.a` as scene coverage, averages it with the same taps
+     in the DOF/tilt-shift scatter, and when the backdrop is Transparent (`g_mist.z == 4`)
+     outputs `out.a = saturate(coverage)` (otherwise 1.0). RGB is graded as usual (with the
+     black matte sky contributing 0, so partial-coverage edge pixels composite correctly as
+     straight alpha). Bloom/lens flare/god rays/particles/light leaks add RGB only (no
+     coverage), and the particle "studio backdrop" pink-sparkle branch is restricted to kinds
+     1..3 so transparent frames do not get studio-tinted dust. Output goes to the **LDR
+     intermediate** (`ldr_color`, RTV slot 10, `B8G8R8A8_UNORM_SRGB`; SRV slot 75 as a UNORM
+     view) when `fxaa` is on, else straight to the swapchain sRGB RTV.
   7. `fxaa_ps` (when `fxaa > 0.5`, live and still): reads the LDR intermediate (raw sRGB bytes
      via the UNORM SRV) and runs FXAA 3.11-lite (~9 taps: 2×2 luma range check, edge direction,
      directional blend in encoded space), decodes to linear and writes the swapchain / still
-     sRGB RTV. The 2D UI overlay is drawn afterwards on the swapchain, so text stays crisp.
+     sRGB RTV. Alpha rides along with the same tap weights as the filtered RGB (early-out
+     passes the centre alpha), so anti-aliased silhouettes keep partial coverage in transparent
+     mode. The 2D UI overlay is drawn afterwards on the swapchain, so text stays crisp.
 - `Stats.post` / `Stats.bloom` (flags `VX_STATS_FLAG_POST = 0x40`,
   `VX_STATS_FLAG_BLOOM = 0x80`) report the HDR pipeline.
 
@@ -744,6 +758,18 @@ Pass chain (identical to the live world frame, on temporary resources sized `W×
    + wait, rows are mapped and BGRA8 is swizzled to tightly packed RGBA8 (alpha copied) into
    `out_rgba`.
 
+**Transparent alpha matte (`backdrop_kind = 4`):** the scene target is RGBA16F, so alpha flows
+through the HDR scene: the clear uses alpha 0, `sky_ps` returns `(0, 0, 0, 0)`, `world_ps`
+writes alpha 1 for every surviving fragment (cutout pixels below 0.5 are still clipped, so sky
+shows through with alpha 0), the water/glass PSO already outputs alpha 1 (blend with src alpha 1
+overwrites), and the composite/FXAA passes carry the coverage alpha into the still target (see
+post chain step 6/7). The overlay UI PSO uses premultiplied `ONE / INV_SRC_ALPHA` blend for both
+colour and alpha, so credits/logo/borders composite into the matte with the usual `over` rule
+(opaque bars/borders stay opaque; text keeps partial coverage). `vx_still_render` readback copies
+the A byte. Approximation: RGB of transparent pixels is still graded (lift/grain/leak may leave
+hidden colour); bloom/flare/particles over alpha-0 sky do not add coverage, so glows and snow
+over pure sky are not visible after compositing.
+
 Implementation notes:
 
 - The live swapchain, its back buffers, and the live scene/depth/bloom resources are never
@@ -772,7 +798,7 @@ Blood `extern service` pass `(ptr, size_t count)`; fixed-size pointer params use
 | Function | Notes |
 |---|---|
 | `u32 vx_adapters(VxAdapterInfo *out, u32 cap)` | Enumerates via `IDXGIFactory6::EnumAdapterByGpuPreference(HIGH_PERFORMANCE)` then remaining `EnumAdapters1` entries (WARP/software included), de-duplicated by LUID. Fills up to `cap` (shim cap 16) and returns count found. First non-software adapter gets `VX_ADAPTER_DEFAULT`. |
-| `u64 vx_app_create(const char *title, u32 w, u32 h, i32 adapter_index, u32 flags)` | Creates hidden window + device/swapchain + depth, then shows it. `adapter_index = -1` picks the default high-performance adapter; `flags = VX_APP_ALLOW_WARP | VX_APP_ALLOW_TEARING` (both optional). On failure returns 0 and sets `vx_last_error()`. |
+| `u64 vx_app_create(const char *title, u32 w, u32 h, i32 adapter_index, u32 flags)` | Creates hidden window + device/swapchain + depth, then shows it unless `VX_APP_HIDDEN` (`0x4`, headless: window stays hidden, frame pump/swapchain/still paths unchanged). `adapter_index = -1` picks the default high-performance adapter; `flags = VX_APP_ALLOW_WARP | VX_APP_ALLOW_TEARING | VX_APP_HIDDEN` (all optional). On failure returns 0 and sets `vx_last_error()`. |
 | `u32 vx_app_poll(u64 h, VxEvent *out, u32 cap)` | Pumps Win32 messages and drains queued events (up to `cap`; leftovers stay queued). |
 | `bool vx_app_should_quit(u64 h)` | True after `WM_CLOSE` / `WM_QUIT`; window stays alive until destroy. |
 | `bool vx_app_set_title(u64 h, const char *title)` | UTF-8 → `SetWindowTextW`. |
@@ -798,6 +824,8 @@ Blood `extern service` pass `(ptr, size_t count)`; fixed-size pointer params use
 | `bool vx_set_mouse_capture(u64 h, bool on)` | Enables/disables relative mouse mode (cursor hidden/clipped/recentered; movement accumulates into `vx_mouse_delta`). Focus loss releases capture. |
 | `bool vx_mouse_delta(u64 h, f32 *out2)` | Reads and clears the accumulated relative mouse delta `(dx, dy)` in pixels. |
 | `u64 vx_still_render(u64 h, u64 tex_id, u32 width, u32 height, const VxSceneParams *params, const VxStillDraw *opaque, size_t opaque_count, const VxStillDraw *translucent, size_t translucent_count, const VxUiVertex *overlay, size_t overlay_count, const VxUiVertex *image_quads, size_t image_quad_count, u32 image_w, u32 image_h, const u8 *image_rgba, size_t image_rgba_len, u8 *out_rgba, size_t out_capacity)` | Synchronous offscreen still: one complete `width × height` frame (shadow → HDR scene + depth → scene copy → sorted translucent water/glass → post → sRGB target → atlas overlay → logo image) on temporary targets, read back as tightly packed RGBA8 (top-to-bottom). 1..8192 per side; returns bytes written (`W*H*4`) or 0 (error). Between frames only. See "Offscreen still renderer" above. |
+| `bool vx_open_folder(const char *path_utf8)` | Opens a folder/path in the Windows shell (`ShellExecuteW(NULL, L"open", …)`); true when the shell accepted it. Used by Studio "Open folder". |
+| `bool vx_clipboard_copy_png(const u8 *bytes, size_t len)` | Copies complete PNG file bytes to the clipboard under the registered `"PNG"` format (retries `OpenClipboard` briefly; `EmptyClipboard` + `GlobalAlloc`/`SetClipboardData`). Pasted as an image by browsers/Word/Slack/Discord. False on empty input or clipboard failure. |
 | `bool vx_stats(u64 h, VxStats *out)` | Adapter in use, size, frame count, device-removed count, present mode, flags (incl. `VX_STATS_FLAG_UI = 0x20`, `VX_STATS_FLAG_WORLD_BLEND = 0x10` for either translucent PSO, `VX_STATS_FLAG_POST = 0x40`, `VX_STATS_FLAG_BLOOM = 0x80`, `VX_STATS_FLAG_STILL = 0x100` after a successful still), last frame CPU ms. |
 | `void vx_app_destroy(u64 h)` | Waits GPU idle (unless device removed), destroys window, releases every resource (meshes, texture arrays, depth, heaps, pipelines). Idempotent. |
 | `const char *vx_last_error(void)` | Static last-error string. |
@@ -912,13 +940,19 @@ pub fn App.batch_text(a: App, mut batch: UiBatch, x, y, text: str, size_px: f32,
     needs { std.mem.Arena, Vx }                                       // up to 64 glyphs / call
 pub fn App.set_mouse_capture(a: App, on: bool) -> bool needs { Vx }
 pub fn App.mouse_delta(a: App) -> (f32, f32) needs { Vx }             // reads + clears (dx, dy)
-// Stage 4: offscreen still render (one full frame -> RGBA8 bytes).
+// Shell helpers (M14): open the output folder in Explorer; copy PNG bytes to the clipboard.
+pub fn App.open_folder(a: App, path: str) -> bool needs { std.mem.Arena, Vx }
+pub fn App.copy_png(a: App, bytes: [u8]) -> bool needs { Vx }
+// Stage 4: offscreen still render (one full frame -> RGBA8 bytes, alpha = coverage for BACKDROP_TRANSPARENT).
 pub struct StillDraw { mesh_id: u64, model: [f32; 16] }
 pub fn StillDraw.new(mesh: MeshId, model: [f32; 16]) -> StillDraw
 pub struct StillInput { width, height, params: SceneParams, opaque: Vec<StillDraw>,
     translucent: Vec<StillDraw>, overlay: UiBatch, image_quads: UiBatch,
     image_w, image_h: u32, image_rgba: Vec<u8> }
 pub fn App.still_render(a: App, tex: TexArrayId, input: StillInput) -> Result<Vec<u8>, GpuError> needs { Vx }
+pub fn scene_params_variant(p: view SceneParams, vp: [f32; 16], backdrop: u32) -> SceneParams
+pub const APP_HIDDEN: u32 = 4u32
+pub const BACKDROP_TRANSPARENT: u32 = 4u32
 pub const STATS_FLAG_STILL: u32 = 256u32
 pub const STILL_MAX_EDGE: u32 = 8192u32
 pub const UI_MAX_VERTICES: u32 = 16384u32

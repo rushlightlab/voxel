@@ -145,6 +145,34 @@ priv fn parse_time_arg(s: str) -> Option<f32> {
     .Some(v)
 }
 
+/// Parses a non-negative decimal number ("0", "1.5", "12.25") into f32; None on garbage.
+priv fn parse_nonneg_f32(s: str) -> Option<f32> {
+    let b: [u8] = s
+    if b.len == 0u64 || b.len > 16u64 { return .None }
+    let v: f32 = 0.0f32
+    let scale: f32 = 0.1f32
+    let dot: bool = false
+    let i: u64 = 0u64
+    while i < b.len {
+        let c: u8 = b[i]
+        if c == 46u8 && !dot {
+            dot = true
+            i += 1u64
+            continue
+        }
+        if c < 48u8 || c > 57u8 { return .None }
+        let d: f32 = (c - 48u8).to_f32()
+        if dot {
+            v = v + d * scale
+            scale = scale * 0.1f32
+        } else {
+            v = v * 10.0f32 + d
+        }
+        i += 1u64
+    }
+    .Some(v)
+}
+
 /// Drops a parenthesized suffix from a token ("Radeon(TM)" -> "Radeon", "(TM)" -> "").
 priv fn strip_paren(tok: str) -> str {
     let segs = std.text.split(tok, "(")
@@ -192,6 +220,8 @@ priv fn usage() -> str {
     s.push("             [--recipe ID] [--shot N] [--elev DEG]\n")
     s.push("             [--render <out.png>] [--size WxH] [--template clean|gallery|cinema]\n")
     s.push("             [--credits \"TITLE | BY AUTHOR\"] [--logo <path>] [--mark \"text\"] [--out <dir>]\n")
+    s.push("             [--samples N] [--format png|jpg|webp] [--quality Q] [--transparent]\n")
+    s.push("             [--batch <outdir>] [--batch-recipes a,b,c] [--batch-size WxH] [--headless]\n")
     s.push("  --world DIR   render a Minecraft Java world around the player/spawn instead of the demo\n")
     s.push("  --jar PATH    client jar with blockstates/models/textures (default: auto-detect)\n")
     s.push("  --radius N    chunk radius around the pivot in world mode (default: 4, max: 8)\n")
@@ -220,10 +250,26 @@ priv fn usage() -> str {
     s.push("  --fly X Y Z   Fly camera start position in world block coords (implies --camera fly);\n")
     s.push("                the camera looks at the orbit pivot\n")
     s.push("  --time H      custom time of day in hours (decimal or HH:MM) driving the Light slider\n")
-    s.push("  --render PATH CLI render mode (world mode): render one still PNG after warm-up, save it\n")
-    s.push("                to PATH, print 'still saved: <path> (WxH, N ms)' and exit 0\n")
+    s.push("  --render PATH CLI render mode (world mode): render one still after warm-up, save it to\n")
+    s.push("                PATH, print 'still saved: <path> (WxH, samples N, N ms)' and exit 0\n")
     s.push("  --size WxH    still target size (default follows --aspect: 16:9 3840x2160, 1:1 2048x2048,\n")
     s.push("                4:5 2160x2700, 3:2 3240x2160, 9:16 2160x3840, 2.39:1 3840x1608)\n")
+    s.push("  --samples N   accumulation / supersampling samples 1..32 (default 1): N sub-pixel\n")
+    s.push("                Halton-jittered renders averaged in linear light (smoother edges/AA)\n")
+    s.push("  --format F    still file format: png (default), jpg or webp; --render PATH also infers\n")
+    s.push("                jpg/jpeg/webp from the extension (PNG otherwise)\n")
+    s.push("  --quality Q   JPG quality 1..100 (default 92; WebP is lossless and ignores it)\n")
+    s.push("  --transparent transparent-background PNG: sky matted to alpha 0, world coverage alpha 1\n")
+    s.push("  --batch DIR   CLI batch render: render all 7 recipes (each at its own aspect) into DIR as\n")
+    s.push("                <n>-<recipe-id>.<ext>; prints 'batch: n/7 <recipe> -> <path> (N ms)' lines\n")
+    s.push("                and 'batch done: 7 files in N ms'; respects format/quality/samples/\n")
+    s.push("                transparent/--size (or --batch-size) and --template\n")
+    s.push("  --batch-recipes a,b,c  subset of recipes for --batch (canonical order kept in file names)\n")
+    s.push("  --batch-size WxH  override the size of every batch still (same as --size for --batch)\n")
+    s.push("  --headless    create the window hidden (no visible window); works with --render,\n")
+    s.push("                --batch and --frames for automation\n")
+    s.push("  --clock S     override the animation clock (seconds, >= 0) for stills so cloud/water/\n")
+    s.push("                particle/grain animation is deterministic (default: live elapsed time)\n")
     s.push("  --template T  still frame: clean (full bleed), gallery (card border), cinema (2.39:1 bars);\n")
     s.push("                default follows --aspect (16:9/4:5/3:2/9:16 -> clean, 1:1 -> gallery,\n")
     s.push("                2.39:1 -> cinema)\n")
@@ -1132,18 +1178,93 @@ priv fn build_props_mesh() -> (Vec<gpu.WorldVertex>, Vec<u32>) {
     return (verts, idx)
 }
 
-/// Writes a still PNG to `path`, creating its parent directory when needed. Returns the path.
-priv fn save_still_png(path: str, png: Vec<u8>) -> Result<str, str> needs { std.sys.Fs } {
+/// Writes encoded still bytes (PNG / JPG / WebP) to `path`, creating its parent directory when
+/// needed. Returns the path.
+priv fn save_still_bytes(path: str, bytes: Vec<u8>) -> Result<str, str> needs { std.sys.Fs } {
     let dir = path_dir(path)
     if dir.len() > 0u64 {
         std.sys.Fs.make_dir_all(dir) catch {
             std.sys.IoError { .. } => { return .Err("could not create folder ${dir}") },
         }
     }
-    std.sys.Fs.write(path, png) catch {
+    std.sys.Fs.write(path, bytes) catch {
         std.sys.IoError { .. } => { return .Err("could not write ${path}") },
     }
     .Ok(path.clone())
+}
+
+/// Snapshot of the QuickState fields an in-app batch mutates while it applies each recipe, so
+/// "Render batch" can restore the user's look/camera/frame after the 7 frames.
+priv struct BatchState {
+    look_id: str,
+    time_mode_custom: bool,
+    time_hours: f32,
+    preset_time_hours: f32,
+    filter_idx: u64,
+    fx_layer: u64,
+    aspect: FrameAspect,
+    still_template: StillTemplate,
+    has_template_pick: bool,
+    recipe_idx: u64,
+    recipe_applied: bool,
+    azimuth: f32,
+    elevation_deg: f32,
+    distance: f32,
+    fov_deg: f32,
+    camera_mode: CameraMode,
+    fly_pos: [f32; 3],
+    fly_yaw: f32,
+    fly_pitch: f32,
+    tweaks: LookTweaks,
+}
+
+priv fn batch_capture(q: QuickState) -> BatchState {
+    BatchState {
+        look_id: q.look_id.clone(),
+        time_mode_custom: q.time_mode_custom,
+        time_hours: q.time_hours,
+        preset_time_hours: q.preset_time_hours,
+        filter_idx: q.filter_idx,
+        fx_layer: q.fx_layer,
+        aspect: q.aspect,
+        still_template: q.still_template,
+        has_template_pick: q.has_template_pick,
+        recipe_idx: q.recipe_idx,
+        recipe_applied: q.recipe_applied,
+        azimuth: q.azimuth,
+        elevation_deg: q.elevation_deg,
+        distance: q.distance,
+        fov_deg: q.fov_deg,
+        camera_mode: q.camera_mode,
+        fly_pos: q.fly_pos,
+        fly_yaw: q.fly_yaw,
+        fly_pitch: q.fly_pitch,
+        tweaks: q.tweaks.clone(),
+    }
+}
+
+priv fn batch_restore(mut q: QuickState, s: view BatchState) {
+    q.look_id = s.look_id.clone()
+    q.time_mode_custom = s.time_mode_custom
+    q.time_hours = s.time_hours
+    q.preset_time_hours = s.preset_time_hours
+    q.filter_idx = s.filter_idx
+    q.fx_layer = s.fx_layer
+    q.aspect = s.aspect
+    q.still_template = s.still_template
+    q.has_template_pick = s.has_template_pick
+    q.recipe_idx = s.recipe_idx
+    q.recipe_applied = s.recipe_applied
+    q.azimuth = s.azimuth
+    q.elevation_deg = s.elevation_deg
+    q.distance = s.distance
+    q.fov_deg = s.fov_deg
+    q.camera_mode = s.camera_mode
+    q.fly_pos = s.fly_pos
+    q.fly_yaw = s.fly_yaw
+    q.fly_pitch = s.fly_pitch
+    q.tweaks = s.tweaks.clone()
+    q.settings_rev += 1u64
 }
 
 // ---------------------------------------------------------------------------
@@ -1586,9 +1707,9 @@ priv fn render_current_still(
         trans.push(gpu.StillDraw.new(trans_mesh_ids[ti], mat4_translate(o[0u64], o[1u64], o[2u64])))
         ti += 1u64
     }
-    render_still_png(
-        app, tex_id, width, height, move params, move opaque, move trans, template, credits, mark, has_logo,
-        logo_w, logo_h, logo_rgba,
+    render_still_encoded(
+        app, tex_id, width, height, params, opaque.view_of(), trans.view_of(), template, credits, mark,
+        has_logo, logo_w, logo_h, logo_rgba, q.still_format, q.quality, q.samples, q.transparent,
     )
 }
 
@@ -1641,6 +1762,24 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     let still_w: u32 = 0u32
     let still_h: u32 = 0u32
     let has_size_arg: bool = false
+    let format_arg: StillFormat = StillFormat.Png
+    let has_format_arg: bool = false
+    let quality_arg: u32 = STILL_QUALITY_DEFAULT
+    let has_quality_arg: bool = false
+    let samples_arg: u32 = 1u32
+    let has_samples_arg: bool = false
+    let transparent_arg: bool = false
+    let has_transparent_arg: bool = false
+    let batch_dir: str = ""
+    let has_batch_arg: bool = false
+    let batch_size_w: u32 = 0u32
+    let batch_size_h: u32 = 0u32
+    let has_batch_size_arg: bool = false
+    let batch_recipes: Vec<u64> = batch_default_recipes()
+    let has_batch_recipes_arg: bool = false
+    let headless: bool = false
+    let clock_arg: f32 = 0.0f32
+    let has_clock_arg: bool = false
     let template_arg: StillTemplate = StillTemplate.Clean
     let has_template_arg: bool = false
     let credits_arg: str = ""
@@ -1895,6 +2034,88 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 }
             }
             ai += 1u64
+        } else if a == "--format" && ai + 1u64 < args.len() {
+            match resolve_format_arg(args[ai + 1u64]) {
+                .Some(f) => {
+                    format_arg = f
+                    has_format_arg = true
+                }
+                .None => {
+                    let _ = write_out("error: --format expects 'png', 'jpg' or 'webp'\n")
+                    return 2u8
+                }
+            }
+            ai += 1u64
+        } else if a == "--quality" && ai + 1u64 < args.len() {
+            match parse_quality_arg(args[ai + 1u64]) {
+                .Some(qv) => {
+                    quality_arg = qv
+                    has_quality_arg = true
+                }
+                .None => {
+                    let _ = write_out("error: --quality expects an integer in 1..100\n")
+                    return 2u8
+                }
+            }
+            ai += 1u64
+        } else if a == "--samples" && ai + 1u64 < args.len() {
+            match parse_samples_arg(args[ai + 1u64]) {
+                .Some(sv) => {
+                    samples_arg = sv
+                    has_samples_arg = true
+                }
+                .None => {
+                    let _ = write_out("error: --samples expects an integer in 1..32\n")
+                    return 2u8
+                }
+            }
+            ai += 1u64
+        } else if a == "--transparent" {
+            transparent_arg = true
+            has_transparent_arg = true
+        } else if a == "--batch" && ai + 1u64 < args.len() {
+            batch_dir = args[ai + 1u64].clone()
+            has_batch_arg = true
+            ai += 1u64
+        } else if a == "--batch-size" && ai + 1u64 < args.len() {
+            match parse_size_arg(args[ai + 1u64]) {
+                .Some(wh) => {
+                    batch_size_w = wh.0
+                    batch_size_h = wh.1
+                    has_batch_size_arg = true
+                }
+                .None => {
+                    let _ = write_out("error: --batch-size expects WxH with W,H in 1..8192 (e.g. 1280x720)\n")
+                    return 2u8
+                }
+            }
+            ai += 1u64
+        } else if a == "--batch-recipes" && ai + 1u64 < args.len() {
+            match parse_batch_recipes_arg(args[ai + 1u64]) {
+                .Some(v) => {
+                    batch_recipes = v
+                    has_batch_recipes_arg = true
+                }
+                .None => {
+                    let _ = write_out("error: --batch-recipes expects a comma-separated list of recipe ids (e.g. diorama_card,ocean_view)\n")
+                    return 2u8
+                }
+            }
+            ai += 1u64
+        } else if a == "--headless" {
+            headless = true
+        } else if a == "--clock" && ai + 1u64 < args.len() {
+            match parse_nonneg_f32(args[ai + 1u64]) {
+                .Some(cv) => {
+                    clock_arg = cv
+                    has_clock_arg = true
+                }
+                .None => {
+                    let _ = write_out("error: --clock expects a non-negative number of seconds\n")
+                    return 2u8
+                }
+            }
+            ai += 1u64
         } else if a == "--template" && ai + 1u64 < args.len() {
             match resolve_template_arg(args[ai + 1u64]) {
                 .Some(v) => {
@@ -1987,6 +2208,22 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         let _ = write_out("error: --shot requires --world <folder>\n")
         return 2u8
     }
+    if has_batch_arg && !world_mode {
+        let _ = write_out("error: --batch requires --world <folder>\n")
+        return 2u8
+    }
+    if has_batch_size_arg && !has_batch_arg {
+        let _ = write_out("error: --batch-size requires --batch <outdir>\n")
+        return 2u8
+    }
+    if has_batch_recipes_arg && !has_batch_arg {
+        let _ = write_out("error: --batch-recipes requires --batch <outdir>\n")
+        return 2u8
+    }
+    if has_batch_arg && has_render_arg {
+        let _ = write_out("error: --render and --batch cannot be combined\n")
+        return 2u8
+    }
     // Still watermark/logo inputs: decode the logo once (PNG etc. via pkg/image).
     let logo: LogoImage = empty_logo()
     if has_logo_arg {
@@ -2038,6 +2275,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     // 2. Window + device.
     let flags: u32 = gpu.APP_ALLOW_WARP
     if tearing { flags = flags | gpu.APP_ALLOW_TEARING }
+    if headless { flags = flags | gpu.APP_HIDDEN }
     let app = gpu.App.create_with_flags("Voxel", want_w, want_h, adapter_index, flags) catch {
         e => {
             let detail: str = match e {
@@ -2147,6 +2385,40 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         q.appearance = normalize_appearance(loaded_settings.theme).clone()
     }
     q.out_dir = out_dir_arg_override.clone()
+    // Still output format / samples / quality / transparent matte: CLI flag > infer from the
+    // --render path extension > loaded settings > defaults (PNG, 1 sample, quality 92).
+    let fmt_eff: StillFormat = if has_format_arg {
+        format_arg
+    } else if has_render_arg {
+        format_for_path(render_arg) ?? StillFormat.Png
+    } else if !no_settings {
+        resolve_format_arg(loaded_settings.format) ?? StillFormat.Png
+    } else {
+        StillFormat.Png
+    }
+    q.still_format = fmt_eff
+    if has_samples_arg {
+        q.samples = samples_arg
+    } else if !no_settings {
+        q.samples = clamp_samples(loaded_settings.samples)
+    } else {
+        q.samples = 1u32
+    }
+    if has_quality_arg {
+        q.quality = quality_arg
+    } else if !no_settings {
+        let lq: u32 = loaded_settings.quality
+        q.quality = if lq >= 1u32 && lq <= 100u32 { lq } else { STILL_QUALITY_DEFAULT }
+    } else {
+        q.quality = STILL_QUALITY_DEFAULT
+    }
+    if has_transparent_arg {
+        q.transparent = transparent_arg
+    } else if !no_settings {
+        q.transparent = loaded_settings.transparent
+    } else {
+        q.transparent = false
+    }
     if has_elev_arg {
         q.elevation_deg = elev_deg
     }
@@ -2478,6 +2750,20 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     let render_mode: bool = has_render_arg
     let render_done: bool = false
     let warmup_frames: u64 = if max_frames > 0u64 && max_frames < 3u64 { max_frames } else { 3u64 }
+    // CLI batch render (--batch DIR): one recipe per loop iteration after warm-up.
+    let batch_mode: bool = has_batch_arg
+    let batch_total: u64 = batch_recipes.len()
+    let batch_cur: u64 = 0u64
+    let batch_ok_count: u64 = 0u64
+    let batch_fail_count: u64 = 0u64
+    let batch_time0: u64 = 0u64
+    let batch_has_size: bool = has_batch_size_arg || has_size_arg
+    let batch_w: u32 = if has_batch_size_arg { batch_size_w } else { still_w }
+    let batch_h: u32 = if has_batch_size_arg { batch_size_h } else { still_h }
+    // In-app batch queue state (one recipe per frame; restored when the last one finishes).
+    let batch_snap: BatchState = batch_capture(q)
+    let batch_snap_valid: bool = false
+    let last_png_bytes: Vec<u8> = Vec.new<u8>()
 
     // Reusable per-frame buffers: hoisted out of the loop so the UI batch, translucent sort list
     // and light selection never allocate every frame (a per-frame allocation here leaked ~8 MB/s
@@ -2815,20 +3101,24 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
 
         // --- Still render: Render 4K button click / F9 (in-app, toast + Pictures\Voxel) or
         //     --render (CLI: fixed output path, then exit). Runs offscreen between frames with
-        //     the current camera/look/time; overlay = frame guide + credits + logo only.
+        //     the current camera/look/time; overlay = frame guide + credits + logo only. Format
+        //     (PNG/JPG/WebP), JPG quality, accumulation samples and the transparent matte come
+        //     from the q state set by CLI flags / settings / Studio → Render.
         let user_still: bool = world_mode && q.take_render_request()
         let cli_still: bool = world_mode && render_mode && !render_done && frames_done >= warmup_frames
+        // Deterministic still clock: --clock S when given, else the live elapsed time.
+        let still_clock: f32 = if has_clock_arg { clock_arg } else { elapsed_s }
         if user_still || cli_still {
             let (sw, sh) = still_target_size(q.aspect, q.still_w > 0u32 && q.still_h > 0u32, q.still_w, q.still_h)
             let tpl: StillTemplate = q.effective_template()
             let t_still0 = std.sys.Clock.now()
-            let png_result = render_current_still(
-                app, rs.tex_id, sw, sh, q, world_pivot, radius, elapsed_s, lights_on,
+            let enc_result = render_current_still(
+                app, rs.tex_id, sw, sh, q, world_pivot, radius, still_clock, lights_on,
                 rs.mesh_ids.view_of(), rs.mesh_origins.view_of(), rs.trans_mesh_ids.view_of(),
                 rs.trans_origins.view_of(), tpl, credits_arg, mark_arg, has_logo, logo.w, logo.h,
                 logo.rgba.view_of(), rs.has_water, rs.water_level_y, fxaa_on, particle_mode,
             )
-            let png_bytes: Vec<u8> = match png_result {
+            let enc_bytes: Vec<u8> = match enc_result {
                 .Ok(b) => b,
                 .Err(m) => {
                     let msg: str = "error: still: ${m}\n"
@@ -2844,7 +3134,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                     Vec.new<u8>()
                 },
             }
-            if png_bytes.len() > 0u64 {
+            if enc_bytes.len() > 0u64 {
                 let still_ms: u64 = (std.sys.Clock.now() - t_still0) / 1_000_000u64
                 let dst: str = ""
                 if cli_still {
@@ -2854,18 +3144,30 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                     let preset_slug: str = if q.time_mode_custom { "custom" } else { q.look_id }
                     let sname = StillName.new(world_name, preset_slug, stamp)
                     let out_dir_eff: str = if q.out_dir.len() > 0u64 { q.out_dir.clone() } else { default_out_dir() }
-                    dst = unique_output_path(out_dir_eff, sname)
+                    dst = unique_output_path_fmt(out_dir_eff, sname, q.still_format)
                 }
-                let saved = save_still_png(dst, png_bytes)
+                // Clipboard copy keeps the PNG bytes of the last in-app still (only PNG stills can
+                // be copied; a JPG/WebP save clears it).
+                if !cli_still {
+                    if q.still_format is .Png {
+                        last_png_bytes.clear()
+                        last_png_bytes.push_bytes(enc_bytes.view_of())
+                        q.can_copy_png = true
+                    } else {
+                        last_png_bytes.clear()
+                        q.can_copy_png = false
+                    }
+                }
+                let saved = save_still_bytes(dst, enc_bytes)
                 match saved {
                     .Ok(path) => {
-                        let line: str = "still saved: ${path} (${sw}x${sh}, ${still_ms} ms)\n"
+                        let line: str = "still saved: ${path} (${sw}x${sh}, samples ${q.samples}, ${still_ms} ms)\n"
                         let _ = write_out(line)
                         if cli_still {
                             render_done = true
                             running = false
                         } else {
-                            let toast: str = "Saved ${sw}×${sh} PNG"
+                            let toast: str = "Saved ${sw}×${sh} ${format_title(q.still_format)}"
                             q.show_toast(toast, true, 3.0f32)
                             q.last_saved_path = path.clone()
                             q.last_saved_name = brief_text(path_basename(path), 44u64)
@@ -2884,6 +3186,193 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                             q.show_toast("Save failed", false, 3.0f32)
                         }
                     },
+                }
+            }
+        }
+
+        // --- Clipboard copy ("Copy last still" / Ctrl+C): sends the kept PNG bytes under the
+        //     registered "PNG" clipboard format; needs a PNG still saved in this session.
+        if world_mode && q.copy_requested {
+            q.copy_requested = false
+            if q.can_copy_png && last_png_bytes.len() > 0u64 {
+                let ok: bool = app.copy_png(last_png_bytes.view_of())
+                if ok {
+                    q.show_toast("Copied still to clipboard", true, 2.5f32)
+                } else {
+                    q.show_toast("Clipboard copy failed", false, 2.5f32)
+                }
+            } else {
+                q.show_toast("Copy needs a PNG still", false, 2.5f32)
+            }
+        }
+
+        // --- "Open folder": opens the effective output folder in Explorer (created on demand).
+        if world_mode && q.open_folder_requested {
+            q.open_folder_requested = false
+            let od: str = if q.out_dir.len() > 0u64 { q.out_dir.clone() } else { default_out_dir() }
+            let mk: bool = try { std.sys.Fs.make_dir_all(od)?; true } catch { std.sys.IoError { .. } => false }
+            let ok: bool = if mk { app.open_folder(od) } else { false }
+            if ok {
+                q.show_toast("Opened output folder", true, 2.5f32)
+            } else {
+                q.show_toast("Could not open folder", false, 2.5f32)
+            }
+        }
+
+        // --- CLI batch (--batch DIR): one recipe per loop iteration after warm-up (so a visible
+        //     window previews each recipe). Files: <dir>\<n>-<recipe-id>.<ext>.
+        let cli_batch_step: bool = world_mode && batch_mode && batch_cur < batch_total && frames_done >= warmup_frames
+        if cli_batch_step {
+            if batch_cur == 0u64 {
+                batch_time0 = std.sys.Clock.now()
+                // Restore the pre-batch look/camera/frame after the last recipe so a settings.json
+                // save on exit does not persist the last batch recipe.
+                batch_snap = batch_capture(q)
+                batch_snap_valid = true
+            }
+            let ridx: u64 = batch_recipes.view_of()[batch_cur]
+            let rid: str = RECIPE_IDS[ridx % recipe_count()].clone()
+            q.apply_recipe(ridx, presets.view_of())
+            if has_template_arg {
+                q.still_template = template_arg
+                q.has_template_pick = true
+            }
+            let (bw, bh) = if batch_has_size { (batch_w, batch_h) } else { default_still_size(q.aspect) }
+            // Emissive light list for the recipe camera (same nearest-64 rule as the live loop).
+            if lights_on {
+                let beye = camera_shade_eye(q.camera_mode, q.pivot, q.azimuth, q.elevation_deg, q.distance, q.fly_pos)
+                select_lights_into(rs.light_cands, beye, mut light_picks, mut frame_lights)
+            } else {
+                frame_lights.clear()
+            }
+            let _ = app.set_lights(frame_lights)
+            let t_b0 = std.sys.Clock.now()
+            let bres = render_current_still(
+                app, rs.tex_id, bw, bh, q, world_pivot, radius, still_clock, lights_on,
+                rs.mesh_ids.view_of(), rs.mesh_origins.view_of(), rs.trans_mesh_ids.view_of(),
+                rs.trans_origins.view_of(), q.effective_template(), credits_arg, mark_arg, has_logo,
+                logo.w, logo.h, logo.rgba.view_of(), rs.has_water, rs.water_level_y, fxaa_on,
+                particle_mode,
+            )
+            match bres {
+                .Ok(bytes) => {
+                    let bms: u64 = (std.sys.Clock.now() - t_b0) / 1_000_000u64
+                    let dst: str = batch_output_path(batch_dir, ridx + 1u64, rid, q.still_format)
+                    match save_still_bytes(dst, bytes) {
+                        .Ok(path) => {
+                            batch_ok_count += 1u64
+                            let line: str = "batch: ${batch_cur + 1u64}/${batch_total} ${rid} -> ${path} (${bms} ms)\n"
+                            let _ = write_out(line)
+                        },
+                        .Err(m) => {
+                            batch_fail_count += 1u64
+                            let msg: str = "error: batch: ${m}\n"
+                            let _ = write_out(msg)
+                        },
+                    }
+                },
+                .Err(m) => {
+                    batch_fail_count += 1u64
+                    let msg: str = "error: batch: ${rid}: ${m}\n"
+                    let _ = write_out(msg)
+                },
+            }
+            batch_cur += 1u64
+            if batch_cur >= batch_total {
+                if batch_snap_valid {
+                    batch_restore(mut q, batch_snap)
+                    batch_snap_valid = false
+                }
+                let total_ms: u64 = (std.sys.Clock.now() - batch_time0) / 1_000_000u64
+                let done_line: str = "batch done: ${batch_ok_count} files in ${total_ms} ms\n"
+                let _ = write_out(done_line)
+                if batch_fail_count > 0u64 {
+                    fail_msg = "batch render failed"
+                    exit_code = 5u8
+                } else {
+                    exit_code = 0u8
+                }
+                running = false
+            }
+        }
+
+        // --- In-app batch queue (Studio → Render "Render batch"): one recipe per frame after
+        //     presenting, each at a 1280-long-edge preview of the recipe's own aspect; the
+        //     pre-batch look/camera/frame is restored after the 7th recipe.
+        if world_mode && q.batch_active && !cli_batch_step {
+            if !batch_snap_valid {
+                batch_snap = batch_capture(q)
+                batch_snap_valid = true
+            }
+            let bpos: u64 = q.batch_pos
+            if bpos >= recipe_count() {
+                q.batch_active = false
+            } else {
+                let ridx: u64 = bpos
+                let rid: str = RECIPE_IDS[ridx % recipe_count()].clone()
+                q.apply_recipe(ridx, presets.view_of())
+                let (bw, bh) = batch_preview_size(q.aspect, BATCH_PREVIEW_LONG_EDGE)
+                if lights_on {
+                    let beye = camera_shade_eye(q.camera_mode, q.pivot, q.azimuth, q.elevation_deg, q.distance, q.fly_pos)
+                    select_lights_into(rs.light_cands, beye, mut light_picks, mut frame_lights)
+                } else {
+                    frame_lights.clear()
+                }
+                let _ = app.set_lights(frame_lights)
+                let t_b0 = std.sys.Clock.now()
+                let bres = render_current_still(
+                    app, rs.tex_id, bw, bh, q, world_pivot, radius, still_clock, lights_on,
+                    rs.mesh_ids.view_of(), rs.mesh_origins.view_of(), rs.trans_mesh_ids.view_of(),
+                    rs.trans_origins.view_of(), q.effective_template(), credits_arg, mark_arg, has_logo,
+                    logo.w, logo.h, logo.rgba.view_of(), rs.has_water, rs.water_level_y, fxaa_on,
+                    particle_mode,
+                )
+                match bres {
+                    .Ok(bytes) => {
+                        let bms: u64 = (std.sys.Clock.now() - t_b0) / 1_000_000u64
+                        let out_dir_eff: str = if q.out_dir.len() > 0u64 { q.out_dir.clone() } else { default_out_dir() }
+                        let dst: str = batch_output_path(out_dir_eff, ridx + 1u64, rid, q.still_format)
+                        match save_still_bytes(dst, bytes) {
+                            .Ok(path) => {
+                                q.batch_saved += 1u64
+                                let line: str = "batch: ${bpos + 1u64}/${recipe_count()} ${rid} -> ${path} (${bms} ms)\n"
+                                let _ = write_out(line)
+                                q.last_saved_path = path.clone()
+                                q.last_saved_name = brief_text(path_basename(path), 44u64)
+                            },
+                            .Err(m) => {
+                                q.batch_failed += 1u64
+                                let msg: str = "error: batch: ${m}\n"
+                                let _ = write_out(msg)
+                            },
+                        }
+                    },
+                    .Err(m) => {
+                        q.batch_failed += 1u64
+                        let msg: str = "error: batch: ${m}\n"
+                        let _ = write_out(msg)
+                    },
+                }
+                q.batch_pos += 1u64
+                studio_info_dirty = true
+                if q.batch_pos >= recipe_count() {
+                    q.batch_active = false
+                    // Batch files are not kept in memory for the clipboard, so "Copy last still"
+                    // is disabled until the next in-app PNG still is saved.
+                    q.can_copy_png = false
+                    let saved_n: u64 = q.batch_saved
+                    let failed_n: u64 = q.batch_failed
+                    if batch_snap_valid {
+                        batch_restore(mut q, batch_snap)
+                        batch_snap_valid = false
+                    }
+                    if failed_n == 0u64 {
+                        q.show_toast("Batch: ${saved_n} saved", true, 3.0f32)
+                    } else {
+                        q.show_toast("Batch: ${saved_n} saved, ${failed_n} failed", false, 3.0f32)
+                    }
+                } else {
+                    q.show_toast("Rendered ${q.batch_saved}/${recipe_count()}", true, 2.0f32)
                 }
             }
         }

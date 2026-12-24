@@ -16,6 +16,10 @@ namespace app
 ///   template  "" = follow aspect, else "clean" | "gallery" | "cinema"
 ///   still_w/h still size override (0/0 = aspect default)
 ///   out_dir   still output folder override ("" = %USERPROFILE%\Pictures\Voxel)
+///   samples   accumulation sample count 1..32 (default 1)
+///   format    still file format "png" | "jpg" | "webp"
+///   quality   JPG quality 1..100 (default 92; WebP is lossless)
+///   transparent transparent-background alpha matte for stills
 @derive(std.Json, std.Eq, std.Show)
 pub struct AppSettings {
     pub theme: str = "system",
@@ -28,6 +32,10 @@ pub struct AppSettings {
     pub still_w: u32 = 0u32,
     pub still_h: u32 = 0u32,
     pub out_dir: str = "",
+    pub samples: u32 = 1u32,
+    pub format: str = "png",
+    pub quality: u32 = 92u32,
+    pub transparent: bool = false,
 }
 
 /// Normalized appearance mode: "system", "dark" or "light" (anything else -> "system").
@@ -67,6 +75,10 @@ pub fn normalize_settings(s: AppSettings) -> AppSettings {
         still_w: s.still_w,
         still_h: s.still_h,
         out_dir: s.out_dir.clone(),
+        samples: s.samples,
+        format: s.format.clone(),
+        quality: s.quality,
+        transparent: s.transparent,
     }
     out.theme = normalize_appearance(s.theme).clone()
     match resolve_look_arg(s.look) {
@@ -96,6 +108,16 @@ pub fn normalize_settings(s: AppSettings) -> AppSettings {
     if bad_size {
         out.still_w = 0u32
         out.still_h = 0u32
+    }
+    // Still output settings: samples clamp to 1..32, unknown formats fall back to PNG, an
+    // out-of-range quality falls back to the default 92.
+    out.samples = clamp_samples(s.samples)
+    match resolve_format_arg(s.format) {
+        .Some(f) => { out.format = format_name(f).clone() },
+        .None => { out.format = "png" },
+    }
+    if s.quality < 1u32 || s.quality > 100u32 {
+        out.quality = STILL_QUALITY_DEFAULT
     }
     out
 }

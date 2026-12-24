@@ -365,6 +365,11 @@ float4 world_ps(WorldVSOut i) : SV_Target {
     if ((flags & FLAG_TRANSLUCENT) != 0u) {
         alpha = saturate(tex.a) * TRANSLUCENT_ALPHA;
     }
+    // Transparent backdrop (g_mist.z == 4): the alpha channel is scene coverage, so every
+    // surviving fragment (cutout pixels below 0.5 were clipped above) is opaque coverage.
+    if ((uint)(g_mist.z + 0.5) == 4u) {
+        alpha = 1.0;
+    }
 
     // Linear HDR output (pre-exposure, pre-tonemap): the post pass owns exposure + ACES + grade.
     return float4(color, alpha);

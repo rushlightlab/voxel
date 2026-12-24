@@ -421,3 +421,49 @@ bool vx_win32_mouse_delta(VxApp *a, float out[2]) {
     a->cap_dy = 0.0f;
     return true;
 }
+
+// Opens a folder/file in the Windows shell (Studio "Open folder", "Open output folder").
+bool vx_open_folder(const char *path_utf8) {
+    if (!path_utf8 || path_utf8[0] == '\0') return false;
+    wchar_t wpath[1024];
+    if (!utf8_to_wide(path_utf8, wpath, 1024)) return false;
+    HINSTANCE r = ShellExecuteW(NULL, L"open", wpath, NULL, NULL, SW_SHOWNORMAL);
+    return (INT_PTR)r > 32;
+}
+
+// Copies complete PNG file bytes to the clipboard under the registered "PNG" format. Applications
+// that paste images from the clipboard (browsers, Word, Slack, Discord, …) read this format.
+bool vx_clipboard_copy_png(const uint8_t *bytes, size_t len) {
+    if (!bytes || len == 0u) return false;
+    UINT fmt = RegisterClipboardFormatW(L"PNG");
+    if (fmt == 0u) return false;
+    bool opened = false;
+    for (int attempt = 0; attempt < 8 && !opened; attempt++) {
+        if (OpenClipboard(NULL)) {
+            opened = true;
+            break;
+        }
+        Sleep(10u);
+    }
+    if (!opened) return false;
+    bool ok = false;
+    if (EmptyClipboard()) {
+        HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, len);
+        if (mem) {
+            void *dst = GlobalLock(mem);
+            if (dst) {
+                memcpy(dst, bytes, len);
+                GlobalUnlock(mem);
+                if (SetClipboardData(fmt, mem)) {
+                    ok = true;
+                } else {
+                    GlobalFree(mem);
+                }
+            } else {
+                GlobalFree(mem);
+            }
+        }
+    }
+    CloseClipboard();
+    return ok;
+}

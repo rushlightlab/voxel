@@ -2824,7 +2824,9 @@ uint64_t vx_app_create(const char *title_utf8, uint32_t width, uint32_t height, 
         return 0u;
     }
 
-    vx_win32_show_window(a);
+    // VX_APP_HIDDEN (headless CLI render/batch): the window stays hidden/unfocused; the frame
+    // pump, swapchain presents and offscreen still paths are otherwise unchanged.
+    if ((flags & VX_APP_HIDDEN) == 0u) vx_win32_show_window(a);
     return (uint64_t)(uintptr_t)a;
 }
 
@@ -3006,7 +3008,7 @@ static void set_full_viewport(VxApp *a) {
 
 // Starts the HDR scene pass once: transitions hdr_scene to RENDER_TARGET, clears it (linear
 // dark clear) + the scene depth, binds the HDR RTV + writable depth DSV, sets the viewport.
-static bool begin_scene_pass(VxApp *a) {
+static bool begin_scene_pass(VxApp *a, bool transparent) {
     if (!a || !a->in_frame || !a->cmd) return false;
     if (a->scene_pass_started) return true;
     if (!a->hdr_scene || !a->scene_depth || !a->dsv_heap || !a->has_post || !a->post_composite_pso) {
@@ -3022,7 +3024,9 @@ static bool begin_scene_pass(VxApp *a) {
     }
     D3D12_CPU_DESCRIPTOR_HANDLE rtv = rtv_handle(a, VX_RTV_HDR_SLOT);
     D3D12_CPU_DESCRIPTOR_HANDLE dsv = dsv_handle(a);
-    const float clear[4] = { 0.020f, 0.026f, 0.045f, 1.0f }; // linear HDR
+    // Linear HDR clear; alpha 0 for the Transparent backdrop matte (the sky PSO also writes
+    // alpha 0 and the world/water coverage alpha 1 on top).
+    const float clear[4] = { 0.020f, 0.026f, 0.045f, transparent ? 0.0f : 1.0f };
     ID3D12GraphicsCommandList_ClearRenderTargetView(cmd, rtv, clear, 0u, NULL);
     ID3D12GraphicsCommandList_ClearDepthStencilView(cmd, dsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0u, 0u, NULL);
     ID3D12GraphicsCommandList_OMSetRenderTargets(cmd, 1u, &rtv, FALSE, &dsv);
@@ -3425,7 +3429,7 @@ bool vx_scene_begin(uint64_t handle, uint64_t tex_id, const VxSceneParams *param
         vx_set_error("vx_scene_begin: null params pointer");
         return false;
     }
-    if (!begin_scene_pass(a)) return false;
+    if (!begin_scene_pass(a, params->backdrop_kind == 4u)) return false;
 
     // Pack the per-frame SceneConstants into this back buffer's 768-byte CB slot (576-byte
     // struct, zero-padded). frame_begin already waited on this slot's fence.
@@ -3503,8 +3507,9 @@ bool vx_scene_begin(uint64_t handle, uint64_t tex_id, const VxSceneParams *param
     g.sky_extra[3] = (float)a->height;
 
     // Backdrop, mist band, camera filters and DOF/tilt-shift (clamped to sane ranges).
+    // 4 = Transparent alpha-matte backdrop.
     uint32_t backdrop_kind = params->backdrop_kind;
-    if (backdrop_kind > 3u) backdrop_kind = 0u;
+    if (backdrop_kind > 4u) backdrop_kind = 0u;
     g.backdrop_a[0] = params->backdrop_a[0];
     g.backdrop_a[1] = params->backdrop_a[1];
     g.backdrop_a[2] = params->backdrop_a[2];

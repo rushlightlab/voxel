@@ -154,10 +154,15 @@ float4 sky_ps(SkyVSOut i) : SV_Target {
     float4 far_pt = mul(g_inv_view_proj, float4(i.ndc, 1.0, 1.0));
     float3 dir = normalize(far_pt.xyz / far_pt.w - g_camera_pos.xyz);
 
-    // Backdrop override (studio / solid / gradient): skip atmosphere, sun, moon, stars, clouds.
-    //   0 = Sky (procedural atmosphere below), 1 = StudioWhite, 2 = Solid, 3 = Gradient.
+    // Backdrop override (studio / solid / gradient / transparent): skip atmosphere, sun, moon,
+    // stars, clouds. 0 = Sky (procedural atmosphere below), 1 = StudioWhite, 2 = Solid,
+    // 3 = Gradient, 4 = Transparent (alpha matte: black RGB + alpha 0 so compositing the RGBA
+    // still over another background has no fringe; world/water fragments write alpha 1).
     uint backdrop_kind = (uint)(g_mist.z + 0.5);
     if (backdrop_kind != 0u) {
+        if (backdrop_kind == 4u) {
+            return float4(0.0, 0.0, 0.0, 0.0);
+        }
         float3 back = g_backdrop_a.rgb;
         if (backdrop_kind == 1u) {
             back = float3(2.05, 2.05, 2.10); // bright neutral studio white (linear HDR)

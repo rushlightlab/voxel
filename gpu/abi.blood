@@ -215,4 +215,7 @@ pub extern service Vx {
     fn mouse_delta(handle: u64, @ptr mut out: [f32]) -> bool = "vx_mouse_delta"
     // Offscreen still renderer: one complete offscreen frame + overlay + logo image -> RGBA8.
     fn still_render(handle: u64, tex_id: u64, width: u32, height: u32, params: SceneParamsRaw, opaque: [StillDrawRaw], translucent: [StillDrawRaw], overlay: [UiVertexRaw], image_quads: [UiVertexRaw], image_w: u32, image_h: u32, image_rgba: [u8], @ptr mut out_rgba: [u8], out_capacity: u64) -> u64 = "vx_still_render"
+    // Shell helpers: open a folder in Explorer; copy PNG file bytes to the clipboard ("PNG" format).
+    fn open_folder(path: std.ffi.CStr) -> bool = "vx_open_folder"
+    fn clipboard_copy_png(bytes: [u8]) -> bool = "vx_clipboard_copy_png"
 }

@@ -1,10 +1,13 @@
 # Voxel — Progress Tracker
 
 Working checklist against [PLAN.md](PLAN.md). Updated as each slice lands; the git log is the source of truth
-for exact code. Latest verified state: **realism pass 5 complete** (water SSR/caustics/foam/moods, micro-PBR +
-metals, FXAA, capture review + READMEs done), 117 workspace tests green, `mesh`/`gpu`/`app` lint 0, CardyCraft
-radius-5 run exit 0 (`889,845` opaque + `6,920` translucent quads, 121 chunks, 118 layers, 64 local lights,
-1,213 metal blocks / 5 states, water level Y 68, debug layer clean, RTX 3060 Laptop via own D3D12 device).
+for exact code. Latest verified state: **M14 output remainder complete** (accumulation `--samples` 1..32,
+PNG/JPG/WebP + quality, transparent-background alpha matte, 7-recipe batch render CLI + in-app queue, headless
+`--headless`, clipboard copy + open output folder), 158 workspace tests green, `gpu`/`app` lint 0, CardyCraft
+radius-4 run exit 0 (607,395 opaque + 4,777 translucent quads, 81 chunks, 118 layers, 64 local lights, 818 metal
+blocks / 5 states, water level Y 68), debug layer clean, RTX 3060 Laptop via own D3D12 device. Full detail in
+[app/README.md](../app/README.md) "M14: Output remainder"; previous verified state: realism pass 5 complete,
+117 tests.
 
 ## Fixed 2026-12-23: interactive memory leak / crash on Render 4K
 
@@ -20,6 +23,36 @@ text calls went through `std.ffi.CStr.from_str` (arena copy per call → leaked 
 - `Esc` clears interaction state instead of quitting the app (close button / Alt+F4 quits).
 Verified: gradient + world private memory flat over 20 s idle, 100 look-chip clicks, slider drag, two 4K F9 stills
 (310 ms each, ~408 MB); check ok, lint 0, 117 tests green.
+
+## M14 output remainder (2026-12-23)
+
+- **Accumulation:** `--samples N` (1..32, default 1) + Studio Samples cycle (1/4/8/16) + settings
+  `samples`; N sub-pixel Halton(2,3) jittered full stills (`jitter_view_proj` clip-space row0/row1
+  jitter, `sample_jitter` in [-0.5, 0.5) px), averaged in linear light on the CPU (256-entry sRGB LUT,
+  `Vec<f32>` W*H*4 accumulator with coverage alpha, exact sRGB round-trip) — 1 sample is the direct
+  unjittered legacy path. 1080p: 111 ms (s1) / 523 ms (s8); 4K: 397 ms (s1) / 2169 ms (s8).
+- **Formats:** `StillFormat` Png/Jpg/Webp, `--format`, `--quality` (1..100, default 92), `--render`
+  extension inference, Studio Format cycle + settings; PNG via `png_encode` (RGBA8 when alpha < 255),
+  JPG baseline 4:4:4 via `jpeg_encode` (transparent flattened over white), WebP lossless VP8L via
+  `webp_encode` (no quality knob).
+- **Transparent PNG:** `backdrop_kind = 4` (`BACKDROP_TRANSPARENT`), HDR clear alpha 0, sky `(0,0,0,0)`,
+  world/water alpha 1, composite/DOF/FXAA carry coverage alpha, UI overlay premultiplied blend, readback
+  copies A; `--transparent` + Studio toggle + settings. 1024×576 check: 15.6 % alpha-0 sky, 81.8 %
+  alpha-255 world, 2.55 % partial edge coverage; composited over magenta checker (`m14-transparent.png`).
+- **Batch + headless:** CLI `--batch DIR`, `--batch-recipes a,b,c`, `--batch-size WxH` → 7 recipes at
+  their own aspects/templates as `<n>-<recipe-id>.<ext>`, `batch: n/7 ...` + `batch done: 7 files in
+  404 ms` (1280×720, headless); in-app Render batch = one recipe per frame at 1280-long-edge preview of
+  its aspect, toast `Rendered n/7` → `Batch: 7 saved`, pre-batch state restored. `--headless`
+  (`VX_APP_HIDDEN 0x4`) hides the window; headless vs windowed `--render --clock 2.0` PNGs are
+  byte-identical (SHA-256 match); windowed batch subset matches headless files byte-for-byte.
+- **Clipboard / folder / clock:** `vx_clipboard_copy_png` (registered "PNG" format), `vx_open_folder`
+  (ShellExecuteW), `App.copy_png`/`App.open_folder`, Studio "Copy last still" + Ctrl+C + "Open folder";
+  `--clock S` deterministic still animation clock.
+- **Checks:** 158 tests (7 new), check ok, lint 0, `--frames 60` Quick/Studio + headless exit 0, debug
+  layer clean (incl. transparent/samples/batch), demos exit 0, memory flat 20 s idle (350.8→350.9 MB
+  private), 4× F9 bounded (355→~460 MB peak→369.9 MB after 2 s), 3× F9 samples=4 bounded; captures
+  `m14-accum-s1/s8/crop`, `m14-transparent(-raw)`, `m14-fmt.jpg/.webp`, `m14-batch-sheet` + `batch\*`,
+  `m14-ui-*.png`.
 
 ## Resume here (session paused 2026-12-23)
 
@@ -57,7 +90,7 @@ is left uncommitted:
 | **M3** First world view | Done (v0) | `mesh` (culling, AO, biome tints, alpha cutout, translucent split, parallel meshing 37 ms), orbit + wheel camera at player, 2048 shadow map, sky, first UI (`m3-world.png`, `m4-look*.png`). |
 | **M4** Realism + core finishing | Partial | HDR RGBA16F pipeline + 7-pass post (bloom ½+¼, exposure, ACES, contrast/saturation/warmth/vignette), water + glass/ice shader (fresnel, analytic sky/sun reflection, depth refraction + Beer-Lambert absorption, rippled normals), sky fbm clouds + moon + stars, `--elev` (`m5-water.png`, `m5-sky.png`, `m5-night.png`). Studio backdrops (StudioWhite/Solid/Gradient) + mist band/cloud sea, 10 camera filters + grain/halation/mono/lift/tint, DOF + tilt-shift, 8 preset rigs wired to chip + `--preset`/`--filter` (`still-diorama-card.png`, `m6-diorama.png`, `m6-noir.png`, `m6-pastel.png`, `m6-snow-spires.png`). Emissive blocks as coloured local lights (658 emissive candidates radius 4, nearest 64 uploaded per frame), backlit foliage translucency, quarter-res god rays, `--azimuth`/`--time`/`--lights` flags (`m7-lights-night.png`, `m7-godrays-golden.png`, `m7-foliage-golden.png`, `m7-lights-ui.png`). Realism pass 5 done: water SSR + caustics + foam + underwater tint + calm/ocean moods, derived micro-PBR relief/specular + metal family (`VERTEX_METAL`, 1,213 metal blocks), FXAA LDR intermediate pass (`m8-water-golden.png`, `m8-water-day.png`, `m8-water-calm-night.png`, `m8-fxaa-on/off.png`). |
 | **M5** Editor + Quick + Finishing UI | Partial | Quick mode UI over the live world: top bar, chips, dock, **working Light slider**, preset chip, aspect chip (16:9 ↔ 1:1 guide), hover/press states, DirectWrite Geist text, dark/light themes (`m5-ui.png`, `m5-ui-1x1.png`). **Not yet:** Studio rail + panels, popovers, Finishing stack UI, Recipes, Find-a-shot, watermarks UI, adapter selector, persistence, shortcuts beyond RMB/wheel/F9. |
-| **M6** Output | Partial | Real offscreen still up to 8192, PNG via `pkg/image`, Clean/Gallery/Cinema templates, gallery border + dim, credits + logo image overlays, `Render 4K` + `F9` + toast, CLI `--render/--size/--template/--credits/--logo/--mark/--out`; 4K in ~322 ms (`still-golden.png`, `still-card-1x1.png`, `still-cinema-odd.png`). **Not yet:** accumulation/supersampling, JPG/WebP, transparent bg, shots list/batch, headless windowless path, sticky output presets UI. |
+| **M6** Output | Mostly | Real offscreen still up to 8192, templates/border/dim/credits/logo overlays, `Render 4K` + `F9` + toast, CLI `--render/--size/--template/--credits/--logo/--mark/--out` (`still-golden.png`, `still-card-1x1.png`, `still-cinema-odd.png`); M14: `--samples` 1..32 linear-light accumulation, PNG/JPG/WebP + quality, transparent-background alpha matte (`--transparent`), 7-recipe batch (CLI `--batch`/`--batch-recipes`/`--batch-size` + in-app queue), `--headless`, clipboard copy + open folder, `--clock` deterministic stills (`m14-*` captures). **Not yet:** named shots list (save/re-render one/all), time-budget accumulation/progress/cancel, EXR/16-bit output, Studio quality slider, lossy WebP. |
 | **M7** Octane-class + extras | Not started | DXR 1.1 path-traced stills, stylised effect cards / custom HLSL cards, volumetric clouds, weather particles, camera paths/video, EXR, real-time RT experiments, LOD, legacy decoders (1.13–1.17, 1.8–1.12.2), entity rendering. |
 
 ---
@@ -75,7 +108,7 @@ is left uncommitted:
 - [x] **Atmosphere particles** — procedural camera-volume particles in `post.hlsl` composite after DOF/pre-exposure (`particles_at`: snow flakes + big soft bokeh discs, dust motes/sparkles with backlit glow + pastel pink variant, embers; `particle_kind/amount/size/speed/bokeh`, depth-culled via scene depth, `--particles on|off|snow|dust|embers`; `m10-snow-spires.png`, `m10-golden-dust.png`, `m10-pastel-sparkles.png`, `m10-ui.png`). Still open: rain/wetness, ash/petal presets, per-particle DOF bloom feed.
 - [ ] **TAA / supersample**: temporal jitter + resolve (beyond FXAA); optional 2× supersample.
 - [ ] **Tone/grade extras**: AgX option, split toning, curves/HSL, `.cube` LUT; before/after `V`.
-- [ ] **Backdrops**: add Image + Transparent; clamp/mist tuning for studio-white cards.
+- [~] **Backdrops**: Transparent alpha-matte backdrop done (M14, `backdrop_kind = 4`, `--transparent`); Image backdrop still open; clamp/mist tuning for studio-white cards.
 
 ### Editor / UX (M5 remainder)
 - [x] **Studio workspace** (2026-12-23): functional `Quick | Studio` toggle (click, `Ctrl+1`/`Ctrl+2`,
@@ -141,14 +174,35 @@ is left uncommitted:
 - [ ] **Dimensions switcher**, mini-map, bookmarks.
 
 ### Output (M6 remainder)
-- [ ] **Accumulation / supersample** still mode (jittered samples, exposure locked).
-- [ ] **JPG / WebP** export + quality; **transparent-background PNG** (alpha matte).
-- [ ] **Shots list + batch render** (named shots, render one/all, queue progress).
+- [x] **Accumulation / supersample** still mode (jittered samples, exposure locked). (2026-12-23: `--samples
+      N` 1..32 + Studio Samples cycle 1/4/8/16 + settings `samples`; Halton(2,3) sub-pixel view-proj jitter in
+      `app/still.blood`, N full stills averaged in linear light on CPU with coverage alpha; 1 sample = direct
+      legacy path. 1080p 111 ms s1 / 523 ms s8; 4K 397 ms s1 / 2169 ms s8. Still open: time-budget
+      accumulation with progress/cancel, tiled 8K, 16-bit/EXR resolve.)
+- [x] **JPG / WebP** export + quality; **transparent-background PNG** (alpha matte). (2026-12-23: `StillFormat`
+      Png/Jpg/Webp, `--format`/`--quality` 1..100 default 92, `--render` extension inference, Studio Format
+      cycle + settings; `png_encode`/`jpeg_encode` 4:4:4/`webp_encode` lossless VP8L; `--transparent` +
+      `backdrop_kind = 4` alpha matte through clear/sky/world/composite/DOF/FXAA/UI overlay/readback, Studio
+      "Transparent bg" toggle; transparent JPG flattens over white. WebP has no lossy quality option in
+      `pkg/image`; no Studio quality row yet.)
+- [x] **Batch render** (all 7 recipes, CLI + in-app queue). (2026-12-23: `--batch DIR` + `--batch-recipes` +
+      `--batch-size` → `<n>-<recipe-id>.<ext>` at each recipe's aspect/template with per-recipe light select,
+      `batch: n/7 …` + `batch done: 7 files in 404 ms` at 1280×720 headless; Studio Render `Render batch`
+      queues one recipe per frame at a 1280-long-edge preview, toasts `Rendered n/7` → `Batch: 7 saved`,
+      restores pre-batch state.)
+- [ ] **Shots list** (named shots: save camera + look + output size + watermark state, re-render one/all;
+      batch queue progress UI done for the 7 recipes).
 - [x] **Output presets UI** (aspect × size table: 1080×1080, 1920×1080, 3840×2160, 2160×3840…), remembered target.
       (2026-12-23: full aspect set 16:9 / 1:1 / 4:5 / 3:2 / 9:16 / 2.39:1 with live frame guides + per-aspect
       default still sizes/templates, 8 Render size presets incl. 2160×3840, remembered target via settings.json.)
-- [ ] Windowless CLI render path (no warm-up window) for automation.
-- [ ] Clipboard copy of last still; open output folder.
+- [x] Windowless CLI render path (no warm-up window) for automation. (2026-12-23: `--headless` →
+      `VX_APP_HIDDEN 0x4` hides the window; frame pump/offscreen still paths unchanged, byte-identical PNGs vs
+      windowed with `--clock S`; works with `--render`, `--batch`, `--frames`; a hidden Win32 window is still
+      created, not a windowless device path.)
+- [x] Clipboard copy of last still; open output folder. (2026-12-23: `vx_clipboard_copy_png` registered "PNG"
+      format, `vx_open_folder` ShellExecuteW, `App.copy_png`/`App.open_folder`; Studio "Copy last still"
+      (highlighted while PNG bytes kept) + Ctrl+C + "Open folder"; clipboard verified via Windows clipboard —
+      exact 284,402 PNG bytes; JPG/WebP/batch clears the copy buffer.)
 
 ### Extras / M7
 - [ ] **DXR 1.1 path-traced still** (BVH over loaded meshes, sun/sky/emissive area lights, GGX, cutouts,

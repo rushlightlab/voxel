@@ -1456,6 +1456,62 @@ pub fn QuickState.next_recipe_apply(mut q: QuickState, presets: [scene.LookPrese
     q.apply_recipe(i, presets)
 }
 
+/// Parses `--batch-recipes a,b,c`: comma-separated recipe ids/labels (same lenient resolver as
+/// `--recipe`). Preserves the given order, skips duplicates; returns None for an empty list or
+/// any unknown entry.
+pub fn parse_batch_recipes_arg(s: str) -> Option<Vec<u64>> {
+    let out: Vec<u64> = Vec.new<u64>()
+    let parts = std.text.split(s, ",")
+    let i: u64 = 0u64
+    while i < parts.len() {
+        let raw = parts[i]
+        let rb: [u8] = raw
+        let a: u64 = 0u64
+        let b: u64 = rb.len
+        while a < b && (rb[a] == 32u8 || rb[a] == 9u8) { a += 1u64 }
+        while b > a && (rb[b - 1u64] == 32u8 || rb[b - 1u64] == 9u8) { b -= 1u64 }
+        if b <= a {
+            i += 1u64
+            continue
+        }
+        let tok: str = raw[a..b]
+        let .Some(id) = resolve_recipe_arg(tok) else { return .None }
+        let dup: bool = false
+        let j: u64 = 0u64
+        while j < out.len() {
+            if out[j] == id { dup = true }
+            j += 1u64
+        }
+        if !dup { out.push(id) }
+        i += 1u64
+    }
+    if out.len() == 0u64 { return .None }
+    .Some(out)
+}
+
+/// All 7 recipe indices in canonical batch order (0..6).
+pub fn batch_default_recipes() -> Vec<u64> {
+    let out: Vec<u64> = Vec.new<u64>()
+    let i: u64 = 0u64
+    while i < recipe_count() {
+        out.push(i)
+        i += 1u64
+    }
+    out
+}
+
+/// Studio → Render "Render batch": starts the one-recipe-per-frame in-app batch queue (7
+/// recipes, each at a 1280-long-edge preview of its own aspect, saved as `<n>-<id>.<ext>`).
+pub fn QuickState.start_batch(mut q: QuickState) {
+    if q.batch_active { return }
+    q.batch_active = true
+    q.batch_pos = 0u64
+    q.batch_saved = 0u64
+    q.batch_failed = 0u64
+    q.studio_drag_id = 0u32
+    q.show_toast("Batch 0/7", true, 2.0f32)
+}
+
 // ---------------------------------------------------------------------------
 // Find a shot (auto scout) state helpers
 // ---------------------------------------------------------------------------
@@ -1703,6 +1759,26 @@ pub struct QuickState {
     pub still_template: StillTemplate,
     pub has_template_pick: bool,
     pub out_dir: str,
+    /// Still output format (PNG / JPG / WebP), accumulation sample count (1..32, Studio cycle
+    /// 1/4/8/16), JPG quality (1..100, default 92) and transparent-background alpha matte flag.
+    /// Used by in-app stills (Render still / F9 / Render batch) and persisted in settings.json.
+    pub still_format: StillFormat,
+    pub samples: u32,
+    pub quality: u32,
+    pub transparent: bool,
+    /// True when the last in-app still was a PNG whose bytes are kept for "Copy last still" / Ctrl+C.
+    pub can_copy_png: bool,
+    /// Set by "Copy last still" and Ctrl+C (drained by the app loop, which uses the clipboard).
+    pub copy_requested: bool,
+    /// Set by "Open folder" (drained by the app loop, which opens the output folder in Explorer).
+    pub open_folder_requested: bool,
+    /// In-app batch queue: active flag, next recipe position (0..7), saved/failed counters.
+    /// The app loop renders one recipe per frame (applying it, rendering at a 1280-long-edge
+    /// preview size, saving `<n>-<recipe-id>.<ext>`) and restores the pre-batch state at the end.
+    pub batch_active: bool,
+    pub batch_pos: u64,
+    pub batch_saved: u64,
+    pub batch_failed: u64,
     /// Output path of the last still saved in-app ("Last saved" row in Studio → Render) and its
     /// short display form (file name, trimmed to fit the panel row).
     pub last_saved_path: str,
@@ -1783,6 +1859,17 @@ pub fn QuickState.new() -> QuickState {
         still_template: StillTemplate.Clean,
         has_template_pick: false,
         out_dir: "",
+        still_format: StillFormat.Png,
+        samples: 1u32,
+        quality: STILL_QUALITY_DEFAULT,
+        transparent: false,
+        can_copy_png: false,
+        copy_requested: false,
+        open_folder_requested: false,
+        batch_active: false,
+        batch_pos: 0u64,
+        batch_saved: 0u64,
+        batch_failed: 0u64,
         last_saved_path: "",
         last_saved_name: "",
         preset_time_hours: 17.333f32,
@@ -2193,6 +2280,9 @@ pub fn QuickState.on_event(
                 } else if ctrl && vk == KEY_1 {
                     // Ctrl+1 -> Quick.
                     q.set_studio(false)
+                } else if ctrl && vk == KEY_C {
+                    // Ctrl+C copies the last PNG still to the clipboard (drained by the app loop).
+                    q.copy_requested = true
                 } else if vk == KEY_TAB || vk == KEY_C {
                     if !ctrl {
                         q.cycle_camera()

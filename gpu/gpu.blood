@@ -12,6 +12,10 @@ pub const ADAPTER_DEFAULT: u32 = 4u32
 // vx_app_create flags.
 pub const APP_ALLOW_WARP: u32 = 1u32
 pub const APP_ALLOW_TEARING: u32 = 2u32
+/// Headless: create the window hidden (never shown/focused). The frame pump and offscreen still
+/// paths are unchanged, so `--headless --render` / `--batch` produce the same pixels without a
+/// visible window.
+pub const APP_HIDDEN: u32 = 4u32
 /// Default creation flags: WARP fallback allowed, vsync on.
 pub const APP_FLAGS_DEFAULT: u32 = APP_ALLOW_WARP
 
@@ -329,7 +333,7 @@ pub struct SceneParams {
     pub moon_intensity: f32,
     /// 0..1 night starfield strength.
     pub stars: f32,
-    /// Backdrop override: 0 Sky, 1 StudioWhite, 2 Solid, 3 Gradient.
+    /// Backdrop override: 0 Sky, 1 StudioWhite, 2 Solid, 3 Gradient, 4 Transparent (alpha matte).
     pub backdrop_kind: u32,
     /// Linear HDR backdrop colour A (Solid fill / Gradient top).
     pub backdrop_a: [f32; 3],
@@ -425,6 +429,10 @@ pub const BACKDROP_SKY: u32 = 0u32
 pub const BACKDROP_STUDIO_WHITE: u32 = 1u32
 pub const BACKDROP_SOLID: u32 = 2u32
 pub const BACKDROP_GRADIENT: u32 = 3u32
+/// Transparent alpha matte: the sky/backdrop writes (0,0,0,0), world/water fragments write
+/// coverage alpha 1, and composite/FXAA carry the scene coverage alpha into the still target's
+/// A channel (used by `--transparent` / Studio "Transparent bg" for RGBA PNG export).
+pub const BACKDROP_TRANSPARENT: u32 = 4u32
 
 /// Linear HDR studio-white backdrop colour (after exposure + ACES it reads as clean near-white).
 pub const STUDIO_WHITE_RGB: [f32; 3] = [2.05f32, 2.05f32, 2.10f32]
@@ -667,6 +675,81 @@ pub fn SceneParams.overcast(
         leak: 0.06f32,
         leak_phase: 0.62f32,
         star_filter: 0.12f32,
+    }
+}
+
+/// Returns a copy of `p` with `view_proj` replaced by `vp` and `backdrop_kind` replaced by
+/// `backdrop` (used by accumulated stills to render each jittered sub-frame with a shifted
+/// projection / transparent matte without making `SceneParams` a Copy type).
+pub fn scene_params_variant(p: view SceneParams, vp: [f32; 16], backdrop: u32) -> SceneParams {
+    SceneParams {
+        view_proj: vp,
+        camera_pos: p.camera_pos,
+        sun_dir: p.sun_dir,
+        sun_color: p.sun_color,
+        sky_zenith: p.sky_zenith,
+        sky_horizon: p.sky_horizon,
+        ground_color: p.ground_color,
+        fog_color: p.fog_color,
+        fog_start: p.fog_start,
+        fog_end: p.fog_end,
+        exposure: p.exposure,
+        ambient_strength: p.ambient_strength,
+        shadow_strength: p.shadow_strength,
+        light_view_proj: p.light_view_proj,
+        time_seconds: p.time_seconds,
+        bloom_threshold: p.bloom_threshold,
+        bloom_intensity: p.bloom_intensity,
+        saturation: p.saturation,
+        contrast: p.contrast,
+        warmth: p.warmth,
+        vignette: p.vignette,
+        cloud_cover: p.cloud_cover,
+        cloud_speed: p.cloud_speed,
+        moon_dir: p.moon_dir,
+        moon_intensity: p.moon_intensity,
+        stars: p.stars,
+        backdrop_kind: backdrop,
+        backdrop_a: p.backdrop_a,
+        backdrop_b: p.backdrop_b,
+        mist_color: p.mist_color,
+        mist_density: p.mist_density,
+        mist_base_y: p.mist_base_y,
+        mist_falloff: p.mist_falloff,
+        mono: p.mono,
+        lift: p.lift,
+        gamma: p.gamma,
+        tint_rgb: p.tint_rgb,
+        halation: p.halation,
+        grain: p.grain,
+        dof_enabled: p.dof_enabled,
+        dof_focus: p.dof_focus,
+        dof_aperture: p.dof_aperture,
+        dof_max_blur: p.dof_max_blur,
+        tilt_shift: p.tilt_shift,
+        light_count: p.light_count,
+        emissive_gain: p.emissive_gain,
+        leaf_translucency: p.leaf_translucency,
+        godray_intensity: p.godray_intensity,
+        godray_decay: p.godray_decay,
+        micro_pbr: p.micro_pbr,
+        water_wave: p.water_wave,
+        water_reflection: p.water_reflection,
+        caustics: p.caustics,
+        foam: p.foam,
+        water_level: p.water_level,
+        fxaa: p.fxaa,
+        cloud_altitude: p.cloud_altitude,
+        cloud_thickness: p.cloud_thickness,
+        particle_kind: p.particle_kind,
+        particle_amount: p.particle_amount,
+        particle_size: p.particle_size,
+        particle_speed: p.particle_speed,
+        particle_bokeh: p.particle_bokeh,
+        lens_flare: p.lens_flare,
+        leak: p.leak,
+        leak_phase: p.leak_phase,
+        star_filter: p.star_filter,
     }
 }
 
@@ -1209,6 +1292,22 @@ pub fn App.stats(a: App) -> Stats needs { Vx } {
         still: (raw.flags & STATS_FLAG_STILL) != 0u32,
         last_frame_cpu_ms: raw.last_frame_cpu_ms,
     }
+}
+
+/// Opens `path` (e.g. the still output folder) in the Windows shell (Explorer) via
+/// ShellExecuteW "open". Returns true when the shell accepted the request.
+pub fn App.open_folder(a: App, path: str) -> bool needs { std.mem.Arena, Vx } {
+    if path.len() == 0u64 { return false }
+    let c = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => { return false } }
+    Vx.open_folder(c)
+}
+
+/// Copies complete PNG file bytes to the Windows clipboard under the registered "PNG" format
+/// (pasted as an image by browsers, Word, Slack, Discord, …). Returns false on empty input or
+/// when the clipboard cannot be opened.
+pub fn App.copy_png(a: App, bytes: [u8]) -> bool needs { Vx } {
+    if bytes.len() == 0u64 { return false }
+    Vx.clipboard_copy_png(bytes)
 }
 
 /// Waits for GPU idle, destroys the window, and releases all resources (idempotent).

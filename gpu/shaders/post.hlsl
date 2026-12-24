@@ -400,7 +400,7 @@ float4 particles_at(PostVSOut i) {
         float3 dust_col = lerp(float3(1.0, 0.74, 0.42), sun_tint, 0.42) * 1.20;
         float dust_boost = 1.0;
         float dust_bokeh_alpha = 1.25;
-        if (g_mist.z > 0.5) {
+        if (g_mist.z > 0.5 && g_mist.z < 3.5) {
             // Studio/gradient backdrops (Pastel Dream): saturated pink sparkles + soft pink
             // bokeh glows that read on pastel white (HDR near white would ACES-clip away).
             dust_col = float3(0.78, 0.26, 0.56);
@@ -677,9 +677,12 @@ static const int DOF_TAPS = 12;
 // 4. Composite: DOF/tilt-shift -> particles -> finishing HDR FX (lens flare + star filter) ->
 // bloom + halation -> exposure -> ACES -> contrast -> lift/gamma -> saturation/mono ->
 // warmth/tint -> underwater tint -> vignette -> light leaks -> grain. Output is display-linear
-// 0..1; the _SRGB RTV encodes it.
+// 0..1; the _SRGB RTV encodes it. Alpha: scene coverage (HDR scene alpha, averaged by the DOF
+// scatter) when the backdrop is Transparent (g_mist.z == 4), else opaque 1.0.
 float4 composite_ps(PostVSOut i) : SV_Target {
-    float3 hdr = t_src.SampleLevel(s_linear, i.uv, 0).rgb;
+    float4 hdr4 = t_src.SampleLevel(s_linear, i.uv, 0);
+    float3 hdr = hdr4.rgb;
+    float alpha = hdr4.a;
 
     // --- Depth of field + tilt-shift (scatter blur over the linear HDR scene) ---
     float2 screen_sz = max(float2(g_sky_extra.z, g_sky_extra.w), float2(1.0, 1.0));
@@ -702,6 +705,7 @@ float4 composite_ps(PostVSOut i) : SV_Target {
         float radius = min(coc, 64.0);
         float2 inv_screen = 1.0 / screen_sz;
         float3 acc = hdr;
+        float acc_a = alpha;
         float wsum = 1.0;
         [unroll] for (int k = 1; k <= DOF_TAPS; k++) {
             float fk = (float)k;
@@ -709,10 +713,13 @@ float4 composite_ps(PostVSOut i) : SV_Target {
             float ang = fk * GOLDEN_ANGLE;
             float2 off = float2(cos(ang), sin(ang)) * (r * radius) * inv_screen;
             float2 suv = clamp(i.uv + off, float2(0.001, 0.001), float2(0.999, 0.999));
-            acc += t_src.SampleLevel(s_linear, suv, 0).rgb;
+            float4 tap = t_src.SampleLevel(s_linear, suv, 0);
+            acc += tap.rgb;
+            acc_a += tap.a;
             wsum += 1.0;
         }
         hdr = acc / wsum;
+        alpha = acc_a / wsum;
     }
 
     // --- Atmosphere / weather particles (linear HDR over the DOF result, pre-exposure/bloom) ---
@@ -796,7 +803,10 @@ float4 composite_ps(PostVSOut i) : SV_Target {
         c += (n - 0.5) * 2.0 * grain * 0.16 * shade;
     }
 
-    return float4(saturate(c), 1.0);
+    // Transparent backdrop: alpha carries scene coverage (RGB stays as graded with the black
+    // matte sky, so the straight-alpha PNG composites without a fringe); else opaque.
+    float out_a = ((uint)(g_mist.z + 0.5) == 4u) ? saturate(alpha) : 1.0;
+    return float4(saturate(c), out_a);
 }
 
 // 5. FXAA (console/quality-lite variant, ~9 taps): operates on the raw sRGB-encoded values of
@@ -813,18 +823,22 @@ float3 srgb_to_linear(float3 c) {
     return lerp(hi, lo, step(c, float3(0.04045, 0.04045, 0.04045)));
 }
 
-float3 fxaa_sample(float2 uv, float2 inv) {
+float4 fxaa_sample(float2 uv, float2 inv) {
     float2 lo = inv * 0.5;
-    return t_src.SampleLevel(s_linear, clamp(uv, lo, 1.0 - lo), 0).rgb;
+    return t_src.SampleLevel(s_linear, clamp(uv, lo, 1.0 - lo), 0);
 }
 
+// Alpha (scene coverage in Transparent backdrop mode) rides along with the same tap weights as
+// the filtered RGB so an anti-aliased silhouette keeps its partial coverage.
 float4 fxaa_ps(PostVSOut i) : SV_Target {
     float2 inv = max(p2.xy, float2(1e-6, 1e-6));
-    float3 rgbM = t_src.SampleLevel(s_linear, i.uv, 0).rgb;
-    float3 rgbNW = fxaa_sample(i.uv + float2(-1.0, -1.0) * inv, inv);
-    float3 rgbNE = fxaa_sample(i.uv + float2(1.0, -1.0) * inv, inv);
-    float3 rgbSW = fxaa_sample(i.uv + float2(-1.0, 1.0) * inv, inv);
-    float3 rgbSE = fxaa_sample(i.uv + float2(1.0, 1.0) * inv, inv);
+    float4 sM = t_src.SampleLevel(s_linear, i.uv, 0);
+    float3 rgbM = sM.rgb;
+    float aM = sM.a;
+    float3 rgbNW = fxaa_sample(i.uv + float2(-1.0, -1.0) * inv, inv).rgb;
+    float3 rgbNE = fxaa_sample(i.uv + float2(1.0, -1.0) * inv, inv).rgb;
+    float3 rgbSW = fxaa_sample(i.uv + float2(-1.0, 1.0) * inv, inv).rgb;
+    float3 rgbSE = fxaa_sample(i.uv + float2(1.0, 1.0) * inv, inv).rgb;
     float lM = fxaa_luma(rgbM);
     float lNW = fxaa_luma(rgbNW);
     float lNE = fxaa_luma(rgbNE);
@@ -834,7 +848,7 @@ float4 fxaa_ps(PostVSOut i) : SV_Target {
     float lMax = max(lM, max(max(lNW, lNE), max(lSW, lSE)));
     float range = lMax - lMin;
     if (range < max(0.0312, lMax * 0.125)) {
-        return float4(srgb_to_linear(rgbM), 1.0);
+        return float4(srgb_to_linear(rgbM), aM);
     }
     float2 dir = float2(
         -((lNW + lNE) - (lSW + lSE)),
@@ -843,11 +857,17 @@ float4 fxaa_ps(PostVSOut i) : SV_Target {
     float dirReduce = max((lNW + lNE + lSW + lSE) * 0.25 * (1.0 / 8.0), 1.0 / 128.0);
     float rcpDirMin = 1.0 / (min(abs(dir.x), abs(dir.y)) + dirReduce);
     dir = clamp(dir * rcpDirMin, float2(-8.0, -8.0), float2(8.0, 8.0)) * inv;
-    float3 rgbA = 0.5 * (fxaa_sample(i.uv + dir * (1.0 / 3.0 - 0.5), inv)
-                       + fxaa_sample(i.uv + dir * (2.0 / 3.0 - 0.5), inv));
-    float3 rgbB = rgbA * 0.5 + 0.25 * (fxaa_sample(i.uv + dir * -0.5, inv)
-                                     + fxaa_sample(i.uv + dir * 0.5, inv));
+    float4 sA0 = fxaa_sample(i.uv + dir * (1.0 / 3.0 - 0.5), inv);
+    float4 sA1 = fxaa_sample(i.uv + dir * (2.0 / 3.0 - 0.5), inv);
+    float3 rgbA = 0.5 * (sA0.rgb + sA1.rgb);
+    float aA = 0.5 * (sA0.a + sA1.a);
+    float4 sB0 = fxaa_sample(i.uv + dir * -0.5, inv);
+    float4 sB1 = fxaa_sample(i.uv + dir * 0.5, inv);
+    float3 rgbB = rgbA * 0.5 + 0.25 * (sB0.rgb + sB1.rgb);
+    float aB = aA * 0.5 + 0.25 * (sB0.a + sB1.a);
     float lB = fxaa_luma(rgbB);
-    float3 rgb = (lB < lMin || lB > lMax) ? rgbA : rgbB;
-    return float4(srgb_to_linear(saturate(rgb)), 1.0);
+    float pickB = (lB >= lMin && lB <= lMax) ? 1.0 : 0.0;
+    float3 rgb = lerp(rgbA, rgbB, pickB);
+    float fa = lerp(aA, aB, pickB);
+    return float4(srgb_to_linear(saturate(rgb)), saturate(fa));
 }

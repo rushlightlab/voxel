@@ -9,17 +9,17 @@ the render loop, and from M5 the **Quick mode** UI shell over the live world. `m
 
 | File | Contents |
 |---|---|
-| `package.blood` | Deps: `gpu` (`allow_ffi`), `anvil`, `mcdata`, `mesh`, `scene`, `image` (PNG logo decode + PNG still encode). Entry `app.main`. |
+| `package.blood` | Deps: `gpu` (`allow_ffi`), `anvil`, `mcdata`, `mesh`, `scene`, `image` (logo decode; still encode PNG / JPG / WebP). Entry `app.main`. |
 | `app.blood` | CLI flags, DXGI adapter list, window/device creation, world loading (`RegionState` + `load_region`: chunks → registry → bake → mesh → upload; reusable across streaming reloads, old GPU meshes destroyed before re-upload), the render loop (camera tick + region re-center check → shadow → sky/world → translucent → UI), still triggers (Render 4K / F9 / `--render`), title bar, load report (`lights: ...`, `water: ...`, `metal: ...`, concise `region: center chunk (cx, cz), ...` line on every load/reload), summary, exit codes. Also owns the emissive light collection: `collect_emissive_into` scans loaded sections with `mcdata.emissive_for` (block centers, 512 nearest the camera focus, reusable buffer), `select_lights_into` picks the nearest 64 to the camera each frame and uploads via `gpu.App.set_lights`; `--lights off` uploads none and zeroes god rays. |
 | `camera.blood` | Pure camera model shared by the live loop and stills: `CameraMode` (Orbit / Fly / Iso, `next`, `label`, `hint`, `resolve_camera_arg`, `camera_chip_label`), Orbit/Iso pan + clamping (`orbit_pan`, `iso_pan`, `orbit_blocks_per_px`, `iso_blocks_per_px`, `clamp_pivot_y`), Fly look/move (`fly_forward`, `fly_right`, `fly_look`, `fly_look_at`, `fly_move_vector`, speed step, `fly_from_orbit`, `orbit_from_fly`), iso zoom, view-projections with explicit vertical FOV (`orbit_view_proj_fov`, `fly_view_proj_fov`, `iso_view_proj` ortho D3D 0..1 + aspect, `camera_view_proj_fov`, `camera_still_view_proj_fov`, `fov_rad_from_deg`; `FOV_MIN_DEG` 25 / `FOV_MAX_DEG` 80), `camera_shade_eye` / `camera_focus` / `camera_focus_dist`, Home focus cycle (`home_step`), time step (`time_step_hours`), region re-center (`recenter_threshold`, `recenter_chunk`), 256-bit held-key helpers (`key_set`, `key_is`, `keys_clear`) and the virtual-key constants (incl. `KEY_1`/`KEY_2` for Ctrl+1/Ctrl+2). |
 | `studio.blood` | Studio workspace shell + live overrides + panel widgets: `LookTweaks` (per-field `has_*` flags + absolute values, Exposure as a multiplier; `apply_tweaks`, `tweak_count`, `tweaks_any`), tab/section/control-id constants, `SIZE_PRESETS` (8: 1080p → 8K incl. 1024/2048/4096 squares + 2160×3840 vertical), `studio_build_rows` (fixed-size stack array of `StudioRow`s with screen rects + `vis` clip flag from the shared scroll offset — same list drives hit-testing and drawing; Look → Recipes grid `CID_B_RECIPE0..6`, World → Find a shot list `CID_B_SHOT0..4` + `CID_B_SHOT_NEXT`), `QuickState` Studio helpers (`set_studio`, `set_studio_tab`, `toggle_section`, `reset_tweaks`, `dof_on`, `focus_dist`, `effective_template`, `cycle_template`, `set_size_preset`, `size_preset_active`, `target_label`, `home_goto`, `reset_camera`, `reset_all_settings`, `to_settings`), slider specs/value mapping/clamping/reset (`studio_slider_*`, `slider_track_rect`), cycle/toggle/button logic (`studio_control_click` incl. recipes + shots, `studio_cycle_step` incl. prev/next aspect, `particle_kind_title`), slot-cached number formatting (`fmt_cached`, `studio_slider_text`, `studio_rig_text` — no per-frame string building), `StudioInfo`/`StudioStrings` read-only info strings, path/format helpers (`path_basename`, `brief_text`, `format_block_pos`, `round_dec`, `wrap_deg_180`), widgets (`panel_slider`, `panel_toggle`, `panel_cycle`, `panel_button`, `section_header`, `info_row`, `info_wide`, `studio_dot`), `draw_studio` + rail/row drawing, and interaction (`studio_on_mouse_down`, `studio_on_mouse_drag`, `studio_on_wheel`, `studio_scroll_clamped`, `studio_wheel_scroll`). |
-| `settings.blood` | App-level `settings.json` (`%LOCALAPPDATA%\Voxel\settings.json`): `AppSettings` (`@derive(std.Json)`: `theme` system/dark/light, `studio_on`, `look`, `filter`, `fx_layer`, `aspect`, `template` ("" = follow aspect), `still_w`/`still_h` (0 = default), `out_dir` override), `normalize_settings`, `normalize_appearance`, `resolve_theme_name` (System → dark today; no OS registry API in std), `appearance_summary`, `encode_app_settings`, `decode_app_settings` (corrupt / wrong-typed JSON → defaults), `app_data_dir`, `settings_file_path`, `load_app_settings`, `save_app_settings`. |
+| `settings.blood` | App-level `settings.json` (`%LOCALAPPDATA%\Voxel\settings.json`): `AppSettings` (`@derive(std.Json)`: `theme` system/dark/light, `studio_on`, `look`, `filter`, `fx_layer`, `aspect`, `template` ("" = follow aspect), `still_w`/`still_h` (0 = default), `out_dir` override, `samples` 1..32, `format` png/jpg/webp, `quality` 1..100, `transparent`), `normalize_settings`, `normalize_appearance`, `resolve_theme_name` (System → dark today; no OS registry API in std), `appearance_summary`, `encode_app_settings`, `decode_app_settings` (corrupt / wrong-typed JSON → defaults), `app_data_dir`, `settings_file_path`, `load_app_settings`, `save_app_settings`. |
 | `theme.blood` | Design tokens from `docs/ui-drafts.md` ("Colors — dark and light themes"): `Theme.dark()` / `Theme.light()` / `theme_for(name)`, RGBA8 packing helpers (`rgba`, `rgb`, `with_alpha`), `clamp01`, `lerpf`. |
 | `ui.blood` | 2D primitives over `gpu.UiBatch` (rects, rounded rects via CPU triangle fans, circles, panels, outlines, text helpers) and the Voxel widgets: `chip`, `primary_button`, `plain_text_toggle`, `slider`, plus `Rect` + `hit(rect, x, y)`. |
 | `filters.blood` | Camera-filter table (10 film-style filters: `FilterSpec`, `filters()`, `filter_at`, static allocation-free `filter_label`/`filter_name`/`filter_id_at`, `next_filter`/`prev_filter`, `filter_index_of`, `resolve_filter_arg`) and the pure `apply_filter(rig, spec)` merge over a `LightRig` (multiplicative bloom/sat/contrast/exposure/tint/gamma, additive lift/vignette/warmth/halation/grain, mono max; FX fields pass through). |
 | `quick_mode.blood` | Quick mode state, layout, interaction and drawing, plus the shared QuickState used by Studio: light rigs (`time_rig`, `look_rig` with 8 preset rigs, static `look_id_at`, `time_in_rig`, `rig_to_params` incl. `emissive_gain`, `leaf_translucency`, `godray_intensity`, `godray_decay`, `micro_pbr`, water mood fields, cloud slab `cloud_altitude`/`cloud_thickness`/`cloud_cover`/`cloud_speed`, particle `particle_kind`/`particle_amount`/`particle_size`/`particle_speed`/`particle_bokeh` and finishing FX `lens_flare`/`leak`/`leak_phase`/`star_filter` fields), preset/filter/FX cycles, `FrameAspect` (6 presets: `Wide16x9`, `Square1x1`, `Portrait4x5`, `Landscape3x2`, `Tall9x16`, `Cinema239`; `next`/`prev`/`toggled`/`label`/`ratio`, `resolve_aspect_arg`, `aspect_is_full`, `frame_rect` center crop/pad guide), recipes (`RECIPE_LABELS`, `RECIPE_IDS`, `RecipeSpec`, `recipe_spec`, `resolve_recipe_arg`, `recipe_active`, `QuickState.apply_recipe`/`next_recipe_apply`), Find-a-shot state (`QuickState.set_shots`/`apply_shot`/`next_shot`, cached `shot_chip_txt`, `refresh_shot_chip`, fixed 5-slot candidate arrays), FX-layer helpers (`fx_layer_count`, `fx_layer_label`, `next_fx_layer`, `fx_layer_has_flare`/`_leak`/`_star`, `resolve_fx_arg`, `apply_fx` with the chip floors flare ≥0.75 / leak ≥0.6 / star ≥0.7), orbit camera helpers (`orbit_eye`, `orbit_drag`, `zoom_distance`), `QuickState` (looks/time/filter/fx_layer/aspect, recipe_idx/recipe_applied, shot candidates, camera mode + pivot + fly pose + `iso_size`/`fly_speed`, held keys, Home targets, `ui_hidden`, `render_requested` + toast, `current_rig` = base rig + Light time + Studio `LookTweaks` + filter + FX layer; Studio tab/scroll/collapse/drag/press state, appearance, `tweaks`, `fov_deg`, still size/template/out_dir overrides, `last_saved_path`/`last_saved_name`, settings revision, reload request, 64-slot format cache), `QuickState.set_camera_mode`/`cycle_camera`/`cycle_fx`/`home_jump`/`step_time`/`set_studio`/`request_render`/`toggle_aspect`, `QuickLayout.compute` (also returns `studio`/`rail`/`panel`/`panel_view`; top bar unchanged; camera chip moves right of the panel in Studio), `QuickState.on_event` (mouse, Studio panel routing, wheel-over-panel scroll, Ctrl+1/Ctrl+2 Quick/Studio, Tab/C, Ctrl+Shift+F next shot, Home, `[`/`]`, H), `QuickState.tick`, `draw_frame_guide` (all non-16:9 aspects)/`draw_topbar`/`draw_canvas_chips`/`draw_statusbar` (shared with `draw_studio`), `draw_quick`. |
 | `shots.blood` | Find-a-shot auto scout: `block_path`, `block_is_interesting` / `shot_block_weight` (0 natural/uninteresting, 1 interesting build block, 2 glassy/emissive bonus; concrete/glass/quartz/bricks/wood building blocks/lanterns/copper/prismarine/wool/terracotta/purpur/… vs natural terrain), `pretty_block_name`, `ShotCandidate` (`center`, `count`, `dominant`, `label`, chunk), `ShotStat`, `shot_suppress_radius` (24-block base, `2*sqrt(count)` for hubs), `select_shot_indices` (score ranking + horizontal NMS), `shot_distance` (`24+sqrt(count)` clamped 26..55), `shot_eye`, `scan_shots_into` (per-chunk count/score/center/dominant top-list accumulation, top 16 ranked, candidates whose orbit eye cell or first 40 % of the sight line is blocked are skipped, up to 5 kept; reusable output buffer). |
-| `still.blood` | Still composition/export: `StillTemplate` (clean / gallery / cinema, `next_template`, `template_name`, `template_title`), `still_template_for` (1:1 → Gallery, 2.39:1 → Cinema, others → Clean), `default_still_size` / `still_target_size` for all six aspects (16:9 3840×2160, 1:1 2048×2048, 4:5 2160×2700, 3:2 3240×2160, 9:16 2160×3840, 2.39:1 3840×1608) + `--size` parsing, pure `still_layout` (full-frame gallery card border inset 3 % per axis at any aspect, credits/logo inside the border, cinema 2.39:1 bars — no bars when the output is already ~2.39:1, letterbox for narrower aspects, pillarbox for wider; clean full-bleed; text scale from the 760 px live reference), `still_view_proj` (vertical-FOV-preserving reprojection for any W/H aspect; Fly/Iso stills use `camera_still_view_proj` with the active camera mode), output naming (`StillName`, `still_file_name`, `still_output_path`, `unique_output_path`, `sanitize_slug`, `path_dir`), `LogoImage` + `load_logo` (pkg/image decode + Lanczos cap), `build_still_overlay` (overlay-only UI batches: guide/border/credits/mark + logo image quads, multi-copy soft shadow so credits read on white backdrops), `render_still_png` (gpu still render → PNG encode). |
+| `still.blood` | Still composition/export: `StillTemplate` (clean / gallery / cinema, `next_template`, `template_name`, `template_title`), `still_template_for` (1:1 → Gallery, 2.39:1 → Cinema, others → Clean), `default_still_size` / `still_target_size` for all six aspects (16:9 3840×2160, 1:1 2048×2048, 4:5 2160×2700, 3:2 3240×2160, 9:16 2160×3840, 2.39:1 3840×1608) + `--size` parsing, pure `still_layout` (full-frame gallery card border inset 3 % per axis at any aspect, credits/logo inside the border, cinema 2.39:1 bars — no bars when the output is already ~2.39:1, letterbox for narrower aspects, pillarbox for wider; clean full-bleed; text scale from the 760 px live reference), `still_view_proj` (vertical-FOV-preserving reprojection for any W/H aspect; Fly/Iso stills use `camera_still_view_proj` with the active camera mode), output naming (`StillName`, `still_file_name_fmt`, `still_output_path_fmt`, `unique_output_path_fmt`, `batch_file_name` / `batch_output_path`, `sanitize_slug`, `path_dir`), formats (`StillFormat` Png/Jpg/Webp, `next_format` / `prev_format`, `format_name` / `format_ext` / `format_title`, `resolve_format_arg`, `format_for_path`), still option parsing/clamping (`parse_samples_arg` / `clamp_samples` 1..32, `parse_quality_arg` / `clamp_quality` 1..100 default 92, `batch_preview_size`), accumulation (`halton`, `sample_jitter` Halton(2,3) in [-0.5, 0.5) px, `jitter_view_proj` clip-space row0/row1 jitter, exact sRGB helpers `srgb_u8_to_linear` / `linear_to_srgb_u8` / `srgb_linear_lut`, `accumulate_sample` / `resolve_accumulated` linear-light averaging with coverage alpha), `LogoImage` + `load_logo` (pkg/image decode + Lanczos cap), `build_still_overlay` (overlay-only UI batches: guide/border/credits/mark + logo image quads, multi-copy soft shadow so credits read on white backdrops), `render_still_encoded` (single-sample direct GPU RGBA8 path, or N jittered `App.still_render` calls accumulated in linear light → PNG / JPG / WebP encode; transparent matte sets `BACKDROP_TRANSPARENT` and keeps alpha, JPG flattens over white). |
 | `app_tests.blood` | Pure-logic tests (tokens, hit testing, time→sun arc, time/preset rigs incl. HDR post/cloud/moon/star values, 8 preset rigs / backdrop / mist / DOF / tilt-shift expectations, 10-filter table + `apply_filter` merge + `--filter` parsing, `SceneParams` mapping, clock formatting, slider mapping, aspect + frame-guide geometry, orbit drag / zoom clamps, recipe/filter cycles, `QuickState` transitions incl. filter reset + custom time keeping rig defaults; still target sizes + `--size`/template parsing, gallery/clean/cinema layout geometry, output naming + paths, 1:1 vertical-FOV projection, render request + toast; M9: camera mode cycle/hints/`--camera` parsing, orbit/iso pan math + distance scaling + Y clamp, iso zoom and fly speed steps, Fly look/pitch clamp/move vector/boost/slow, orbit↔fly view-direction preservation, iso ortho projection finite/centered/aspect-aware + still view-proj per mode, Home spawn/player alternation, re-center threshold inside/outside + chunk guard, `[`/`]` time step wrap + Custom chip, held-key bitset helpers; finishing FX: rig `lens_flare`/`leak`/`leak_phase`/`star_filter` values per look, `rig_to_params`/`time_in_rig`/`apply_filter`/`apply_world_params` passthrough, FX layer labels/cycle/`--fx` parsing, chip floor merge + preset reset + still params, `+ Effect` / `FX: …` QuickState cycle). |
 
 ## Flags
@@ -35,6 +35,8 @@ voxel [--world <folder>] [--jar <path>] [--radius N] [--demo mesh|gradient]
       [--fx off|flare|leak|star|all] [--studio] [--no-settings]
       [--render <out.png>] [--size WxH] [--template clean|gallery|cinema]
       [--credits "TITLE | BY AUTHOR"] [--logo <path.png>] [--mark "text"] [--out <dir>]
+      [--samples N] [--format png|jpg|webp] [--quality Q] [--transparent]
+      [--batch <outdir>] [--batch-recipes a,b,c] [--batch-size WxH] [--headless] [--clock S]
 ```
 
 - `--world DIR` — render a Minecraft Java world around the player/spawn (the only mode with the
@@ -102,9 +104,38 @@ voxel [--world <folder>] [--jar <path>] [--radius N] [--demo mesh|gradient]
   applies live and to stills (`resolve_fx_arg` / `apply_fx` in `app/quick_mode.blood`).
 - `--render PATH` — **CLI render mode** (world mode only): after the load report and 3 warm-up
   frames (or `--frames N` when smaller), renders one offscreen still of the current
-  camera/look/time, writes the PNG to PATH, prints
-  `still saved: <path> (WxH, N ms)`, prints the normal summary and exits 0 (exit 2 on bad
-  arguments, 5 if the still render/write fails).
+  camera/look/time, writes the encoded image (PNG / JPG / WebP — see `--format`) to PATH, prints
+  `still saved: <path> (WxH, samples N, N ms)`, prints the normal summary and exits 0 (exit 2
+  on bad arguments, 5 if the still render/write fails).
+- `--samples N` — accumulation / supersampling samples, 1..32 (default 1; exit 2 otherwise). N
+  sub-pixel Halton(2,3)-jittered sub-frames are rendered through the full still pass chain and
+  averaged in linear light (sRGB decoded per sample, averaged, encoded back) with coverage alpha
+  averaged alongside; `1` is the unjittered direct path (identical to the legacy still).
+- `--format png|jpg|webp` — still file format (default: inferred from the `--render` / `--batch`
+  path extension `.jpg`/`.jpeg`/`.webp`, else loaded settings, else PNG; exit 2 on other
+  values). JPG is baseline 4:4:4 at `--quality` (alpha discarded; transparent mattes flattened
+  over white); WebP is lossless VP8L (`pkg/image` encoder takes no quality; keeps alpha).
+- `--quality Q` — JPG quality 1..100 (default 92; exit 2 otherwise).
+- `--transparent` — transparent-background alpha matte for stills (`backdrop_kind = 4`: sky
+  alpha 0, world/water coverage alpha 1, FXAA/DOF carry partial coverage); PNG/WebP keep RGBA.
+- `--batch DIR` — CLI batch render (world mode only): renders all 7 recipes (each at its own
+  aspect/template/camera/look, with per-recipe emissive light selection) into DIR as
+  `<n>-<recipe-id>.<ext>` (1-based canonical recipe index, e.g. `5-ocean_view.png`), respecting
+  `--format --quality --samples --transparent --size` (or `--batch-size`) and `--template`.
+  Prints `batch: <n>/7 <recipe> -> <path> (<ms> ms)` per file and
+  `batch done: 7 files in X ms`; exits 0 (5 on failure). `--batch` cannot be combined with
+  `--render`; the pre-batch look/camera/frame is restored before exit (settings.json keeps the
+  user's state).
+- `--batch-recipes a,b,c` — subset of recipes for `--batch` (lenient ids/labels, order kept,
+  duplicates skipped, exit 2 on unknown/empty); canonical indices keep file names stable.
+- `--batch-size WxH` — override the size of every batch still (same effect as `--size` for a
+  batch).
+- `--headless` — create the window hidden (`VX_APP_HIDDEN`; never shown/focused). Works with
+  `--render`, `--batch` and `--frames`; the frame pump and offscreen still paths are unchanged,
+  so output is byte-identical to a windowed run (verified by SHA-256 with `--clock`).
+- `--clock S` — override the animation clock (seconds, >= 0) for stills so cloud drift, water
+  ripples, particles and film grain are deterministic (default: live elapsed time). Used for
+  reproducible A/B and windowed-vs-headless checks.
 - `--size WxH` — still target size, 1..8192 per side (default follows `--aspect`: 3840×2160 for
   16:9, 2048×2048 for 1:1, 2160×2700 for 4:5, 3240×2160 for 3:2, 2160×3840 for 9:16, 3840×1608
   for 2.39:1). Applies to both `--render` and the in-app Render 4K / F9 path.
@@ -461,10 +492,20 @@ F9, wheel zoom over the viewport, RMB orbit/pan). Stills and `--frames` work unc
   `1024×1024`, `2048×2048`, `4096×4096`, `7680×4320`, `2160×3840` vertical; click sets
   `still_w`/`still_h`, active highlight matches the effective target incl. the aspect default),
   Target row (effective `W × H`, all aspect defaults incl. `2160 × 2700`, `3240 × 2160`,
-  `3840 × 1608`); Presentation — Template cycle, Aspect cycle, Output folder (wide); Save — amber
-  `Render still` primary button (same request path as Render 4K / F9, uses the chosen size /
-  template / aspect / folder), Last saved (wide; file name of the last in-app still, set after
-  a save; also printed to stdout and shown in the status-bar toast).
+  `3840 × 1608`); Presentation — Template cycle, Aspect cycle, **Format** cycle
+  (PNG → JPG → WebP; `‹` steps back), **Samples** cycle (1 / 4 / 8 / 16 accumulation
+  sub-frames), **Transparent bg** toggle (alpha matte for stills; the live preview shows the
+  backdrop as black/clear while on), Output folder (wide); Save — amber `Render still` primary
+  button (same request path as Render 4K / F9, uses the chosen size / template / aspect /
+  format / samples / transparent / folder), `Render batch` button (one-recipe-per-frame queue:
+  applies each of the 7 recipes in turn, renders at a 1280-long-edge preview of the recipe's
+  own aspect into the output folder as `<n>-<recipe-id>.<ext>`, toasts `Rendered n/7` and
+  `Batch: 7 saved`, then restores the pre-batch look/filter/FX/aspect/camera/FOV/template),
+  `Copy last still` button (highlighted while PNG bytes of the last in-app still are kept;
+  sends them to the clipboard as the registered "PNG" format; needs the last still to be PNG),
+  `Open folder` button (opens/creates the effective output folder in Explorer via
+  ShellExecuteW), Last saved (wide; file name of the last in-app still, set after a save; also
+  printed to stdout and shown in the status-bar toast).
 - **Settings:** Appearance `System / Dark / Light` buttons (instant; `System` resolves to dark
   today — the std library exposes no Windows registry API for `AppsUseLightTheme`, so the OS
   setting is not read yet), Resolved theme row (`Dark (System)` / `Dark` / `Light`), Application
@@ -503,8 +544,11 @@ F9, wheel zoom over the viewport, RMB orbit/pan). Stills and `--frames` work unc
 - Persisted fields: `theme` (`system|dark|light`), `studio_on`, `look` (preset id), `filter`
   (filter id), `fx_layer` (0..4), `aspect` (`16:9|1:1|4:5|3:2|9:16|2.39:1`), `template` (`clean|gallery|cinema`, `""`
   = follow aspect), `still_w`/`still_h` (0 = aspect default), `out_dir` (override; `--out` takes
-  precedence and the effective folder is written). Live slider tweaks, time-of-day and last-saved
-  path are not persisted.
+  precedence and the effective folder is written), `samples` (1..32, clamped), `format`
+  (`png|jpg|webp`, unknown → `png`), `quality` (1..100, out of range → 92), `transparent`
+  (bool). Live slider tweaks, time-of-day and last-saved path are not persisted. CLI precedence:
+  `--format` > `--render` extension > settings > `png`; `--samples` / `--quality` /
+  `--transparent` > settings > defaults (1 / 92 / false).
 - Saves happen on change (whenever a persisted control bumps `settings_rev`: Quick/Studio toggle,
   look/filter/FX/aspect/template/size/theme/reset, Ctrl+1/Ctrl+2) and on exit; the folder is
   created on demand. `--no-settings` disables both load and save. `Reset all settings` writes
@@ -556,18 +600,21 @@ and the current rig's `emissive_gain` / `leaf_translucency` / `godray_*` values.
   logo image, `--mark "text"` (or the gallery placeholder `logo`) is drawn as text in the logo
   box instead.
 - **Output naming:** in-app saves go to `--out DIR` or `%USERPROFILE%\Pictures\Voxel` as
-  `voxel-<world>-<preset>-<YYYYMMDD-HHMMSS>.png` (slugs lowercased with `-` separators; `-2`,
-  `-3`, … appended if a file with that name exists; `preset` is `custom` while a Light-slider
-  time is active). The directory is created with `std.sys.Fs.make_dir_all`.
+  `voxel-<world>-<preset>-<YYYYMMDD-HHMMSS>.<ext>` where `<ext>` is `png` / `jpg` / `webp` from
+  the selected format (slugs lowercased with `-` separators; `-2`, `-3`, … appended if a file
+  with that name exists; `preset` is `custom` while a Light-slider time is active). The
+  directory is created with `std.sys.Fs.make_dir_all`.
 - **Output line / toast:** every save prints
-  `still saved: <path> (WxH, N ms)` to stdout (N = render + encode + write wall time); in-app
-  also shows `Saved <W>×<H> PNG` in the status bar for ~3 s (or a red `Still failed` /
-  `Save failed` pill).
+  `still saved: <path> (WxH, samples N, N ms)` to stdout (the last N = render [+ accumulate] +
+  encode + write wall time); in-app also shows `Saved <W>×<H> PNG|JPG|WebP` in the status bar
+  for ~3 s (or a red `Still failed` / `Save failed` pill).
 - **CLI render mode:** `voxel --world DIR --render out.png [--size WxH] [--aspect A] [--recipe ID]
   [--preset ID] [--filter ID] [--fx MODE] [--shot N] [--elev DEG] [--radius N] [--credits "..."]
-  [--logo path.png] [--mark "..."] [--template ...]` opens the normal window, loads the world, renders 3 warm-up frames, renders
-  the still, writes `out.png`, prints `still saved: …`, prints the summary and exits 0. This is
-  the automated verification path; `--frames N`, `--demo mesh`, `--demo gradient` are unchanged.
+  [--logo path.png] [--mark "..."] [--template ...] [--samples N] [--format F] [--quality Q]
+  [--transparent] [--headless] [--clock S]` loads the world (window shown, or hidden with
+  `--headless`), renders 3 warm-up frames, renders the still, writes `out.png` (or `.jpg` /
+  `.webp`), prints `still saved: …`, prints the summary and exits 0. This is the automated
+  verification path; `--frames N`, `--demo mesh`, `--demo gradient` are unchanged.
 
 Verification captures (from the `CardyCraft_Winter_Wonderland` world, radius 4, 1280×720 live
 window; all in `captures\`, gitignored):
@@ -970,11 +1017,12 @@ window; all in `captures\`, gitignored):
 
 - No popovers/menus, no recipe thumbnails, no effect/logo layers beyond the
   `+ Effect` FX layer cycle (lens flare / light leak / star filter), no watermarks beyond one
-  credits line + one logo/mark, no batch shots, no JPEG/WebP output and no
-  accumulated/supersampled still mode (one sample per pixel through the live post chain; stills
-  are non-transparent sRGB PNGs). The live 1:1 guide still shows the `credits` / `logo` text
-  placeholders (the logo image is drawn in exported stills only). `--render` still opens the
-  window for warm-up (no headless/windowless mode).
+  credits line + one logo/mark. Output now covers accumulation (`--samples` 1..32), PNG/JPG/WebP,
+  transparent-background PNG, batch render and headless CLI (`M14` section below); still open:
+  named shots list/save/re-render, time-budget accumulation with progress/cancel, per-format
+  quality sliders in the UI (JPG quality is CLI/settings only), EXR/16-bit output. The live 1:1
+  guide still shows the `credits` / `logo` text placeholders (the logo image is drawn in
+  exported stills only).
 - No scissor/clipping in the UI batch: everything is placed to stay on screen; very narrow
   windows clamp the dock width and controls may overlap instead of scrolling.
 - Physical pixels only (no DPI scaling of the UI); font falls back Geist → Segoe UI Variable
@@ -986,8 +1034,9 @@ window; all in `captures\`, gitignored):
   pass, no wave geometry); clouds are a ray-marched volumetric slab (no vanilla cloud layer, no
   terrain cloud shadows, no cloud occlusion of god rays). Post is bloom + god rays + ACES +
   grade + camera filters + DOF/tilt-shift + particle overlay + film grain + FXAA (single-pass
-  12-tap DOF scatter, no bokeh blades, no TAA/accumulation). Backdrop override is Sky /
-  StudioWhite / Solid / Gradient (no image or transparent-alpha backdrop), mist is a height-fog
+  12-tap DOF scatter, no bokeh blades, no live TAA; stills can supersample with `--samples`).
+  Backdrop override is Sky / StudioWhite / Solid / Gradient / Transparent (alpha matte; no
+  image backdrop yet), mist is a height-fog
   band with cheap 2D noise (not volumetric, no sun-lighting/shadowing); snow/dust/ember
   particles exist (no rain/wetness), and there are no lens flares, light leaks or clip regions yet.
 - **Camera / streaming known gaps:** region streaming is synchronous (a 0.5–0.75 s hitch per
@@ -1000,3 +1049,136 @@ window; all in `captures\`, gitignored):
   has no world-Y clamp. Presets are baked rigs in `app/quick_mode.blood` (the 22 scene presets
   exist in `scene` but only these 8 are wired to the chip/`--preset`); recipes are the 7
   one-click bundles described in "M13" above.
+
+### M14: Output remainder — accumulation, JPG/WebP, transparent PNG, batch, headless, clipboard
+
+- **Accumulation (`--samples N`, 1..32, default 1; Studio Samples cycle 1/4/8/16):**
+  - Pure helpers in `app/still.blood`: `halton(i, base)` (radical inverse), `sample_jitter(s)`
+    = `(Halton(s+1, 2) - 0.5, Halton(s+1, 3) - 0.5)` px in `[-0.5, 0.5)`, and
+    `jitter_view_proj(vp, jx, jy, w, h)` which adds sub-pixel clip-space jitter to the
+    column-major view-projection: `row0 += (jx*2/w) * row3`, `row1 -= (jy*2/h) * row3` (NDC y is
+    up, pixel y is down; element `(r, c)` lives at `c*4 + r`). A single sample (1) is the
+    unjittered direct GPU path (identical to the legacy still); `N >= 2` uses the sequence.
+  - `render_still_encoded` renders N full stills (each its own temporary GPU targets through
+    `App.still_render`; the overlay/logo are identical in every sample), decodes each sample's
+    sRGB RGB bytes through a 256-entry linear LUT into one `Vec<f32>` accumulator (`W*H*4`:
+    linear R, G, B + linear coverage alpha; 33 MB at 1080p, 133 MB at 4K, transient per still),
+    averages in linear light and re-encodes with the exact sRGB curve (round-trips all 256
+    8-bit values — covered by a unit test); alpha averages coverage and is kept for
+    transparent output.
+  - Timings (CardyCraft radius 4, headless, PNG, `--clock 2.0`): 1920×1080 samples 1 = 111 ms,
+    samples 8 = 523 ms; 3840×2160 samples 1 = 397 ms, samples 8 = 2169 ms (8× GPU renders +
+    linear resolve/encode; far below the 15 s 4K budget).
+- **JPG / WebP (`StillFormat`, `--format`, `--quality`; Studio Format cycle):**
+  `render_still_encoded` encodes with `pkg/image`: `png_encode` (RGB8 when opaque, RGBA8 when any
+  pixel alpha < 255), `jpeg_encode` (baseline 4:4:4, quality 1..100, default 92; alpha discarded
+  — transparent mattes are flattened over white with `flatten_rgba`) and `webp_encode` (lossless
+  VP8L, keeps alpha, ignores quality — the `pkg/image` WebP encoder has no quality parameter).
+  In-app names use the format extension; toast `Saved <W>×<H> PNG|JPG|WebP`. `--render PATH`
+  infers JPG/WebP from the path extension when `--format` is absent.
+- **Transparent background (`--transparent`, Studio "Transparent bg"):**
+  `SceneParams.backdrop_kind = 4` (`gpu.BACKDROP_TRANSPARENT`): HDR clear alpha 0, `sky_ps`
+  returns `(0, 0, 0, 0)`, `world_ps` writes alpha 1 for surviving fragments (cutout `clip` still
+  discards alpha < 0.5 so sky shows through), water/glass writes alpha 1; composite reads
+  `hdr_scene.a` as scene coverage, averages it in the DOF scatter, outputs `out.a = coverage`
+  when backdrop 4 (else 1.0), FXAA carries alpha with its tap weights; the premultiplied UI
+  overlay composites credits/logo/borders into alpha; readback copies A. RGB of covered pixels
+  is graded with the black matte sky contributing 0, so partial-coverage edges composite cleanly
+  as straight alpha over any background. Live preview: Transparent bg shows the backdrop as
+  black/clear (alpha 0 renders black on the swapchain).
+- **Batch:**
+  - CLI `--batch DIR` (+ `--batch-recipes a,b,c`, `--batch-size WxH` / `--size`, `--template`,
+    format/quality/samples/transparent, `--headless`): after warm-up the loop steps one recipe
+    per iteration — applies `apply_recipe`, re-selects the nearest-64 emissive lights for the
+    recipe camera, renders at `default_still_size(recipe aspect)` or the size override and saves
+    `<DIR>\<n>-<recipe-id>.<ext>` with n = canonical 1-based recipe index. Prints
+    `batch: n/7 <recipe> -> <path> (<ms> ms)` and `batch done: 7 files in X ms`; exits 0 (5 on
+    failure); restores the pre-batch look/camera/frame before exit so settings.json is not left
+    on the last recipe.
+  - In-app Studio → Render `Render batch`: one-recipe-per-frame queue in the render loop
+    (`QuickState.batch_active/batch_pos/batch_saved/batch_failed`), each recipe rendered at a
+    1280-px long-edge preview of its own aspect (`batch_preview_size`: 1280×720, 1280×1280,
+    1024×1280, 1280×853, 720×1280, 1280×536) with the current format/samples/quality/
+    transparent/output folder; toasts `Rendered n/7`, final `Batch: 7 saved`; the pre-batch
+    QuickState (look/time/filter/FX/aspect/template/recipe flag/orbit/FOV/Fly pose/tweaks) is
+    snapshotted and restored after the 7th recipe; clipboard copy is disabled after a batch
+    until the next PNG still.
+- **Headless (`--headless`):** `VX_APP_HIDDEN = 0x4` on `vx_app_create` skips `ShowWindow`; the
+  frame pump, swapchain and offscreen still paths are unchanged, so output is byte-identical
+  to a windowed run (verified by SHA-256 with `--clock`).
+- **Clipboard + open folder:** native `vx_clipboard_copy_png(bytes, len)` (registered `"PNG"`
+  clipboard format; pasted as an image by browsers/Word/Slack/Discord) and
+  `vx_open_folder(path)` (`ShellExecuteW("open")`); Blood `App.copy_png(bytes)` /
+  `App.open_folder(path)`. Studio `Copy last still` / `Ctrl+C` copy the PNG bytes kept from the
+  last in-app PNG still (`can_copy_png`; a JPG/WebP save or a batch clears them → toast
+  `Copy needs a PNG still`); `Open folder` creates and opens the effective output folder.
+- **`--clock S`** overrides the still animation clock (cloud drift, water ripples, particles,
+  film grain) for reproducible stills and windowed-vs-headless/byte comparisons.
+- **Tests:** 7 new tests (158 total): Halton base-2/3 values, jitter range + zero-centred mean
+  over 256 samples, `jitter_view_proj` row math / 2-W scaling / pixel-offset projection / zero
+  guards, sRGB↔linear round-trip for all 256 bytes + linear-light averaging (black+white →
+  sRGB 188 not 128) + alpha coverage + single-sample identity, format parse/extensions/titles/
+  cycles/path inference/naming, samples + quality parse/clamp/cycles, batch recipe order/naming/
+  subset parsing/preview sizes, Studio Render tab rows + controls + settings round-trip/
+  normalization/reset.
+- **Checks:** `blood check gpu app` ok, `blood lint gpu app` 0 findings, `blood test` 158
+  green; `--frames 60` exit 0 (Quick 119.5 fps, Studio 118.1 fps, headless `--frames 10`
+  132.5 fps); `VX_D3D12_DEBUG=1 --frames 20` clean; debug layer clean for transparent +
+  samples=4 and batch WebP samples=2; `--demo mesh` / `--demo gradient` exit 0; CLI validation
+  exits 2 (`--samples 0|33|abc`, `--quality 0|101`, `--format gif`, `--batch-recipes` without
+  `--batch`, `--batch` without `--world`, unknown recipe in `--batch-recipes`, `--batch-size`
+  without `--batch`, `--clock -1`, `--render` + `--batch`).
+- **CLI numbers:**
+  - JPG `--format jpg --quality 90` 1280×720: header `FF D8 FF E0 … FF D9`, decoded by .NET as
+    1280×720 JPEG (extension-inferred `.jpeg` too). WebP 1280×720: `52 49 46 46 … 57 45 42 50
+    56 50 38 4C` (RIFF / WEBP / VP8L); `--transparent --format webp` and `--transparent
+    --format jpg` (flattened over white: sky pixel = 255,255,255) both exit 0.
+  - Transparent 1024×576 (`--preset clean_daylight --elev 8 --time 12`): RGBA PNG (alpha 0 =
+    15.6 % sky, alpha 255 = 81.8 % world/water, partial = 2.55 % FXAA/cutout edges); centre
+    world pixel alpha 255, sky pixels alpha 0; composited over a magenta checker
+    (`captures\m14-transparent.png`) shows clean tree cutouts and no dark fringe.
+  - Batch headless 7 recipes at 1280×720 (`--clock 2.0`): `batch done: 7 files in 404 ms`
+    (50–56 ms each), files `1-diorama_card.png` … `7-vertical_story.png`; windowed subset
+    `--batch-recipes ocean_view,snow_postcard` wrote byte-identical `6-ocean_view.png` /
+    `5-snow_postcard.png` (SHA-256 match).
+  - Headless vs windowed `--render` 1280×720 `--clock 2.0`: byte-identical PNG (SHA-256
+    `F9FE099E…B6925`), exit 0, wall ~1.1 s vs ~1.2 s.
+  - Memory: 20 s idle radius 4: private 350.8 / 350.8 / 350.9 / 350.9 / 350.9 MB at
+    0/5/10/15/20 s (working set 209.3 MB flat); 4× F9 1920×1080: 355 → 440.6 → 467.9 → 467.9
+    → 459.5 MB, 369.9 MB 2 s after the last still (bounded, no growth across stills); 3× F9
+    with samples=4 at 1080p: 351.2 → 467.7 → 459.3 → 459.3 MB, 364.8 MB after 2 s.
+  - Settings: Studio clicks (Format JPG, Samples 4, Transparent on) wrote
+    `"samples":4,"format":"jpg","quality":92,"transparent":true`; relaunch restored JPG / 4 /
+    On in the Render tab.
+  - Scripted UI (PostMessage): F9 with JPG + 4 samples → `still saved: …jpg (1280x720, samples
+    4, 158 ms)` + toast `Saved 1280×720 JPG`; in-app Render batch wrote 7 JPGs at per-recipe
+    aspects (1280×1280, 1280×536, 1280×720, 1280×1280, 1280×853, 1280×720, 720×1280), toast
+    `Batch: 7 saved`, look restored to Golden Hour; PNG session: F9 → Copy last still → Windows
+    clipboard `"PNG"` format held the exact 284,402 PNG bytes (header `89 50 4E 47`), Ctrl+C
+    copied again, Open folder opened Explorer at `captures\m14-out2` (closed after the check),
+    exit 0.
+- **Captures** (`captures\`):
+  - `m14-accum-s1.png` / `m14-accum-s8.png` — 1920×1080 samples 1 vs 8; `m14-accum-crop.png` —
+    3× nearest crop side-by-side at (840, 0): left 1 sample, right 8 samples (tree/leaf edges
+    visibly smoother; sampled mean abs diff 1.20/255).
+  - `m14-transparent-raw.png` — raw RGBA PNG alpha matte; `m14-transparent.png` — the same
+    composited over a magenta / dark-magenta checker.
+  - `m14-fmt.jpg`, `m14-fmt.webp` — 1280×720 JPG and lossless WebP exports.
+  - `m14-batch-sheet.png` + `captures\batch\1-diorama_card.png` … `7-vertical_story.png` —
+    contact sheet and files of the 7 CLI batch stills.
+  - UI: `m14-ui-render.png` (Studio Render tab: Format JPG, Samples 4, Transparent bg On,
+    Render batch / Copy last still / Open folder rows), `m14-ui-render-save.png` (scrolled,
+    Last saved row), `m14-ui-f9-jpg.png` (toast `Saved 1280×720 JPG`), `m14-ui-copy-png.png`
+    (Copy last still active + toast `Copied still to clipboard`), `m14-ui-open-folder.png`
+    (toast `Opened output folder`), `m14-ui-batch-done.png` (toast `Batch: 7 saved`, Last saved
+    `7-vertical_story.jpg`, Golden Hour restored), `m14-ui-settings-reload.png` (relaunch
+    restoring JPG / 4 / On).
+- **Known gaps:** transparent mattes keep graded RGB behind alpha 0 and bloom/flare/particles/
+  light leaks add no coverage, so those glows disappear over a transparent sky after
+  compositing; WebP is lossless only (`pkg/image` has no lossy WebP encoder; `--quality` affects
+  JPG only and has no Studio row yet); accumulation is sample-count based (no time budget /
+  progress / cancel, no tiled 8K accumulation, no EXR/16-bit output); JPG is baseline 4:4:4;
+  batch overwrites deterministic file names (no `-2` suffix); in-app batch previews are
+  1280-long-edge and each recipe frame blocks briefly (GPU still ~50–150 ms); clipboard holds
+  only the last in-app PNG still (not JPG/WebP or batch files); named shots / saved-shot list
+  is still open; headless still creates a hidden Win32 window (not a windowless device path).

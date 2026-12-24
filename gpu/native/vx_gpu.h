@@ -23,6 +23,7 @@ extern "C" {
 // vx_app_create flags.
 #define VX_APP_ALLOW_WARP 0x1u    // fall back to the WARP software adapter when hardware fails
 #define VX_APP_ALLOW_TEARING 0x2u // present with sync interval 0 + ALLOW_TEARING when supported
+#define VX_APP_HIDDEN 0x4u        // headless: create the window hidden (never shown / focused)
 
 // VxEvent.kind values.
 #define VX_EV_NONE 0u
@@ -155,7 +156,9 @@ typedef struct VxWorldVertex {
 //   stars              0..1 night starfield strength
 // Backdrop + mist band:
 //   backdrop_kind      0 = Sky (procedural atmosphere), 1 = StudioWhite (bright neutral white),
-//                      2 = Solid (backdrop_a), 3 = Gradient (backdrop_b bottom -> backdrop_a top)
+//                      2 = Solid (backdrop_a), 3 = Gradient (backdrop_b bottom -> backdrop_a top),
+//                      4 = Transparent (alpha matte: sky writes 0,0,0,0, world/water coverage
+//                      alpha 1; composite/FXAA carry the scene coverage alpha to the still target)
 //   backdrop_a[3]      linear HDR backdrop colour A (Solid fill / Gradient top)
 //   backdrop_b[3]      linear HDR backdrop colour B (Gradient bottom)
 //   mist_color[3]      linear HDR mist band / cloud sea colour
@@ -522,6 +525,15 @@ uint64_t vx_still_render(uint64_t handle, uint64_t tex_id, uint32_t width, uint3
                          const VxUiVertex *image_quads, size_t image_quad_count, uint32_t image_w,
                          uint32_t image_h, const uint8_t *image_rgba, size_t image_rgba_len,
                          uint8_t *out_rgba, size_t out_capacity);
+
+/// Opens a folder (or any path) in the Windows shell (ShellExecuteW "open"). `path_utf8` is
+/// UTF-8 NUL-terminated. Returns true when the shell accepted the request.
+bool vx_open_folder(const char *path_utf8);
+
+/// Copies PNG file bytes to the Windows clipboard under the registered "PNG" format (pasted as an
+/// image by browsers, Word, Slack, Discord, etc.). `bytes`/`len` must be a complete PNG file.
+/// Returns false on invalid input or when the clipboard cannot be opened/allocated.
+bool vx_clipboard_copy_png(const uint8_t *bytes, size_t len);
 
 /// Copies the current statistics into `out`. Returns false for an invalid handle or NULL out.
 bool vx_stats(uint64_t handle, VxStats *out);

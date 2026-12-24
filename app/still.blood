@@ -17,6 +17,229 @@ pub const STILL_DIM_ALPHA: u8 = 140u8
 /// Logo images larger than this longest edge are Lanczos-resampled down before upload.
 pub const LOGO_MAX_EDGE: u32 = 512u32
 
+/// Output file format for stills: PNG (lossless, RGB8 when opaque / RGBA8 when any pixel has
+/// alpha < 255), JPG (baseline 4:4:4 JPEG at `quality` 1..100, alpha discarded) or WebP
+/// (lossless VP8L — the `pkg/image` WebP encoder takes no quality parameter).
+@derive(Eq, Show, Copy)
+pub enum StillFormat {
+    Png,
+    Jpg,
+    Webp,
+}
+
+/// Studio Format cycle: PNG -> JPG -> WebP -> PNG.
+pub fn next_format(f: StillFormat) -> StillFormat {
+    if f is .Png { return .Jpg }
+    if f is .Jpg { return .Webp }
+    .Png
+}
+
+/// Settings/CLI id and file extension of a format ("png" / "jpg" / "webp").
+pub fn format_name(f: StillFormat) -> str {
+    if f is .Jpg { return "jpg" }
+    if f is .Webp { return "webp" }
+    "png"
+}
+
+/// File extension of a format (without the dot): "png" / "jpg" / "webp".
+pub fn format_ext(f: StillFormat) -> str { format_name(f) }
+
+/// Display label of a format ("PNG" / "JPG" / "WebP") for toasts and Studio rows.
+pub fn format_title(f: StillFormat) -> str {
+    if f is .Jpg { return "JPG" }
+    if f is .Webp { return "WebP" }
+    "PNG"
+}
+
+/// Parses `--format`: png, jpg|jpeg, webp (case-insensitive).
+pub fn resolve_format_arg(arg: str) -> Option<StillFormat> {
+    let low = std.text.lower(arg)
+    if low == "png" { return .Some(StillFormat.Png) }
+    if low == "jpg" || low == "jpeg" { return .Some(StillFormat.Jpg) }
+    if low == "webp" { return .Some(StillFormat.Webp) }
+    .None
+}
+
+/// Infers the output format from a `--render` path extension: ".png" -> PNG, ".jpg"/".jpeg" ->
+/// JPG, ".webp" -> WebP; any other extension -> None (caller falls back to PNG).
+pub fn format_for_path(path: str) -> Option<StillFormat> {
+    let bytes: [u8] = path
+    let n: u64 = bytes.len
+    if n == 0u64 { return .None }
+    let dot: i64 = -1i64
+    let sep: i64 = -1i64
+    let i: u64 = 0u64
+    while i < n {
+        let c: u8 = bytes[i]
+        if c == 46u8 { dot = i.to_i64() }
+        if c == 47u8 || c == 92u8 { sep = i.to_i64() }
+        i += 1u64
+    }
+    if dot < 0i64 || dot <= sep || dot.to_u64() + 1u64 >= n { return .None }
+    let ext: str = std.text.lower(path[dot.to_u64() + 1u64..n])
+    if ext == "png" { return .Some(StillFormat.Png) }
+    if ext == "jpg" || ext == "jpeg" { return .Some(StillFormat.Jpg) }
+    if ext == "webp" { return .Some(StillFormat.Webp) }
+    .None
+}
+
+/// Largest accepted accumulation sample count (`--samples`, Studio Samples cycle).
+pub const STILL_SAMPLES_MAX: u32 = 32u32;
+/// Default JPG quality (1..100).
+pub const STILL_QUALITY_DEFAULT: u32 = 92u32;
+/// Long-edge size (px) of each recipe preview rendered by the in-app "Render batch" queue.
+pub const BATCH_PREVIEW_LONG_EDGE: u32 = 1280u32;
+
+/// Parses `--samples N`: integer 1..32 (sub-pixel jittered accumulation samples).
+pub fn parse_samples_arg(s: str) -> Option<u32> {
+    let .Some(v) = parse_i64(s) else { return .None }
+    if v < 1i64 || v > STILL_SAMPLES_MAX.to_i64() { return .None }
+    .Some(v.to_u32())
+}
+
+/// Clamps a sample count into 1..32 (guards state/CLI paths).
+pub fn clamp_samples(n: u32) -> u32 {
+    if n < 1u32 { return 1u32 }
+    if n > STILL_SAMPLES_MAX { return STILL_SAMPLES_MAX }
+    n
+}
+
+/// Parses `--quality Q`: integer 1..100 (JPG quality; WebP is lossless and ignores it).
+pub fn parse_quality_arg(s: str) -> Option<u32> {
+    let .Some(v) = parse_i64(s) else { return .None }
+    if v < 1i64 || v > 100i64 { return .None }
+    .Some(v.to_u32())
+}
+
+/// Clamps a quality value into 1..100.
+pub fn clamp_quality(q: u32) -> u32 {
+    if q < 1u32 { return 1u32 }
+    if q > 100u32 { return 100u32 }
+    q
+}
+
+// ---------------------------------------------------------------------------
+// Accumulation: Halton jitter, projection jitter, linear-light averaging
+// ---------------------------------------------------------------------------
+
+/// Radical inverse of `index` (>= 1) in `base` (>= 2): the Halton sequence value in (0, 1).
+/// `halton(1, 2) = 0.5`, `halton(2, 2) = 0.25`, `halton(3, 2) = 0.75`, `halton(1, 3) = 1/3`, ...
+pub fn halton(index: u64, base: u64) -> f32 {
+    if base < 2u64 { return 0.0f32 }
+    let f: f32 = 1.0f32
+    let r: f32 = 0.0f32
+    let i: u64 = index
+    let b: f32 = base.to_f32()
+    while i > 0u64 {
+        f = f / b
+        r = r + f * (i % base).to_f32()
+        i = i / base
+    }
+    r
+}
+
+/// Sub-pixel jitter in pixels for sample `sample_idx` (0-based): `(Halton(s+1, 2) - 0.5,
+/// Halton(s+1, 3) - 0.5)`, each in [-0.5, 0.5). Positive x = right, positive y = down (pixels).
+pub fn sample_jitter(sample_idx: u64) -> (f32, f32) {
+    let i: u64 = sample_idx + 1u64
+    (halton(i, 2u64) - 0.5f32, halton(i, 3u64) - 0.5f32)
+}
+
+/// Adds a sub-pixel projection jitter (pixels: `jx` right, `jy` down, each in [-0.5, 0.5)) to a
+/// column-major view-projection matrix by shifting clip-space x/y by `j * 2 / size` times w:
+///   row0 += jxNdc * row3,  row1 -= jyNdc * row3   (jxNdc = jx*2/w, jyNdc = jy*2/h).
+/// NDC y points up while pixel y points down, so the y term is subtracted. In the flat array
+/// element (row r, col c) is at `c*4 + r`: row0 = {0,4,8,12}, row1 = {1,5,9,13}, row3 =
+/// {3,7,11,15}. With (0, 0) the matrix is returned unchanged.
+pub fn jitter_view_proj(vp: [f32; 16], jx: f32, jy: f32, w: u32, h: u32) -> [f32; 16] {
+    let out: [f32; 16] = vp
+    if w == 0u32 || h == 0u32 { return out }
+    let jx_ndc: f32 = jx * 2.0f32 / w.to_f32()
+    let jy_ndc: f32 = jy * 2.0f32 / h.to_f32()
+    let c: u64 = 0u64
+    while c < 4u64 {
+        let k: u64 = c * 4u64
+        out[k] = vp[k] + jx_ndc * vp[k + 3u64]
+        out[k + 1u64] = vp[k + 1u64] - jy_ndc * vp[k + 3u64]
+        c += 1u64
+    }
+    out
+}
+
+/// Exact sRGB transfer: 8-bit sRGB byte -> linear 0..1.
+pub fn srgb_u8_to_linear(c: u8) -> f32 {
+    let x: f32 = c.to_f32() / 255.0f32
+    if x <= 0.04045f32 { return x / 12.92f32 }
+    std.f32.pow((x + 0.055f32) / 1.055f32, 2.4f32)
+}
+
+/// Exact inverse sRGB transfer: linear 0..1 -> rounded 8-bit sRGB byte.
+pub fn linear_to_srgb_u8(v: f32) -> u8 {
+    let x: f32 = if v < 0.0f32 { 0.0f32 } else if v > 1.0f32 { 1.0f32 } else { v }
+    let e: f32 = if x <= 0.0031308f32 { x * 12.92f32 } else { 1.055f32 * std.f32.pow(x, 1.0f32 / 2.4f32) - 0.055f32 }
+    let b: i32 = (e * 255.0f32 + 0.5f32).to_i32()
+    if b < 0i32 { return 0u8 }
+    if b > 255i32 { return 255u8 }
+    b.to_u8()
+}
+
+/// 256-entry sRGB byte -> linear float lookup table (built once per accumulated still).
+pub fn srgb_linear_lut() -> [f32; 256] {
+    let lut: [f32; 256] = [0.0f32; 256]
+    let i: u32 = 0u32
+    while i < 256u32 {
+        lut[i.to_u64()] = srgb_u8_to_linear(i.to_u8())
+        i += 1u32
+    }
+    lut
+}
+
+/// Adds one RGBA8 sample into a linear-light accumulator (`acc.len == rgba.len`, 4 f32 per
+/// pixel: linear R, G, B + linear coverage alpha) through the sRGB LUT. Samples are summed
+/// un-averaged; `resolve_accumulated` divides by the sample count. Averaging in linear light
+/// (not sRGB bytes) keeps edge coverage / highlights physically correct.
+pub fn accumulate_sample(mut acc: [f32], rgba: [u8], lut: [f32; 256]) {
+    let n: u64 = rgba.len()
+    let i: u64 = 0u64
+    while i + 3u64 < n {
+        acc[i] = acc[i] + lut[rgba[i].to_u64()]
+        acc[i + 1u64] = acc[i + 1u64] + lut[rgba[i + 1u64].to_u64()]
+        acc[i + 2u64] = acc[i + 2u64] + lut[rgba[i + 2u64].to_u64()]
+        acc[i + 3u64] = acc[i + 3u64] + rgba[i + 3u64].to_f32() * (1.0f32 / 255.0f32)
+        i += 4u64
+    }
+}
+
+/// Resolves a linear-light accumulator of `samples` summed samples into RGBA8: RGB is averaged
+/// in linear light and encoded back through the sRGB curve; alpha is averaged coverage (forced
+/// to 255 when `keep_alpha` is false, i.e. opaque output).
+pub fn resolve_accumulated(acc: [f32], samples: u32, keep_alpha: bool) -> Vec<u8> {
+    let n: u64 = acc.len()
+    let out: Vec<u8> = Vec.filled(n, 0u8)
+    let cnt: u32 = if samples < 1u32 { 1u32 } else { samples }
+    let inv_n: f32 = 1.0f32 / cnt.to_f32()
+    let i: u64 = 0u64
+    while i + 3u64 < n {
+        out[i] = linear_to_srgb_u8(acc[i] * inv_n)
+        out[i + 1u64] = linear_to_srgb_u8(acc[i + 1u64] * inv_n)
+        out[i + 2u64] = linear_to_srgb_u8(acc[i + 2u64] * inv_n)
+        if keep_alpha {
+            let ab: i32 = (acc[i + 3u64] * inv_n * 255.0f32 + 0.5f32).to_i32()
+            if ab < 0i32 {
+                out[i + 3u64] = 0u8
+            } else if ab > 255i32 {
+                out[i + 3u64] = 255u8
+            } else {
+                out[i + 3u64] = ab.to_u8()
+            }
+        } else {
+            out[i + 3u64] = 255u8
+        }
+        i += 4u64
+    }
+    out
+}
+
 /// Presentation template for a rendered still:
 ///   Clean   - full-bleed output, no dim/border (credits/logo only when provided),
 ///   Gallery - 1:1 square crop with a hairline border inset 3 % and credits/logo inside,
@@ -354,21 +577,49 @@ pub fn StillName.new(world: str, preset: str, stamp: str) -> StillName {
     StillName { world: world.clone(), preset: preset.clone(), stamp: stamp.clone() }
 }
 
-/// Still file name: `voxel-<world>-<preset>-<stamp>.png` (index 0) or
-/// `voxel-<world>-<preset>-<stamp>-<index+1>.png` for collision suffixes.
-pub fn still_file_name(name: view StillName, index: u64) -> str {
+/// Still file name for `format`: `voxel-<world>-<preset>-<stamp>.<ext>` (index 0) or
+/// `voxel-<world>-<preset>-<stamp>-<index+1>.<ext>` for collision suffixes.
+pub fn still_file_name_fmt(name: view StillName, index: u64, format: StillFormat) -> str {
     let w = sanitize_slug(name.world)
     let p = sanitize_slug(name.preset)
     let s = sanitize_slug(name.stamp)
+    let ext = format_ext(format)
     if index == 0u64 {
-        return "voxel-${w}-${p}-${s}.png"
+        return "voxel-${w}-${p}-${s}.${ext}"
     }
-    "voxel-${w}-${p}-${s}-${index + 1u64}.png"
+    "voxel-${w}-${p}-${s}-${index + 1u64}.${ext}"
 }
 
-/// Full still output path inside `dir`.
-pub fn still_output_path(dir: str, name: view StillName, index: u64) -> str {
-    std.path.join(dir, still_file_name(name, index))
+/// Full still output path inside `dir` for `format`.
+pub fn still_output_path_fmt(dir: str, name: view StillName, index: u64, format: StillFormat) -> str {
+    std.path.join(dir, still_file_name_fmt(name, index, format))
+}
+
+/// Batch output file name: `<index>-<recipe-id>.<ext>` (1-based canonical recipe index) inside
+/// the batch folder, e.g. `5-ocean_view.png`. A `--batch-recipes` subset keeps the canonical
+/// index, so subset files have the same names as the full batch.
+pub fn batch_file_name(index: u64, recipe_id: str, format: StillFormat) -> str {
+    "${index}-${recipe_id}.${format_ext(format)}"
+}
+
+/// Full batch output path inside `dir`.
+pub fn batch_output_path(dir: str, index: u64, recipe_id: str, format: StillFormat) -> str {
+    std.path.join(dir, batch_file_name(index, recipe_id, format))
+}
+
+/// Size of the in-app batch preview for `aspect`: fits the aspect into a `long_edge` px long
+/// edge (16:9 @1280 -> 1280x720, 1:1 -> 1280x1280, 4:5 -> 1024x1280, 3:2 -> 1280x853,
+/// 9:16 -> 720x1280, 2.39:1 -> 1280x536); each side is at least 1.
+pub fn batch_preview_size(aspect: FrameAspect, long_edge: u32) -> (u32, u32) {
+    let le: f32 = if long_edge < 1u32 { 1u32 } else { long_edge }.to_f32()
+    let r: f32 = aspect.ratio()
+    let wf: f32 = if r >= 1.0f32 { le } else { le * r }
+    let hf: f32 = if r >= 1.0f32 { le / r } else { le }
+    let w: u32 = (wf + 0.5f32).to_u32()
+    let h: u32 = (hf + 0.5f32).to_u32()
+    if w < 1u32 { w = 1u32 }
+    if h < 1u32 { h = 1u32 }
+    (w, h)
 }
 
 /// Directory part of `path` (everything before the last '/' or '\'), or "" when there is none.
@@ -402,18 +653,20 @@ pub fn wall_stamp() -> str needs { std.sys.Clock } {
     std.time.format_civil(dt, "%Y%m%d-%H%M%S")
 }
 
-/// First non-existing still path in `dir` for `name`: tries index 0, then numeric suffixes
-/// `-2`, `-3`, ... up to 100.
-pub fn unique_output_path(dir: str, name: view StillName) -> str needs { std.sys.Fs } {
+/// First non-existing still path in `dir` for `name` and `format`: tries index 0, then numeric
+/// suffixes `-2`, `-3`, ... up to 100.
+pub fn unique_output_path_fmt(dir: str, name: view StillName, format: StillFormat) -> str needs { std.sys.Fs } {
     let i: u64 = 0u64
     while i < 100u64 {
-        let p = still_output_path(dir, name, i)
+        let p = still_output_path_fmt(dir, name, i, format)
         let exists = std.sys.Fs.exists(p) catch { std.sys.IoError { .. } => false }
         if !exists { return p }
         i += 1u64
     }
-    still_output_path(dir, name, 100u64)
+    still_output_path_fmt(dir, name, 100u64, format)
 }
+
+
 
 // ---------------------------------------------------------------------------
 // Logo image loading (PNG etc. via pkg/image)
@@ -582,54 +835,138 @@ pub fn build_still_overlay(
 }
 
 // ---------------------------------------------------------------------------
-// Render + PNG encode
+// Render + encode (PNG / JPG / WebP, sub-pixel accumulation, transparent matte)
 // ---------------------------------------------------------------------------
 
+priv fn clone_draws(src: [gpu.StillDraw]) -> Vec<gpu.StillDraw> {
+    let out: Vec<gpu.StillDraw> = Vec.with_capacity<gpu.StillDraw>(src.len())
+    let i: u64 = 0u64
+    while i < src.len() {
+        let d = src[i]
+        out.push(gpu.StillDraw { mesh_id: d.mesh_id, model: d.model })
+        i += 1u64
+    }
+    out
+}
+
+priv fn clone_batch(src: gpu.UiBatch) -> gpu.UiBatch {
+    let out = gpu.UiBatch.new()
+    let n: u64 = src.verts.len()
+    let i: u64 = 0u64
+    while i < n {
+        out.verts.push(src.verts.view_of()[i])
+        i += 1u64
+    }
+    out
+}
+
 /// Renders one complete offscreen still (world + post + overlay-only UI + optional logo image)
-/// at `width` x `height` and returns the PNG file bytes. `params.view_proj` must already target
-/// `width` x `height` (use `still_view_proj`); `opaque`/`translucent` are the world's mesh draw
-/// lists (the shim sorts `translucent`). Never includes editor chrome. Needs `gpu.Vx`.
-pub fn render_still_png(
-    app: gpu.App, tex: gpu.TexArrayId, width: u32, height: u32, move params: gpu.SceneParams,
-    move opaque: Vec<gpu.StillDraw>, move translucent: Vec<gpu.StillDraw>, template: StillTemplate, credits: str,
-    mark: str, has_logo: bool, logo_w: u32, logo_h: u32, logo_rgba: [u8],
+/// at `width` x `height` and returns the encoded file bytes.
+///  - `format`: PNG (lossless; RGB8 when opaque, RGBA8 when `transparent`), JPG (baseline 4:4:4
+///    at `quality` 1..100; transparent mattes are flattened over white) or WebP (lossless VP8L).
+///  - `samples` (clamped 1..32): number of sub-pixel jittered sub-frames (Halton 2,3 in
+///    [-0.5, 0.5) px added to the clip-space x/y rows of `view_proj`), averaged in linear light
+///    (sRGB decoded per sample, averaged, encoded back) with coverage alpha averaged alongside.
+///    Every sample runs the full `App.still_render` pass chain; the overlay/logo are identical
+///    in each sample so they resolve unchanged.
+///  - `transparent`: sets `params.backdrop_kind = BACKDROP_TRANSPARENT` (alpha matte: sky alpha 0,
+///    world/water coverage alpha 1) and keeps the averaged alpha in the output (PNG RGBA / WebP
+///    RGBA; JPG flattens over white).
+/// `params.view_proj` must already target `width` x `height` (use `still_view_proj`);
+/// `base_opaque`/`base_translucent` are the world's mesh draw lists (the shim sorts
+/// `translucent`). Never includes editor chrome. Needs `gpu.Vx`.
+priv fn render_still_encoded(
+    app: gpu.App, tex: gpu.TexArrayId, width: u32, height: u32, params: view gpu.SceneParams,
+    base_opaque: [gpu.StillDraw], base_translucent: [gpu.StillDraw], template: StillTemplate, credits: str,
+    mark: str, has_logo: bool, logo_w: u32, logo_h: u32, logo_rgba: [u8], format: StillFormat,
+    quality: u32, samples: u32, transparent: bool,
 ) -> Result<Vec<u8>, str> needs { std.mem.Arena, gpu.Vx } {
+    let n_samples: u32 = clamp_samples(samples)
+    let keep_alpha: bool = transparent
+    let base_vp: [f32; 16] = params.view_proj
+    let backdrop: u32 = if transparent { gpu.BACKDROP_TRANSPARENT } else { params.backdrop_kind }
     let (overlay, image_quads) = build_still_overlay(
         app, width.to_f32(), height.to_f32(), template, credits, mark, has_logo, logo_w, logo_h,
     )
-    let img_rgba: Vec<u8> = []
-    let img_w: u32 = 0u32
-    let img_h: u32 = 0u32
-    if image_quads.verts.len() > 0u64 && logo_rgba.len() > 0u64 {
-        img_w = logo_w
-        img_h = logo_h
-        img_rgba.push_bytes(logo_rgba)
+    let has_image: bool = image_quads.verts.len() > 0u64 && logo_rgba.len() > 0u64
+    let total: u64 = width.to_u64() * height.to_u64() * 4u64
+    let lut: [f32; 256] = srgb_linear_lut()
+    // The linear-light accumulator (W*H*4 f32) is only allocated for multi-sample stills; a
+    // single sample uses the GPU RGBA8 bytes directly (no jitter, no resolve, identical pixels).
+    let acc: Vec<f32> = if n_samples > 1u32 { Vec.filled(total, 0.0f32) } else { Vec.new<f32>() }
+    let single: Vec<u8> = Vec.new<u8>()
+    let si: u32 = 0u32
+    while si < n_samples {
+        // One sample = the unjittered frame (exact legacy still); >= 2 samples use the Halton
+        // (2, 3) sub-pixel sequence in [-0.5, 0.5) px.
+        let (jx, jy) = if n_samples == 1u32 { (0.0f32, 0.0f32) } else { sample_jitter(si.to_u64()) }
+        let sample_vp: [f32; 16] = jitter_view_proj(base_vp, jx, jy, width, height)
+        let img_rgba: Vec<u8> = []
+        if has_image {
+            img_rgba.push_bytes(logo_rgba)
+        }
+        let input = gpu.StillInput {
+            width: width,
+            height: height,
+            params: gpu.scene_params_variant(params, sample_vp, backdrop),
+            opaque: clone_draws(base_opaque),
+            translucent: clone_draws(base_translucent),
+            overlay: clone_batch(overlay),
+            image_quads: clone_batch(image_quads),
+            image_w: if has_image { logo_w } else { 0u32 },
+            image_h: if has_image { logo_h } else { 0u32 },
+            image_rgba: img_rgba,
+        }
+        let rgba: Vec<u8> = match app.still_render(tex, input) {
+            .Ok(v) => v,
+            .Err(e) => {
+                let detail: str = match e {
+                    .CreateFailed(m) => m,
+                    .UploadFailed(m) => m,
+                    .StillFailed(m) => m, .LightFailed(m) => m,
+                }
+                return .Err("still render failed: ${detail}")
+            },
+        }
+        if n_samples == 1u32 {
+            single = rgba
+        } else {
+            accumulate_sample(mut acc.slice_mut(0u64, total), rgba.view_of(), lut)
+        }
+        si += 1u32
     }
-    let input = gpu.StillInput {
-        width: width,
-        height: height,
-        params: params,
-        opaque: opaque,
-        translucent: translucent,
-        overlay: overlay,
-        image_quads: image_quads,
-        image_w: img_w,
-        image_h: img_h,
-        image_rgba: img_rgba,
+    let pixels: Vec<u8> = if n_samples == 1u32 {
+        single
+    } else {
+        resolve_accumulated(acc.view_of(), n_samples, keep_alpha)
     }
-    let rgba_result = app.still_render(tex, input)
-    let rgba: Vec<u8> = match rgba_result {
-        .Ok(v) => v,
-        .Err(e) => {
-            let detail: str = match e {
-                .CreateFailed(m) => m,
-                .UploadFailed(m) => m,
-                .StillFailed(m) => m, .LightFailed(m) => m,
+    let img = image.Image { w: width, h: height, pixels: pixels }
+    if format is .Jpg {
+        let q: u32 = clamp_quality(quality)
+        let src = if keep_alpha {
+            image.flatten_rgba(img, 0xFFFFFFu32) catch {
+                image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => {
+                    return .Err("JPG encode failed")
+                },
             }
-            return .Err("still render failed: ${detail}")
-        },
+        } else {
+            img
+        }
+        let bytes = image.jpeg_encode(src, q) catch {
+            image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => {
+                return .Err("JPG encode failed")
+            },
+        }
+        return .Ok(bytes)
     }
-    let img = image.Image { w: width, h: height, pixels: rgba }
+    if format is .Webp {
+        let bytes = image.webp_encode(img) catch {
+            image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => {
+                return .Err("WebP encode failed")
+            },
+        }
+        return .Ok(bytes)
+    }
     let png = image.png_encode(img) catch {
         image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => {
             return .Err("PNG encode failed")

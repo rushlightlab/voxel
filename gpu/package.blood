@@ -12,7 +12,7 @@ Package {
             c_sources: ["native/vx_win32.c", "native/vx_gpu.c", "native/vx_text.c"]
             include_dirs: ["native"]
             c_flags: ["-std=c23", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DUNICODE", "-D_UNICODE", "-DCOBJMACROS"]
-            libs: ["d3d12", "dxgi", "dxguid", "dwmapi", "user32", "gdi32", "dwrite"]
+            libs: ["d3d12", "dxgi", "dxguid", "dwmapi", "user32", "gdi32", "dwrite", "shell32"]
         }
     } }
 }

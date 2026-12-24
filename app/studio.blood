@@ -113,8 +113,11 @@ pub const CID_C_PARTICLES: u32 = 42u32;
 pub const CID_C_FX: u32 = 43u32;
 pub const CID_C_ASPECT: u32 = 44u32;
 pub const CID_C_TEMPLATE: u32 = 45u32;
+pub const CID_C_FORMAT: u32 = 46u32;
+pub const CID_C_SAMPLES: u32 = 47u32;
 // Toggles.
 pub const CID_G_DOF: u32 = 50u32;
+pub const CID_G_TRANSPARENT: u32 = 51u32;
 // Buttons. Preset / FX / size buttons encode the index in both id + arg.
 pub const CID_B_PRESET0: u32 = 60u32; // +0..7
 pub const CID_B_RESET_TWEAKS: u32 = 68u32;
@@ -134,6 +137,9 @@ pub const CID_B_THEME_LIGHT: u32 = 92u32;
 pub const CID_B_SIZE0: u32 = 100u32; // +0..6 (size preset)
 pub const CID_B_RESET_SETTINGS: u32 = 110u32;
 pub const CID_B_RENDER_STILL: u32 = 111u32;
+pub const CID_B_BATCH: u32 = 112u32;
+pub const CID_B_COPY_STILL: u32 = 113u32;
+pub const CID_B_OPEN_FOLDER: u32 = 114u32;
 pub const CID_B_RECIPE0: u32 = 120u32; // +0..6 (recipe index)
 pub const CID_B_SHOT0: u32 = 130u32; // +0..4 (shot candidate index)
 pub const CID_B_SHOT_NEXT: u32 = 135u32;
@@ -524,6 +530,10 @@ pub fn QuickState.reset_all_settings(mut q: QuickState, presets: [scene.LookPres
     q.still_w = 0u32
     q.still_h = 0u32
     q.out_dir = ""
+    q.still_format = StillFormat.Png
+    q.samples = 1u32
+    q.quality = STILL_QUALITY_DEFAULT
+    q.transparent = false
     q.settings_rev += 1u64
 }
 
@@ -542,6 +552,10 @@ pub fn QuickState.to_settings(q: QuickState) -> AppSettings {
         still_w: q.still_w,
         still_h: q.still_h,
         out_dir: q.out_dir.clone(),
+        samples: q.samples,
+        format: format_name(q.still_format).clone(),
+        quality: q.quality,
+        transparent: q.transparent,
     }
 }
 
@@ -874,12 +888,60 @@ pub fn QuickState.particle_kind_effective(q: QuickState) -> u32 {
     base.particle_kind % 4u32
 }
 
+/// Reverse Studio Format cycle: PNG -> WebP -> JPG -> PNG.
+pub fn prev_format(f: StillFormat) -> StillFormat {
+    if f is .Png { return .Webp }
+    if f is .Webp { return .Jpg }
+    .Png
+}
+
+/// Studio Samples cycle choices (accumulation sub-frames): 1 / 4 / 8 / 16.
+pub const SAMPLE_CHOICES: [u32; 4] = [1u32, 4u32, 8u32, 16u32];
+
+/// Display label of a sample count ("1" / "4" / "8" / "16"; other values print the number).
+pub fn sample_count_title(n: u32) -> str {
+    if n == 4u32 { return "4" }
+    if n == 8u32 { return "8" }
+    if n == 16u32 { return "16" }
+    if n == 1u32 { return "1" }
+    let s: str = ""
+    s.push_u64(n.to_u64())
+    s
+}
+
+/// Next sample count in the Studio cycle (1 -> 4 -> 8 -> 16 -> 1, or reverse for prev). Any
+/// value not in the choice table snaps to the nearest choice first.
+pub fn sample_cycle_step(cur: u32, prev: bool) -> u32 {
+    let at: u64 = 0u64
+    let best: u64 = 0u64
+    let best_d: u32 = 999u32
+    let i: u64 = 0u64
+    while i < 4u64 {
+        let c: u32 = SAMPLE_CHOICES[i]
+        let d: u32 = if c > cur { c - cur } else { cur - c }
+        if d < best_d {
+            best_d = d
+            best = i
+        }
+        if c == cur { at = i }
+        i += 1u64
+    }
+    let next: u64 = if best_d == 0u32 {
+        if prev { (at + 3u64) % 4u64 } else { (at + 1u64) % 4u64 }
+    } else {
+        best
+    }
+    SAMPLE_CHOICES[next]
+}
+
 pub fn studio_cycle_label(id: u32) -> str {
     if id == CID_C_FILTER { return "Filter" }
     if id == CID_C_PARTICLES { return "Particles" }
     if id == CID_C_FX { return "FX layer" }
     if id == CID_C_ASPECT { return "Aspect" }
     if id == CID_C_TEMPLATE { return "Template" }
+    if id == CID_C_FORMAT { return "Format" }
+    if id == CID_C_SAMPLES { return "Samples" }
     "Cycle"
 }
 
@@ -889,6 +951,8 @@ pub fn studio_cycle_value(q: QuickState, id: u32) -> str {
     if id == CID_C_FX { return fx_layer_short(q.fx_layer) }
     if id == CID_C_ASPECT { return q.aspect.label() }
     if id == CID_C_TEMPLATE { return template_title(q.effective_template()) }
+    if id == CID_C_FORMAT { return format_title(q.still_format) }
+    if id == CID_C_SAMPLES { return sample_count_title(q.samples) }
     ""
 }
 
@@ -898,6 +962,11 @@ pub fn studio_cycle_active(q: QuickState, id: u32) -> bool {
     if id == CID_C_FX { return q.fx_layer != 0u64 }
     if id == CID_C_ASPECT { return !aspect_is_full(q.aspect) }
     if id == CID_C_TEMPLATE { return q.has_template_pick }
+    if id == CID_C_FORMAT {
+        if q.still_format is .Png { return false }
+        return true
+    }
+    if id == CID_C_SAMPLES { return q.samples > 1u32 }
     false
 }
 
@@ -925,6 +994,12 @@ pub fn studio_cycle_step(mut q: QuickState, id: u32, prev: bool) {
         }
     } else if id == CID_C_TEMPLATE {
         q.cycle_template(prev)
+    } else if id == CID_C_FORMAT {
+        q.still_format = if prev { prev_format(q.still_format) } else { next_format(q.still_format) }
+        q.settings_rev += 1u64
+    } else if id == CID_C_SAMPLES {
+        q.samples = sample_cycle_step(q.samples, prev)
+        q.settings_rev += 1u64
     }
 }
 
@@ -950,6 +1025,9 @@ pub fn studio_button_label(id: u32, arg: u32) -> str {
     if id == CID_B_THEME_LIGHT { return "Light" }
     if id == CID_B_RESET_SETTINGS { return "Reset all settings" }
     if id == CID_B_RENDER_STILL { return "Render still" }
+    if id == CID_B_BATCH { return "Render batch" }
+    if id == CID_B_COPY_STILL { return "Copy last still" }
+    if id == CID_B_OPEN_FOLDER { return "Open folder" }
     "Button"
 }
 
@@ -966,6 +1044,8 @@ pub fn studio_button_active(q: QuickState, id: u32, arg: u32) -> bool {
     if id == CID_B_THEME_DARK { return normalize_appearance(q.appearance) == "dark" }
     if id == CID_B_THEME_LIGHT { return normalize_appearance(q.appearance) == "light" }
     if id == CID_B_RESET_TWEAKS { return tweaks_any(q.tweaks) }
+    if id == CID_B_BATCH { return q.batch_active }
+    if id == CID_B_COPY_STILL { return q.can_copy_png }
     false
 }
 
@@ -1015,6 +1095,14 @@ pub fn studio_control_click(
     if id == CID_B_THEME_DARK { q.appearance = "dark"; q.settings_rev += 1u64; return }
     if id == CID_B_THEME_LIGHT { q.appearance = "light"; q.settings_rev += 1u64; return }
     if id == CID_B_RESET_SETTINGS { q.reset_all_settings(presets); return }
+    if id == CID_B_BATCH { q.start_batch(); return }
+    if id == CID_B_COPY_STILL { q.copy_requested = true; return }
+    if id == CID_B_OPEN_FOLDER { q.open_folder_requested = true; return }
+    if id == CID_G_TRANSPARENT {
+        q.transparent = !q.transparent
+        q.settings_rev += 1u64
+        return
+    }
     if id == CID_G_DOF {
         let t = q.tweaks.clone()
         t.has_dof_enabled = true
@@ -1022,7 +1110,8 @@ pub fn studio_control_click(
         q.tweaks = t
         return
     }
-    if id == CID_C_FILTER || id == CID_C_PARTICLES || id == CID_C_FX || id == CID_C_ASPECT || id == CID_C_TEMPLATE {
+    if id == CID_C_FILTER || id == CID_C_PARTICLES || id == CID_C_FX || id == CID_C_ASPECT || id == CID_C_TEMPLATE
+        || id == CID_C_FORMAT || id == CID_C_SAMPLES {
         studio_cycle_step(mut q, id, prev)
     }
 }
@@ -1372,6 +1461,7 @@ pub fn studio_section_label(sec: u32) -> str {
 
 pub fn studio_toggle_label(id: u32) -> str {
     if id == CID_G_DOF { return "Depth of field" }
+    if id == CID_G_TRANSPARENT { return "Transparent bg" }
     "Toggle"
 }
 
@@ -1598,6 +1688,9 @@ pub fn studio_build_rows(q: QuickState, panel: Rect, view: Rect) -> StudioRows {
         if section_open(q, SEC_REN_PRESENT) {
             rb_row(mut rb, RK_CYCLE, CID_C_TEMPLATE, 0u32, STUDIO_ROW_H)
             rb_row(mut rb, RK_CYCLE, CID_C_ASPECT, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_CYCLE, CID_C_FORMAT, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_CYCLE, CID_C_SAMPLES, 0u32, STUDIO_ROW_H)
+            rb_row(mut rb, RK_TOGGLE, CID_G_TRANSPARENT, 0u32, STUDIO_ROW_H)
             rb.y += 4.0f32
             rb_row(mut rb, RK_INFO2, I_OUT_DIR, 0u32, STUDIO_INFO2_H)
             rb.y += 6.0f32
@@ -1605,6 +1698,12 @@ pub fn studio_build_rows(q: QuickState, panel: Rect, view: Rect) -> StudioRows {
         rb_section(mut rb, SEC_REN_SAVE)
         if section_open(q, SEC_REN_SAVE) {
             rb_row(mut rb, RK_PRIMARY, CID_B_RENDER_STILL, 0u32, STUDIO_PRIMARY_H + 4.0f32)
+            rb.y += 6.0f32
+            rb_row(mut rb, RK_BUTTON, CID_B_BATCH, 0u32, STUDIO_BTN_H + 2.0f32)
+            rb.y += 6.0f32
+            rb_row(mut rb, RK_BUTTON, CID_B_COPY_STILL, 0u32, STUDIO_BTN_H + 2.0f32)
+            rb.y += 6.0f32
+            rb_row(mut rb, RK_BUTTON, CID_B_OPEN_FOLDER, 0u32, STUDIO_BTN_H + 2.0f32)
             rb.y += 8.0f32
             rb_row(mut rb, RK_INFO2, I_LAST_SAVED, 0u32, STUDIO_INFO2_H)
             rb.y += 6.0f32
@@ -1838,7 +1937,7 @@ priv fn draw_studio_row(
         let dragging: bool = q.studio_drag_id == id
         panel_slider(app, th, mut b, r.rect, studio_slider_label(id), txt, t, hov || dragging, dragging)
     } else if r.kind == RK_TOGGLE {
-        let on: bool = if r.id == CID_G_DOF { q.dof_on() } else { false }
+        let on: bool = if r.id == CID_G_DOF { q.dof_on() } else if r.id == CID_G_TRANSPARENT { q.transparent } else { false }
         panel_toggle(app, th, mut b, r.rect, studio_toggle_label(r.id), on, hov)
     } else if r.kind == RK_CYCLE {
         panel_cycle(
