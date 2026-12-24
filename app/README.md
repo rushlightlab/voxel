@@ -50,7 +50,7 @@ voxel [--world <folder>] [--jar <path>] [--radius N] [--demo mesh|gradient]
       [--pt-denoise on|off]
       [--batch <outdir>] [--batch-recipes a,b,c] [--batch-size WxH] [--headless] [--clock S]
       [--clip cylinder,R|box,HW,HD] [--clip-y BOT,TOP] [--clip-center X,Z] [--no-clip]
-      [--mat RULE ...]
+      [--legacy-assets auto|on|off] [--mat RULE ...]
       [--path-keys "t|ex,ey,ez|tx,ty,tz[|fov];..."] [--path-ease linear|smooth]
       [--path-duration S] [--seconds S] [--anim DIR] [--anim-frames DIR]
       [--video OUT.mp4] [--fps N]
@@ -62,8 +62,13 @@ voxel [--world <folder>] [--jar <path>] [--radius N] [--demo mesh|gradient]
   the last world; else the **home screen**. With no arguments the app therefore opens on home
   (not the old mesh demo); `--no-settings` never reads `last_world` → home unless `--world` /
   `--demo`. See "Home screen, world picker, recent worlds, live switching, System theme (M22)".
-- `--world DIR` — render a Minecraft Java world around the player/spawn (the only mode with the
+- `--world DIR` - render a Minecraft Java world around the player/spawn (the only mode with the
   Quick/Studio UI shell). `--jar`, `--radius` (0..8, default 4) as before.
+- `--legacy-assets MODE` - legacy 1.8-1.12.2 jar asset synthesis (see "Legacy asset synthesis
+  (M24)"): `auto` (default; synthesize when the pack has the legacy `textures/blocks` layout and
+  no modern `textures/block`), `on` (force synthesis whenever legacy textures exist, even in a
+  mixed pack) or `off` (disable; legacy blocks fall through to the magenta fallback and the
+  missing-model list). Bad values exit 2.
 - `--clip SPEC` — diorama clip region (world mode; see "Diorama clip region (M17)"): `cylinder,R`
   or `box,HW,HD` with extents 1..512 blocks (case-insensitive shape, e.g. `cylinder,26` or
   `box,28,22`). Only blocks inside the clip are emitted/scanned (hard cut edges, closed
@@ -3001,3 +3006,94 @@ float4 main(float2 uv : TEXCOORD0) : SV_Target {
   rotation, or separate midtone control); sharpen/clarity are single-strength unsharp masks
   (no radius/exposure/threshold controls, no lens blur/dirt/overlay images); no before/after
   `V` toggle yet.
+
+## Legacy asset synthesis (M24)
+
+Legacy 1.8-1.12.2 worlds (`DataVersion < 1519`) decode through `anvil`'s legacy numeric section
+path and flatten `(id, meta)` to modern block-state names (`anvil/flatten.blood`), but the
+client jar uses the legacy `textures/blocks/*.png` layout (no modern `textures/block/` and only
+1.8.9's old-style blockstates/models). `mcdata/legacy_assets.blood` synthesizes modern-format
+assets in memory so the normal `mesh.bake_registry` path renders them; the modern path is
+untouched.
+
+- **Jar choice for legacy worlds:** `resolve_world_jar(version_name, data_version)` keeps the
+  modern rule (exact version -> newest same-series jar -> newest `1.20*` -> any). For legacy
+  worlds (`data_version > 0 && data_version < anvil.DV_FLATTENED`) it first tries the newest
+  installed legacy-series jar: `1.12`, `1.11`, `1.10`, `1.9`, `1.8` (so a 1.8.9 world or a
+  1.12.2 world without a 1.12 jar picks `1.8.9\1.8.9.jar`), then falls back to `1.20*`/any.
+  `--jar PATH` still overrides. `home_assets_line` uses the same rule.
+- **Hook:** `load_region` runs `augment_pack_for_legacy(mut pack, rs.registry, rs.legacy_assets)`
+  right after chunk decode + registry interning and before material-rule resolution / the bake
+  (`RegionState.legacy_assets` = policy 0 auto / 1 on / 2 off, set from `--legacy-assets`;
+  `legacy_augmented` skips re-augmentation on streaming reloads/remeshes; `legacy_line` carries
+  the report lines into `commit_world`'s load report; reset per world in `commit_world`). Only
+  the unique block names actually present in the loaded region are synthesized, so the pack
+  gain is proportional to the world.
+- **Report lines** (legacy packs only; modern packs print nothing extra):
+  `assets: legacy pack layout (synthesized 160 models, 123 textures)` and
+  `legacy assets: 1.8-1.12 jar -> 91 blockstates, 160 models, 123 textures synthesized (0 unmapped names)`
+  (+ `legacy unmapped: ...` listing up to 12 names when any are unmapped; air is skipped).
+- **`--legacy-assets MODE`:** `auto` (default) applies `mcdata.augment_legacy_pack` (legacy
+  layout only); `on` applies `augment_legacy_pack_forced` whenever legacy textures exist (also
+  works for mixed packs); `off` disables synthesis (legacy world shows the previous behaviour:
+  old 1.8.9 blockstates bake what they can, renamed blocks are magenta fallback + listed in
+  `missing models`). Invalid values exit 2.
+- **Fixture world:** `anvil/legacy_fixture_tests.blood` writes a synthetic 1.8.9 world
+  (`level.dat`: LevelName "Legacy Test 1.8.9", DataVersion 47, Version.Id 47/Name 1.8.9, spawn
+  72/65/72; `region/r.0.0.mca`: 81 chunks (0..8, 0..8) x 5 legacy numeric sections, gzip level +
+  zlib chunks). Regenerate with:
+  `$env:VOXEL_LEGACY_FIXTURE_DIR='C:\Users\Abraham\AppData\Local\Temp\opencode\legacy-world'; blood test 'anvil.legacy 1.8.9 fixture world (VOXEL_LEGACY_FIXTURE_DIR)'`
+  (without the env var the test is a guarded no-op; a second test decodes a small synthetic 1.8.9
+  chunk through `chunk_layout` / `decode_sections`). The scene covers: grass/dirt/stone ground,
+  stone-slab path, oak fence ring + fence gate, house (stone-brick floor/base, oak plank walls,
+  oak log corners, glass/glass-pane/light-blue stained-glass windows, spruce stair gable roof
+  with plank fill, brick chimney + slab cap, blue/white wool awning + fence posts, crafting
+  table, furnaces (lit/unlit), bookshelves, carpets, glowstone, torches, wall torches, carved
+  pumpkin, jack-o'-lantern), pond (single-level water, sand/clay/red-sand shore, sugar cane,
+  lily pads, prismarine + sea-lantern lamp), ice/packed-ice patch, farmland + wheat/carrots/
+  potatoes, flowers/grass/ferns/double plants/saplings/dead bush, snow layers + snow blocks
+  around a spruce tree, oak/birch trees, obsidian/lapis/diamond/gold/iron/emerald pillar +
+  quartz pillar + netherrack/fire/soul sand, sandstone accents, cacti.
+- **Verified (2026-12-23):** `blood test` 231 workspace tests green (8 new `legacy_assets_tests`,
+  2 new `legacy_fixture_tests`), `blood lint mcdata anvil app` 0 findings, `blood check` ok.
+  Legacy render (`--world <fixture> --no-settings --headless --preset golden_hour --elev 22
+  --render captures\m24-legacy-189.png --size 1280x720`): jar resolves to `1.8.9\1.8.9.jar`,
+  `assets: legacy pack layout (synthesized 160 models, 123 textures)`,
+  `legacy assets: 1.8-1.12 jar -> 91 blockstates, 160 models, 123 textures synthesized (0 unmapped names)`,
+  81 chunks / 405 sections / 337 non-empty, 107 states (46 opaque cubes, 42 cutout, 6
+  translucent), 90,379 quads, 136 translucent quads (5 meshes), 111 texture layers (0 missing),
+  **0 missing models**, 11 emissive blocks (5 torches, 2 wall torches, glowstone, jack-o'-lantern,
+  sea lantern, fire), 49 water blocks (level Y 64.0), 12 metal blocks, decode 71 ms / bake 2 ms /
+  mesh 8 ms / upload 101 ms, exit 0. `--frames 60` smoke exits 0. `--legacy-assets off`:
+  58 layers, 45 missing models (`minecraft:grass_block`, `oak_fence`, `snow_block`,
+  `stone_bricks`, ...), capture `captures\m24-legacy-189-off.png`. `--legacy-assets on`: same
+  result as auto on the legacy world. Night capture `captures\m24-legacy-189-night.png`
+  (`--preset starry_night --elev 16`): sea lantern, torches/wall torches, jack-o'-lantern and
+  nether fire light the house/pond/snow patch. Idle memory: legacy world 307.5 MB private flat
+  over 20 s (11 samples at 2 s, spread 0.0 MB), WM_CLOSE exit 0.
+- **Modern unchanged:** CardyCraft radius 5 (`--preset golden_hour --elev 22`) picks the 1.20.4
+  jar, prints no legacy/asset lines, 121 chunks, 889,845 quads, 6,920 translucent quads (57
+  meshes), 118 texture layers (0 missing), 0 missing models, 64 lights (identical to the
+  pre-M24 numbers in docs/PROGRESS.md).
+- **Captures:** `captures\m24-legacy-189.png` (golden hour, elev 22: full legacy house/garden/
+  pond/snow patch/fence/pillar scene with legacy 1.8.9 textures, no magenta), `captures\m24-legacy-189-night.png`
+  (starry night, elev 16: emissive torches/sea lantern/jack-o'-lantern/fire), `captures\m24-legacy-189-off.png`
+  (synthesis disabled: magenta fallbacks and 45 missing models).
+- **Known gaps:** legacy states carry no connection properties, so fences render posts + rails
+  in all four directions (multipart without `when`), walls render as posts, and glass panes /
+  iron bars / stained glass panes render as textured cubes (glass blocks); stairs bake only the
+  straight shape geometry (inner/outer shape keys map to it) and fence gates ignore `open`/
+  `in_wall`; doors, trapdoors, chests/ender chests/trapped chests, signs, banners, skulls, beds,
+  flower pots, brewing stands, enchanting tables, anvils, beacons, cakes, cauldrons, jukeboxes,
+  note blocks, spawners, redstone wire, repeaters, comparators, rails, pistons,
+  dispenser/dropper/hopper, buttons, pressure plates, levers, tripwire, daylight detectors,
+  cocoa, chorus plants and shulker boxes are unmapped and fall back to magenta + `missed` (and
+  are listed in `legacy unmapped`); water/lava are full-cube
+  blocks (no flow/level heights) with their legacy colours untinted; legacy animated strips are
+  decoded as their first 16x16 frame; biome tints follow the modern colormap with the pack's own
+  legacy colormaps (1.8.9 jar has no biome JSONs, so every biome uses the default climate);
+  1.12-only blocks whose legacy textures are absent from the installed jar (concrete, concrete
+  powder, glazed terracotta) are reported as missed; 1.8.9 lacks textures for some 1.9-1.12
+  blocks (red nether bricks, bone block, end stone bricks, magma, frosted ice, beetroots,
+  nether wart block), which likewise land in `missed` unless a 1.12.2 jar with textures is
+  installed.

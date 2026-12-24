@@ -1,0 +1,427 @@
+namespace mcdata
+
+// ---------------------------------------------------------------------------
+// Fixtures / helpers
+// ---------------------------------------------------------------------------
+
+priv fn lgt_state(name: str, props: str) -> BlockState {
+    BlockState.new(name, parse_properties(props))
+}
+
+/// Fake legacy jar: only `textures/blocks/<legacy>.png` entries with recognizable byte payloads.
+priv fn legacy_pack() -> Pack {
+    let pack = Pack.new()
+    let files: [str; 26] = [
+        "stone", "cobblestone", "dirt", "grass_top", "grass_side", "planks_oak", "log_oak",
+        "log_oak_top", "leaves_oak", "wool_colored_blue", "brick", "stonebrick", "glass",
+        "glass_pane_top", "flower_rose", "tallgrass", "torch_on", "water_still",
+        "stone_slab_top", "stone_slab_side", "log_spruce", "log_spruce_top", "sandstone_normal",
+        "sandstone_top", "sandstone_bottom", "gravel",
+    ]
+    let i: u64 = 0u64
+    while i < 26u64 {
+        let name = files[i]
+        let payload = "T:${name}"
+        pack.add_memory("textures/blocks/${name}.png", std.bytes.of_str(payload).view_of())
+        i += 1u64
+    }
+    pack
+}
+
+priv fn tex_eq(pack: Pack, name: str, expected: str) -> bool needs { std.sys.Fs } {
+    match pack.read_texture(name) {
+        .Some(b) => std.bytes.eq(b.view_of(), std.bytes.of_str(expected).view_of()),
+        .None => false,
+    }
+}
+
+priv fn report_missed(rep: LegacyReport, want: str) -> bool {
+    let i: u64 = 0u64
+    while i < rep.missed.len() {
+        if rep.missed.view_of()[i] == want {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+priv fn baked(pack: Pack, name: str, props: str) -> BakedModel needs { std.sys.Fs } {
+    match bake_state(pack, lgt_state(name, props)) {
+        .Some(b) => b,
+        .None => {
+            assert false
+            BakedModel { quads: Vec.new<BakedQuad>() }
+        },
+    }
+}
+
+priv fn quad_texture(bm: BakedModel, i: u64) -> str {
+    match bm.quads.get_view(i) {
+        .Some(q) => q.texture.clone(),
+        .None => "",
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Layout detection
+// ---------------------------------------------------------------------------
+
+test "legacy layout: textures/blocks without textures/block -> Legacy, modern textures/block -> Modern, empty -> Unknown" {
+    provide { std.sys.SystemFs } {
+        let legacy = Pack.new()
+        legacy.add_memory("textures/blocks/stone.png", b"T:stone")
+        assert legacy.layout_kind() is .Legacy
+        assert legacy.has_legacy_textures()
+        assert !pack_has_modern_textures(legacy)
+        assert pack_layout_kind(legacy) is .Legacy
+        assert pack_has_legacy_textures(legacy)
+
+        // 1.8.9 jars also carry old-style blockstates/models next to textures/blocks; the legacy
+        // texture layout still marks them Legacy so synthesis overrides the old names.
+        let old_jar_like = Pack.new()
+        old_jar_like.add_memory("textures/blocks/stone.png", b"T:stone")
+        old_jar_like.add_memory("textures/blocks/planks_oak.png", b"T:planks")
+        old_jar_like.add_memory("blockstates/stone.json", b"{\"variants\":{}}")
+        old_jar_like.add_memory("models/block/stone.json", b"{\"parent\":\"block/cube_all\"}")
+        assert old_jar_like.layout_kind() is .Legacy
+
+        let modern = Pack.new()
+        modern.add_memory("blockstates/stone.json", b"{\"variants\":{}}")
+        modern.add_memory("textures/block/stone.png", b"T:stone")
+        assert modern.layout_kind() is .Modern
+        assert pack_has_modern_textures(modern)
+        assert !modern.has_legacy_textures()
+
+        // Blockstates alone (no legacy textures) are Modern as well.
+        let bs_only = Pack.new()
+        bs_only.add_memory("blockstates/stone.json", b"{\"variants\":{}}")
+        assert bs_only.layout_kind() is .Modern
+
+        let empty = Pack.new()
+        assert empty.layout_kind() is .Unknown
+        assert !empty.has_legacy_textures()
+
+        // Non-png entries under textures/blocks do not count as legacy textures.
+        let odd = Pack.new()
+        odd.add_memory("textures/blocks/readme.txt", b"x")
+        assert odd.layout_kind() is .Unknown
+    }
+}
+// ---------------------------------------------------------------------------
+// Texture alias table
+// ---------------------------------------------------------------------------
+
+test "legacy texture alias table maps modern slots to legacy file stem" {
+    let a = legacy_tex_candidates("stone")
+    assert a.len() == 1u64 && a.view_of()[0u64] == "stone"
+    let a = legacy_tex_candidates("oak_planks")
+    assert a.len() == 1u64 && a.view_of()[0u64] == "planks_oak"
+    let a = legacy_tex_candidates("dark_oak_leaves")
+    assert a.len() == 1u64 && a.view_of()[0u64] == "leaves_big_oak"
+    let a = legacy_tex_candidates("spruce_log_top")
+    assert a.len() == 1u64 && a.view_of()[0u64] == "log_spruce_top"
+    let a = legacy_tex_candidates("dark_oak_sapling")
+    assert a.len() == 1u64 && a.view_of()[0u64] == "sapling_roofed_oak"
+    let a = legacy_tex_candidates("grass_block_top")
+    assert a.len() == 1u64 && a.view_of()[0u64] == "grass_top"
+    let a = legacy_tex_candidates("grass_block_side")
+    assert a.len() == 1u64 && a.view_of()[0u64] == "grass_side"
+    let a = legacy_tex_candidates("light_gray_wool")
+    assert a.len() == 1u64 && a.view_of()[0u64] == "wool_colored_silver"
+    let a = legacy_tex_candidates("blue_terracotta")
+    assert a.len() == 1u64 && a.view_of()[0u64] == "hardened_clay_stained_blue"
+    let a = legacy_tex_candidates("terracotta")
+    assert a.len() == 1u64 && a.view_of()[0u64] == "hardened_clay"
+    let a = legacy_tex_candidates("white_carpet")
+    assert a.len() == 2u64 && a.view_of()[0u64] == "carpet_white" && a.view_of()[1u64] == "wool_colored_white"
+    let a = legacy_tex_candidates("red_stained_glass")
+    assert a.len() == 1u64 && a.view_of()[0u64] == "glass_red"
+    let a = legacy_tex_candidates("lime_concrete")
+    assert a.len() == 1u64 && a.view_of()[0u64] == "concrete_lime"
+    let a = legacy_tex_candidates("stone_bricks")
+    assert a.len() == 1u64 && a.view_of()[0u64] == "stonebrick"
+    let a = legacy_tex_candidates("mossy_stone_bricks")
+    assert a.len() == 1u64 && a.view_of()[0u64] == "stonebrick_mossy"
+    let a = legacy_tex_candidates("nether_bricks")
+    assert a.len() == 1u64 && a.view_of()[0u64] == "nether_brick"
+    let a = legacy_tex_candidates("short_grass")
+    assert a.len() == 1u64 && a.view_of()[0u64] == "tallgrass"
+    let a = legacy_tex_candidates("poppy")
+    assert a.len() == 1u64 && a.view_of()[0u64] == "flower_rose"
+    let a = legacy_tex_candidates("wheat_stage7")
+    assert a.len() == 1u64 && a.view_of()[0u64] == "wheat_stage_7"
+    let a = legacy_tex_candidates("torch")
+    assert a.len() == 1u64 && a.view_of()[0u64] == "torch_on"
+    let a = legacy_tex_candidates("water_still")
+    assert a.len() == 1u64 && a.view_of()[0u64] == "water_still"
+    let a = legacy_tex_candidates("quartz_pillar")
+    assert a.len() == 1u64 && a.view_of()[0u64] == "quartz_block_lines"
+    let a = legacy_tex_candidates("tall_grass_bottom")
+    assert a.len() == 1u64 && a.view_of()[0u64] == "double_plant_grass_bottom"
+    let a = legacy_tex_candidates("no_such_slot")
+    assert a.len() == 0u64
+}
+
+// ---------------------------------------------------------------------------
+// Synthesis
+// ---------------------------------------------------------------------------
+
+test "legacy augment: no-op on modern packs, forced mode still augments mixed packs" {
+    provide { std.sys.SystemFs } {
+        let pack = legacy_pack()
+        // Mixed pack carrying a modern textures/block marker + a blockstate -> Modern layout.
+        pack.add_memory("textures/block/stone.png", b"T:modern-stone")
+        pack.add_memory("blockstates/stone.json", b"{\"variants\":{\"\":\"minecraft:block/stone\"}}")
+        let names: [str; 2] = ["minecraft:stone", "minecraft:cobblestone"]
+        let before = pack.source_count()
+        let rep = augment_legacy_pack(mut pack, names)
+        assert rep.layout is .Modern
+        assert !rep.applied
+        assert rep.synthesized_models == 0u64
+        assert rep.missed.len() == 0u64
+        assert pack.source_count() == before
+
+        let forced = augment_legacy_pack_forced(mut pack, names)
+        assert forced.applied
+        assert forced.synthesized_blockstates == 2u64
+        assert forced.synthesized_models == 2u64
+        assert forced.missed.len() == 0u64
+        assert pack.source_count() == before + 1u64
+
+        // A modern pack with no legacy textures is untouched even in forced mode.
+        let modern = Pack.new()
+        modern.add_memory("blockstates/stone.json", b"{\"variants\":{}}")
+        let rep2 = augment_legacy_pack_forced(mut modern, names)
+        assert !rep2.applied
+        assert rep2.synthesized_models == 0u64
+    }
+}
+test "legacy augment synthesizes textures, models, blockstates and unmapped names" {
+    provide { std.sys.SystemFs } {
+        let pack = legacy_pack()
+        let names: [str; 16] = [
+            "minecraft:stone", "minecraft:grass_block", "minecraft:oak_planks",
+            "minecraft:spruce_log", "minecraft:blue_wool", "minecraft:oak_stairs",
+            "minecraft:stone_slab", "minecraft:glass", "minecraft:oak_leaves",
+            "minecraft:poppy", "minecraft:torch", "minecraft:oak_fence",
+            "minecraft:water", "minecraft:chest", "minecraft:oak_door",
+            "minecraft:stone",
+        ]
+        let rep = augment_legacy_pack(mut pack, names)
+        assert rep.layout is .Legacy
+        assert rep.applied
+        // 16 inputs with one duplicate and two unmapped -> 13 mapped blocks.
+        assert rep.missed.len() == 2u64
+        assert report_missed(rep, "minecraft:chest")
+        assert report_missed(rep, "minecraft:oak_door")
+        assert rep.synthesized_blockstates >= 13u64
+        assert rep.synthesized_models >= 20u64
+        assert rep.aliased_textures >= 14u64
+        // The added in-memory source turns the pack into a modern-layout pack.
+        assert pack.layout_kind() is .Modern
+
+        // Aliased texture bytes under the modern path.
+        assert tex_eq(pack, "block/stone", "T:stone")
+        assert tex_eq(pack, "block/oak_planks", "T:planks_oak")
+        assert tex_eq(pack, "block/blue_wool", "T:wool_colored_blue")
+        assert tex_eq(pack, "block/grass_block_top", "T:grass_top")
+        assert tex_eq(pack, "block/grass_block_side", "T:grass_side")
+        assert tex_eq(pack, "block/water_still", "T:water_still")
+
+        // Plain cube: 6 quads, single texture.
+        let bm = baked(pack, "minecraft:stone", "")
+        assert bm.quads.len() == 6u64
+        assert quad_texture(bm, 0u64) == "block/stone"
+        assert quad_texture(bm, 5u64) == "block/stone"
+        assert bm.quads.view_of()[1u64].tintindex == -1i32
+
+        // Oak planks via wood family.
+        let bm = baked(pack, "minecraft:oak_planks", "")
+        assert bm.quads.len() == 6u64
+        assert quad_texture(bm, 0u64) == "block/oak_planks"
+
+        // Grass block: tinted top, untinted pre-coloured side, dirt bottom.
+        let bm = baked(pack, "minecraft:grass_block", "snowy=false")
+        assert bm.quads.len() == 6u64
+        assert quad_texture(bm, 0u64) == "block/dirt"
+        assert quad_texture(bm, 1u64) == "block/grass_block_top"
+        assert bm.quads.view_of()[1u64].tintindex == 0i32
+        assert quad_texture(bm, 2u64) == "block/grass_block_side"
+        assert bm.quads.view_of()[2u64].tintindex == -1i32
+
+        // Leaves: tinted all over.
+        let bm = baked(pack, "minecraft:oak_leaves", "distance=1,persistent=false")
+        assert bm.quads.len() == 6u64
+        assert quad_texture(bm, 3u64) == "block/oak_leaves"
+        assert bm.quads.view_of()[0u64].tintindex == 0i32
+        assert bm.quads.view_of()[5u64].tintindex == 0i32
+
+        // Coloured wool.
+        let bm = baked(pack, "minecraft:blue_wool", "")
+        assert bm.quads.len() == 6u64
+        assert quad_texture(bm, 2u64) == "block/blue_wool"
+
+        // Logs with axis variants (no variant y/x rotation needed: geometry bakes per axis).
+        let bm = baked(pack, "minecraft:spruce_log", "axis=y")
+        assert bm.quads.len() == 6u64
+        assert quad_texture(bm, 0u64) == "block/spruce_log_top"
+        assert quad_texture(bm, 2u64) == "block/spruce_log"
+        let bmx = baked(pack, "minecraft:spruce_log", "axis=x")
+        assert bmx.quads.len() == 6u64
+        assert quad_texture(bmx, 0u64) == "block/spruce_log"
+        assert quad_texture(bmx, 4u64) == "block/spruce_log_top"
+        assert quad_texture(bmx, 5u64) == "block/spruce_log_top"
+
+        // Water: full cube state with level property.
+        let bm = baked(pack, "minecraft:water", "level=0")
+        assert bm.quads.len() == 6u64
+        assert quad_texture(bm, 0u64) == "block/water_still"
+        assert bm.quads.view_of()[0u64].tintindex == -1i32
+
+        // Glass pane falls back to a glass-textured cube (legacy states carry no connections).
+        let bm = baked(pack, "minecraft:glass", "")
+        assert quad_texture(bm, 0u64) == "block/glass"
+
+        // Unmapped blocks stay missing.
+        assert bake_state(pack, lgt_state("minecraft:chest", "")).is_none()
+        assert bake_state(pack, lgt_state("minecraft:oak_door", "facing=north,half=lower,hinge=left,open=false,powered=false")).is_none()
+    }
+}
+
+test "legacy augment: stairs, slabs, fence, cross plant and torch geometry bake with orientation" {
+    provide { std.sys.SystemFs } {
+        let pack = legacy_pack()
+        let names: [str; 5] = [
+            "minecraft:oak_stairs", "minecraft:stone_slab", "minecraft:oak_fence",
+            "minecraft:poppy", "minecraft:torch",
+        ]
+        let rep = augment_legacy_pack(mut pack, names)
+        assert rep.applied && rep.missed.len() == 0u64
+
+        // Bottom stairs facing east: slab element (6 faces) + step element (5 faces).
+        let bm = baked(pack, "minecraft:oak_stairs", "facing=east,half=bottom,shape=straight,waterlogged=false")
+        assert bm.quads.len() == 11u64
+        assert quad_texture(bm, 0u64) == "block/oak_planks"
+        // Step element faces start at quad 6 (up, north, south, east, west).
+        let up = bm.quads.view_of()[6u64]
+        assert up.face == FACE_UP
+        assert up.positions[0u64] == 0.5f32 && up.positions[4u64] == 1.0f32
+        // Facing north bottom: step occupies z 0..8 (0..0.5 block units).
+        let bm_n = baked(pack, "minecraft:oak_stairs", "facing=north,half=bottom,shape=straight,waterlogged=false")
+        assert bm_n.quads.len() == 11u64
+        let step_n = bm_n.quads.view_of()[6u64]
+        assert step_n.positions[2u64] <= 0.5f32
+        assert step_n.positions[8u64] <= 0.5f32
+        // Top half east: slab element is y 8..16, step is y 0..8.
+        let bm_t = baked(pack, "minecraft:oak_stairs", "facing=east,half=top,shape=straight,waterlogged=false")
+        assert bm_t.quads.len() == 11u64
+        assert bm_t.quads.view_of()[0u64].positions[1u64] == 0.5f32
+        assert bm_t.quads.view_of()[6u64].positions[1u64] == 0.0f32
+        // Inner/outer shape keys still bake (straight geometry approximation).
+        let bm_s = baked(pack, "minecraft:oak_stairs", "facing=west,half=bottom,shape=outer_left,waterlogged=false")
+        assert bm_s.quads.len() == 11u64
+
+        // Slabs: bottom/top/double, keys include waterlogged.
+        let bot = baked(pack, "minecraft:stone_slab", "type=bottom,waterlogged=false")
+        assert bot.quads.len() == 6u64
+        assert bot.quads.view_of()[0u64].positions[1u64] == 0.0f32
+        let top = baked(pack, "minecraft:stone_slab", "type=top,waterlogged=false")
+        assert top.quads.len() == 6u64
+        assert top.quads.view_of()[0u64].positions[1u64] == 0.5f32
+        assert quad_texture(top, 0u64) == "block/stone_slab_top"
+        assert quad_texture(top, 2u64) == "block/stone_slab_side"
+        let dbl = baked(pack, "minecraft:stone_slab", "type=double,waterlogged=false")
+        assert dbl.quads.len() == 6u64
+        assert dbl.quads.view_of()[1u64].positions[1u64] == 1.0f32
+
+        // Fence multipart: post (6 quads) + 4 arms x 2 bars x 5 faces = 46 quads.
+        let bm_f = baked(pack, "minecraft:oak_fence", "east=false,north=false,south=false,waterlogged=false,west=false")
+        assert bm_f.quads.len() == 46u64
+        assert quad_texture(bm_f, 0u64) == "block/oak_planks"
+
+        // Cross plant: two planes, two visible faces each = 4 quads.
+        let bm_p = baked(pack, "minecraft:poppy", "")
+        assert bm_p.quads.len() == 4u64
+        assert quad_texture(bm_p, 0u64) == "block/poppy"
+        assert bm_p.quads.view_of()[0u64].tintindex == -1i32
+        assert bm_p.quads.view_of()[0u64].uv[2u64] == 1.0f32
+
+        // Torch: post + two billboard planes = 6 quads.
+        let bm_t2 = baked(pack, "minecraft:torch", "")
+        assert bm_t2.quads.len() == 6u64
+        assert quad_texture(bm_t2, 0u64) == "block/torch"
+    }
+}
+
+test "legacy augment: missing legacy texture for a supported block reports it in missed" {
+    provide { std.sys.SystemFs } {
+        let pack = Pack.new()
+        pack.add_memory("textures/blocks/stone.png", b"T:stone")
+        // white_concrete / terracotta textures are absent from the 1.8.9 jar.
+        let names: [str; 3] = ["minecraft:stone", "minecraft:white_concrete", "minecraft:terracotta"]
+        let rep = augment_legacy_pack(mut pack, names)
+        assert rep.applied
+        assert rep.missed.len() == 2u64
+        assert report_missed(rep, "minecraft:white_concrete")
+        assert report_missed(rep, "minecraft:terracotta")
+        assert bake_state(pack, lgt_state("minecraft:stone", "")).is_some()
+        assert bake_state(pack, lgt_state("minecraft:white_concrete", "")).is_none()
+        assert pack.read("blockstates/white_concrete.json").is_none()
+    }
+}
+
+test "legacy augment: non-minecraft namespaces are ignored; duplicate names synthesize once" {
+    provide { std.sys.SystemFs } {
+        let pack = legacy_pack()
+        let names: [str; 4] = [
+            "mymod:stone", "minecraft:stone", "minecraft:stone", "minecraft:cobblestone",
+        ]
+        let rep = augment_legacy_pack(mut pack, names)
+        assert rep.applied
+        assert rep.missed.len() == 0u64
+        assert rep.synthesized_blockstates == 2u64
+        assert rep.synthesized_models == 2u64
+        assert rep.aliased_textures == 2u64
+    }
+}
+
+test "legacy layout + synthesis against the real 1.8.9 jar (skipped when absent)" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let path = "C:\\Users\\Abraham\\AppData\\Roaming\\.minecraft\\versions\\1.8.9\\1.8.9.jar"
+        let ex = std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }
+        if !ex { return }
+        let raw = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => return }
+        let pack = match Pack.from_jar(raw) {
+            .Ok(p) => p,
+            .Err(_) => {
+                assert false
+                return
+            },
+        }
+        assert pack.has_legacy_textures()
+        assert pack.layout_kind() is .Legacy
+        let names: [str; 14] = [
+            "minecraft:stone", "minecraft:grass_block", "minecraft:oak_planks", "minecraft:spruce_log",
+            "minecraft:blue_wool", "minecraft:oak_stairs", "minecraft:stone_slab", "minecraft:glass",
+            "minecraft:oak_leaves", "minecraft:poppy", "minecraft:torch", "minecraft:water",
+            "minecraft:white_concrete", "minecraft:chest",
+        ]
+        let rep = augment_legacy_pack(mut pack, names)
+        assert rep.applied
+        assert rep.missed.len() == 2u64
+        assert report_missed(rep, "minecraft:white_concrete")
+        assert report_missed(rep, "minecraft:chest")
+        assert rep.synthesized_blockstates == 12u64
+        match pack.read_texture("block/water_still") {
+            .Some(png) => assert png.len() > 100u64,
+            .None => assert false,
+        }
+        match pack.read_texture("block/oak_planks") {
+            .Some(png) => assert png.len() > 100u64,
+            .None => assert false,
+        }
+        assert baked(pack, "minecraft:oak_stairs", "facing=east,half=bottom,shape=straight,waterlogged=false").quads.len() == 11u64
+        assert baked(pack, "minecraft:grass_block", "snowy=false").quads.len() == 6u64
+    }
+}

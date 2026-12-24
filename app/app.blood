@@ -226,7 +226,11 @@ priv fn usage() -> str {
     s.push("             [--batch <outdir>] [--batch-recipes a,b,c] [--batch-size WxH] [--headless]\n")
     s.push("             [--clip cylinder,R|box,HW,HD] [--clip-y BOT,TOP] [--clip-center X Z] [--no-clip]\n")
     s.push("  --world DIR   render a Minecraft Java world around the player/spawn instead of the demo\n")
-    s.push("  --jar PATH    client jar with blockstates/models/textures (default: auto-detect)\n")
+    s.push("  --jar PATH    client jar with blockstates/models/textures (default: auto-detect;\n")
+    s.push("                legacy 1.8-1.12.2 worlds prefer the newest installed 1.x legacy jar)\n")
+    s.push("  --legacy-assets M  legacy (1.8-1.12.2) jar asset synthesis: auto (default: synthesize\n")
+    s.push("                when the pack has no blockstates and only textures/blocks), on (force\n")
+    s.push("                whenever legacy textures exist) or off (disable; legacy blocks fall back)\n")
     s.push("  --radius N    chunk radius around the pivot in world mode (default: 4, max: 8)\n")
     s.push("  --demo NAME   mesh (textured voxel scene) or gradient (first-light shader); without\n")
     s.push("                --world/--demo and with no usable last_world the app opens on the home screen\n")
@@ -506,8 +510,11 @@ priv fn newest_candidate_jar(versions_dir: str, prefix: str) -> Option<str> need
 }
 
 /// Resolves the client jar: `%APPDATA%\.minecraft\versions\<world version>\<world version>.jar`
-/// when present, else the newest `1.20*` jar, else any jar with that layout.
-priv fn resolve_world_jar(version_name: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+/// when present, else the newest jar of the same release series, else (legacy 1.8-1.12.2 worlds,
+/// `data_version < 1519`) the newest installed legacy-series jar (`1.12` -> `1.8`, so a 1.8.9
+/// world / series-less legacy version picks the 1.8.9 jar whose textures/blocks layout mcdata
+/// can synthesize), else the newest `1.20*` jar, else any jar with that layout.
+priv fn resolve_world_jar(version_name: str, data_version: i32) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
     let .Some(appdata) = std.sys.Env.var("APPDATA") else {
         return .None
     }
@@ -515,6 +522,7 @@ priv fn resolve_world_jar(version_name: str) -> Option<str> needs { std.sys.Fs, 
     if !jar_exists(versions_dir) {
         return .None
     }
+    let legacy_world: bool = data_version > 0i32 && data_version < anvil.DV_FLATTENED
     if version_name.len() > 0u64 && version_name != "unknown" {
         let exact_dir = std.path.join(versions_dir, version_name)
         let exact = std.path.join(exact_dir, "${version_name}.jar")
@@ -539,6 +547,18 @@ priv fn resolve_world_jar(version_name: str) -> Option<str> needs { std.sys.Fs, 
             if newest_candidate_jar(versions_dir, series) is .Some(p) {
                 return .Some(p)
             }
+        }
+    }
+    if legacy_world {
+        // Pre-flattening worlds: prefer the closest legacy-series jar (1.12 -> 1.8). Legacy
+        // jars ship no blockstates/models; mcdata synthesizes them from textures/blocks.
+        let legacy_series: [str; 5] = ["1.12", "1.11", "1.10", "1.9", "1.8"]
+        let li: u64 = 0u64
+        while li < 5u64 {
+            if newest_candidate_jar(versions_dir, legacy_series[li]) is .Some(p) {
+                return .Some(p)
+            }
+            li += 1u64
         }
     }
     if newest_candidate_jar(versions_dir, "1.20") is .Some(p) {
@@ -1832,6 +1852,13 @@ priv struct RegionState {
     tex_names: Vec<str>,
     /// Diorama clip region the current resources were built with (scans + mesher).
     clip: ClipRegion,
+    /// Legacy asset synthesis policy: 0 auto (legacy pack layout only), 1 on (forced whenever
+    /// legacy textures exist), 2 off (--legacy-assets).
+    legacy_assets: u8,
+    /// True once `load_region` ran the legacy augmenter for the current world's pack.
+    legacy_augmented: bool,
+    /// Load-report lines from the last legacy pack augmentation (empty for modern packs).
+    legacy_line: str,
 }
 
 /// Empty region state (bakes the empty registry once; the first `load_region` fills it).
@@ -1890,7 +1917,61 @@ priv fn RegionState.new(pack: mcdata.Pack) -> RegionState needs { std.sys.Fs } {
         state_counts: Vec.new<MatStateCount>(),
         tex_names: Vec.new<str>(),
         clip: ClipRegion.off(),
+        legacy_assets: 0u8,
+        legacy_augmented: false,
+        legacy_line: "",
     }
+}
+
+/// Legacy (1.8-1.12.2) asset-pack augmentation for the freshly interned registry. Returns the
+/// load-report lines to print (empty when the pack is modern, synthesis is off, or no legacy
+/// textures are present). `--legacy-assets auto` (0) only augments packs with the legacy layout
+/// (no blockstates + textures/blocks); `on` (1) forces synthesis whenever legacy textures exist.
+priv fn augment_pack_for_legacy(
+    mut pack: mcdata.Pack, registry: mcdata.BlockStateRegistry, mode: u8,
+) -> str needs { std.sys.Fs } {
+    if mode == 2u8 { return "" }
+    let layout = pack.layout_kind()
+    let forced: bool = mode == 1u8
+    if !forced && layout is .Modern { return "" }
+    if !pack.has_legacy_textures() { return "" }
+    let names: Vec<str> = []
+    let seen: Map<str, bool> = Map.new()
+    let n = registry.len()
+    let i: u64 = 0u64
+    while i < n {
+        match registry.get_view(i.to_u32()) {
+            .Some(st) => {
+                if !seen.contains(st.name) {
+                    seen.insert(st.name.clone(), true)
+                    names.push(st.name.clone())
+                }
+            },
+            .None => {},
+        }
+        i += 1u64
+    }
+    let rep: mcdata.LegacyReport = if forced {
+        mcdata.augment_legacy_pack_forced(mut pack, names.view_of())
+    } else {
+        mcdata.augment_legacy_pack(mut pack, names.view_of())
+    }
+    if !rep.applied { return "" }
+    let out: str = ""
+    out.push("assets: legacy pack layout (synthesized ${rep.synthesized_models} models, ${rep.aliased_textures} textures)\n")
+    out.push("legacy assets: 1.8-1.12 jar -> ${rep.synthesized_blockstates} blockstates, ${rep.synthesized_models} models, ${rep.aliased_textures} textures synthesized (${rep.missed.len()} unmapped names)\n")
+    if rep.missed.len() > 0u64 {
+        out.push("legacy unmapped: ")
+        let mi: u64 = 0u64
+        while mi < rep.missed.len() && mi < 12u64 {
+            if mi > 0u64 { out.push(", ") }
+            out.push(rep.missed.view_of()[mi].clone())
+            mi += 1u64
+        }
+        if rep.missed.len() > 12u64 { out.push(", ...") }
+        out.push("\n")
+    }
+    out
 }
 
 /// Loads the region of `rad` chunks around chunk `(center_cx, center_cz)` into `rs`: chunk
@@ -1900,7 +1981,7 @@ priv fn RegionState.new(pack: mcdata.Pack) -> RegionState needs { std.sys.Fs } {
 /// `pivot` caps the emissive light candidates near the camera focus. Returns Err(message) on
 /// upload failure (partial GPU resources are cleaned up).
 priv fn load_region(
-    mut rs: RegionState, app: gpu.App, region_dir: str, pack: mcdata.Pack, tint_lookup: mesh.TintLookup,
+    mut rs: RegionState, app: gpu.App, region_dir: str, mut pack: mcdata.Pack, tint_lookup: mesh.TintLookup,
     regions: Vec<anvil.RegionFile>, center_cx: i32, center_cz: i32, rad: i32, pivot: [f32; 3],
     rules_in: [MaterialRule], clip: ClipRegion,
 ) -> Result<(), str> needs { std.sys.Fs, std.sys.Clock, std.mem.Arena, std.tasks.Tasks, gpu.Vx } {
@@ -1960,6 +2041,12 @@ priv fn load_region(
         }
     }
     rs.decode_ms = (std.sys.Clock.now() - t_dec) / 1_000_000u64
+    // Legacy 1.8-1.12.2 jars ship no blockstates/models: synthesize modern-format assets for the
+    // interned registry names into the pack (once per world, before the bake) when enabled.
+    if !rs.legacy_augmented {
+        rs.legacy_augmented = true
+        rs.legacy_line = augment_pack_for_legacy(mut pack, rs.registry, rs.legacy_assets)
+    }
     // Resolve material rules against the decoded chunks (connected rules with no captured
     // positions flood-fill from their seed), then build all region resources.
     rs.rules = resolve_material_rules(rules_in, rs.set, rs.registry)
@@ -2602,7 +2689,7 @@ priv fn home_assets_line(last_world: str) -> str needs { std.sys.Fs, std.sys.Env
         match lr {
             .Ok(info) => {
                 if info.version_name.len() > 0u64 {
-                    match resolve_world_jar(info.version_name) {
+                    match resolve_world_jar(info.version_name, info.data_version) {
                         .Some(j) => {
                             found = true
                             path = j
@@ -2615,7 +2702,7 @@ priv fn home_assets_line(last_world: str) -> str needs { std.sys.Fs, std.sys.Env
         }
     }
     if !found {
-        match resolve_world_jar("") {
+        match resolve_world_jar("", 0i32) {
             .Some(j) => {
                 found = true
                 path = j
@@ -2712,7 +2799,7 @@ priv fn prepare_world(picked: str, jar_override: str) -> Result<PreparedWorld, s
         if !jar_exists(jar_override) { return .Err("jar not found: ${jar_override}") }
         jar = jar_override.clone()
     } else {
-        match resolve_world_jar(info.version_name) {
+        match resolve_world_jar(info.version_name, info.data_version) {
             .Some(p) => { jar = p },
             .None => {
                 return .Err("could not find a client jar under %APPDATA%\\.minecraft\\versions (pass --jar <path>)")
@@ -2807,8 +2894,11 @@ priv fn commit_world(
     let rad: i32 = opts.radius
     let light_pivot: [f32; 3] = if opts.has_fly { [opts.fly_x, opts.fly_y, opts.fly_z] } else { q.pivot }
     let t_load = std.sys.Clock.now()
+    // Fresh world: allow the legacy asset augmenter to run once against the new pack.
+    rs.legacy_augmented = false
+    rs.legacy_line = ""
     match load_region(
-        mut rs, app, pw.region_dir, pw.pack, pw.tints, pw.regions, region_cx, region_cz, rad, light_pivot,
+        mut rs, app, pw.region_dir, mut pw.pack, pw.tints, pw.regions, region_cx, region_cz, rad, light_pivot,
         q.mat_rules.view_of(), q.clip_region(),
     ) {
         .Ok(_) => {},
@@ -2823,6 +2913,9 @@ priv fn commit_world(
     let pzs = "${q.pivot[2u64]}"
     report.push("world: ${world_name} (${info.version_name})  root: ${pw.root}\n")
     report.push("jar: ${pw.jar}\n")
+    if rs.legacy_line.len() > 0u64 {
+        report.push(rs.legacy_line)
+    }
     report.push("pivot: (${pxs}, ${pys}, ${pzs}) ${pivot_src}, region chunk (${region_cx}, ${region_cz})\n")
     report.push("chunks: ${rs.chunks_loaded} loaded, ${rs.chunks_meshed} meshed (radius ${rad})\n")
     report.push("sections: ${rs.sections} total, ${rs.nonempty} non-empty\n")
@@ -3103,6 +3196,8 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     let world_mode: bool = false
     let home_flag: bool = false
     let jar_arg: str = ""
+    // Legacy asset synthesis policy: 0 auto (legacy layout only), 1 on, 2 off.
+    let legacy_assets_mode: u8 = 0u8
     let radius: i64 = 4i64
     let adapter_index: i32 = -1i32
     let want_w: u32 = DEFAULT_W
@@ -3257,6 +3352,19 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             ai += 1u64
         } else if a == "--jar" && ai + 1u64 < args.len() {
             jar_arg = args[ai + 1u64].clone()
+            ai += 1u64
+        } else if a == "--legacy-assets" && ai + 1u64 < args.len() {
+            let lv: str = std.text.lower(args[ai + 1u64])
+            if lv == "auto" {
+                legacy_assets_mode = 0u8
+            } else if lv == "on" || lv == "1" || lv == "true" {
+                legacy_assets_mode = 1u8
+            } else if lv == "off" || lv == "0" || lv == "false" {
+                legacy_assets_mode = 2u8
+            } else {
+                let _ = write_out("error: --legacy-assets expects 'auto', 'on' or 'off'\n")
+                return 2u8
+            }
             ai += 1u64
         } else if a == "--radius" && ai + 1u64 < args.len() {
             let v = parse_i64(args[ai + 1u64]) ?? -1i64
@@ -4578,6 +4686,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     let tint_lookup: mesh.TintLookup = mesh.TintLookup.from_tints(mcdata.Tints.from_pack(pack))
     let regions: Vec<anvil.RegionFile> = Vec.new<anvil.RegionFile>()
     let rs: RegionState = RegionState.new(pack)
+    rs.legacy_assets = legacy_assets_mode
     let world_pivot: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
     let region_cx: i32 = 0i32
     let region_cz: i32 = 0i32
@@ -5124,7 +5233,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 .Some(nc) => {
                     let t_rl = std.sys.Clock.now()
                     let lr = load_region(
-                        mut rs, app, region_dir, pack, tint_lookup, regions, nc.0, nc.1,
+                        mut rs, app, region_dir, mut pack, tint_lookup, regions, nc.0, nc.1,
                         radius.to_i32(), focus, q.mat_rules.view_of(), q.clip_region(),
                     )
                     let rl_ms: u64 = (std.sys.Clock.now() - t_rl) / 1_000_000u64

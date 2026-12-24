@@ -1,0 +1,1756 @@
+/// Legacy (1.8-1.12.2) asset-pack layout detection and in-memory synthesis.
+///
+/// Legacy client jars use the `textures/blocks/*.png` layout (legacy names such as `planks_oak`,
+/// `leaves_big_oak`, `wool_colored_silver`, plus 1.8.9's old-style blockstates/models keyed on the
+/// pre-flattening block names). The modern renderer bakes modern-name JSON blockstates/models and
+/// resolves `textures/block/<name>.png`, so a legacy world loaded from the 1.8.9 jar falls back to
+/// the magenta checker for the renamed blocks (grass_block, stone_bricks, oak_log, ...).
+///
+/// `augment_legacy_pack` detects the layout (`Legacy` when `textures/blocks/*.png` exists without
+/// the modern `textures/block/*.png` layout, `Modern` when modern blockstates/textures exist) and,
+/// when Legacy, synthesizes modern-format assets into one extra in-memory pack source that
+/// overrides the jar: aliased texture PNGs under `textures/block/<modern slot>.png`, blockstate
+/// JSON per world block name, and full-geometry model JSON (mcdata ignores blockstate variant
+/// `x`/`y`/`z` rotations, so every orientation is baked into its own model). Names with no mapping
+/// are reported in `LegacyReport.missed` and left to the usual missing-model fallback.
+///
+/// Supported families: full cubes (terrain, ores, mineral blocks, brick/stone/quartz/purpur/
+/// prismarine variants, 16-colour wool/terracotta/concrete/stained glass/carpet/glazed
+/// terracotta), wood species (planks, logs with axis, leaves, saplings, stairs, slabs, fences,
+/// fence gates), grass/mycelium/podzol, sandstone/quartz columns, bookshelf/crafting table/
+/// furnace/TNT/melons/pumpkins/redstone lamp/farmland, snow layers, torches/redstone torches,
+/// cross plants/flowers/saplings/crops/double plants, vines, lily pads, water/lava/fire, ice,
+/// glass panes/iron bars (as textured cubes - legacy states carry no connection properties),
+/// walls (posts). Technical/block-entity blocks (doors, chests, signs, banners, skulls, rails,
+/// redstone, pistons, buttons, beds, ...) stay unmapped.
+namespace mcdata
+
+@derive(Eq, Show, Copy)
+pub enum LayoutKind {
+    Modern,
+    Legacy,
+    Unknown,
+}
+
+/// Result of one `augment_legacy_pack` call.
+pub struct LegacyReport {
+    pub layout: LayoutKind,
+    /// True when legacy assets were synthesized into the pack.
+    pub applied: bool,
+    pub synthesized_models: u64,
+    pub synthesized_blockstates: u64,
+    pub aliased_textures: u64,
+    /// Block names (canonical `minecraft:<path>`) present in the input with no legacy mapping.
+    pub missed: Vec<str>,
+}
+
+/// True when the pack contains at least one `assets/minecraft/textures/block/*.png` entry (the
+/// post-1.13 flat texture layout; legacy jars use `textures/blocks/`).
+pub fn pack_has_modern_textures(pack: Pack) -> bool needs { std.sys.Fs } {
+    let tex = pack.list_paths("assets/minecraft/textures/block/")
+    let i: u64 = 0u64
+    while i < tex.len() {
+        if tex[i].ends_with(".png") {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Legacy when the pack ships `textures/blocks/*.png` and no modern `textures/block/*.png`
+/// (the 1.8-1.12.2 jar layout: even though 1.8.9+ jars contain old-style blockstates/models,
+/// they use legacy names/textures and no `textures/block/`), Modern when it has modern
+/// `textures/block/*.png` or any blockstates without legacy textures, Unknown otherwise.
+pub fn pack_layout_kind(pack: Pack) -> LayoutKind needs { std.sys.Fs } {
+    let legacy_tex = pack_has_legacy_textures(pack)
+    if legacy_tex && !pack_has_modern_textures(pack) {
+        return .Legacy
+    }
+    let bs = pack.list_paths("assets/minecraft/blockstates/")
+    let i: u64 = 0u64
+    while i < bs.len() {
+        if bs[i].ends_with(".json") {
+            return .Modern
+        }
+        i += 1u64
+    }
+    if legacy_tex {
+        return .Legacy
+    }
+    .Unknown
+}
+
+/// True when the pack contains at least one `assets/minecraft/textures/blocks/*.png` entry.
+pub fn pack_has_legacy_textures(pack: Pack) -> bool needs { std.sys.Fs } {
+    let tex = pack.list_paths("assets/minecraft/textures/blocks/")
+    let i: u64 = 0u64
+    while i < tex.len() {
+        if tex[i].ends_with(".png") {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+pub fn Pack.layout_kind(pack: Pack) -> LayoutKind needs { std.sys.Fs } {
+    pack_layout_kind(pack)
+}
+
+pub fn Pack.has_legacy_textures(pack: Pack) -> bool needs { std.sys.Fs } {
+    pack_has_legacy_textures(pack)
+}
+
+// ---------------------------------------------------------------------------
+// Texture aliases (modern texture slot -> legacy textures/blocks/<file>.png)
+// ---------------------------------------------------------------------------
+
+priv fn is_colour(c: str) -> bool {
+    let names: [str; 16] = [
+        "white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray",
+        "light_gray", "cyan", "purple", "blue", "brown", "green", "red", "black",
+    ]
+    let i: u64 = 0u64
+    while i < 16u64 {
+        if c == names[i] { return true }
+        i += 1u64
+    }
+    false
+}
+
+/// Legacy colour suffix (legacy files use `silver` for modern `light_gray`).
+priv fn legacy_colour(c: str) -> str {
+    if c == "light_gray" { "silver" } else { c.clone() }
+}
+
+/// Legacy wood suffix (`dark_oak` was `big_oak` in legacy filenames).
+priv fn legacy_wood(w: str) -> str {
+    if w == "dark_oak" { "big_oak" } else { w.clone() }
+}
+
+/// Legacy sapling suffix (`dark_oak` sapling was `roofed_oak`).
+priv fn legacy_sapling_wood(w: str) -> str {
+    if w == "dark_oak" { "roofed_oak" } else { w.clone() }
+}
+
+/// Splits `<wood>_<suffix>` for the six legacy wood species; `.None` otherwise.
+priv fn split_wood(block: str) -> Option<(str, str)> {
+    let woods: [str; 6] = ["oak", "spruce", "birch", "jungle", "acacia", "dark_oak"]
+    let i: u64 = 0u64
+    while i < 6u64 {
+        let w = woods[i]
+        let wl: u64 = w.len()
+        if block.len() > wl + 1u64 && block.starts_with(w) && block.byte(wl) == 95u8 {
+            let suffix: str = block[wl + 1u64..block.len()].clone()
+            return .Some((w.clone(), suffix))
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// Colour prefix of `<colour><suffix>` when the prefix is one of the 16 Minecraft colours.
+priv fn colour_prefix(block: str, suffix: str) -> Option<str> {
+    if !block.ends_with(suffix) || block.len() <= suffix.len() {
+        return .None
+    }
+    let cut: u64 = block.len() - suffix.len()
+    let c: str = block[0u64..cut].clone()
+    if is_colour(c) {
+        .Some(c)
+    } else {
+        .None
+    }
+}
+
+priv fn one(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    out.push(s.clone())
+    out
+}
+
+/// Candidate legacy filenames (without path/extension) for a modern texture slot, in priority
+/// order. Empty when the slot has no legacy mapping.
+pub fn legacy_tex_candidates(slot: str) -> Vec<str> {
+    // 16-colour families.
+    if colour_prefix(slot, "_wool") is .Some(c) {
+        return one("wool_colored_${legacy_colour(c)}")
+    }
+    if colour_prefix(slot, "_carpet") is .Some(c) {
+        let out: Vec<str> = []
+        out.push("carpet_${legacy_colour(c)}")
+        out.push("wool_colored_${legacy_colour(c)}")
+        return out
+    }
+    if colour_prefix(slot, "_terracotta") is .Some(c) {
+        return one("hardened_clay_stained_${legacy_colour(c)}")
+    }
+    if colour_prefix(slot, "_concrete_powder") is .Some(c) {
+        return one("concrete_powder_${legacy_colour(c)}")
+    }
+    if colour_prefix(slot, "_concrete") is .Some(c) {
+        return one("concrete_${legacy_colour(c)}")
+    }
+    if colour_prefix(slot, "_stained_glass") is .Some(c) {
+        return one("glass_${legacy_colour(c)}")
+    }
+    if colour_prefix(slot, "_glazed_terracotta") is .Some(c) {
+        let out: Vec<str> = []
+        out.push("glazed_terracotta_${legacy_colour(c)}")
+        out.push("${legacy_colour(c)}_glazed_terracotta")
+        return out
+    }
+    // Wood families (legacy is suffix-coloured: planks_oak, log_oak, leaves_big_oak, ...).
+    match split_wood(slot) {
+        .Some(ws) => {
+            let (w, suffix) = ws
+            if suffix == "planks" { return one("planks_${legacy_wood(w)}") }
+            if suffix == "log" { return one("log_${legacy_wood(w)}") }
+            if suffix == "log_top" { return one("log_${legacy_wood(w)}_top") }
+            if suffix == "leaves" { return one("leaves_${legacy_wood(w)}") }
+            if suffix == "sapling" { return one("sapling_${legacy_sapling_wood(w)}") }
+        },
+        .None => {},
+    }
+    // Explicit modern -> legacy texture table.
+    if slot == "stone" { return one("stone") }
+    if slot == "granite" { return one("stone_granite") }
+    if slot == "polished_granite" { return one("stone_granite_smooth") }
+    if slot == "diorite" { return one("stone_diorite") }
+    if slot == "polished_diorite" { return one("stone_diorite_smooth") }
+    if slot == "andesite" { return one("stone_andesite") }
+    if slot == "polished_andesite" { return one("stone_andesite_smooth") }
+    if slot == "cobblestone" { return one("cobblestone") }
+    if slot == "mossy_cobblestone" { return one("cobblestone_mossy") }
+    if slot == "dirt" { return one("dirt") }
+    if slot == "coarse_dirt" { return one("coarse_dirt") }
+    if slot == "podzol_top" { return one("dirt_podzol_top") }
+    if slot == "podzol_side" { return one("dirt_podzol_side") }
+    if slot == "grass_block_top" { return one("grass_top") }
+    if slot == "grass_block_side" { return one("grass_side") }
+    if slot == "mycelium_top" { return one("mycelium_top") }
+    if slot == "mycelium_side" { return one("mycelium_side") }
+    if slot == "bedrock" { return one("bedrock") }
+    if slot == "sand" { return one("sand") }
+    if slot == "red_sand" { return one("red_sand") }
+    if slot == "gravel" { return one("gravel") }
+    if slot == "clay" { return one("clay") }
+    if slot == "snow" { return one("snow") }
+    if slot == "ice" { return one("ice") }
+    if slot == "packed_ice" { return one("ice_packed") }
+    if slot == "frosted_ice" {
+        let out: Vec<str> = []
+        out.push("frosted_ice_0")
+        out.push("frosted_ice")
+        return out
+    }
+    if slot == "glass" { return one("glass") }
+    if slot == "glass_pane_top" { return one("glass_pane_top") }
+    if slot == "iron_bars" { return one("iron_bars") }
+    if slot == "glowstone" { return one("glowstone") }
+    if slot == "sea_lantern" { return one("sea_lantern") }
+    if slot == "obsidian" { return one("obsidian") }
+    if slot == "netherrack" { return one("netherrack") }
+    if slot == "soul_sand" { return one("soul_sand") }
+    if slot == "end_stone" { return one("end_stone") }
+    if slot == "end_stone_bricks" {
+        let out: Vec<str> = []
+        out.push("end_bricks")
+        out.push("end_stone_bricks")
+        return out
+    }
+    if slot == "bricks" { return one("brick") }
+    if slot == "stone_bricks" { return one("stonebrick") }
+    if slot == "mossy_stone_bricks" { return one("stonebrick_mossy") }
+    if slot == "cracked_stone_bricks" { return one("stonebrick_cracked") }
+    if slot == "chiseled_stone_bricks" { return one("stonebrick_carved") }
+    if slot == "nether_bricks" { return one("nether_brick") }
+    if slot == "red_nether_bricks" { return one("red_nether_brick") }
+    if slot == "nether_wart_block" { return one("nether_wart_block") }
+    if slot == "magma_block" { return one("magma") }
+    if slot == "bone_block_side" { return one("bone_block_side") }
+    if slot == "bone_block_top" { return one("bone_block_top") }
+    if slot == "coal_block" { return one("coal_block") }
+    if slot == "coal_ore" { return one("coal_ore") }
+    if slot == "iron_ore" { return one("iron_ore") }
+    if slot == "iron_block" { return one("iron_block") }
+    if slot == "gold_ore" { return one("gold_ore") }
+    if slot == "gold_block" { return one("gold_block") }
+    if slot == "diamond_ore" { return one("diamond_ore") }
+    if slot == "diamond_block" { return one("diamond_block") }
+    if slot == "emerald_ore" { return one("emerald_ore") }
+    if slot == "emerald_block" { return one("emerald_block") }
+    if slot == "lapis_ore" { return one("lapis_ore") }
+    if slot == "lapis_block" { return one("lapis_block") }
+    if slot == "redstone_ore" { return one("redstone_ore") }
+    if slot == "redstone_block" { return one("redstone_block") }
+    if slot == "nether_quartz_ore" { return one("quartz_ore") }
+    if slot == "quartz_block_side" { return one("quartz_block_side") }
+    if slot == "quartz_block_top" { return one("quartz_block_top") }
+    if slot == "quartz_block_bottom" { return one("quartz_block_bottom") }
+    if slot == "quartz_block_chiseled" { return one("quartz_block_chiseled") }
+    if slot == "quartz_block_chiseled_top" { return one("quartz_block_chiseled_top") }
+    if slot == "quartz_pillar" { return one("quartz_block_lines") }
+    if slot == "quartz_pillar_top" { return one("quartz_block_lines_top") }
+    if slot == "purpur_block" { return one("purpur_block") }
+    if slot == "purpur_pillar" { return one("purpur_pillar") }
+    if slot == "purpur_pillar_top" { return one("purpur_pillar_top") }
+    if slot == "prismarine" { return one("prismarine_rough") }
+    if slot == "prismarine_bricks" { return one("prismarine_bricks") }
+    if slot == "dark_prismarine" { return one("prismarine_dark") }
+    if slot == "sponge" { return one("sponge") }
+    if slot == "wet_sponge" { return one("sponge_wet") }
+    if slot == "melon_side" { return one("melon_side") }
+    if slot == "melon_top" { return one("melon_top") }
+    if slot == "pumpkin_side" { return one("pumpkin_side") }
+    if slot == "pumpkin_top" { return one("pumpkin_top") }
+    if slot == "carved_pumpkin" { return one("pumpkin_face_off") }
+    if slot == "jack_o_lantern" { return one("pumpkin_face_on") }
+    if slot == "tnt_side" { return one("tnt_side") }
+    if slot == "tnt_top" { return one("tnt_top") }
+    if slot == "tnt_bottom" { return one("tnt_bottom") }
+    if slot == "bookshelf" { return one("bookshelf") }
+    if slot == "crafting_table_top" { return one("crafting_table_top") }
+    if slot == "crafting_table_side" { return one("crafting_table_side") }
+    if slot == "crafting_table_front" { return one("crafting_table_front") }
+    if slot == "furnace_top" { return one("furnace_top") }
+    if slot == "furnace_side" { return one("furnace_side") }
+    if slot == "furnace_front" { return one("furnace_front_off") }
+    if slot == "furnace_front_on" { return one("furnace_front_on") }
+    if slot == "redstone_lamp" { return one("redstone_lamp_off") }
+    if slot == "redstone_lamp_on" { return one("redstone_lamp_on") }
+    if slot == "farmland" { return one("farmland_dry") }
+    if slot == "farmland_moist" { return one("farmland_wet") }
+    if slot == "cactus_side" { return one("cactus_side") }
+    if slot == "cactus_top" { return one("cactus_top") }
+    if slot == "cactus_bottom" { return one("cactus_bottom") }
+    if slot == "sandstone_top" { return one("sandstone_top") }
+    if slot == "sandstone_bottom" { return one("sandstone_bottom") }
+    if slot == "sandstone" { return one("sandstone_normal") }
+    if slot == "chiseled_sandstone" { return one("sandstone_carved") }
+    if slot == "cut_sandstone" { return one("sandstone_smooth") }
+    if slot == "red_sandstone_top" { return one("red_sandstone_top") }
+    if slot == "red_sandstone_bottom" { return one("red_sandstone_bottom") }
+    if slot == "red_sandstone" { return one("red_sandstone_normal") }
+    if slot == "chiseled_red_sandstone" { return one("red_sandstone_carved") }
+    if slot == "cut_red_sandstone" { return one("red_sandstone_smooth") }
+    if slot == "stone_slab_top" { return one("stone_slab_top") }
+    if slot == "stone_slab_side" { return one("stone_slab_side") }
+    if slot == "hay_block_side" { return one("hay_block_side") }
+    if slot == "hay_block_top" { return one("hay_block_top") }
+    if slot == "water_still" { return one("water_still") }
+    if slot == "lava_still" { return one("lava_still") }
+    if slot == "fire_0" { return one("fire_layer_0") }
+    if slot == "torch" { return one("torch_on") }
+    if slot == "redstone_torch" { return one("redstone_torch_on") }
+    if slot == "redstone_torch_off" { return one("redstone_torch_off") }
+    if slot == "portal" { return one("portal") }
+    if slot == "slime_block" { return one("slime") }
+    if slot == "dragon_egg" { return one("dragon_egg") }
+    if slot == "terracotta" { return one("hardened_clay") }
+    // Plants / flowers / crops (legacy textures/blocks names).
+    if slot == "short_grass" { return one("tallgrass") }
+    if slot == "fern" { return one("fern") }
+    if slot == "dead_bush" { return one("deadbush") }
+    if slot == "poppy" { return one("flower_rose") }
+    if slot == "dandelion" { return one("flower_dandelion") }
+    if slot == "blue_orchid" { return one("flower_blue_orchid") }
+    if slot == "allium" { return one("flower_allium") }
+    if slot == "azure_bluet" { return one("flower_houstonia") }
+    if slot == "red_tulip" { return one("flower_tulip_red") }
+    if slot == "orange_tulip" { return one("flower_tulip_orange") }
+    if slot == "white_tulip" { return one("flower_tulip_white") }
+    if slot == "pink_tulip" { return one("flower_tulip_pink") }
+    if slot == "oxeye_daisy" { return one("flower_oxeye_daisy") }
+    if slot == "brown_mushroom" { return one("mushroom_brown") }
+    if slot == "red_mushroom" { return one("mushroom_red") }
+    if slot == "sugar_cane" { return one("reeds") }
+    if slot == "lily_pad" { return one("waterlily") }
+    if slot == "vine" { return one("vine") }
+    if slot == "pumpkin_stem_disconnected" { return one("pumpkin_stem_disconnected") }
+    if slot == "melon_stem_disconnected" { return one("melon_stem_disconnected") }
+    if slot == "wheat_stage0" { return one("wheat_stage_0") }
+    if slot == "wheat_stage1" { return one("wheat_stage_1") }
+    if slot == "wheat_stage2" { return one("wheat_stage_2") }
+    if slot == "wheat_stage3" { return one("wheat_stage_3") }
+    if slot == "wheat_stage4" { return one("wheat_stage_4") }
+    if slot == "wheat_stage5" { return one("wheat_stage_5") }
+    if slot == "wheat_stage6" { return one("wheat_stage_6") }
+    if slot == "wheat_stage7" { return one("wheat_stage_7") }
+    if slot == "carrots_stage0" { return one("carrots_stage_0") }
+    if slot == "carrots_stage1" { return one("carrots_stage_1") }
+    if slot == "carrots_stage2" { return one("carrots_stage_2") }
+    if slot == "carrots_stage3" { return one("carrots_stage_3") }
+    if slot == "potatoes_stage0" { return one("potatoes_stage_0") }
+    if slot == "potatoes_stage1" { return one("potatoes_stage_1") }
+    if slot == "potatoes_stage2" { return one("potatoes_stage_2") }
+    if slot == "potatoes_stage3" { return one("potatoes_stage_3") }
+    if slot == "beetroots_stage0" { return one("beetroots_stage_0") }
+    if slot == "beetroots_stage1" { return one("beetroots_stage_1") }
+    if slot == "beetroots_stage2" { return one("beetroots_stage_2") }
+    if slot == "beetroots_stage3" { return one("beetroots_stage_3") }
+    if slot == "nether_wart_stage0" { return one("nether_wart_stage_0") }
+    if slot == "nether_wart_stage1" { return one("nether_wart_stage_1") }
+    if slot == "nether_wart_stage2" { return one("nether_wart_stage_2") }
+    if slot == "tall_grass_bottom" { return one("double_plant_grass_bottom") }
+    if slot == "tall_grass_top" { return one("double_plant_grass_top") }
+    if slot == "large_fern_bottom" { return one("double_plant_fern_bottom") }
+    if slot == "large_fern_top" { return one("double_plant_fern_top") }
+    if slot == "sunflower_bottom" { return one("double_plant_sunflower_bottom") }
+    if slot == "sunflower_top" { return one("double_plant_sunflower_top") }
+    if slot == "lilac_bottom" { return one("double_plant_syringa_bottom") }
+    if slot == "lilac_top" { return one("double_plant_syringa_top") }
+    if slot == "rose_bush_bottom" { return one("double_plant_rose_bottom") }
+    if slot == "rose_bush_top" { return one("double_plant_rose_top") }
+    if slot == "peony_bottom" { return one("double_plant_paeonia_bottom") }
+    if slot == "peony_top" { return one("double_plant_paeonia_top") }
+    Vec.new<str>()
+}
+
+// ---------------------------------------------------------------------------
+// Model JSON builders (full geometry, no reliance on variant rotation)
+
+/// Three texture slots grouped so adjacent str parameters cannot be transposed at call sites.
+priv struct Tex3 {
+    pub a: str,
+    pub b: str,
+    pub c: str,
+}
+
+priv fn t3(a: str, b: str, c: str) -> Tex3 {
+    Tex3 { a: a.clone(), b: b.clone(), c: c.clone() }
+}
+
+// ---------------------------------------------------------------------------
+
+priv fn face_entry(tex: str, cull: str) -> str {
+    if cull.len() > 0u64 {
+        "{\"texture\":\"${tex}\",\"cullface\":\"${cull}\"}"
+    } else {
+        "{\"texture\":\"${tex}\"}"
+    }
+}
+
+priv fn face_entry_tint(tex: str, cull: str, tint: bool) -> str {
+    if tint && cull.len() > 0u64 {
+        "{\"texture\":\"${tex}\",\"tintindex\":0,\"cullface\":\"${cull}\"}"
+    } else if tint {
+        "{\"texture\":\"${tex}\",\"tintindex\":0}"
+    } else {
+        face_entry(tex, cull)
+    }
+}
+
+priv fn push_face(mut s: str, mut count: u64, face: str, tex: str, cull: str) {
+    if count > 0u64 { s.push(",") }
+    s.push("\"${face}\":${face_entry(tex, cull)}")
+    count += 1u64
+}
+
+/// Full 0..16 cube: six face textures in `[down, up, north, south, west, east]` order, tint and
+/// cullface masks with bit i for face i (0=down, 1=up, 2=north, 3=south, 4=west, 5=east).
+priv fn json_cube6(texs: [str; 6], tint_mask: u64, cull_mask: u64) -> str {
+    let names: [str; 6] = ["down", "up", "north", "south", "west", "east"]
+    let s: str = "{\"textures\":{"
+    let i: u64 = 0u64
+    while i < 6u64 {
+        if i > 0u64 { s.push(",") }
+        s.push("\"${names[i]}\":\"${texs[i]}\"")
+        i += 1u64
+    }
+    s.push("},\"elements\":[{\"from\":[0,0,0],\"to\":[16,16,16],\"faces\":{")
+    i = 0u64
+    while i < 6u64 {
+        if i > 0u64 { s.push(",") }
+        let bit: u64 = 1u64 << i
+        let cull: str = if (cull_mask & bit) != 0u64 { names[i].clone() } else { "" }
+        s.push("\"${names[i]}\":")
+        s.push(face_entry_tint("#${names[i]}", cull, (tint_mask & bit) != 0u64))
+        i += 1u64
+    }
+    s.push("}}]}")
+    s
+}
+
+priv fn json_cube_all(tex: str, tint_all: bool) -> str {
+    let texs: [str; 6] = [tex.clone(), tex.clone(), tex.clone(), tex.clone(), tex.clone(), tex.clone()]
+    json_cube6(texs, if tint_all { 63u64 } else { 0u64 }, 63u64)
+}
+
+priv fn json_bottom_top(top: str, side: str, bottom: str, tint_up: bool) -> str {
+    let texs: [str; 6] = [bottom.clone(), top.clone(), side.clone(), side.clone(), side.clone(), side.clone()]
+    json_cube6(texs, if tint_up { 2u64 } else { 0u64 }, 63u64)
+}
+
+priv fn facing_cube_texs(facing: str, ft: Tex3, bottom: str) -> [str; 6] {
+    if facing == "north" { return [bottom.clone(), ft.c.clone(), ft.a.clone(), ft.b.clone(), ft.b.clone(), ft.b.clone()] }
+    if facing == "south" { return [bottom.clone(), ft.c.clone(), ft.b.clone(), ft.a.clone(), ft.b.clone(), ft.b.clone()] }
+    if facing == "west" { return [bottom.clone(), ft.c.clone(), ft.b.clone(), ft.b.clone(), ft.a.clone(), ft.b.clone()] }
+    [bottom.clone(), ft.c.clone(), ft.b.clone(), ft.b.clone(), ft.b.clone(), ft.a.clone()]
+}
+
+/// Column block with axis variants (logs, hay, bone, quartz/purpur pillars): `end` on the faces
+/// perpendicular to the axis, `side` (bark) on the others.
+priv fn json_log(axis: str, side: str, end: str) -> str {
+    if axis == "x" {
+        let texs: [str; 6] = [side.clone(), side.clone(), side.clone(), side.clone(), end.clone(), end.clone()]
+        return json_cube6(texs, 0u64, 63u64)
+    }
+    if axis == "z" {
+        let texs: [str; 6] = [side.clone(), side.clone(), end.clone(), end.clone(), side.clone(), side.clone()]
+        return json_cube6(texs, 0u64, 63u64)
+    }
+    let texs: [str; 6] = [end.clone(), end.clone(), side.clone(), side.clone(), side.clone(), side.clone()]
+    json_cube6(texs, 0u64, 63u64)
+}
+
+priv fn el_box(x1: u64, y1: u64, z1: u64, x2: u64, y2: u64, z2: u64, faces: str) -> str {
+    "{\"from\":[${x1},${y1},${z1}],\"to\":[${x2},${y2},${z2}],\"faces\":{${faces}}}"
+}
+
+/// Stairs: two elements (half slab + step on the facing side), geometry baked per facing/half.
+priv fn json_stairs(facing: str, top_half: bool, side: str, top: str, bottom: str) -> str {
+    let head: str = "{\"textures\":{\"side\":\"${side}\",\"top\":\"${top}\",\"bottom\":\"${bottom}\"},\"elements\":["
+    let e1: str = ""
+    let e2: str = ""
+    if !top_half {
+        let f: str = ""
+        let c: u64 = 0u64
+        push_face(mut f, mut c, "down", "#bottom", "down")
+        push_face(mut f, mut c, "up", "#top", "")
+        push_face(mut f, mut c, "north", "#side", "north")
+        push_face(mut f, mut c, "south", "#side", "south")
+        push_face(mut f, mut c, "west", "#side", "west")
+        push_face(mut f, mut c, "east", "#side", "east")
+        e1 = el_box(0u64, 0u64, 0u64, 16u64, 8u64, 16u64, f)
+        let f2: str = ""
+        let c2: u64 = 0u64
+        if facing == "north" {
+            push_face(mut f2, mut c2, "up", "#top", "up")
+            push_face(mut f2, mut c2, "north", "#side", "north")
+            push_face(mut f2, mut c2, "west", "#side", "west")
+            push_face(mut f2, mut c2, "east", "#side", "east")
+            push_face(mut f2, mut c2, "south", "#side", "")
+            e2 = el_box(0u64, 8u64, 0u64, 16u64, 16u64, 8u64, f2)
+        } else if facing == "south" {
+            push_face(mut f2, mut c2, "up", "#top", "up")
+            push_face(mut f2, mut c2, "south", "#side", "south")
+            push_face(mut f2, mut c2, "west", "#side", "west")
+            push_face(mut f2, mut c2, "east", "#side", "east")
+            push_face(mut f2, mut c2, "north", "#side", "")
+            e2 = el_box(0u64, 8u64, 8u64, 16u64, 16u64, 16u64, f2)
+        } else if facing == "west" {
+            push_face(mut f2, mut c2, "up", "#top", "up")
+            push_face(mut f2, mut c2, "north", "#side", "north")
+            push_face(mut f2, mut c2, "south", "#side", "south")
+            push_face(mut f2, mut c2, "west", "#side", "west")
+            push_face(mut f2, mut c2, "east", "#side", "")
+            e2 = el_box(0u64, 8u64, 0u64, 8u64, 16u64, 16u64, f2)
+        } else {
+            push_face(mut f2, mut c2, "up", "#top", "up")
+            push_face(mut f2, mut c2, "north", "#side", "north")
+            push_face(mut f2, mut c2, "south", "#side", "south")
+            push_face(mut f2, mut c2, "east", "#side", "east")
+            push_face(mut f2, mut c2, "west", "#side", "")
+            e2 = el_box(8u64, 8u64, 0u64, 16u64, 16u64, 16u64, f2)
+        }
+    } else {
+        let f: str = ""
+        let c: u64 = 0u64
+        push_face(mut f, mut c, "down", "#bottom", "")
+        push_face(mut f, mut c, "up", "#top", "up")
+        push_face(mut f, mut c, "north", "#side", "north")
+        push_face(mut f, mut c, "south", "#side", "south")
+        push_face(mut f, mut c, "west", "#side", "west")
+        push_face(mut f, mut c, "east", "#side", "east")
+        e1 = el_box(0u64, 8u64, 0u64, 16u64, 16u64, 16u64, f)
+        let f2: str = ""
+        let c2: u64 = 0u64
+        if facing == "north" {
+            push_face(mut f2, mut c2, "down", "#bottom", "down")
+            push_face(mut f2, mut c2, "north", "#side", "north")
+            push_face(mut f2, mut c2, "west", "#side", "west")
+            push_face(mut f2, mut c2, "east", "#side", "east")
+            push_face(mut f2, mut c2, "south", "#side", "")
+            e2 = el_box(0u64, 0u64, 0u64, 16u64, 8u64, 8u64, f2)
+        } else if facing == "south" {
+            push_face(mut f2, mut c2, "down", "#bottom", "down")
+            push_face(mut f2, mut c2, "south", "#side", "south")
+            push_face(mut f2, mut c2, "west", "#side", "west")
+            push_face(mut f2, mut c2, "east", "#side", "east")
+            push_face(mut f2, mut c2, "north", "#side", "")
+            e2 = el_box(0u64, 0u64, 8u64, 16u64, 8u64, 16u64, f2)
+        } else if facing == "west" {
+            push_face(mut f2, mut c2, "down", "#bottom", "down")
+            push_face(mut f2, mut c2, "north", "#side", "north")
+            push_face(mut f2, mut c2, "south", "#side", "south")
+            push_face(mut f2, mut c2, "west", "#side", "west")
+            push_face(mut f2, mut c2, "east", "#side", "")
+            e2 = el_box(0u64, 0u64, 0u64, 8u64, 8u64, 16u64, f2)
+        } else {
+            push_face(mut f2, mut c2, "down", "#bottom", "down")
+            push_face(mut f2, mut c2, "north", "#side", "north")
+            push_face(mut f2, mut c2, "south", "#side", "south")
+            push_face(mut f2, mut c2, "east", "#side", "east")
+            push_face(mut f2, mut c2, "west", "#side", "")
+            e2 = el_box(8u64, 0u64, 0u64, 16u64, 8u64, 16u64, f2)
+        }
+    }
+    "${head}${e1},${e2}]}"
+}
+
+/// Slab: kind 0 = bottom, 1 = top, 2 = double (full cube with side/top/bottom textures).
+priv fn json_slab(kind: u64, side: str, top: str, bottom: str) -> str {
+    let head: str = "{\"textures\":{\"side\":\"${side}\",\"top\":\"${top}\",\"bottom\":\"${bottom}\"},\"elements\":["
+    if kind == 2u64 {
+        let f: str = ""
+        let c: u64 = 0u64
+        push_face(mut f, mut c, "down", "#bottom", "down")
+        push_face(mut f, mut c, "up", "#top", "up")
+        push_face(mut f, mut c, "north", "#side", "north")
+        push_face(mut f, mut c, "south", "#side", "south")
+        push_face(mut f, mut c, "west", "#side", "west")
+        push_face(mut f, mut c, "east", "#side", "east")
+        return "${head}${el_box(0u64, 0u64, 0u64, 16u64, 16u64, 16u64, f)}]}"
+    }
+    let f: str = ""
+    let c: u64 = 0u64
+    if kind == 1u64 {
+        push_face(mut f, mut c, "down", "#bottom", "")
+        push_face(mut f, mut c, "up", "#top", "up")
+        push_face(mut f, mut c, "north", "#side", "north")
+        push_face(mut f, mut c, "south", "#side", "south")
+        push_face(mut f, mut c, "west", "#side", "west")
+        push_face(mut f, mut c, "east", "#side", "east")
+        return "${head}${el_box(0u64, 8u64, 0u64, 16u64, 16u64, 16u64, f)}]}"
+    }
+    push_face(mut f, mut c, "down", "#bottom", "down")
+    push_face(mut f, mut c, "up", "#top", "")
+    push_face(mut f, mut c, "north", "#side", "north")
+    push_face(mut f, mut c, "south", "#side", "south")
+    push_face(mut f, mut c, "west", "#side", "west")
+    push_face(mut f, mut c, "east", "#side", "east")
+    "${head}${el_box(0u64, 0u64, 0u64, 16u64, 8u64, 16u64, f)}]}"
+}
+
+/// Thin full-footprint layer (carpet height 1, snow layer height 2..14 model units).
+priv fn json_thin(height: u64, tex: str) -> str {
+    let f: str = ""
+    let c: u64 = 0u64
+    push_face(mut f, mut c, "down", "#all", "down")
+    push_face(mut f, mut c, "up", "#all", "")
+    push_face(mut f, mut c, "north", "#all", "north")
+    push_face(mut f, mut c, "south", "#all", "south")
+    push_face(mut f, mut c, "west", "#all", "west")
+    push_face(mut f, mut c, "east", "#all", "east")
+    "{\"textures\":{\"all\":\"${tex}\"},\"elements\":[${el_box(0u64, 0u64, 0u64, 16u64, height, 16u64, f)}]}"
+}
+
+/// Fence / wall post: 4x4x16 pillar centered in the block.
+priv fn json_fence_post(tex: str) -> str {
+    let f: str = ""
+    let c: u64 = 0u64
+    push_face(mut f, mut c, "down", "#texture", "down")
+    push_face(mut f, mut c, "up", "#texture", "up")
+    push_face(mut f, mut c, "north", "#texture", "")
+    push_face(mut f, mut c, "south", "#texture", "")
+    push_face(mut f, mut c, "west", "#texture", "")
+    push_face(mut f, mut c, "east", "#texture", "")
+    "{\"textures\":{\"texture\":\"${tex}\"},\"elements\":[${el_box(6u64, 0u64, 6u64, 10u64, 16u64, 10u64, f)}]}"
+}
+
+priv fn bar_faces(tex: str, outer: str, sides: [str; 2]) -> str {
+    let f: str = ""
+    let c: u64 = 0u64
+    push_face(mut f, mut c, "down", tex, "")
+    push_face(mut f, mut c, "up", tex, "")
+    push_face(mut f, mut c, outer, tex, outer)
+    push_face(mut f, mut c, sides[0u64], tex, "")
+    push_face(mut f, mut c, sides[1u64], tex, "")
+    f
+}
+
+/// One fence rail arm (two bars at y 6..9 and 12..15) from the center post to edge `dir`.
+priv fn json_fence_rail(dir: str, tex: str) -> str {
+    let head: str = "{\"textures\":{\"texture\":\"${tex}\"},\"elements\":["
+    let lo: str = ""
+    let hi: str = ""
+    if dir == "north" {
+        let f1: str = bar_faces("#texture", "north", ["west", "east"])
+        lo = el_box(7u64, 6u64, 0u64, 9u64, 9u64, 8u64, f1)
+        hi = el_box(7u64, 12u64, 0u64, 9u64, 15u64, 8u64, f1)
+    } else if dir == "south" {
+        let f1: str = bar_faces("#texture", "south", ["west", "east"])
+        lo = el_box(7u64, 6u64, 8u64, 9u64, 9u64, 16u64, f1)
+        hi = el_box(7u64, 12u64, 8u64, 9u64, 15u64, 16u64, f1)
+    } else if dir == "west" {
+        let f1: str = bar_faces("#texture", "west", ["north", "south"])
+        lo = el_box(0u64, 6u64, 7u64, 8u64, 9u64, 9u64, f1)
+        hi = el_box(0u64, 12u64, 7u64, 8u64, 15u64, 9u64, f1)
+    } else {
+        let f1: str = bar_faces("#texture", "east", ["north", "south"])
+        lo = el_box(8u64, 6u64, 7u64, 16u64, 9u64, 9u64, f1)
+        hi = el_box(8u64, 12u64, 7u64, 16u64, 15u64, 9u64, f1)
+    }
+    "${head}${lo},${hi}]}"
+}
+
+priv fn all_faces_tex(tex: str) -> str {
+    let f: str = ""
+    let c: u64 = 0u64
+    push_face(mut f, mut c, "down", tex, "")
+    push_face(mut f, mut c, "up", tex, "")
+    push_face(mut f, mut c, "north", tex, "")
+    push_face(mut f, mut c, "south", tex, "")
+    push_face(mut f, mut c, "west", tex, "")
+    push_face(mut f, mut c, "east", tex, "")
+    f
+}
+
+/// Closed fence gate: two posts + two crossbars, geometry oriented per facing.
+priv fn json_fence_gate(facing: str, tex: str) -> str {
+    let head: str = "{\"textures\":{\"texture\":\"${tex}\"},\"elements\":["
+    let f: str = all_faces_tex("#texture")
+    let e1: str = ""
+    let e2: str = ""
+    let e3: str = ""
+    let e4: str = ""
+    if facing == "east" || facing == "west" {
+        e1 = el_box(6u64, 0u64, 0u64, 10u64, 16u64, 4u64, f)
+        e2 = el_box(6u64, 0u64, 12u64, 10u64, 16u64, 16u64, f)
+        e3 = el_box(7u64, 6u64, 4u64, 9u64, 9u64, 12u64, f)
+        e4 = el_box(7u64, 12u64, 4u64, 9u64, 15u64, 12u64, f)
+    } else {
+        e1 = el_box(0u64, 0u64, 6u64, 4u64, 16u64, 10u64, f)
+        e2 = el_box(12u64, 0u64, 6u64, 16u64, 16u64, 10u64, f)
+        e3 = el_box(4u64, 6u64, 7u64, 12u64, 9u64, 9u64, f)
+        e4 = el_box(4u64, 12u64, 7u64, 12u64, 15u64, 9u64, f)
+    }
+    "${head}${e1},${e2},${e3},${e4}]}"
+}
+
+/// Wall post (4..12 × 16 × 4..12) for legacy walls whose flattened state has no connections.
+priv fn json_wall_post(tex: str) -> str {
+    let f: str = all_faces_tex("#texture")
+    "{\"textures\":{\"texture\":\"${tex}\"},\"elements\":[${el_box(4u64, 0u64, 4u64, 12u64, 16u64, 12u64, f)}]}"
+}
+
+/// Two crossed 16x16 planes (flowers, saplings, crops, grass, fire, vines).
+priv fn json_cross(tex: str, tint: bool) -> str {
+    let t: str = if tint { ",\"tintindex\":0" } else { "" }
+    let f1: str = "{\"north\":{\"uv\":[0,0,16,16],\"texture\":\"#cross\"${t}},\"south\":{\"uv\":[0,0,16,16],\"texture\":\"#cross\"${t}}}"
+    let f2: str = "{\"west\":{\"uv\":[0,0,16,16],\"texture\":\"#cross\"${t}},\"east\":{\"uv\":[0,0,16,16],\"texture\":\"#cross\"${t}}}"
+    let rot: str = "\"rotation\":{\"origin\":[8,8,8],\"axis\":\"y\",\"angle\":45}"
+    let e1: str = "{\"from\":[0.8,0,8],\"to\":[15.2,16,8],${rot},\"faces\":${f1}}"
+    let e2: str = "{\"from\":[8,0,0.8],\"to\":[8,16,15.2],${rot},\"faces\":${f2}}"
+    "{\"textures\":{\"cross\":\"${tex}\"},\"elements\":[${e1},${e2}]}"
+}
+
+/// Torch geometry (vanilla template torch layout) with an optional horizontal offset for wall
+/// torches; UVs show the flame sheet and post out of the legacy torch texture.
+priv fn json_torch(tex: str, dx: i64, dz: i64) -> str {
+    let x7: i64 = 7i64 + dx
+    let x9: i64 = 9i64 + dx
+    let z7: i64 = 7i64 + dz
+    let z9: i64 = 9i64 + dz
+    let z0: i64 = 0i64 + dz
+    let x0: i64 = 0i64 + dx
+    let x16: i64 = 16i64 + dx
+    let z16: i64 = 16i64 + dz
+    let e1: str = "{\"from\":[${x7},0,${z7}],\"to\":[${x9},10,${z9}],\"faces\":{\"down\":{\"uv\":[7,13,9,15],\"texture\":\"#torch\"},\"up\":{\"uv\":[7,6,9,8],\"texture\":\"#torch\"}}}"
+    let e2: str = "{\"from\":[${x7},0,${z0}],\"to\":[${x9},16,${z16}],\"faces\":{\"west\":{\"uv\":[0,0,16,16],\"texture\":\"#torch\"},\"east\":{\"uv\":[0,0,16,16],\"texture\":\"#torch\"}}}"
+    let e3: str = "{\"from\":[${x0},0,${z7}],\"to\":[${x16},16,${z9}],\"faces\":{\"north\":{\"uv\":[0,0,16,16],\"texture\":\"#torch\"},\"south\":{\"uv\":[0,0,16,16],\"texture\":\"#torch\"}}}"
+    "{\"textures\":{\"torch\":\"${tex}\"},\"elements\":[${e1},${e2},${e3}]}"
+}
+
+// ---------------------------------------------------------------------------
+// Blockstate JSON builders
+// ---------------------------------------------------------------------------
+
+priv fn bs_one(model: str) -> str {
+    "{\"variants\":{\"\":\"minecraft:block/${model}\"}}"
+}
+
+priv fn bs_add(mut js: str, mut count: u64, key: str, model: str) {
+    if count > 0u64 { js.push(",") }
+    js.push("\"${key}\":\"minecraft:block/${model}\"")
+    count += 1u64
+}
+
+priv fn bs_begin() -> str {
+    "{\"variants\":{"
+}
+
+priv fn bs_finish(mut js: str) {
+    js.push("}}")
+}
+
+priv fn mp_add(mut js: str, mut count: u64, model: str) {
+    if count > 0u64 { js.push(",") }
+    js.push("{\"apply\":\"minecraft:block/${model}\"}")
+    count += 1u64
+}
+
+// ---------------------------------------------------------------------------
+// Synthesizer state + texture alias copy
+// ---------------------------------------------------------------------------
+
+priv struct Synth {
+    files: Map<str, Vec<u8>>,
+    tex_done: Map<str, bool>,
+    tex_aliased: u64,
+    models: u64,
+    blockstates: u64,
+}
+
+priv fn text_bytes(text: str) -> Vec<u8> {
+    let data: Vec<u8> = Vec.with_capacity<u8>(text.len())
+    data.push_bytes(std.bytes.of_str(text).view_of())
+    data
+}
+
+priv fn put_model(mut s: Synth, model: str, json: str) {
+    s.files.insert("assets/minecraft/models/block/${model}.json", text_bytes(json))
+    s.models += 1u64
+}
+
+priv fn put_blockstate(mut s: Synth, block: str, json: str) {
+    s.files.insert("assets/minecraft/blockstates/${block}.json", text_bytes(json))
+    s.blockstates += 1u64
+}
+
+/// Copies the first existing legacy `textures/blocks/<file>.png` candidate for `slot` into the
+/// in-memory pack as `textures/block/<slot>.png`. False when no candidate exists in the pack.
+priv fn ensure_tex(mut s: Synth, pack: Pack, slot: str) -> bool needs { std.sys.Fs } {
+    if s.tex_done.contains(slot) {
+        return true
+    }
+    let cands = legacy_tex_candidates(slot)
+    let i: u64 = 0u64
+    while i < cands.len() {
+        let legacy = cands.view_of()[i].clone()
+        let full = "assets/minecraft/textures/blocks/${legacy}.png"
+        match pack.read_raw(full) {
+            .Some(bytes) => {
+                s.files.insert("assets/minecraft/textures/block/${slot}.png", bytes)
+                s.tex_done.insert(slot.clone(), true)
+                s.tex_aliased += 1u64
+                return true
+            },
+            .None => {},
+        }
+        i += 1u64
+    }
+    false
+}
+
+priv fn facing_name(i: u64) -> str {
+    if i == 0u64 { "north" } else if i == 1u64 { "south" } else if i == 2u64 { "east" } else { "west" }
+}
+
+// ---------------------------------------------------------------------------
+// Family synthesizers
+// ---------------------------------------------------------------------------
+
+/// Full cube using texture slot `slot`; model named `legacy_<block>`.
+priv fn synth_cube(mut s: Synth, pack: Pack, block: str, slot: str, tint: bool) -> bool needs { std.sys.Fs } {
+    if !ensure_tex(mut s, pack, slot) { return false }
+    let model = "legacy_${block}"
+    put_model(mut s, model, json_cube_all("block/${slot}", tint))
+    put_blockstate(mut s, block, bs_one(model))
+    true
+}
+
+priv fn synth_bottom_top(
+    mut s: Synth, pack: Pack, block: str, ft: Tex3, tint_up: bool,
+) -> bool needs { std.sys.Fs } {
+    if !ensure_tex(mut s, pack, ft.a) { return false }
+    if !ensure_tex(mut s, pack, ft.b) { return false }
+    if !ensure_tex(mut s, pack, ft.c) { return false }
+    let model = "legacy_${block}"
+    put_model(mut s, model, json_bottom_top("block/${ft.a}", "block/${ft.b}", "block/${ft.c}", tint_up))
+    put_blockstate(mut s, block, bs_one(model))
+    true
+}
+
+/// Axis column (log/hay/bone/quartz/purpur pillar): three models for axis x/y/z.
+priv fn synth_column(mut s: Synth, pack: Pack, block: str, side_slot: str, end_slot: str) -> bool needs { std.sys.Fs } {
+    if !ensure_tex(mut s, pack, side_slot) { return false }
+    if !ensure_tex(mut s, pack, end_slot) { return false }
+    let side = "block/${side_slot}"
+    let end = "block/${end_slot}"
+    let axes: [str; 3] = ["x", "y", "z"]
+    let i: u64 = 0u64
+    while i < 3u64 {
+        put_model(mut s, "legacy_${block}_${axes[i]}", json_log(axes[i], side, end))
+        i += 1u64
+    }
+    let js: str = bs_begin()
+    let cnt: u64 = 0u64
+    bs_add(mut js, mut cnt, "", "legacy_${block}_y")
+    bs_add(mut js, mut cnt, "axis=x", "legacy_${block}_x")
+    bs_add(mut js, mut cnt, "axis=y", "legacy_${block}_y")
+    bs_add(mut js, mut cnt, "axis=z", "legacy_${block}_z")
+    bs_finish(mut js)
+    put_blockstate(mut s, block, js)
+    true
+}
+
+/// Cross plant using texture slot `slot`; model `legacy_<block>`.
+priv fn synth_cross(mut s: Synth, pack: Pack, block: str, slot: str, tint: bool) -> bool needs { std.sys.Fs } {
+    if !ensure_tex(mut s, pack, slot) { return false }
+    let model = "legacy_${block}"
+    put_model(mut s, model, json_cross("block/${slot}", tint))
+    put_blockstate(mut s, block, bs_one(model))
+    true
+}
+
+priv fn synth_thin_block(mut s: Synth, pack: Pack, block: str, slot: str, height: u64) -> bool needs { std.sys.Fs } {
+    if !ensure_tex(mut s, pack, slot) { return false }
+    let model = "legacy_${block}"
+    put_model(mut s, model, json_thin(height, "block/${slot}"))
+    put_blockstate(mut s, block, bs_one(model))
+    true
+}
+
+priv fn synth_stairs(mut s: Synth, pack: Pack, block: str, ft: Tex3) -> bool needs { std.sys.Fs } {
+    if !ensure_tex(mut s, pack, ft.a) { return false }
+    if !ensure_tex(mut s, pack, ft.b) { return false }
+    if !ensure_tex(mut s, pack, ft.c) { return false }
+    let side = "block/${ft.a}"
+    let top = "block/${ft.b}"
+    let bottom = "block/${ft.c}"
+    let fi: u64 = 0u64
+    while fi < 4u64 {
+        let f = facing_name(fi)
+        let hi: u64 = 0u64
+        while hi < 2u64 {
+            let top_half: bool = hi == 1u64
+            let hn = if top_half { "top" } else { "bottom" }
+            let model = "legacy_${block}_${f}_${hn}"
+            put_model(mut s, model, json_stairs(f, top_half, side, top, bottom))
+            hi += 1u64
+        }
+        fi += 1u64
+    }
+    let js: str = bs_begin()
+    let cnt: u64 = 0u64
+    bs_add(mut js, mut cnt, "", "legacy_${block}_north_bottom")
+    let shapes: [str; 5] = ["straight", "inner_left", "inner_right", "outer_left", "outer_right"]
+    fi = 0u64
+    while fi < 4u64 {
+        let f2 = facing_name(fi)
+        let hi2: u64 = 0u64
+        while hi2 < 2u64 {
+            let hn2 = if hi2 == 1u64 { "top" } else { "bottom" }
+            let si: u64 = 0u64
+            while si < 5u64 {
+                let wi: u64 = 0u64
+                while wi < 2u64 {
+                    let wl = if wi == 1u64 { "true" } else { "false" }
+                    let key = "facing=${f2},half=${hn2},shape=${shapes[si]},waterlogged=${wl}"
+                    bs_add(mut js, mut cnt, key, "legacy_${block}_${f2}_${hn2}")
+                    wi += 1u64
+                }
+                si += 1u64
+            }
+            hi2 += 1u64
+        }
+        fi += 1u64
+    }
+    bs_finish(mut js)
+    put_blockstate(mut s, block, js)
+    true
+}
+
+priv fn synth_slab(mut s: Synth, pack: Pack, block: str, ft: Tex3) -> bool needs { std.sys.Fs } {
+    if !ensure_tex(mut s, pack, ft.a) { return false }
+    if !ensure_tex(mut s, pack, ft.b) { return false }
+    if !ensure_tex(mut s, pack, ft.c) { return false }
+    let side = "block/${ft.a}"
+    let top = "block/${ft.b}"
+    let bottom = "block/${ft.c}"
+    put_model(mut s, "legacy_${block}", json_slab(0u64, side, top, bottom))
+    put_model(mut s, "legacy_${block}_top", json_slab(1u64, side, top, bottom))
+    put_model(mut s, "legacy_${block}_double", json_slab(2u64, side, top, bottom))
+    let js: str = bs_begin()
+    let cnt: u64 = 0u64
+    bs_add(mut js, mut cnt, "", "legacy_${block}")
+    let types: [str; 3] = ["bottom", "top", "double"]
+    let models: [str; 3] = ["legacy_${block}", "legacy_${block}_top", "legacy_${block}_double"]
+    let ti: u64 = 0u64
+    while ti < 3u64 {
+        let t = types[ti]
+        bs_add(mut js, mut cnt, "type=${t}", models[ti])
+        bs_add(mut js, mut cnt, "type=${t},waterlogged=false", models[ti])
+        bs_add(mut js, mut cnt, "type=${t},waterlogged=true", models[ti])
+        ti += 1u64
+    }
+    bs_finish(mut js)
+    put_blockstate(mut s, block, js)
+    true
+}
+
+/// Fence: post + all four rail arms. Legacy flattened fence states carry `north/east/south/west
+/// = false` (no connection data), so the multipart applies the rails unconditionally rather than
+/// leaving isolated posts.
+priv fn synth_fence(mut s: Synth, pack: Pack, block: str, slot: str) -> bool needs { std.sys.Fs } {
+    if !ensure_tex(mut s, pack, slot) { return false }
+    let tex = "block/${slot}"
+    put_model(mut s, "legacy_${block}_post", json_fence_post(tex))
+    let dirs: [str; 4] = ["north", "south", "east", "west"]
+    let i: u64 = 0u64
+    while i < 4u64 {
+        put_model(mut s, "legacy_${block}_${dirs[i]}", json_fence_rail(dirs[i], tex))
+        i += 1u64
+    }
+    let js: str = "{\"multipart\":["
+    let cnt: u64 = 0u64
+    mp_add(mut js, mut cnt, "legacy_${block}_post")
+    mp_add(mut js, mut cnt, "legacy_${block}_north")
+    mp_add(mut js, mut cnt, "legacy_${block}_south")
+    mp_add(mut js, mut cnt, "legacy_${block}_east")
+    mp_add(mut js, mut cnt, "legacy_${block}_west")
+    js.push("]}")
+    put_blockstate(mut s, block, js)
+    true
+}
+
+priv fn synth_fence_gate(mut s: Synth, pack: Pack, block: str, slot: str) -> bool needs { std.sys.Fs } {
+    if !ensure_tex(mut s, pack, slot) { return false }
+    let tex = "block/${slot}"
+    let fi: u64 = 0u64
+    while fi < 4u64 {
+        let f = facing_name(fi)
+        put_model(mut s, "legacy_${block}_${f}", json_fence_gate(f, tex))
+        fi += 1u64
+    }
+    let js: str = bs_begin()
+    let cnt: u64 = 0u64
+    bs_add(mut js, mut cnt, "", "legacy_${block}_north")
+    fi = 0u64
+    while fi < 4u64 {
+        let f2 = facing_name(fi)
+        let i: u64 = 0u64
+        while i < 8u64 {
+            let iw = if (i & 1u64) == 1u64 { "true" } else { "false" }
+            let op = if (i & 2u64) == 2u64 { "true" } else { "false" }
+            let pw = if (i & 4u64) == 4u64 { "true" } else { "false" }
+            let key = "facing=${f2},in_wall=${iw},open=${op},powered=${pw}"
+            bs_add(mut js, mut cnt, key, "legacy_${block}_${f2}")
+            i += 1u64
+        }
+        fi += 1u64
+    }
+    bs_finish(mut js)
+    put_blockstate(mut s, block, js)
+    true
+}
+
+priv fn synth_wall(mut s: Synth, pack: Pack, block: str, slot: str) -> bool needs { std.sys.Fs } {
+    if !ensure_tex(mut s, pack, slot) { return false }
+    let model = "legacy_${block}"
+    put_model(mut s, model, json_wall_post("block/${slot}"))
+    put_blockstate(mut s, block, bs_one(model))
+    true
+}
+
+/// Double-height plant: `half=lower` uses `bottom_slot`, `half=upper` uses `top_slot`.
+priv fn synth_double_plant(
+    mut s: Synth, pack: Pack, block: str, bottom_slot: str, top_slot: str, tint: bool,
+) -> bool needs { std.sys.Fs } {
+    if !ensure_tex(mut s, pack, bottom_slot) { return false }
+    if !ensure_tex(mut s, pack, top_slot) { return false }
+    put_model(mut s, "legacy_${block}_lower", json_cross("block/${bottom_slot}", tint))
+    put_model(mut s, "legacy_${block}_upper", json_cross("block/${top_slot}", tint))
+    let js: str = bs_begin()
+    let cnt: u64 = 0u64
+    bs_add(mut js, mut cnt, "", "legacy_${block}_lower")
+    bs_add(mut js, mut cnt, "half=lower", "legacy_${block}_lower")
+    bs_add(mut js, mut cnt, "half=upper", "legacy_${block}_upper")
+    bs_finish(mut js)
+    put_blockstate(mut s, block, js)
+    true
+}
+
+/// Wheat: 8 age variants each with its own stage texture.
+priv fn synth_wheat(mut s: Synth, pack: Pack, block: str) -> bool needs { std.sys.Fs } {
+    let js: str = bs_begin()
+    let cnt: u64 = 0u64
+    let i: u64 = 0u64
+    while i < 8u64 {
+        let slot = "wheat_stage${i}"
+        if !ensure_tex(mut s, pack, slot) { return false }
+        let model = "legacy_wheat_${i}"
+        put_model(mut s, model, json_cross("block/${slot}", false))
+        bs_add(mut js, mut cnt, "age=${i}", model)
+        i += 1u64
+    }
+    bs_add(mut js, mut cnt, "", "legacy_wheat_0")
+    bs_finish(mut js)
+    put_blockstate(mut s, block, js)
+    true
+}
+
+/// Carrots / potatoes: 4 stage textures, 8 ages mapped `[0,0,1,1,2,2,2,3]`.
+priv fn synth_stage4_crop(mut s: Synth, pack: Pack, block: str, prefix: str) -> bool needs { std.sys.Fs } {
+    let i: u64 = 0u64
+    while i < 4u64 {
+        let slot = "${prefix}_stage${i}"
+        if !ensure_tex(mut s, pack, slot) { return false }
+        put_model(mut s, "legacy_${block}_${i}", json_cross("block/${slot}", false))
+        i += 1u64
+    }
+    let map: [u64; 8] = [0u64, 0u64, 1u64, 1u64, 2u64, 2u64, 2u64, 3u64]
+    let js: str = bs_begin()
+    let cnt: u64 = 0u64
+    bs_add(mut js, mut cnt, "", "legacy_${block}_0")
+    i = 0u64
+    while i < 8u64 {
+        bs_add(mut js, mut cnt, "age=${i}", "legacy_${block}_${map[i]}")
+        i += 1u64
+    }
+    bs_finish(mut js)
+    put_blockstate(mut s, block, js)
+    true
+}
+
+/// Beetroots (4 ages == 4 stages) / nether wart (3 stage textures, ages 0..3 clamped).
+priv fn synth_age_crop(mut s: Synth, pack: Pack, block: str, prefix: str, stages: u64, ages: u64) -> bool needs { std.sys.Fs } {
+    let i: u64 = 0u64
+    while i < stages {
+        let slot = "${prefix}_stage${i}"
+        if !ensure_tex(mut s, pack, slot) { return false }
+        put_model(mut s, "legacy_${block}_${i}", json_cross("block/${slot}", false))
+        i += 1u64
+    }
+    let js: str = bs_begin()
+    let cnt: u64 = 0u64
+    bs_add(mut js, mut cnt, "", "legacy_${block}_0")
+    let a: u64 = 0u64
+    while a < ages {
+        let st: u64 = if a < stages { a } else { stages - 1u64 }
+        bs_add(mut js, mut cnt, "age=${a}", "legacy_${block}_${st}")
+        a += 1u64
+    }
+    bs_finish(mut js)
+    put_blockstate(mut s, block, js)
+    true
+}
+
+/// Facing cube family (furnace: lit off/on; carved pumpkin / jack o'lantern: single front).
+priv fn synth_facing_block(
+    mut s: Synth, pack: Pack, block: str, ft: Tex3, bottom_slot: str,
+) -> bool needs { std.sys.Fs } {
+    if !ensure_tex(mut s, pack, ft.a) { return false }
+    if !ensure_tex(mut s, pack, ft.b) { return false }
+    if !ensure_tex(mut s, pack, ft.c) { return false }
+    if !ensure_tex(mut s, pack, bottom_slot) { return false }
+    let front = "block/${ft.a}"
+    let side = "block/${ft.b}"
+    let top = "block/${ft.c}"
+    let bottom = "block/${bottom_slot}"
+    let js: str = bs_begin()
+    let cnt: u64 = 0u64
+    bs_add(mut js, mut cnt, "", "legacy_${block}_north")
+    let fi: u64 = 0u64
+    while fi < 4u64 {
+        let f = facing_name(fi)
+        let model = "legacy_${block}_${f}"
+        put_model(mut s, model, json_cube6(facing_cube_texs(f, t3(front, side, top), bottom), 0u64, 63u64))
+        bs_add(mut js, mut cnt, "facing=${f}", model)
+        fi += 1u64
+    }
+    bs_finish(mut js)
+    put_blockstate(mut s, block, js)
+    true
+}
+
+priv fn synth_furnace(mut s: Synth, pack: Pack, block: str) -> bool needs { std.sys.Fs } {
+    if !ensure_tex(mut s, pack, "furnace_front") { return false }
+    if !ensure_tex(mut s, pack, "furnace_front_on") { return false }
+    if !ensure_tex(mut s, pack, "furnace_side") { return false }
+    if !ensure_tex(mut s, pack, "furnace_top") { return false }
+    let js: str = bs_begin()
+    let cnt: u64 = 0u64
+    bs_add(mut js, mut cnt, "", "legacy_furnace_north_off")
+    let fi: u64 = 0u64
+    while fi < 4u64 {
+        let f = facing_name(fi)
+        let off_model = "legacy_furnace_${f}_off"
+        let on_model = "legacy_furnace_${f}_on"
+        let off_texs = facing_cube_texs(f, t3("block/furnace_front", "block/furnace_side", "block/furnace_top"), "block/furnace_top")
+        let on_texs = facing_cube_texs(f, t3("block/furnace_front_on", "block/furnace_side", "block/furnace_top"), "block/furnace_top")
+        put_model(mut s, off_model, json_cube6(off_texs, 0u64, 63u64))
+        put_model(mut s, on_model, json_cube6(on_texs, 0u64, 63u64))
+        bs_add(mut js, mut cnt, "facing=${f},lit=false", off_model)
+        bs_add(mut js, mut cnt, "facing=${f},lit=true", on_model)
+        fi += 1u64
+    }
+    bs_finish(mut js)
+    put_blockstate(mut s, block, js)
+    true
+}
+
+priv fn synth_redstone_lamp(mut s: Synth, pack: Pack, block: str) -> bool needs { std.sys.Fs } {
+    if !ensure_tex(mut s, pack, "redstone_lamp") { return false }
+    if !ensure_tex(mut s, pack, "redstone_lamp_on") { return false }
+    put_model(mut s, "legacy_redstone_lamp_off", json_cube_all("block/redstone_lamp", false))
+    put_model(mut s, "legacy_redstone_lamp_on", json_cube_all("block/redstone_lamp_on", false))
+    let js: str = bs_begin()
+    let cnt: u64 = 0u64
+    bs_add(mut js, mut cnt, "", "legacy_redstone_lamp_off")
+    bs_add(mut js, mut cnt, "lit=false", "legacy_redstone_lamp_off")
+    bs_add(mut js, mut cnt, "lit=true", "legacy_redstone_lamp_on")
+    bs_finish(mut js)
+    put_blockstate(mut s, block, js)
+    true
+}
+
+priv fn synth_farmland(mut s: Synth, pack: Pack, block: str) -> bool needs { std.sys.Fs } {
+    if !ensure_tex(mut s, pack, "farmland") { return false }
+    if !ensure_tex(mut s, pack, "farmland_moist") { return false }
+    if !ensure_tex(mut s, pack, "dirt") { return false }
+    put_model(mut s, "legacy_farmland_dry", json_bottom_top("block/farmland", "block/dirt", "block/dirt", false))
+    put_model(mut s, "legacy_farmland_moist", json_bottom_top("block/farmland_moist", "block/dirt", "block/dirt", false))
+    let js: str = bs_begin()
+    let cnt: u64 = 0u64
+    bs_add(mut js, mut cnt, "", "legacy_farmland_dry")
+    let i: u64 = 0u64
+    while i < 8u64 {
+        let model = if i == 7u64 { "legacy_farmland_moist" } else { "legacy_farmland_dry" }
+        bs_add(mut js, mut cnt, "moisture=${i}", model)
+        i += 1u64
+    }
+    bs_finish(mut js)
+    put_blockstate(mut s, block, js)
+    true
+}
+
+priv fn synth_snow_layers(mut s: Synth, pack: Pack, block: str) -> bool needs { std.sys.Fs } {
+    if !ensure_tex(mut s, pack, "snow") { return false }
+    let js: str = bs_begin()
+    let cnt: u64 = 0u64
+    let i: u64 = 1u64
+    while i <= 8u64 {
+        let model = "legacy_snow_${i}"
+        if i == 8u64 {
+            put_model(mut s, model, json_cube_all("block/snow", false))
+        } else {
+            put_model(mut s, model, json_thin(i * 2u64, "block/snow"))
+        }
+        bs_add(mut js, mut cnt, "layers=${i}", model)
+        i += 1u64
+    }
+    bs_add(mut js, mut cnt, "", "legacy_snow_1")
+    bs_finish(mut js)
+    put_blockstate(mut s, block, js)
+    true
+}
+
+priv fn synth_torch(mut s: Synth, pack: Pack, block: str, slot: str) -> bool needs { std.sys.Fs } {
+    if !ensure_tex(mut s, pack, slot) { return false }
+    let model = "legacy_${block}"
+    put_model(mut s, model, json_torch("block/${slot}", 0i64, 0i64))
+    put_blockstate(mut s, block, bs_one(model))
+    true
+}
+
+priv fn synth_wall_torch(mut s: Synth, pack: Pack, block: str, slot: str) -> bool needs { std.sys.Fs } {
+    if !ensure_tex(mut s, pack, slot) { return false }
+    let tex = "block/${slot}"
+    let js: str = bs_begin()
+    let cnt: u64 = 0u64
+    bs_add(mut js, mut cnt, "", "legacy_${block}_north")
+    let fi: u64 = 0u64
+    while fi < 4u64 {
+        let f = facing_name(fi)
+        let dx: i64 = if f == "east" { 3i64 } else if f == "west" { -3i64 } else { 0i64 }
+        let dz: i64 = if f == "south" { 3i64 } else if f == "north" { -3i64 } else { 0i64 }
+        let model = "legacy_${block}_${f}"
+        put_model(mut s, model, json_torch(tex, dx, dz))
+        bs_add(mut js, mut cnt, "facing=${f}", model)
+        fi += 1u64
+    }
+    bs_finish(mut js)
+    put_blockstate(mut s, block, js)
+    true
+}
+
+priv fn synth_redstone_torch(mut s: Synth, pack: Pack, block: str) -> bool needs { std.sys.Fs } {
+    if !ensure_tex(mut s, pack, "redstone_torch") { return false }
+    if !ensure_tex(mut s, pack, "redstone_torch_off") { return false }
+    put_model(mut s, "legacy_redstone_torch_on", json_torch("block/redstone_torch", 0i64, 0i64))
+    put_model(mut s, "legacy_redstone_torch_off", json_torch("block/redstone_torch_off", 0i64, 0i64))
+    let js: str = bs_begin()
+    let cnt: u64 = 0u64
+    bs_add(mut js, mut cnt, "", "legacy_redstone_torch_on")
+    bs_add(mut js, mut cnt, "lit=false", "legacy_redstone_torch_off")
+    bs_add(mut js, mut cnt, "lit=true", "legacy_redstone_torch_on")
+    bs_finish(mut js)
+    put_blockstate(mut s, block, js)
+    true
+}
+
+priv fn synth_redstone_wall_torch(mut s: Synth, pack: Pack, block: str, slot: str) -> bool needs { std.sys.Fs } {
+    if !ensure_tex(mut s, pack, "redstone_torch") { return false }
+    if !ensure_tex(mut s, pack, "redstone_torch_off") { return false }
+    let js: str = bs_begin()
+    let cnt: u64 = 0u64
+    bs_add(mut js, mut cnt, "", "legacy_${block}_north_on")
+    let fi: u64 = 0u64
+    while fi < 4u64 {
+        let f = facing_name(fi)
+        let dx: i64 = if f == "east" { 3i64 } else if f == "west" { -3i64 } else { 0i64 }
+        let dz: i64 = if f == "south" { 3i64 } else if f == "north" { -3i64 } else { 0i64 }
+        let on_model = "legacy_${block}_${f}_on"
+        let off_model = "legacy_${block}_${f}_off"
+        put_model(mut s, on_model, json_torch("block/redstone_torch", dx, dz))
+        put_model(mut s, off_model, json_torch("block/redstone_torch_off", dx, dz))
+        bs_add(mut js, mut cnt, "facing=${f},lit=false", off_model)
+        bs_add(mut js, mut cnt, "facing=${f},lit=true", on_model)
+        fi += 1u64
+    }
+    bs_finish(mut js)
+    put_blockstate(mut s, block, js)
+    true
+}
+
+// ---------------------------------------------------------------------------
+// Block dispatch
+// ---------------------------------------------------------------------------
+
+/// Plain full-cube blocks: block path -> texture slot (same name except infested blocks, glass
+/// pane / iron bars / nether portal / slabs handled elsewhere).
+priv fn cube_slot(block: str) -> Option<str> {
+    if block == "stone" { return .Some("stone") }
+    if block == "granite" { return .Some("granite") }
+    if block == "polished_granite" { return .Some("polished_granite") }
+    if block == "diorite" { return .Some("diorite") }
+    if block == "polished_diorite" { return .Some("polished_diorite") }
+    if block == "andesite" { return .Some("andesite") }
+    if block == "polished_andesite" { return .Some("polished_andesite") }
+    if block == "cobblestone" { return .Some("cobblestone") }
+    if block == "mossy_cobblestone" { return .Some("mossy_cobblestone") }
+    if block == "dirt" { return .Some("dirt") }
+    if block == "coarse_dirt" { return .Some("coarse_dirt") }
+    if block == "bedrock" { return .Some("bedrock") }
+    if block == "sand" { return .Some("sand") }
+    if block == "red_sand" { return .Some("red_sand") }
+    if block == "gravel" { return .Some("gravel") }
+    if block == "clay" { return .Some("clay") }
+    if block == "obsidian" { return .Some("obsidian") }
+    if block == "netherrack" { return .Some("netherrack") }
+    if block == "soul_sand" { return .Some("soul_sand") }
+    if block == "glowstone" { return .Some("glowstone") }
+    if block == "sea_lantern" { return .Some("sea_lantern") }
+    if block == "prismarine" { return .Some("prismarine") }
+    if block == "prismarine_bricks" { return .Some("prismarine_bricks") }
+    if block == "dark_prismarine" { return .Some("dark_prismarine") }
+    if block == "coal_block" { return .Some("coal_block") }
+    if block == "coal_ore" { return .Some("coal_ore") }
+    if block == "iron_ore" { return .Some("iron_ore") }
+    if block == "iron_block" { return .Some("iron_block") }
+    if block == "gold_ore" { return .Some("gold_ore") }
+    if block == "gold_block" { return .Some("gold_block") }
+    if block == "diamond_ore" { return .Some("diamond_ore") }
+    if block == "diamond_block" { return .Some("diamond_block") }
+    if block == "emerald_ore" { return .Some("emerald_ore") }
+    if block == "emerald_block" { return .Some("emerald_block") }
+    if block == "lapis_ore" { return .Some("lapis_ore") }
+    if block == "lapis_block" { return .Some("lapis_block") }
+    if block == "redstone_ore" { return .Some("redstone_ore") }
+    if block == "redstone_block" { return .Some("redstone_block") }
+    if block == "nether_quartz_ore" { return .Some("nether_quartz_ore") }
+    if block == "bricks" { return .Some("bricks") }
+    if block == "stone_bricks" { return .Some("stone_bricks") }
+    if block == "mossy_stone_bricks" { return .Some("mossy_stone_bricks") }
+    if block == "cracked_stone_bricks" { return .Some("cracked_stone_bricks") }
+    if block == "chiseled_stone_bricks" { return .Some("chiseled_stone_bricks") }
+    if block == "nether_bricks" { return .Some("nether_bricks") }
+    if block == "red_nether_bricks" { return .Some("red_nether_bricks") }
+    if block == "end_stone" { return .Some("end_stone") }
+    if block == "end_stone_bricks" { return .Some("end_stone_bricks") }
+    if block == "sponge" { return .Some("sponge") }
+    if block == "wet_sponge" { return .Some("wet_sponge") }
+    if block == "slime_block" { return .Some("slime_block") }
+    if block == "dragon_egg" { return .Some("dragon_egg") }
+    if block == "magma_block" { return .Some("magma_block") }
+    if block == "nether_wart_block" { return .Some("nether_wart_block") }
+    if block == "glass" { return .Some("glass") }
+    if block == "glass_pane" { return .Some("glass") }
+    if block == "iron_bars" { return .Some("iron_bars") }
+    if block == "ice" { return .Some("ice") }
+    if block == "packed_ice" { return .Some("packed_ice") }
+    if block == "frosted_ice" { return .Some("frosted_ice") }
+    if block == "snow_block" { return .Some("snow") }
+    if block == "terracotta" { return .Some("terracotta") }
+    if block == "nether_portal" { return .Some("portal") }
+    if block == "purpur_block" { return .Some("purpur_block") }
+    if block == "infested_stone" { return .Some("stone") }
+    if block == "infested_cobblestone" { return .Some("cobblestone") }
+    if block == "infested_stone_bricks" { return .Some("stone_bricks") }
+    if block == "infested_mossy_stone_bricks" { return .Some("mossy_stone_bricks") }
+    if block == "infested_cracked_stone_bricks" { return .Some("cracked_stone_bricks") }
+    if block == "infested_chiseled_stone_bricks" { return .Some("chiseled_stone_bricks") }
+    .None
+}
+
+/// Cross-rendered plant/flowers: block -> (texture slot, tinted).
+priv fn cross_plant(block: str) -> Option<(str, bool)> {
+    if block == "short_grass" { return .Some(("short_grass", true)) }
+    if block == "fern" { return .Some(("fern", true)) }
+    if block == "dead_bush" { return .Some(("dead_bush", false)) }
+    if block == "poppy" { return .Some(("poppy", false)) }
+    if block == "dandelion" { return .Some(("dandelion", false)) }
+    if block == "blue_orchid" { return .Some(("blue_orchid", false)) }
+    if block == "allium" { return .Some(("allium", false)) }
+    if block == "azure_bluet" { return .Some(("azure_bluet", false)) }
+    if block == "red_tulip" { return .Some(("red_tulip", false)) }
+    if block == "orange_tulip" { return .Some(("orange_tulip", false)) }
+    if block == "white_tulip" { return .Some(("white_tulip", false)) }
+    if block == "pink_tulip" { return .Some(("pink_tulip", false)) }
+    if block == "oxeye_daisy" { return .Some(("oxeye_daisy", false)) }
+    if block == "brown_mushroom" { return .Some(("brown_mushroom", false)) }
+    if block == "red_mushroom" { return .Some(("red_mushroom", false)) }
+    if block == "sugar_cane" { return .Some(("sugar_cane", false)) }
+    if block == "vine" { return .Some(("vine", true)) }
+    .None
+}
+
+/// Synthesizes legacy assets for one modern block path. False when unsupported or when a needed
+/// legacy texture is missing from the pack.
+priv fn synth_block(mut s: Synth, pack: Pack, block: str) -> bool needs { std.sys.Fs } {
+    // Wood species families.
+    match split_wood(block) {
+        .Some(ws) => {
+            let (w, suffix) = ws
+            if suffix == "planks" { return synth_cube(mut s, pack, block, block, false) }
+            if suffix == "log" { return synth_column(mut s, pack, block, "${w}_log", "${w}_log_top") }
+            if suffix == "leaves" { return synth_cube(mut s, pack, block, block, true) }
+            if suffix == "sapling" { return synth_cross(mut s, pack, block, block, false) }
+            if suffix == "stairs" {
+                return synth_stairs(mut s, pack, block, t3("${w}_planks", "${w}_planks", "${w}_planks"))
+            }
+            if suffix == "slab" {
+                return synth_slab(mut s, pack, block, t3("${w}_planks", "${w}_planks", "${w}_planks"))
+            }
+            if suffix == "fence" { return synth_fence(mut s, pack, block, "${w}_planks") }
+            if suffix == "fence_gate" { return synth_fence_gate(mut s, pack, block, "${w}_planks") }
+        },
+        .None => {},
+    }
+    // 16-colour families.
+    if colour_prefix(block, "_wool") is .Some(_) {
+        return synth_cube(mut s, pack, block, block, false)
+    }
+    if colour_prefix(block, "_carpet") is .Some(_) {
+        return synth_thin_block(mut s, pack, block, block, 1u64)
+    }
+    if colour_prefix(block, "_terracotta") is .Some(_) {
+        return synth_cube(mut s, pack, block, block, false)
+    }
+    if colour_prefix(block, "_concrete_powder") is .Some(_) {
+        return synth_cube(mut s, pack, block, block, false)
+    }
+    if colour_prefix(block, "_concrete") is .Some(_) {
+        return synth_cube(mut s, pack, block, block, false)
+    }
+    if colour_prefix(block, "_stained_glass_pane") is .Some(c) {
+        return synth_cube(mut s, pack, block, "${c}_stained_glass", false)
+    }
+    if colour_prefix(block, "_stained_glass") is .Some(_) {
+        return synth_cube(mut s, pack, block, block, false)
+    }
+    if colour_prefix(block, "_glazed_terracotta") is .Some(_) {
+        return synth_cube(mut s, pack, block, block, false)
+    }
+    // Grass / soil / stone families.
+    if block == "grass_block" {
+        return synth_bottom_top(mut s, pack, block, t3("grass_block_top", "grass_block_side", "dirt"), true)
+    }
+    if block == "mycelium" {
+        return synth_bottom_top(mut s, pack, block, t3("mycelium_top", "mycelium_side", "dirt"), false)
+    }
+    if block == "podzol" {
+        return synth_bottom_top(mut s, pack, block, t3("podzol_top", "podzol_side", "dirt"), false)
+    }
+    if block == "sandstone" {
+        return synth_bottom_top(mut s, pack, block, t3("sandstone_top", "sandstone", "sandstone_bottom"), false)
+    }
+    if block == "chiseled_sandstone" {
+        return synth_bottom_top(mut s, pack, block, t3("sandstone_top", "chiseled_sandstone", "sandstone_bottom"), false)
+    }
+    if block == "cut_sandstone" {
+        return synth_bottom_top(mut s, pack, block, t3("sandstone_top", "cut_sandstone", "sandstone_bottom"), false)
+    }
+    if block == "red_sandstone" {
+        return synth_bottom_top(mut s, pack, block, t3("red_sandstone_top", "red_sandstone", "red_sandstone_bottom"), false)
+    }
+    if block == "chiseled_red_sandstone" {
+        return synth_bottom_top(mut s, pack, block, t3("red_sandstone_top", "chiseled_red_sandstone", "red_sandstone_bottom"), false)
+    }
+    if block == "cut_red_sandstone" {
+        return synth_bottom_top(mut s, pack, block, t3("red_sandstone_top", "cut_red_sandstone", "red_sandstone_bottom"), false)
+    }
+    if block == "quartz_block" {
+        return synth_bottom_top(mut s, pack, block, t3("quartz_block_top", "quartz_block_side", "quartz_block_bottom"), false)
+    }
+    if block == "chiseled_quartz_block" {
+        return synth_bottom_top(mut s, pack, block, t3("quartz_block_chiseled_top", "quartz_block_chiseled", "quartz_block_chiseled_top"), false)
+    }
+    if block == "quartz_pillar" {
+        return synth_column(mut s, pack, block, "quartz_pillar", "quartz_pillar_top")
+    }
+    if block == "purpur_pillar" {
+        return synth_column(mut s, pack, block, "purpur_pillar", "purpur_pillar_top")
+    }
+    if block == "hay_block" {
+        return synth_column(mut s, pack, block, "hay_block_side", "hay_block_top")
+    }
+    if block == "bone_block" {
+        return synth_column(mut s, pack, block, "bone_block_side", "bone_block_top")
+    }
+    if block == "tnt" {
+        return synth_bottom_top(mut s, pack, block, t3("tnt_top", "tnt_side", "tnt_bottom"), false)
+    }
+    if block == "bookshelf" {
+        return synth_bottom_top(mut s, pack, block, t3("oak_planks", "bookshelf", "oak_planks"), false)
+    }
+    if block == "crafting_table" {
+        if !ensure_tex(mut s, pack, "crafting_table_top") { return false }
+        if !ensure_tex(mut s, pack, "crafting_table_side") { return false }
+        if !ensure_tex(mut s, pack, "crafting_table_front") { return false }
+        if !ensure_tex(mut s, pack, "oak_planks") { return false }
+        let texs = facing_cube_texs(
+            "north", t3("block/crafting_table_front", "block/crafting_table_side", "block/crafting_table_top"),
+            "block/oak_planks",
+        )
+        let model = "legacy_crafting_table"
+        put_model(mut s, model, json_cube6(texs, 0u64, 63u64))
+        put_blockstate(mut s, block, bs_one(model))
+        return true
+    }
+    if block == "furnace" { return synth_furnace(mut s, pack, block) }
+    if block == "carved_pumpkin" {
+        return synth_facing_block(mut s, pack, block, t3("carved_pumpkin", "pumpkin_side", "pumpkin_top"), "pumpkin_top")
+    }
+    if block == "jack_o_lantern" {
+        return synth_facing_block(mut s, pack, block, t3("jack_o_lantern", "pumpkin_side", "pumpkin_top"), "pumpkin_top")
+    }
+    if block == "melon" {
+        return synth_bottom_top(mut s, pack, block, t3("melon_top", "melon_side", "melon_top"), false)
+    }
+    if block == "cactus" {
+        return synth_bottom_top(mut s, pack, block, t3("cactus_top", "cactus_side", "cactus_bottom"), false)
+    }
+    if block == "redstone_lamp" { return synth_redstone_lamp(mut s, pack, block) }
+    if block == "farmland" { return synth_farmland(mut s, pack, block) }
+    if block == "snow" { return synth_snow_layers(mut s, pack, block) }
+    // Stairs.
+    if block == "stone_stairs" {
+        return synth_stairs(mut s, pack, block, t3("stone", "stone", "stone"))
+    }
+    if block == "cobblestone_stairs" {
+        return synth_stairs(mut s, pack, block, t3("cobblestone", "cobblestone", "cobblestone"))
+    }
+    if block == "brick_stairs" {
+        return synth_stairs(mut s, pack, block, t3("bricks", "bricks", "bricks"))
+    }
+    if block == "stone_brick_stairs" {
+        return synth_stairs(mut s, pack, block, t3("stone_bricks", "stone_bricks", "stone_bricks"))
+    }
+    if block == "nether_brick_stairs" {
+        return synth_stairs(mut s, pack, block, t3("nether_bricks", "nether_bricks", "nether_bricks"))
+    }
+    if block == "sandstone_stairs" {
+        return synth_stairs(mut s, pack, block, t3("sandstone", "sandstone_top", "sandstone_bottom"))
+    }
+    if block == "red_sandstone_stairs" {
+        return synth_stairs(mut s, pack, block, t3("red_sandstone", "red_sandstone_top", "red_sandstone_bottom"))
+    }
+    if block == "quartz_stairs" {
+        return synth_stairs(mut s, pack, block, t3("quartz_block_side", "quartz_block_top", "quartz_block_bottom"))
+    }
+    if block == "purpur_stairs" {
+        return synth_stairs(mut s, pack, block, t3("purpur_block", "purpur_block", "purpur_block"))
+    }
+    // Slabs.
+    if block == "stone_slab" || block == "smooth_stone_slab" {
+        return synth_slab(mut s, pack, block, t3("stone_slab_side", "stone_slab_top", "stone_slab_top"))
+    }
+    if block == "sandstone_slab" {
+        return synth_slab(mut s, pack, block, t3("sandstone", "sandstone_top", "sandstone_bottom"))
+    }
+    if block == "smooth_sandstone_slab" {
+        return synth_slab(mut s, pack, block, t3("cut_sandstone", "sandstone_top", "sandstone_bottom"))
+    }
+    if block == "petrified_oak_slab" {
+        return synth_slab(mut s, pack, block, t3("oak_planks", "oak_planks", "oak_planks"))
+    }
+    if block == "cobblestone_slab" {
+        return synth_slab(mut s, pack, block, t3("cobblestone", "cobblestone", "cobblestone"))
+    }
+    if block == "brick_slab" {
+        return synth_slab(mut s, pack, block, t3("bricks", "bricks", "bricks"))
+    }
+    if block == "stone_brick_slab" {
+        return synth_slab(mut s, pack, block, t3("stone_bricks", "stone_bricks", "stone_bricks"))
+    }
+    if block == "nether_brick_slab" {
+        return synth_slab(mut s, pack, block, t3("nether_bricks", "nether_bricks", "nether_bricks"))
+    }
+    if block == "quartz_slab" {
+        return synth_slab(mut s, pack, block, t3("quartz_block_side", "quartz_block_top", "quartz_block_bottom"))
+    }
+    if block == "smooth_quartz_slab" {
+        return synth_slab(mut s, pack, block, t3("quartz_block_top", "quartz_block_top", "quartz_block_top"))
+    }
+    if block == "red_sandstone_slab" {
+        return synth_slab(mut s, pack, block, t3("red_sandstone", "red_sandstone_top", "red_sandstone_bottom"))
+    }
+    if block == "purpur_slab" {
+        return synth_slab(mut s, pack, block, t3("purpur_block", "purpur_block", "purpur_block"))
+    }
+    // Fences / walls.
+    if block == "nether_brick_fence" {
+        return synth_fence(mut s, pack, block, "nether_bricks")
+    }
+    if block == "cobblestone_wall" {
+        return synth_wall(mut s, pack, block, "cobblestone")
+    }
+    if block == "mossy_cobblestone_wall" {
+        return synth_wall(mut s, pack, block, "mossy_cobblestone")
+    }
+    // Torches.
+    if block == "torch" { return synth_torch(mut s, pack, block, "torch") }
+    if block == "wall_torch" { return synth_wall_torch(mut s, pack, block, "torch") }
+    if block == "redstone_torch" { return synth_redstone_torch(mut s, pack, block) }
+    if block == "redstone_wall_torch" {
+        return synth_redstone_wall_torch(mut s, pack, block, "redstone_torch")
+    }
+    // Liquids / fire (full-cube water & lava, cross fire); legacy strips decode their first
+    // 16x16 frame through TextureBank.
+    if block == "water" { return synth_cube(mut s, pack, block, "water_still", false) }
+    if block == "lava" { return synth_cube(mut s, pack, block, "lava_still", false) }
+    if block == "fire" { return synth_cross(mut s, pack, block, "fire_0", false) }
+    if block == "lily_pad" { return synth_thin_block(mut s, pack, block, "lily_pad", 1u64) }
+    // Plants / crops.
+    match cross_plant(block) {
+        .Some(cs) => {
+            let (slot, tint) = cs
+            return synth_cross(mut s, pack, block, slot, tint)
+        },
+        .None => {},
+    }
+    if block == "wheat" { return synth_wheat(mut s, pack, block) }
+    if block == "carrots" { return synth_stage4_crop(mut s, pack, block, "carrots") }
+    if block == "potatoes" { return synth_stage4_crop(mut s, pack, block, "potatoes") }
+    if block == "beetroots" { return synth_age_crop(mut s, pack, block, "beetroots", 4u64, 4u64) }
+    if block == "nether_wart" { return synth_age_crop(mut s, pack, block, "nether_wart", 3u64, 4u64) }
+    if block == "pumpkin_stem" { return synth_cross(mut s, pack, block, "pumpkin_stem_disconnected", false) }
+    if block == "melon_stem" { return synth_cross(mut s, pack, block, "melon_stem_disconnected", false) }
+    if block == "tall_grass" {
+        return synth_double_plant(mut s, pack, block, "tall_grass_bottom", "tall_grass_top", true)
+    }
+    if block == "large_fern" {
+        return synth_double_plant(mut s, pack, block, "large_fern_bottom", "large_fern_top", true)
+    }
+    if block == "sunflower" {
+        return synth_double_plant(mut s, pack, block, "sunflower_bottom", "sunflower_top", false)
+    }
+    if block == "lilac" {
+        return synth_double_plant(mut s, pack, block, "lilac_bottom", "lilac_top", false)
+    }
+    if block == "rose_bush" {
+        return synth_double_plant(mut s, pack, block, "rose_bush_bottom", "rose_bush_top", false)
+    }
+    if block == "peony" {
+        return synth_double_plant(mut s, pack, block, "peony_bottom", "peony_top", false)
+    }
+    // Plain full cubes.
+    match cube_slot(block) {
+        .Some(slot) => {
+            return synth_cube(mut s, pack, block, slot, false)
+        },
+        .None => {},
+    }
+    false
+}
+
+// ---------------------------------------------------------------------------
+// Public entry points
+// ---------------------------------------------------------------------------
+
+/// Synthesizes modern-format assets for the states in `state_names` when the pack uses the
+/// legacy layout (no blockstates JSON, only `textures/blocks/*.png`). No-op on modern/unknown
+/// packs. All synthesized files go into one appended in-memory pack source.
+pub fn augment_legacy_pack(mut pack: Pack, state_names: [str]) -> LegacyReport needs { std.sys.Fs } {
+    let layout = pack_layout_kind(pack)
+    let missed: Vec<str> = Vec.new<str>()
+    let report = LegacyReport {
+        layout: layout,
+        applied: false,
+        synthesized_models: 0u64,
+        synthesized_blockstates: 0u64,
+        aliased_textures: 0u64,
+        missed: missed,
+    }
+    match layout {
+        .Legacy => {},
+        .Modern | .Unknown => return report,
+    }
+    augment_into(mut pack, state_names, move report)
+}
+
+/// Like `augment_legacy_pack` but synthesizes whenever legacy textures exist, even when the pack
+/// also carries blockstates (mixed packs / `--legacy-assets on`).
+pub fn augment_legacy_pack_forced(mut pack: Pack, state_names: [str]) -> LegacyReport needs { std.sys.Fs } {
+    let layout = pack_layout_kind(pack)
+    let missed: Vec<str> = Vec.new<str>()
+    let report = LegacyReport {
+        layout: layout,
+        applied: false,
+        synthesized_models: 0u64,
+        synthesized_blockstates: 0u64,
+        aliased_textures: 0u64,
+        missed: missed,
+    }
+    if !pack_has_legacy_textures(pack) {
+        return report
+    }
+    augment_into(mut pack, state_names, move report)
+}
+
+priv fn augment_into(mut pack: Pack, state_names: [str], move report: LegacyReport) -> LegacyReport needs { std.sys.Fs } {
+    let s = Synth {
+        files: Map.new<str, Vec<u8>>(),
+        tex_done: Map.new<str, bool>(),
+        tex_aliased: 0u64,
+        models: 0u64,
+        blockstates: 0u64,
+    }
+    let seen: Map<str, bool> = Map.new()
+    let i: u64 = 0u64
+    while i < state_names.len() {
+        let (ns, path) = split_name(state_names[i])
+        if ns == "minecraft" && !seen.contains(path) {
+            let key = path.clone()
+            seen.insert(key, true)
+            let is_air: bool = path == "air" || path == "cave_air" || path == "void_air"
+            if !is_air && !synth_block(mut s, pack, path) {
+                report.missed.push("minecraft:${path}")
+            }
+        }
+        i += 1u64
+    }
+    report.applied = true
+    report.synthesized_models = s.models
+    report.synthesized_blockstates = s.blockstates
+    report.aliased_textures = s.tex_aliased
+    if s.files.len() > 0u64 {
+        pack.sources.push(PackSource.Memory { files: s.files })
+    }
+    report
+}

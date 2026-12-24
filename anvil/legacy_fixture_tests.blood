@@ -1,0 +1,778 @@
+/// Synthetic 1.8.9 test-world fixture writer (legacy numeric sections) for end-to-end legacy
+/// asset-pack render verification. Set `VOXEL_LEGACY_FIXTURE_DIR` to a folder and run
+/// `blood test anvil` to (re)generate `level.dat` + `region/r.0.0.mca` there; without the env
+/// var the generator test is skipped silently.
+namespace anvil
+
+priv const LF_W: i32 = 144i32
+priv const LF_H: i32 = 80i32
+priv const LF_CHUNKS: i32 = 9i32
+
+// ---------------------------------------------------------------------------
+// NBT writer helpers (big-endian tags)
+// ---------------------------------------------------------------------------
+
+priv fn lf_u8(mut out: Vec<u8>, v: u8) {
+    out.push(v)
+}
+
+priv fn lf_u16(mut out: Vec<u8>, v: u16) {
+    out.push((v >> 8u16).to_u8())
+    out.push(v.to_u8())
+}
+
+priv fn lf_u32(mut out: Vec<u8>, v: u32) {
+    out.push((v >> 24u32).to_u8())
+    out.push((v >> 16u32).to_u8())
+    out.push((v >> 8u32).to_u8())
+    out.push(v.to_u8())
+}
+
+priv fn lf_u64(mut out: Vec<u8>, v: u64) {
+    lf_u32(mut out, (v >> 32u64).to_u32())
+    lf_u32(mut out, v.to_u32())
+}
+
+priv fn lf_str(mut out: Vec<u8>, s: str) {
+    lf_u16(mut out, s.len().to_u16())
+    out.push_bytes(std.bytes.of_str(s).view_of())
+}
+
+priv fn lf_named_byte(mut out: Vec<u8>, name: str, v: i8) {
+    lf_u8(mut out, nbt.TAG_BYTE)
+    lf_str(mut out, name)
+    lf_u8(mut out, v.to_u8())
+}
+
+priv fn lf_named_int(mut out: Vec<u8>, name: str, v: i32) {
+    lf_u8(mut out, nbt.TAG_INT)
+    lf_str(mut out, name)
+    lf_u32(mut out, v.to_u32())
+}
+
+priv fn lf_named_long(mut out: Vec<u8>, name: str, v: i64) {
+    lf_u8(mut out, nbt.TAG_LONG)
+    lf_str(mut out, name)
+    lf_u64(mut out, v.to_u64())
+}
+
+priv fn lf_named_str(mut out: Vec<u8>, name: str, v: str) {
+    lf_u8(mut out, nbt.TAG_STRING)
+    lf_str(mut out, name)
+    lf_str(mut out, v)
+}
+
+priv fn lf_named_bytes(mut out: Vec<u8>, name: str, data: [u8]) {
+    lf_u8(mut out, nbt.TAG_BYTE_ARRAY)
+    lf_str(mut out, name)
+    lf_u32(mut out, data.len().to_u32())
+    out.push_bytes(data)
+}
+
+priv fn lf_compound(mut out: Vec<u8>, name: str) {
+    lf_u8(mut out, nbt.TAG_COMPOUND)
+    lf_str(mut out, name)
+}
+
+priv fn lf_list(mut out: Vec<u8>, name: str, elem: u8, count: u32) {
+    lf_u8(mut out, nbt.TAG_LIST)
+    lf_str(mut out, name)
+    lf_u8(mut out, elem)
+    lf_u32(mut out, count)
+}
+
+priv fn lf_end(mut out: Vec<u8>) {
+    lf_u8(mut out, nbt.TAG_END)
+}
+
+// ---------------------------------------------------------------------------
+// World grid (global block ids + metadata bytes, packed to nibbles per section)
+// ---------------------------------------------------------------------------
+
+priv struct LfWorld {
+    blocks: Vec<u8>,
+    metas: Vec<u8>,
+}
+
+priv fn lf_world_new() -> LfWorld {
+    let total: u64 = (LF_W * LF_W * LF_H).to_u64()
+    LfWorld {
+        blocks: Vec.filled(total, 0u8),
+        metas: Vec.filled(total, 0u8),
+    }
+}
+
+priv fn lf_idx(x: i32, z: i32, y: i32) -> u64 {
+    ((y.to_u64() * LF_W.to_u64() + z.to_u64()) * LF_W.to_u64() + x.to_u64())
+}
+
+priv fn lf_set(mut w: LfWorld, x: i32, y: i32, z: i32, id: u8, meta: u8) {
+    if x < 0i32 || x >= LF_W || z < 0i32 || z >= LF_W || y < 0i32 || y >= LF_H {
+        return
+    }
+    let idx = lf_idx(x, z, y)
+    let bv = w.blocks.slice_mut(0u64, w.blocks.len())
+    bv[idx] = id
+    let mv = w.metas.slice_mut(0u64, w.metas.len())
+    mv[idx] = meta
+}
+
+priv fn lf_fill(mut w: LfWorld, x0: i32, y0: i32, z0: i32, x1: i32, y1: i32, z1: i32, id: u8, meta: u8) {
+    let y: i32 = y0
+    while y <= y1 {
+        let z: i32 = z0
+        while z <= z1 {
+            let x: i32 = x0
+            while x <= x1 {
+                lf_set(mut w, x, y, z, id, meta)
+                x += 1i32
+            }
+            z += 1i32
+        }
+        y += 1i32
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Level / chunk / region bytes
+// ---------------------------------------------------------------------------
+
+priv fn lf_level_dat(spawn_x: i32, spawn_y: i32, spawn_z: i32) -> Vec<u8> {
+    let b: Vec<u8> = []
+    lf_compound(mut b, "")
+    lf_compound(mut b, "Data")
+    lf_named_str(mut b, "LevelName", "Legacy Test 1.8.9")
+    lf_named_int(mut b, "DataVersion", 47i32)
+    lf_compound(mut b, "Version")
+    lf_named_int(mut b, "Id", 47i32)
+    lf_named_str(mut b, "Name", "1.8.9")
+    lf_end(mut b)
+    lf_named_int(mut b, "SpawnX", spawn_x)
+    lf_named_int(mut b, "SpawnY", spawn_y)
+    lf_named_int(mut b, "SpawnZ", spawn_z)
+    lf_named_long(mut b, "Time", 6000i64)
+    lf_named_long(mut b, "DayTime", 6000i64)
+    lf_named_long(mut b, "RandomSeed", 8089i64)
+    lf_named_byte(mut b, "raining", 0i8)
+    lf_named_int(mut b, "rainTime", 0i32)
+    lf_end(mut b)
+    lf_end(mut b)
+    std.compress.gzip.compress(b)
+}
+
+/// 1.8.9 chunk NBT: root { DataVersion: 47, Level: { xPos, zPos, Biomes[256], Sections[5] } }
+/// where each section holds `Blocks` (4096 bytes) + `Data` (2048 nibble bytes).
+priv fn lf_chunk_nbt(cx: i32, cz: i32, w: LfWorld) -> Vec<u8> {
+    let b: Vec<u8> = []
+    lf_compound(mut b, "")
+    lf_named_int(mut b, "DataVersion", 47i32)
+    lf_compound(mut b, "Level")
+    lf_named_int(mut b, "xPos", cx)
+    lf_named_int(mut b, "zPos", cz)
+    let biomes: Vec<u8> = Vec.filled(256u64, 1u8)
+    lf_named_bytes(mut b, "Biomes", biomes.view_of())
+    lf_list(mut b, "Sections", nbt.TAG_COMPOUND, 5u32)
+    let ys: [i8; 5] = [0i8, 1i8, 2i8, 3i8, 4i8]
+    let sec: u64 = 0u64
+    let wb = w.blocks.view_of()
+    let wm = w.metas.view_of()
+    while sec < 5u64 {
+        lf_named_byte(mut b, "Y", ys[sec])
+        let blocks: Vec<u8> = Vec.filled(4096u64, 0u8)
+        let data: Vec<u8> = Vec.filled(2048u64, 0u8)
+        let bv = blocks.slice_mut(0u64, 4096u64)
+        let dv = data.slice_mut(0u64, 2048u64)
+        let lz: u64 = 0u64
+        while lz < 16u64 {
+            let lx: u64 = 0u64
+            while lx < 16u64 {
+                let wx: i32 = cx * 16i32 + lx.to_i32()
+                let wz: i32 = cz * 16i32 + lz.to_i32()
+                let ly: u64 = 0u64
+                while ly < 16u64 {
+                    let wy: i32 = (sec * 16u64 + ly).to_i32()
+                    let idx = lf_idx(wx, wz, wy)
+                    let cell: u64 = ly * 256u64 + lz * 16u64 + lx
+                    bv[cell] = wb[idx]
+                    let m: u8 = wm[idx] & 15u8
+                    let at: u64 = cell >> 1u64
+                    if (cell & 1u64) == 0u64 {
+                        dv[at] = (dv[at] & 0xF0u8) | m
+                    } else {
+                        dv[at] = (dv[at] & 0x0Fu8) | (m << 4u8)
+                    }
+                    ly += 1u64
+                }
+                lx += 1u64
+            }
+            lz += 1u64
+        }
+        lf_named_bytes(mut b, "Blocks", blocks.view_of())
+        lf_named_bytes(mut b, "Data", data.view_of())
+        lf_end(mut b)
+        sec += 1u64
+    }
+    lf_end(mut b)
+    lf_end(mut b)
+    b
+}
+
+/// Region file `r.0.0.mca` with chunks (0..8, 0..8) at slots `cx + cz * 32`, zlib-compressed.
+priv fn lf_region_bytes(w: LfWorld) -> Vec<u8> {
+    let header: Vec<u8> = Vec.filled(4096u64, 0u8)
+    let rgn: Vec<u8> = Vec.new<u8>()
+    let pad: u64 = 0u64
+    while pad < 8192u64 {
+        rgn.push(0u8)
+        pad += 1u64
+    }
+    let cz: i32 = 0i32
+    while cz < LF_CHUNKS {
+        let cx: i32 = 0i32
+        while cx < LF_CHUNKS {
+            let raw = lf_chunk_nbt(cx, cz, w)
+            let comp = std.compress.deflate.deflate_zlib(raw)
+            let rec: Vec<u8> = Vec.new<u8>()
+            lf_u32(mut rec, (comp.len() + 1u64).to_u32())
+            lf_u8(mut rec, 2u8)
+            rec.push_bytes(comp.view_of())
+            let sector_off: u64 = rgn.len() / 4096u64
+            let sectors: u64 = (rec.len() + 4095u64) / 4096u64
+            let slot: u64 = cx.to_u64() + cz.to_u64() * 32u64
+            let hb = header.slice_mut(0u64, 4096u64)
+            hb[slot * 4u64 + 0u64] = ((sector_off >> 16u64) & 0xFFu64).to_u8()
+            hb[slot * 4u64 + 1u64] = ((sector_off >> 8u64) & 0xFFu64).to_u8()
+            hb[slot * 4u64 + 2u64] = (sector_off & 0xFFu64).to_u8()
+            hb[slot * 4u64 + 3u64] = sectors.to_u8()
+            rgn.push_bytes(rec.view_of())
+            while rgn.len() % 4096u64 != 0u64 {
+                rgn.push(0u8)
+            }
+            cx += 1i32
+        }
+        cz += 1i32
+    }
+    let hv = header.view_of()
+    let rv = rgn.slice_mut(0u64, 4096u64)
+    let i: u64 = 0u64
+    while i < 4096u64 {
+        rv[i] = hv[i]
+        i += 1u64
+    }
+    rgn
+}
+
+priv fn lf_write_world(dir: str, w: LfWorld, spawn_x: i32, spawn_y: i32, spawn_z: i32) -> bool needs { std.sys.Fs } {
+    let region_dir = std.path.join(dir, "region")
+    std.sys.Fs.make_dir_all(region_dir) catch {
+        std.sys.IoError { .. } => { return false },
+    }
+    let level = lf_level_dat(spawn_x, spawn_y, spawn_z)
+    std.sys.Fs.write(std.path.join(dir, "level.dat"), level) catch {
+        std.sys.IoError { .. } => { return false },
+    }
+    let rgn_bytes = lf_region_bytes(w)
+    std.sys.Fs.write(std.path.join(region_dir, "r.0.0.mca"), rgn_bytes) catch {
+        std.sys.IoError { .. } => { return false },
+    }
+    true
+}
+
+// ---------------------------------------------------------------------------
+// Scene pieces (legacy ids + metadata)
+// ---------------------------------------------------------------------------
+
+priv fn lf_build_house(mut w: LfWorld) {
+    // Floor (y=64, top surface y=65) + walls y 64..67, oak log corners.
+    lf_fill(mut w, 66i32, 64i32, 54i32, 78i32, 64i32, 66i32, 98u8, 0u8)
+    let y: i32 = 64i32
+    while y <= 67i32 {
+        let x: i32 = 66i32
+        while x <= 78i32 {
+            let z: i32 = 54i32
+            while z <= 66i32 {
+                let edge: bool = x == 66i32 || x == 78i32 || z == 54i32 || z == 66i32
+                if edge {
+                    let corner: bool = (x == 66i32 || x == 78i32) && (z == 54i32 || z == 66i32)
+                    if corner {
+                        lf_set(mut w, x, y, z, 17u8, 0u8)
+                    } else if y == 64i32 {
+                        lf_set(mut w, x, y, z, 98u8, 0u8)
+                    } else {
+                        lf_set(mut w, x, y, z, 5u8, 0u8)
+                    }
+                }
+                z += 1i32
+            }
+            x += 1i32
+        }
+        y += 1i32
+    }
+    // South wall: glass pane windows either side of the doorway.
+    let sx: i32 = 68i32
+    while sx <= 76i32 {
+        if sx == 68i32 || sx == 69i32 || sx == 75i32 || sx == 76i32 {
+            lf_set(mut w, sx, 65i32, 66i32, 102u8, 0u8)
+            lf_set(mut w, sx, 66i32, 66i32, 102u8, 0u8)
+        }
+        sx += 1i32
+    }
+    lf_set(mut w, 72i32, 65i32, 66i32, 0u8, 0u8)
+    lf_set(mut w, 72i32, 66i32, 66i32, 0u8, 0u8)
+    // East wall: long glass window. West wall: light-blue stained glass. North: gable glass.
+    let ez: i32 = 57i32
+    while ez <= 61i32 {
+        lf_set(mut w, 78i32, 65i32, ez, 20u8, 0u8)
+        lf_set(mut w, 78i32, 66i32, ez, 20u8, 0u8)
+        ez += 1i32
+    }
+    let wz: i32 = 57i32
+    while wz <= 60i32 {
+        lf_set(mut w, 66i32, 65i32, wz, 95u8, 3u8)
+        lf_set(mut w, 66i32, 66i32, wz, 95u8, 3u8)
+        wz += 1i32
+    }
+    let nx: i32 = 71i32
+    while nx <= 73i32 {
+        lf_set(mut w, nx, 66i32, 54i32, 20u8, 0u8)
+        nx += 1i32
+    }
+    // Gable roof: spruce stairs rising to the ridge at z=60, spruce planks fill between.
+    let k: i32 = 0i32
+    while k <= 6i32 {
+        let ry: i32 = 68i32 + k
+        let zn: i32 = 53i32 + k
+        let zs: i32 = 67i32 - k
+        let rx: i32 = 65i32
+        while rx <= 79i32 {
+            lf_set(mut w, rx, ry, zn, 134u8, 2u8)
+            lf_set(mut w, rx, ry, zs, 134u8, 3u8)
+            rx += 1i32
+        }
+        let fx: i32 = 66i32
+        while fx <= 78i32 {
+            let zz: i32 = zn + 1i32
+            while zz <= zs - 1i32 {
+                lf_set(mut w, fx, ry, zz, 5u8, 1u8)
+                zz += 1i32
+            }
+            fx += 1i32
+        }
+        k += 1i32
+    }
+    // Brick chimney rising through the roof with a stone-brick slab cap.
+    lf_fill(mut w, 76i32, 68i32, 57i32, 77i32, 75i32, 58i32, 45u8, 0u8)
+    lf_set(mut w, 76i32, 76i32, 57i32, 44u8, 5u8)
+    lf_set(mut w, 77i32, 76i32, 57i32, 44u8, 5u8)
+    lf_set(mut w, 76i32, 76i32, 58i32, 44u8, 5u8)
+    lf_set(mut w, 77i32, 76i32, 58i32, 44u8, 5u8)
+    // Blue/white striped wool awning on the east side over the long window + fence posts.
+    let az: i32 = 56i32
+    while az <= 62i32 {
+        lf_set(mut w, 79i32, 67i32, az, 35u8, 11u8)
+        lf_set(mut w, 80i32, 67i32, az, 35u8, 0u8)
+        az += 1i32
+    }
+    let py: i32 = 64i32
+    while py <= 66i32 {
+        lf_set(mut w, 80i32, py, 56i32, 85u8, 0u8)
+        lf_set(mut w, 80i32, py, 62i32, 85u8, 0u8)
+        py += 1i32
+    }
+    // Interior: carpets, crafting table, furnaces, bookshelves, glowstone, torches, melon.
+    lf_fill(mut w, 71i32, 65i32, 58i32, 73i32, 65i32, 63i32, 171u8, 14u8)
+    lf_fill(mut w, 68i32, 65i32, 56i32, 69i32, 65i32, 57i32, 171u8, 11u8)
+    lf_set(mut w, 68i32, 65i32, 62i32, 58u8, 0u8)
+    lf_set(mut w, 77i32, 65i32, 58i32, 61u8, 4u8)
+    lf_set(mut w, 77i32, 65i32, 64i32, 62u8, 4u8)
+    lf_fill(mut w, 67i32, 65i32, 56i32, 67i32, 65i32, 58i32, 47u8, 0u8)
+    lf_set(mut w, 72i32, 67i32, 60i32, 89u8, 0u8)
+    lf_set(mut w, 69i32, 65i32, 64i32, 50u8, 5u8)
+    lf_set(mut w, 76i32, 65i32, 55i32, 50u8, 5u8)
+    lf_set(mut w, 74i32, 65i32, 56i32, 103u8, 0u8)
+    // Entrance decor: carved pumpkin + jack o'lantern flanking the doorway, wall torches.
+    lf_set(mut w, 70i32, 64i32, 67i32, 86u8, 0u8)
+    lf_set(mut w, 74i32, 64i32, 67i32, 91u8, 0u8)
+    lf_set(mut w, 71i32, 66i32, 67i32, 50u8, 2u8)
+    lf_set(mut w, 73i32, 66i32, 67i32, 50u8, 2u8)
+}
+
+priv fn lf_tree_leaves(mut w: LfWorld, x0: i32, z0: i32, leaf_id: u8, leaf_meta: u8, y: i32, radius: i32, trim_corners: bool, skip_trunk_top: i32) {
+    let dz: i32 = -radius
+    while dz <= radius {
+        let dx: i32 = -radius
+        while dx <= radius {
+            let corner: bool = trim_corners && (dx == radius || dx == -radius) && (dz == radius || dz == -radius)
+            let skip_trunk: bool = dx == 0i32 && dz == 0i32 && y <= skip_trunk_top
+            if !corner && !skip_trunk {
+                lf_set(mut w, x0 + dx, y, z0 + dz, leaf_id, leaf_meta)
+            }
+            dx += 1i32
+        }
+        dz += 1i32
+    }
+}
+
+/// Round canopy tree (oak / birch): trunk y 64..(63+trunk_h), 4 leaf layers.
+priv fn lf_round_tree(mut w: LfWorld, x0: i32, z0: i32, log_id: u8, log_meta: u8, leaf_id: u8, leaf_meta: u8, trunk_h: i32) {
+    let y: i32 = 64i32
+    while y < 64i32 + trunk_h {
+        lf_set(mut w, x0, y, z0, log_id, log_meta)
+        y += 1i32
+    }
+    let top: i32 = 64i32 + trunk_h - 1i32
+    lf_tree_leaves(mut w, x0, z0, leaf_id, leaf_meta, top - 1i32, 2i32, true, top)
+    lf_tree_leaves(mut w, x0, z0, leaf_id, leaf_meta, top, 2i32, true, top)
+    lf_tree_leaves(mut w, x0, z0, leaf_id, leaf_meta, top + 1i32, 1i32, false, top)
+    lf_tree_leaves(mut w, x0, z0, leaf_id, leaf_meta, top + 2i32, 1i32, true, top)
+    lf_set(mut w, x0, top + 2i32, z0, leaf_id, leaf_meta)
+    lf_set(mut w, x0, top + 3i32, z0, leaf_id, leaf_meta)
+}
+
+/// Tiered spruce: 5-6 block trunk, narrowing leaf tiers.
+priv fn lf_spruce_tree(mut w: LfWorld, x0: i32, z0: i32) {
+    let y: i32 = 64i32
+    while y <= 68i32 {
+        lf_set(mut w, x0, y, z0, 17u8, 1u8)
+        y += 1i32
+    }
+    lf_tree_leaves(mut w, x0, z0, 18u8, 1u8, 67i32, 2i32, true, 68i32)
+    lf_tree_leaves(mut w, x0, z0, 18u8, 1u8, 68i32, 2i32, true, 68i32)
+    lf_tree_leaves(mut w, x0, z0, 18u8, 1u8, 69i32, 1i32, false, 68i32)
+    lf_tree_leaves(mut w, x0, z0, 18u8, 1u8, 70i32, 1i32, true, 68i32)
+    lf_set(mut w, x0, 71i32, z0, 18u8, 1u8)
+}
+
+priv fn lf_build_pond(mut w: LfWorld) {
+    let z: i32 = 68i32
+    while z <= 84i32 {
+        let x: i32 = 56i32
+        while x <= 70i32 {
+            let dx: i32 = x - 63i32
+            let dz: i32 = z - 76i32
+            let d2: i32 = dx * dx + dz * dz
+            if d2 <= 16i32 {
+                lf_set(mut w, x, 63i32, z, 9u8, 0u8)
+                if d2 <= 9i32 {
+                    lf_set(mut w, x, 62i32, z, 82u8, 0u8)
+                } else {
+                    lf_set(mut w, x, 62i32, z, 12u8, 0u8)
+                }
+                lf_set(mut w, x, 61i32, z, 12u8, 0u8)
+            } else if d2 <= 30i32 {
+                lf_set(mut w, x, 63i32, z, 12u8, 0u8)
+            }
+            x += 1i32
+        }
+        z += 1i32
+    }
+    // Red sand shore accents south of the pond.
+    lf_set(mut w, 60i32, 63i32, 80i32, 12u8, 1u8)
+    lf_set(mut w, 61i32, 63i32, 80i32, 12u8, 1u8)
+    // Sugar cane, lily pads and a prismarine / sea-lantern pond lamp.
+    lf_set(mut w, 63i32, 64i32, 71i32, 83u8, 0u8)
+    lf_set(mut w, 64i32, 64i32, 71i32, 83u8, 0u8)
+    lf_set(mut w, 61i32, 64i32, 80i32, 83u8, 0u8)
+    lf_set(mut w, 65i32, 64i32, 77i32, 111u8, 0u8)
+    lf_set(mut w, 61i32, 64i32, 78i32, 111u8, 0u8)
+    lf_set(mut w, 67i32, 63i32, 73i32, 168u8, 0u8)
+    lf_set(mut w, 67i32, 64i32, 73i32, 169u8, 0u8)
+    lf_set(mut w, 67i32, 65i32, 73i32, 168u8, 0u8)
+    lf_set(mut w, 68i32, 63i32, 73i32, 168u8, 1u8)
+    lf_set(mut w, 66i32, 63i32, 73i32, 168u8, 2u8)
+}
+
+priv fn lf_build_garden(mut w: LfWorld) {
+    // Farm plot east of the path: moist/dry farmland + wheat / carrots / potatoes.
+    lf_fill(mut w, 78i32, 63i32, 67i32, 81i32, 63i32, 68i32, 60u8, 7u8)
+    lf_fill(mut w, 78i32, 63i32, 69i32, 81i32, 63i32, 69i32, 60u8, 0u8)
+    lf_fill(mut w, 78i32, 64i32, 67i32, 81i32, 64i32, 67i32, 59u8, 7u8)
+    lf_fill(mut w, 78i32, 64i32, 68i32, 81i32, 64i32, 68i32, 141u8, 7u8)
+    lf_fill(mut w, 78i32, 64i32, 69i32, 81i32, 64i32, 69i32, 142u8, 7u8)
+    // Ice patch (packed ice centre, ice rim).
+    lf_fill(mut w, 79i32, 63i32, 74i32, 82i32, 63i32, 77i32, 79u8, 0u8)
+    lf_fill(mut w, 80i32, 63i32, 75i32, 81i32, 63i32, 76i32, 174u8, 0u8)
+    // Treasure pillar on a stone-brick plinth with quartz / nether / fire accents.
+    lf_fill(mut w, 83i32, 64i32, 65i32, 84i32, 64i32, 66i32, 98u8, 0u8)
+    lf_set(mut w, 84i32, 64i32, 65i32, 112u8, 0u8)
+    lf_set(mut w, 83i32, 65i32, 65i32, 49u8, 0u8)
+    lf_set(mut w, 83i32, 66i32, 65i32, 22u8, 0u8)
+    lf_set(mut w, 83i32, 67i32, 65i32, 57u8, 0u8)
+    lf_set(mut w, 83i32, 68i32, 65i32, 41u8, 0u8)
+    lf_set(mut w, 83i32, 69i32, 65i32, 42u8, 0u8)
+    lf_set(mut w, 83i32, 70i32, 65i32, 133u8, 0u8)
+    lf_set(mut w, 84i32, 65i32, 66i32, 155u8, 2u8)
+    lf_set(mut w, 84i32, 66i32, 66i32, 155u8, 2u8)
+    lf_set(mut w, 84i32, 67i32, 66i32, 155u8, 1u8)
+    lf_set(mut w, 83i32, 65i32, 66i32, 87u8, 0u8)
+    lf_set(mut w, 83i32, 66i32, 66i32, 51u8, 0u8)
+    lf_set(mut w, 84i32, 65i32, 65i32, 88u8, 0u8)
+    // Sandstone accents flanking the front corners.
+    lf_set(mut w, 65i32, 64i32, 67i32, 24u8, 0u8)
+    lf_set(mut w, 79i32, 64i32, 67i32, 24u8, 1u8)
+    lf_set(mut w, 65i32, 64i32, 68i32, 24u8, 2u8)
+    // Flowers.
+    lf_set(mut w, 76i32, 64i32, 72i32, 38u8, 0u8)
+    lf_set(mut w, 86i32, 64i32, 69i32, 38u8, 0u8)
+    lf_set(mut w, 78i32, 64i32, 80i32, 38u8, 0u8)
+    lf_set(mut w, 75i32, 64i32, 70i32, 37u8, 0u8)
+    lf_set(mut w, 85i32, 64i32, 74i32, 37u8, 0u8)
+    lf_set(mut w, 77i32, 64i32, 82i32, 37u8, 0u8)
+    lf_set(mut w, 85i32, 64i32, 68i32, 38u8, 1u8)
+    lf_set(mut w, 76i32, 64i32, 77i32, 38u8, 1u8)
+    lf_set(mut w, 84i32, 64i32, 78i32, 38u8, 2u8)
+    lf_set(mut w, 78i32, 64i32, 78i32, 38u8, 3u8)
+    lf_set(mut w, 86i32, 64i32, 76i32, 38u8, 3u8)
+    lf_set(mut w, 74i32, 64i32, 76i32, 38u8, 4u8)
+    lf_set(mut w, 85i32, 64i32, 80i32, 38u8, 4u8)
+    lf_set(mut w, 75i32, 64i32, 78i32, 38u8, 5u8)
+    lf_set(mut w, 83i32, 64i32, 82i32, 38u8, 5u8)
+    lf_set(mut w, 76i32, 64i32, 80i32, 38u8, 6u8)
+    lf_set(mut w, 86i32, 64i32, 82i32, 38u8, 6u8)
+    lf_set(mut w, 74i32, 64i32, 80i32, 38u8, 7u8)
+    lf_set(mut w, 84i32, 64i32, 68i32, 38u8, 7u8)
+    lf_set(mut w, 77i32, 64i32, 74i32, 38u8, 8u8)
+    lf_set(mut w, 85i32, 64i32, 64i32, 38u8, 8u8)
+    // Grass / ferns / dead bushes.
+    lf_set(mut w, 68i32, 64i32, 70i32, 31u8, 1u8)
+    lf_set(mut w, 75i32, 64i32, 72i32, 31u8, 1u8)
+    lf_set(mut w, 77i32, 64i32, 75i32, 31u8, 1u8)
+    lf_set(mut w, 76i32, 64i32, 79i32, 31u8, 1u8)
+    lf_set(mut w, 69i32, 64i32, 79i32, 31u8, 1u8)
+    lf_set(mut w, 64i32, 64i32, 68i32, 31u8, 1u8)
+    lf_set(mut w, 78i32, 64i32, 82i32, 31u8, 1u8)
+    lf_set(mut w, 82i32, 64i32, 78i32, 31u8, 1u8)
+    lf_set(mut w, 60i32, 64i32, 68i32, 31u8, 1u8)
+    lf_set(mut w, 50i32, 64i32, 70i32, 31u8, 1u8)
+    lf_set(mut w, 52i32, 64i32, 74i32, 31u8, 1u8)
+    lf_set(mut w, 90i32, 64i32, 72i32, 31u8, 1u8)
+    lf_set(mut w, 92i32, 64i32, 66i32, 31u8, 1u8)
+    lf_set(mut w, 70i32, 64i32, 92i32, 31u8, 1u8)
+    lf_set(mut w, 84i32, 64i32, 60i32, 31u8, 2u8)
+    lf_set(mut w, 83i32, 64i32, 70i32, 31u8, 2u8)
+    lf_set(mut w, 64i32, 64i32, 66i32, 31u8, 1u8)
+    lf_set(mut w, 58i32, 64i32, 67i32, 31u8, 2u8)
+    lf_set(mut w, 58i32, 64i32, 82i32, 31u8, 0u8)
+    lf_set(mut w, 86i32, 64i32, 60i32, 31u8, 0u8)
+    // Double plants (lower + upper halves).
+    lf_set(mut w, 73i32, 64i32, 77i32, 175u8, 2u8)
+    lf_set(mut w, 73i32, 65i32, 77i32, 175u8, 10u8)
+    lf_set(mut w, 75i32, 64i32, 74i32, 175u8, 2u8)
+    lf_set(mut w, 75i32, 65i32, 74i32, 175u8, 10u8)
+    lf_set(mut w, 85i32, 64i32, 72i32, 175u8, 3u8)
+    lf_set(mut w, 85i32, 65i32, 72i32, 175u8, 11u8)
+    lf_set(mut w, 79i32, 64i32, 71i32, 175u8, 0u8)
+    lf_set(mut w, 79i32, 65i32, 71i32, 175u8, 8u8)
+    lf_set(mut w, 65i32, 64i32, 64i32, 175u8, 1u8)
+    lf_set(mut w, 65i32, 65i32, 64i32, 175u8, 9u8)
+    lf_set(mut w, 86i32, 64i32, 78i32, 175u8, 4u8)
+    lf_set(mut w, 86i32, 65i32, 78i32, 175u8, 12u8)
+    lf_set(mut w, 60i32, 64i32, 66i32, 175u8, 5u8)
+    lf_set(mut w, 60i32, 65i32, 66i32, 175u8, 13u8)
+    // Saplings.
+    lf_set(mut w, 65i32, 64i32, 58i32, 6u8, 0u8)
+    lf_set(mut w, 84i32, 64i32, 56i32, 6u8, 1u8)
+    lf_set(mut w, 85i32, 64i32, 58i32, 6u8, 2u8)
+    lf_set(mut w, 75i32, 64i32, 88i32, 6u8, 5u8)
+    // Cactus pair on a sand patch outside the east fence (north-east, out of the foreground).
+    lf_fill(mut w, 90i32, 63i32, 58i32, 91i32, 63i32, 59i32, 12u8, 0u8)
+    lf_set(mut w, 90i32, 64i32, 58i32, 81u8, 0u8)
+    lf_set(mut w, 91i32, 64i32, 58i32, 81u8, 0u8)
+    lf_set(mut w, 91i32, 65i32, 58i32, 81u8, 0u8)
+    lf_set(mut w, 90i32, 64i32, 59i32, 81u8, 1u8)
+    // Snow patch around the spruce tree (visible west of the house): snow layers (meta
+    // layers-1) + snow blocks on the corners.
+    lf_set(mut w, 59i32, 64i32, 57i32, 78u8, 0u8)
+    lf_set(mut w, 60i32, 64i32, 57i32, 78u8, 2u8)
+    lf_set(mut w, 61i32, 64i32, 57i32, 78u8, 1u8)
+    lf_set(mut w, 62i32, 64i32, 57i32, 78u8, 2u8)
+    lf_set(mut w, 63i32, 64i32, 57i32, 78u8, 0u8)
+    lf_set(mut w, 58i32, 64i32, 58i32, 78u8, 0u8)
+    lf_set(mut w, 59i32, 64i32, 58i32, 78u8, 3u8)
+    lf_set(mut w, 60i32, 64i32, 58i32, 78u8, 1u8)
+    lf_set(mut w, 62i32, 64i32, 58i32, 78u8, 3u8)
+    lf_set(mut w, 63i32, 64i32, 58i32, 78u8, 4u8)
+    lf_set(mut w, 64i32, 64i32, 58i32, 78u8, 1u8)
+    lf_set(mut w, 58i32, 64i32, 59i32, 78u8, 1u8)
+    lf_set(mut w, 59i32, 64i32, 59i32, 78u8, 4u8)
+    lf_set(mut w, 60i32, 64i32, 59i32, 78u8, 2u8)
+    lf_set(mut w, 62i32, 64i32, 59i32, 78u8, 2u8)
+    lf_set(mut w, 63i32, 64i32, 59i32, 78u8, 5u8)
+    lf_set(mut w, 64i32, 64i32, 59i32, 78u8, 1u8)
+    lf_set(mut w, 58i32, 64i32, 60i32, 78u8, 0u8)
+    lf_set(mut w, 59i32, 64i32, 60i32, 78u8, 2u8)
+    lf_set(mut w, 60i32, 64i32, 60i32, 78u8, 3u8)
+    lf_set(mut w, 62i32, 64i32, 60i32, 78u8, 1u8)
+    lf_set(mut w, 63i32, 64i32, 60i32, 78u8, 2u8)
+    lf_set(mut w, 64i32, 64i32, 60i32, 78u8, 0u8)
+    lf_set(mut w, 58i32, 64i32, 61i32, 78u8, 1u8)
+    lf_set(mut w, 59i32, 64i32, 61i32, 78u8, 3u8)
+    lf_set(mut w, 60i32, 64i32, 61i32, 78u8, 1u8)
+    lf_set(mut w, 62i32, 64i32, 61i32, 78u8, 2u8)
+    lf_set(mut w, 63i32, 64i32, 61i32, 78u8, 1u8)
+    lf_set(mut w, 59i32, 64i32, 62i32, 78u8, 1u8)
+    lf_set(mut w, 60i32, 64i32, 62i32, 78u8, 2u8)
+    lf_set(mut w, 62i32, 64i32, 62i32, 78u8, 3u8)
+    lf_set(mut w, 63i32, 64i32, 62i32, 78u8, 0u8)
+    lf_set(mut w, 59i32, 64i32, 63i32, 78u8, 1u8)
+    lf_set(mut w, 60i32, 64i32, 63i32, 78u8, 0u8)
+    lf_set(mut w, 62i32, 64i32, 63i32, 78u8, 1u8)
+    lf_set(mut w, 63i32, 64i32, 63i32, 78u8, 0u8)
+    lf_set(mut w, 59i32, 64i32, 64i32, 78u8, 0u8)
+    lf_set(mut w, 60i32, 64i32, 64i32, 78u8, 1u8)
+    lf_set(mut w, 63i32, 64i32, 64i32, 78u8, 0u8)
+    lf_set(mut w, 64i32, 64i32, 62i32, 80u8, 0u8)
+    lf_set(mut w, 58i32, 64i32, 62i32, 80u8, 0u8)}
+
+priv fn lf_build_world() -> LfWorld {
+    let w = lf_world_new()
+    // Terrain: stone y 0..60, dirt y 61..62, grass_block top y=63.
+    lf_fill(mut w, 0i32, 0i32, 0i32, LF_W - 1i32, 60i32, LF_W - 1i32, 1u8, 0u8)
+    lf_fill(mut w, 0i32, 61i32, 0i32, LF_W - 1i32, 62i32, LF_W - 1i32, 3u8, 0u8)
+    lf_fill(mut w, 0i32, 63i32, 0i32, LF_W - 1i32, 63i32, LF_W - 1i32, 2u8, 0u8)
+    // Path: stone-slab walkway from the house door through the yard to the gate.
+    let z: i32 = 67i32
+    while z <= 83i32 {
+        lf_set(mut w, 72i32, 64i32, z, 44u8, 0u8)
+        z += 1i32
+    }
+    // Yard fence ring (x 57..87, z 49..84) with an oak fence gate at (72, 84).
+    let x: i32 = 57i32
+    while x <= 87i32 {
+        lf_set(mut w, x, 64i32, 49i32, 85u8, 0u8)
+        if x != 72i32 {
+            lf_set(mut w, x, 64i32, 84i32, 85u8, 0u8)
+        }
+        x += 1i32
+    }
+    let fz: i32 = 50i32
+    while fz <= 83i32 {
+        lf_set(mut w, 57i32, 64i32, fz, 85u8, 0u8)
+        lf_set(mut w, 87i32, 64i32, fz, 85u8, 0u8)
+        fz += 1i32
+    }
+    lf_set(mut w, 72i32, 64i32, 84i32, 107u8, 0u8)
+    // Path torches on the grass either side of the walkway.
+    lf_set(mut w, 70i32, 64i32, 74i32, 50u8, 5u8)
+    lf_set(mut w, 74i32, 64i32, 74i32, 50u8, 5u8)
+    lf_set(mut w, 70i32, 64i32, 80i32, 50u8, 5u8)
+    lf_set(mut w, 74i32, 64i32, 80i32, 50u8, 5u8)
+    lf_build_house(mut w)
+    lf_build_pond(mut w)
+    lf_build_garden(mut w)
+    // Yard trees: oak NE of the house, birch behind it, spruce in the snowy NW corner.
+    lf_round_tree(mut w, 82i32, 60i32, 17u8, 0u8, 18u8, 0u8, 4i32)
+    lf_round_tree(mut w, 82i32, 53i32, 17u8, 2u8, 18u8, 2u8, 5i32)
+    lf_spruce_tree(mut w, 61i32, 61i32)
+    // Background trees outside the fence.
+    lf_round_tree(mut w, 100i32, 70i32, 17u8, 0u8, 18u8, 0u8, 5i32)
+    lf_round_tree(mut w, 44i32, 68i32, 17u8, 2u8, 18u8, 2u8, 5i32)
+    lf_spruce_tree(mut w, 68i32, 104i32)
+    lf_spruce_tree(mut w, 118i32, 44i32)
+    w
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+test "synthetic 1.8.9 chunk bytes decode through the legacy numeric section path" {
+    let w = lf_world_new()
+    lf_set(mut w, 64i32, 63i32, 64i32, 2u8, 0u8)
+    lf_set(mut w, 65i32, 64i32, 64i32, 53u8, 2u8)
+    lf_set(mut w, 66i32, 63i32, 64i32, 35u8, 11u8)
+    lf_set(mut w, 67i32, 63i32, 64i32, 44u8, 0u8)
+    // Chunk (4,4): world block (64,64) is local (0,0); (65,64) local (1,0).
+    let raw = lf_chunk_nbt(4i32, 4i32, w)
+    let root = nbt.parse_root(raw) catch {
+        e => {
+            let _ = e
+            assert false
+            return
+        },
+    }
+    assert chunk_layout(root) is .LegacyNumeric
+    let secs = decode_sections(root)
+    assert secs.len() == 5u64
+    let s3 = secs.view_of()[3u64]
+    assert s3.y == 3i32
+    // Section Y=3 holds world y 48..63: grass_block at local (0,15,0), blue_wool at (2,15,0),
+    // stone_slab at (3,15,0), air elsewhere.
+    assert !s3.uniform
+    let p = s3.palette.view_of()
+    let i: u64 = 0u64
+    let has_grass: bool = false
+    let has_wool: bool = false
+    let has_slab: bool = false
+    while i < s3.palette.len() {
+        if p[i].name == "minecraft:grass_block" { has_grass = true }
+        if p[i].name == "minecraft:blue_wool" { has_wool = true }
+        if p[i].name == "minecraft:stone_slab" { has_slab = true }
+        i += 1u64
+    }
+    assert has_grass && has_wool && has_slab
+    let s4 = secs.view_of()[4u64]
+    assert s4.y == 4i32
+    assert s4.palette.view_of()[0u64].name == "minecraft:air"
+    // Local cell (lx=1, ly=0, lz=0) -> index 1 holds the oak stairs (4 properties).
+    let ci = s4.cells.view_of()[1u64].to_u64()
+    assert s4.cells.len() == 4096u64
+    assert s4.palette.view_of()[ci].name == "minecraft:oak_stairs"
+    assert s4.palette.view_of()[ci].props.len() == 4u64
+}
+
+test "legacy 1.8.9 fixture world (VOXEL_LEGACY_FIXTURE_DIR)" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let .Some(dir) = std.sys.Env.var("VOXEL_LEGACY_FIXTURE_DIR") else {
+            // Skipped (no fixture folder requested): confirm the guard branch is the reason.
+            assert std.sys.Env.var("VOXEL_LEGACY_FIXTURE_DIR").is_none()
+            return
+        }
+        let w = lf_build_world()
+        assert lf_write_world(dir, w, 72i32, 65i32, 72i32)
+        // Validate the written world through the normal reader.
+        let info = read_level_info(dir) catch {
+            e => {
+                let _ = e
+                assert false
+                return
+            },
+        }
+        assert info.name == "Legacy Test 1.8.9"
+        assert info.version_name == "1.8.9"
+        assert info.data_version == 47i32
+        assert info.spawn_x == 72i32 && info.spawn_y == 65i32 && info.spawn_z == 72i32
+        let regions = find_regions(dir) catch {
+            e => {
+                let _ = e
+                assert false
+                return
+            },
+        }
+        assert regions.len() == 1u64
+        let bytes = std.sys.Fs.read(std.path.join(std.path.join(dir, "region"), "r.0.0.mca")) catch {
+            std.sys.IoError { .. } => {
+                assert false
+                return
+            },
+        }
+        let locs = index_region_header(bytes.view_of(), 0i32, 0i32) catch {
+            e => {
+                let _ = e
+                assert false
+                return
+            },
+        }
+        assert locs.len() == 81u64
+        let root = decode_chunk(bytes.view_of(), locs.view_of()[0u64], MAX_CHUNK_NBT_BYTES) catch {
+            e => {
+                let _ = e
+                assert false
+                return
+            },
+        }
+        assert chunk_layout(root) is .LegacyNumeric
+        let secs = decode_sections(root)
+        assert secs.len() == 5u64
+    }
+}

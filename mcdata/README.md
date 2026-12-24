@@ -227,6 +227,72 @@ table, amethyst clusters/buds (soft violet) and sculk catalyst (dim cyan). Non-e
 return `.None`. `emissive_tests.blood` has 5 tests (known families/colours, contains families,
 namespaced/suffixed names, non-emissive None, channel/range/distinctness checks).
 
+## Legacy asset-pack layout (`legacy_assets.blood`)
+
+1.8-1.12.2 client jars use the flat `textures/blocks/*.png` layout with legacy filenames
+(`planks_oak`, `leaves_big_oak`, `wool_colored_silver`, `flower_rose`, `tallgrass`, ...). The
+1.8.9 jar also carries old-style `blockstates/` + `models/` JSON (pre-flattening names such as
+`grass`, `log`, `stonebrick`, `grass_normal`); those do not cover the modern block names the
+legacy decoder flattens to (`grass_block`, `oak_log`, `stone_bricks`, ...), so the renderer's
+modern bake falls back to the magenta checker.
+
+- **Layout detection:** `Pack.layout_kind(pack)` (alias `pack_layout_kind`) returns
+  `LayoutKind { Modern, Legacy, Unknown }`; `pack_has_legacy_textures(pack)` /
+  `pack_has_modern_textures(pack)` test for `assets/minecraft/textures/blocks/*.png` and
+  `assets/minecraft/textures/block/*.png`. A pack with legacy `textures/blocks` and **no**
+  modern `textures/block` is `Legacy` (the 1.8.9 jar's old blockstates included); a pack with
+  modern `textures/block` or blockstates without legacy textures is `Modern`; no textures and
+  no blockstates is `Unknown`.
+- **Synthesis API:**
+  - `augment_legacy_pack(pack, state_names) -> LegacyReport` - no-op on Modern/Unknown packs;
+    on Legacy packs synthesizes assets for each unique `minecraft:<path>` block name into one
+    appended `PackSource.Memory` source (later-source-wins, so it overrides the jar's old
+    blockstates/models).
+  - `augment_legacy_pack_forced(pack, state_names) -> LegacyReport` - synthesizes whenever
+    legacy `textures/blocks` exist, even in a mixed pack that also has modern textures (used by
+    `--legacy-assets on`).
+  - `LegacyReport { layout, applied, synthesized_models, synthesized_blockstates,
+    aliased_textures, missed }`; `missed` lists the canonical names with no mapping (air is
+    skipped). Unmapped names get no blockstate and keep the mesher's fallback cube.
+- **Texture aliases:** `legacy_tex_candidates(slot) -> Vec<str>` maps a modern texture slot
+  (`oak_planks`, `grass_block_top`, `light_gray_wool`, `blue_terracotta`, `red_stained_glass`,
+  `stone_bricks`, `quartz_pillar`, `wheat_stage7`, `poppy`, `torch`, `water_still`, ...) to
+  legacy `textures/blocks/<file>.png` candidates. Aliased PNGs are copied to
+  `textures/block/<slot>.png` and referenced from synthesized models (`block/<slot>`). Colour
+  families use `<legacy colour>` (`light_gray` -> `silver`), wood families are suffix-coloured
+  with `dark_oak` -> `big_oak` (sapling `roofed_oak`), stone brick families map to
+  `stonebrick[_mossy|_cracked|_carved]`, `bricks` -> `brick`, `nether_bricks` ->
+  `nether_brick`, `prismarine` -> `prismarine_rough`, `glass` paint -> `glass_<c>`, carpet
+  tries `carpet_<c>` then `wool_colored_<c>`. Missing legacy files make the block `missed`
+  (e.g. 1.12-only concrete/glazed terracotta blocks on the 1.8.9 jar).
+- **Synthesized geometry:** full-geometry JSON models (no reliance on modern parent templates);
+  mcdata ignores blockstate variant `x`/`y`/`z` rotations, so orientations are baked into
+  separate models: stairs (4 facings x 2 halves; all `shape`/`waterlogged` variant keys map to
+  the straight geometry), slabs (`type=bottom|top|double`, with and without `waterlogged`),
+  logs/columns (`axis=x|y|z`), facing cubes (furnace `facing` x `lit`, carved pumpkin /
+  jack-o'-lantern `facing`), fence gates (`facing` x `in_wall` x `open` x `powered`), snow
+  layers (`layers=1..8`), redstone lamp (`lit`), farmland (`moisture=0..7`), crops
+  (`age=...`), double plants (`half=lower|upper`), torches/wall torches/redstone torches.
+  Families: terrain/ores/mineral blocks and their stone/quartz/purpur/prismarine/sandstone
+  variants, 16-colour wool/terracotta/concrete/concrete powder/stained glass/carpet/glazed
+  terracotta, wood planks/logs/leaves/saplings/stairs/slabs/fences/fence gates, grass block /
+  mycelium / podzol (tinted top, pre-coloured side, dirt bottom), bookshelf, crafting table,
+  furnace, TNT, melon, cactus, hay/bone blocks, snow block/layers, water/lava (full cubes) and
+  fire (cross), flowers/short grass/fern/dead bush/mushrooms/sugar cane/saplings/vines/lily
+  pads/crops/double plants, glass (panes/iron bars render as cubes), cobblestone walls (posts).
+- **Tints:** legacy grayscale textures are tinted exactly like the modern models: grass block
+  top, leaves (all faces), short grass/fern/tall grass/large fern, vine, lily pad (tintindex 0
+  -> grass/foliage colormaps from `TintLookup`); pre-coloured legacy textures (grass side, flowers,
+  saplings, sugar cane, wheat, stems) stay untinted. Water/lava keep their legacy colours
+  (untinted).
+- **Animated strips:** legacy `water_still` (16x512), `lava_still`, `fire_layer_*` are copied
+  as-is; `mesh.TextureBank` decodes only the top-left 16x16 frame, so no cropping is needed.
+- `legacy_assets_tests.blood` adds 8 tests (layout detection incl. the old-1.8.9-jar shape,
+  alias table, modern no-op + forced mode, synthesis + bake of cubes/grass/leaves/logs/water,
+  stairs/slab/fence/cross/torch geometry and orientation, missing textures reported in
+  `missed`, namespace/duplicate handling, and a real-1.8.9-jar synthesis test when the jar is
+  installed). `mcdata` now has 35 tests.
+
 ## Validation against a real client jar
 
 `mcdata_tests.blood` includes an optional test that runs when
@@ -238,7 +304,8 @@ and skips silently otherwise. On the local 1.20.4 jar it reports:
 - 70 multipart blockstates, 638 multipart apply models
 - 6,494 models baked, 0 missing models, 64,671 quads total
 
-`mcdata_tests.blood`, `tint_tests.blood` and `emissive_tests.blood` have 27 tests in total. `mcdata_tests.blood` covers
+`mcdata_tests.blood`, `tint_tests.blood`, `emissive_tests.blood` and `legacy_assets_tests.blood`
+have 35 tests in total. `mcdata_tests.blood` covers
 pack stacking, zip/folder/memory sources, registry interning, variant defaults/fallbacks,
 multipart AND/OR/string/list forms, parent chains and texture variable substitution,
 cube/cube_column models, default UVs for all six faces, explicit UV flips and UV rotation,

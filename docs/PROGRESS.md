@@ -1,14 +1,15 @@
 # Voxel — Progress Tracker
 
 Working checklist against [PLAN.md](PLAN.md). Updated as each slice lands; the git log is the source of truth
-for exact code. Latest verified state: **M15 material overrides + legacy decoders complete** — Material overrides
-(selector + World/Single/Box/Connected scopes -> class/texture/tint/light overrides, Studio Materials tab, `--mat`
-CLI, `materials.json`) and legacy world decoders (1.13–1.17 paletted + 1.8–1.12.2 Blocks/Data/Add + flattening
-table in `anvil/flatten.blood`). **187 workspace tests green**, check ok, lint 0 on `mesh`/`gpu`/`app`/`anvil`/
-`tools/scan`, CardyCraft radius-5 run exit 0 (889,845 opaque + 6,920 translucent quads, 121 chunks, 118 layers,
-64 lights, 1,213 metal blocks, water level Y 68; glass-dome rule test: 647 blocks -> water), debug layer clean,
-memory flat (394 MB), RTX 3060 Laptop via own D3D12 device. Legacy worlds still lack `mcdata` legacy asset layout
-(1.8–1.12 jars have no blockstate JSON) — follow-up. Next flagship: DXR path-traced stills.
+for exact code. Latest verified state: **M24 legacy asset-pack layout + end-to-end legacy render complete** (see
+below). Earlier: M15 material overrides (selector + World/Single/Box/Connected scopes -> class/texture/tint/light
+overrides, Studio Materials tab, `--mat` CLI, `materials.json`) and legacy world decoders (1.13-1.17 paletted +
+1.8-1.12.2 Blocks/Data/Add + flattening table in `anvil/flatten.blood`). **231 workspace tests green**, check ok,
+lint 0 on `mcdata`/`anvil`/`app` (and `mesh`/`gpu`/`tools/scan`), CardyCraft radius-5 run exit 0 unchanged
+(889,845 opaque + 6,920 translucent quads, 121 chunks, 118 layers, 0 missing, 64 lights, 1.20.4 jar, no legacy
+lines), legacy 1.8.9 fixture world renders with 0 missing models / 111 texture layers (90,379 quads, 81 chunks),
+debug layer clean, memory flat (307.5 MB private over 20 s idle on the legacy world), RTX 3060 Laptop via own
+D3D12 device. Next flagship: DXR path-traced stills.
 
 ## Test worlds (community downloads, `C:\Users\Abraham\Downloads\worlds\_extracted\`)
 
@@ -19,11 +20,65 @@ memory flat (394 MB), RTX 3060 Laptop via own D3D12 device. Legacy worlds still 
 | Skyfrost Tree floating island spawn | 1.21.4 | Loads (81 chunks, 176 states, 1 missing model with 1.21.11 jar, 434 emissive; pivot = spawn 152,107,236); fixed a `brief_text` UTF-8 slice crash and jar series selection. |
 | Monoliths: Remnants // Vol. 1 | 1.21.8 | Loads (81 chunks, 207 states, 21 layers, 0 missing with 1.21.11 jar); map spawn is at (0,−51,0) so use `--shot 1` / `--center` to frame builds. |
 | Hello Neighbor PRE-1 | 26.3 snapshot | Loads (81 chunks, 999 states, 70 emissive, 264k quads at radius 4); new 26.x layout: regions under `dimensions/minecraft/overworld/region/`, `Data.spawn { pos: int[3] }`, player in `players/data/<uuid>.dat`, chunk palettes `{id, properties}` / string entries. 143 missing models because no 26.x jar is installed (pass `--jar` when available). |
+| Legacy Test 1.8.9 (synthetic fixture) | 1.8.9 | `anvil/legacy_fixture_tests.blood` writer (`VOXEL_LEGACY_FIXTURE_DIR`, 81 chunks, legacy `Blocks`/`Data` sections, full house/garden/pond/pillar scene). Auto-picks the 1.8.9 jar; `mcdata` legacy synthesis: 91 blockstates / 160 models / 123 textures, 0 unmapped, 111 layers, 0 missing models, 90,379 quads, 11 emissive, 49 water; captures `m24-legacy-189.png`, `m24-legacy-189-night.png`, `m24-legacy-189-off.png`. |
 
-Jar resolution: exact world version → newest installed jar with the same release series (`1.21.8` → `1.21.11`,
-numeric comparison) → newest `1.20*` → any. `anvil.find_regions`/`region_dir_of` fall back to the
-`dimensions/minecraft/overworld/region` layout; world names are cleaned of `§` codes and control bytes.
+Jar resolution: exact world version -> newest installed jar with the same release series (`1.21.8` -> `1.21.11`,
+numeric comparison) -> (legacy worlds only, `DataVersion < 1519`) newest installed legacy-series jar `1.12` ->
+`1.11` -> `1.10` -> `1.9` -> `1.8` (a 1.8.9 world / 1.12.2 world without a 1.12 jar picks `1.8.9\1.8.9.jar`) ->
+newest `1.20*` -> any. `anvil.find_regions`/`region_dir_of` fall back to the
+`dimensions/minecraft/overworld/region` layout; world names are cleaned of ` codes and control bytes.
 
+## Legacy asset-pack layout (1.8-1.12.2) + end-to-end legacy render (M24, 2026-12-23)
+
+- **`mcdata/legacy_assets.blood`:** `Pack.layout_kind(pack) -> LayoutKind { Modern, Legacy, Unknown }`
+  (`pack_has_legacy_textures` / `pack_has_modern_textures`): Legacy = `textures/blocks/*.png` without modern
+  `textures/block/*.png` (covers the real 1.8.9 jar, which also carries old-style blockstates/models under
+  pre-flattening names); Modern = modern `textures/block` or blockstates without legacy textures. `augment_legacy_pack`
+  / `augment_legacy_pack_forced` synthesize one appended in-memory pack source: aliased PNGs at
+  `textures/block/<slot>.png` (`legacy_tex_candidates`, colour families with `light_gray` -> `silver`, wood
+  families suffix-coloured with `dark_oak` -> `big_oak`, `stonebrick_*`, `brick`, `nether_brick`, `planks_oak`,
+  `leaves_spruce`, ...), modern blockstate JSON per world block name and full-geometry model JSON (no reliance on
+  blockstate variant rotations, which `mcdata` ignores: separate models per stairs facing/half, slab kind, log
+  axis, furnace facing/lit, fence gate facing, snow layers, crops age, ...). Families: terrain/ores/mineral cubes,
+  stone/sandstone/quartz/purpur/prismarine + 16-colour wool/terracotta/concrete/stained glass/carpet/glazed
+  terracotta, wood planks/logs/leaves/saplings/stairs/slabs/fences/fence gates, grass/mycelium/podzol (tinted top),
+  bookshelf/crafting table/furnace/TNT/melon/cactus/hay/bone/redstone lamp/farmland, snow layers/block,
+  water/lava/fire, flowers/grass/fern/dead bush/mushrooms/sugar cane/vines/lily pads/crops/double plants,
+  torches/wall torches/redstone torches, glass panes/iron bars (as cubes), walls (posts). Legacy grayscale textures
+  keep modern tintindex behaviour (grass top, leaves, short grass/fern/double grass/fern, vine, lily pad);
+  `LegacyReport { layout, applied, synthesized_models, synthesized_blockstates, aliased_textures, missed }`
+  (air skipped; missing legacy files / unsupported blocks land in `missed`).
+- **App wiring:** `--legacy-assets auto|on|off` (default auto; on = forced when legacy textures exist; off =
+  disabled), `RegionState.legacy_assets/legacy_augmented/legacy_line`, `load_region` runs
+  `augment_pack_for_legacy` after registry interning and before the bake (once per world; streaming reloads reuse
+  the augmented pack). Load report adds `assets: legacy pack layout (synthesized N models, M textures)` +
+  `legacy assets: 1.8-1.12 jar -> B blockstates, N models, M textures synthesized (K unmapped names)` (+
+  `legacy unmapped: ...`). Legacy jar selection added to `resolve_world_jar(version_name, data_version)` (see
+  above); modern worlds unchanged.
+- **Fixture + verification:** synthetic 1.8.9 world written by `anvil/legacy_fixture_tests.blood`
+  (`VOXEL_LEGACY_FIXTURE_DIR`; `level.dat` DataVersion/Version.Id 47 + 81-chunk `region/r.0.0.mca` with 5 legacy
+  numeric sections; house with stairs roof/chimney/awning/glass/wool, pond, ice, snow patch + spruce, farm plot,
+  flower garden, fence + gate, slab path, treasure pillar + fire, trees). `blood test` 231 green (8 new
+  `legacy_assets_tests`, 2 new fixture tests), `blood lint mcdata anvil app` 0 findings, `blood check` ok.
+  Legacy render log: jar `1.8.9\1.8.9.jar`, 81 chunks, 107 states (46 opaque cubes, 42 cutout, 6 translucent),
+  90,379 quads, 136 translucent quads (5 meshes), 111 texture layers (0 missing), 0 missing models, 11 emissive,
+  49 water (level Y 64.0), 12 metal, decode 71 ms / bake 2 ms / mesh 8 ms / upload 101 ms, exit 0; `--frames 60`
+  exit 0; idle private memory flat 307.5 MB over 20 s. `--legacy-assets off`: 58 layers / 45 missing models
+  (magenta fallback, `m24-legacy-189-off.png`). Night capture `m24-legacy-189-night.png` (`starry_night`,
+  elev 16) shows torches, sea lantern, jack-o'-lantern and fire lighting the scene. Modern CardyCraft radius 5
+  unchanged (1.20.4 jar, 121 chunks, 889,845 quads, 6,920 translucent, 118 layers, 0 missing, 64 lights, no
+  legacy lines).
+- **Captures:** `captures\m24-legacy-189.png`, `m24-legacy-189-night.png`, `m24-legacy-189-off.png`.
+- **Gaps:** legacy states have no connection props -> fences always render 4-way rails, walls are posts, panes /
+  iron bars render as textured cubes; stairs only straight shape, fence gates ignore open/in_wall; doors/trapdoors,
+  chests/block entities (signs, banners, skulls, beds, flower pots, brewing stands, enchanting tables, anvils,
+  beacons, cakes, cauldrons, jukeboxes, note blocks, spawners), redstone/rails/pistons/buttons/pressure plates/
+  levers/tripwire/comparators/daylight detectors/hoppers/dispensers, cocoa, chorus, shulker boxes unmapped ->
+  magenta fallback + `missed`; water/lava full cubes (no flow/level heights, legacy colours untinted); animated
+  strips decode first 16x16 frame; biome tints use the legacy jar's colormaps with default climate (no biome JSONs
+  in 1.8.9); 1.12-only blocks absent from the 1.8.9 jar (concrete, concrete powder, glazed terracotta, plus 1.9+
+  red nether bricks / bone block / end stone bricks / magma / frosted ice / beetroots / nether wart block) are
+  `missed` unless a jar with those textures is used.
 ## Fixed 2026-12-23: interactive memory leak / crash on Render 4K
 
 The live app leaked ~140–600 MB/s (world ~1 MB/frame, demo gradient ~270 KB/frame) and eventually trapped
@@ -106,7 +161,7 @@ is left uncommitted:
 | **M4** Realism + core finishing | Partial | HDR RGBA16F pipeline + 7-pass post (bloom ½+¼, exposure, ACES, contrast/saturation/warmth/vignette), water + glass/ice shader (fresnel, analytic sky/sun reflection, depth refraction + Beer-Lambert absorption, rippled normals), sky fbm clouds + moon + stars, `--elev` (`m5-water.png`, `m5-sky.png`, `m5-night.png`). Studio backdrops (StudioWhite/Solid/Gradient) + mist band/cloud sea, 10 camera filters + grain/halation/mono/lift/tint, DOF + tilt-shift, 8 preset rigs wired to chip + `--preset`/`--filter` (`still-diorama-card.png`, `m6-diorama.png`, `m6-noir.png`, `m6-pastel.png`, `m6-snow-spires.png`). Emissive blocks as coloured local lights (658 emissive candidates radius 4, nearest 64 uploaded per frame), backlit foliage translucency, quarter-res god rays, `--azimuth`/`--time`/`--lights` flags (`m7-lights-night.png`, `m7-godrays-golden.png`, `m7-foliage-golden.png`, `m7-lights-ui.png`). Realism pass 5 done: water SSR + caustics + foam + underwater tint + calm/ocean moods, derived micro-PBR relief/specular + metal family (`VERTEX_METAL`, 1,213 metal blocks), FXAA LDR intermediate pass (`m8-water-golden.png`, `m8-water-day.png`, `m8-water-calm-night.png`, `m8-fxaa-on/off.png`). |
 | **M5** Editor + Quick + Finishing UI | Partial | Quick mode UI over the live world: top bar, chips, dock, **working Light slider**, preset chip, aspect chip (16:9 ↔ 1:1 guide), hover/press states, DirectWrite Geist text, dark/light themes (`m5-ui.png`, `m5-ui-1x1.png`). **Not yet:** Studio rail + panels, popovers, Finishing stack UI, Recipes, Find-a-shot, watermarks UI, adapter selector, persistence, shortcuts beyond RMB/wheel/F9. |
 | **M6** Output | Mostly | Real offscreen still up to 8192, templates/border/dim/credits/logo overlays, `Render 4K` + `F9` + toast, CLI `--render/--size/--template/--credits/--logo/--mark/--out` (`still-golden.png`, `still-card-1x1.png`, `still-cinema-odd.png`); M14: `--samples` 1..32 linear-light accumulation, PNG/JPG/WebP + quality, transparent-background alpha matte (`--transparent`), 7-recipe batch (CLI `--batch`/`--batch-recipes`/`--batch-size` + in-app queue), `--headless`, clipboard copy + open folder, `--clock` deterministic stills (`m14-*` captures). **Not yet:** named shots list (save/re-render one/all), time-budget accumulation/progress/cancel, EXR/16-bit output, Studio quality slider, lossy WebP. |
-| **M7** Octane-class + extras | Partial | DXR 1.1 path-traced stills Phase 1 (`--renderer pathtrace`, see Extras checklist; raster remains default/live/fallback) + M21 polish (2026-12-23: à-trous denoiser with primary-hit guides, per-mesh BLAS cache, PT mist band/cloud sea + volumetric cloud slab in Miss, leaf translucency; `pt_denoise` default on). Still open: DOF/tilt-shift parity, micro-PBR/caustics/water absorption, EXR, live PT viewport, LOD, legacy asset layout, entity rendering (custom HLSL cards landed in M23 below). |
+| **M7** Octane-class + extras | Partial | DXR 1.1 path-traced stills Phase 1 (`--renderer pathtrace`, see Extras checklist; raster remains default/live/fallback) + M21 polish (2026-12-23: à-trous denoiser with primary-hit guides, per-mesh BLAS cache, PT mist band/cloud sea + volumetric cloud slab in Miss, leaf translucency; `pt_denoise` default on). Still open: DOF/tilt-shift parity, micro-PBR/caustics/water absorption, EXR, live PT viewport, LOD, entity rendering (custom HLSL cards landed in M23 below; legacy asset layout landed in M24 above). |
 
 ---
 
