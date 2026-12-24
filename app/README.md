@@ -24,6 +24,7 @@ the render loop, and from M5 the **Quick mode** UI shell over the live world. `m
 | `filters.blood` | Camera-filter table (10 film-style filters: `FilterSpec`, `filters()`, `filter_at`, static allocation-free `filter_label`/`filter_name`/`filter_id_at`, `next_filter`/`prev_filter`, `filter_index_of`, `resolve_filter_arg`) and the pure `apply_filter(rig, spec)` merge over a `LightRig` (multiplicative bloom/sat/contrast/exposure/tint/gamma, additive lift/vignette/warmth/halation/grain, mono max; FX fields pass through). |
 | `style.blood` | Stylised effect cards (M19, pure/tested): `style_kind_count` 9, `next_style_kind`/`prev_style_kind`, `style_kind_id`/`style_kind_title`/`style_kind_short` (None, Cel / Toon, Pixelate, Posterize, Halftone, Dither, CRT, RGB Split, Sketch), `resolve_style_kind` (ids + aliases), `style_default_amount` 0.8, `style_default_param` (pixelate 0.20, halftone 0.35, rgb_split 0.30, else 0.5), shader-mirroring param mapping helpers (`style_cel_bands`, `style_cel_edge_thr`, `style_pixelate_px`, `style_posterize_levels`, `style_halftone_cell`, `style_dither_levels`, `style_crt_curvature`, `style_rgb_split_px`, `style_sketch_cell`), `style_param_hint`/`style_param_detail` (Studio hint rows), outline colour cycle (`style_outline_count` 4, `style_outline_title`, `style_outline_rgb` display sRGB, `style_has_outline` only Cel/Sketch, `next`/`prev_style_outline`), `style_summary`, CLI `StyleArg` + `parse_style_arg` (`--style KIND[,AMOUNT[,PARAM]]`) and `parse_style_color_arg` (`--style-color R,G,B`, 0..1 floats or 0..255 bytes). M23 additions: custom `.vxshader` helpers (`ParamSpec`, `VxHeader`, `parse_vxshader_header`, `vxshader_prelude`/`wrap_vxshader_source`, `CustomCard`, `custom_card_new`, `custom_card_finish_labels`, `resolve_custom_card`, `custom_card_names_summary`, `scan_dir_ext`, `vx_version_cmp`/`pick_newest_dxc_version`, `find_dxc`, `vx_safe_tag`/`vx_first_line`/`vx_strip_temp_path`, `compile_vxshader`, `HlslStyleArg` + `style_is_hlsl_spec`/`parse_style_arg_hlsl`, `clamp_vx_param`), `.cube` LUT (`CubeLut`, `parse_cube_lut`, `cube_lut_to_rgba8`, `resolve_lut_file`, `lut_cycle_title`), split-tone preset tables (`split_shadow_*`, `split_highlight_*`, `resolve_split_shadow_arg`/`resolve_split_highlight_arg`, `split_balance_default`, `split_strength_default`). |
 | `quick_mode.blood` | Quick mode state, layout, interaction and drawing, plus the shared QuickState used by Studio: light rigs (`time_rig`, `look_rig` with 22 preset rigs: `LOOK_IDS`/`LOOK_TITLES`/`LOOK_COUNT` 22, `LOOK_FEATURED_COUNT` 12, `look_cycle`, static `look_id_at`, `look_title`, `look_index_of`, `look_category`, `look_default_filter`, `next_look_id`, `time_in_rig`, `rig_to_params` incl. `emissive_gain`, `leaf_translucency`, `godray_intensity`, `godray_decay`, `micro_pbr`, water mood fields, cloud slab `cloud_altitude`/`cloud_thickness`/`cloud_cover`/`cloud_speed`, particle `particle_kind`/`particle_amount`/`particle_size`/`particle_speed`/`particle_bokeh` and finishing FX `lens_flare`/`leak`/`leak_phase`/`star_filter` fields), world-mood suggestion (`MoodStats`, `suggest_look`, `mood_why`, `mood_suggest_line`, `SuggestionGate`, `QuickState.offer_suggestion`/`apply_suggested_look`, cached `suggestion_txt`, suggested canvas chip + click), preset/filter/FX cycles, `FrameAspect` (6 presets: `Wide16x9`, `Square1x1`, `Portrait4x5`, `Landscape3x2`, `Tall9x16`, `Cinema239`; `next`/`prev`/`toggled`/`label`/`ratio`, `resolve_aspect_arg`, `aspect_is_full`, `frame_rect` center crop/pad guide), recipes (`RECIPE_LABELS`, `RECIPE_IDS`, `RecipeSpec`, `recipe_spec`, `resolve_recipe_arg`, `recipe_active`, `QuickState.apply_recipe`/`next_recipe_apply`), Find-a-shot state (`QuickState.set_shots`/`apply_shot`/`next_shot`, cached `shot_chip_txt`, `refresh_shot_chip`, fixed 5-slot candidate arrays), FX-layer helpers (`fx_layer_count`, `fx_layer_label`, `next_fx_layer`, `fx_layer_has_flare`/`_leak`/`_star`, `resolve_fx_arg`, `apply_fx` with the chip floors flare ≥0.75 / leak ≥0.6 / star ≥0.7), orbit camera helpers (`orbit_eye`, `orbit_drag`, `zoom_distance`), `QuickState` (looks/time/filter/fx_layer/aspect, recipe_idx/recipe_applied, shot candidates, camera mode + pivot + fly pose + `iso_size`/`fly_speed`, held keys, Home targets, `ui_hidden`, `render_requested` + toast, `current_rig` = base rig + Light time + Studio `LookTweaks` + filter + FX layer; Studio tab/scroll/collapse/drag/press state, appearance, `tweaks`, `fov_deg`, still size/template/out_dir overrides, `last_saved_path`/`last_saved_name`, settings revision, reload request, 64-slot format cache), `QuickState.set_camera_mode`/`cycle_camera`/`cycle_fx`/`home_jump`/`step_time`/`set_studio`/`request_render`/`toggle_aspect`, `QuickLayout.compute` (also returns `studio`/`rail`/`panel`/`panel_view`; top bar unchanged; camera chip moves right of the panel in Studio), `QuickState.on_event` (mouse, Studio panel routing, wheel-over-panel scroll, Ctrl+1/Ctrl+2 Quick/Studio, Tab/C, Ctrl+Shift+F next shot, Home, `[`/`]`, H), `QuickState.tick`, `draw_frame_guide` (all non-16:9 aspects)/`draw_topbar`/`draw_canvas_chips`/`draw_statusbar` (shared with `draw_studio`), `draw_quick`. |
+| `shotlist.blood` | Named shots list (M27, pure/tested + `std.sys.Fs`/`Env` persistence): `NamedShot` (complete state snapshot: name, world/region + `world_pivot`, camera mode/pivot/base/azimuth/elevation/distance/Fly pose/speed/Iso size/FOV, camera path keys/duration/easing/preview/playhead, look/time/tweaks/filter/FX layer, effect card kind/params/outline/rgb + custom card name, LUT path/strength, split toning + sharpen/clarity, branding text/logo path/scales/opacities, overlay image path/opacity/blend/fit/on, lens dirt, aspect/template/still size/format/quality/transparent/samples/renderer/PT settings, clip region, `fx_emitters`), `ShotKey`, `NamedShotFile` (`version` 1), `normalize_shot_name` (trim, 48-byte UTF-8 cap), `shotlist_find` (case-insensitive), `shotlist_upsert` (replace in place / append, cap 64), `shotlist_remove`, `normalize_named_shot`/`normalize_named_shots` (unknown enum strings fall back, numeric clamps, duplicate-name collapse), `encode_named_shots`/`decode_named_shots` (corrupt -> empty), `shots_file_path` (`VOXEL_SHOTS_PATH` -> `%LOCALAPPDATA%\Voxel\shots.json`), `load_named_shots`/`save_named_shots`, `shot_from_state`, `shot_apply_scalars` (pure, resolves custom card by stem/name), `shot_apply_assets` (logo/overlay reload + LUT selection), `shot_apply`, `shot_to_settings` (startup settings layer for `--use-shot`), `shot_summary`, `shot_names_joined`, `shot_file_slug`/`shot_file_name`/`shot_output_path` (`<dir>/<safe-name>.<ext>`), Studio helpers `shot_refresh_cache`, `shot_ui_save`/`shot_ui_update`/`shot_ui_delete`/`shot_ui_select`. See "Named shots list (M27)". |
 | `shots.blood` | Find-a-shot auto scout: `block_path`, `block_is_interesting` / `shot_block_weight` (0 natural/uninteresting, 1 interesting build block, 2 glassy/emissive bonus; concrete/glass/quartz/bricks/wood building blocks/lanterns/copper/prismarine/wool/terracotta/purpur/… vs natural terrain), `pretty_block_name`, `ShotCandidate` (`center`, `count`, `dominant`, `label`, chunk), `ShotStat`, `shot_suppress_radius` (24-block base, `2*sqrt(count)` for hubs), `select_shot_indices` (score ranking + horizontal NMS), `shot_distance` (`24+sqrt(count)` clamped 26..55), `shot_eye`, `scan_shots_into` (per-chunk count/score/center/dominant top-list accumulation, top 16 ranked, candidates whose orbit eye cell or first 40 % of the sight line is blocked are skipped, up to 5 kept; reusable output buffer). |
 | `still.blood` | Still composition/export: `StillTemplate` (clean / gallery / cinema, `next_template`, `template_name`, `template_title`), `still_template_for` (1:1 → Gallery, 2.39:1 → Cinema, others → Clean), `default_still_size` / `still_target_size` for all six aspects (16:9 3840×2160, 1:1 2048×2048, 4:5 2160×2700, 3:2 3240×2160, 9:16 2160×3840, 2.39:1 3840×1608) + `--size` parsing, pure `still_layout` (full-frame gallery card border inset 3 % per axis at any aspect, credits/logo inside the border, cinema 2.39:1 bars — no bars when the output is already ~2.39:1, letterbox for narrower aspects, pillarbox for wider; clean full-bleed; text scale from the 760 px live reference), `still_view_proj` (vertical-FOV-preserving reprojection for any W/H aspect; Fly/Iso stills use `camera_still_view_proj` with the active camera mode), output naming (`StillName`, `still_file_name_fmt`, `still_output_path_fmt`, `unique_output_path_fmt`, `batch_file_name` / `batch_output_path`, `sanitize_slug`, `path_dir`), formats (`StillFormat` Png/Jpg/Webp, `next_format` / `prev_format`, `format_name` / `format_ext` / `format_title`, `resolve_format_arg`, `format_for_path`), still option parsing/clamping (`parse_samples_arg` / `clamp_samples` 1..32, `parse_quality_arg` / `clamp_quality` 1..100 default 92, `batch_preview_size`), accumulation (`halton`, `sample_jitter` Halton(2,3) in [-0.5, 0.5) px, `jitter_view_proj` clip-space row0/row1 jitter, exact sRGB helpers `srgb_u8_to_linear` / `linear_to_srgb_u8` / `srgb_linear_lut`, `accumulate_sample` / `resolve_accumulated` linear-light averaging with coverage alpha), `LogoImage` + `load_logo` (pkg/image decode + Lanczos cap), `build_still_overlay` (overlay-only UI batches: guide/border/credits/mark + logo image quads, multi-copy soft shadow so credits read on white backdrops), `render_still_encoded` (single-sample direct GPU RGBA8 path, or N jittered `App.still_render` calls accumulated in linear light → PNG / JPG / WebP encode; transparent matte sets `BACKDROP_TRANSPARENT` and keeps alpha, JPG flattens over white). |
 | `timeline.blood` | Camera paths & timeline + animation export (M18, pure/tested): `PathEase` (Linear / Smooth), `CameraKey` (`time_s`, `eye`, `target`, `fov_deg`), `CameraPose`, `CameraPath` (keys sorted by time, `duration_s` 2..120 s default 12, easing), `ease_param` (smoothstep), `catmull_rom`/`catmull_rom3`, `sample_path`/`sample_keys` (1 key constant, 2 keys eased lerp, 3+ keys uniform Catmull-Rom with clamped endpoints, fov lerp, time clamp), `path_view_proj`/`path_still_view_proj`, `capture_key` (Orbit/Fly/Iso), `QuickState` path helpers on the `path: CameraPath` field (`path_duration`, `path_time`, `path_camera_on`, `path_pose_if_active`, `effective_focus_dist`, `path_upsert_key`, `path_add_key_here`, `path_remove_last`, `path_clear`, `path_set_duration`, `path_scrub`, `path_play_toggle`, `path_preview_toggle`, `path_tick`, cached `path_chip_txt`/`path_keys_txt`), CLI parser `parse_path_keys_arg`, `scale_path_keys_to_duration`, animation plan (`anim_frame_count`, `anim_frame_time`, `anim_frame_base`/`anim_frame_name`/`anim_frame_path`, `anim_input_pattern`, `anim_output_paths`, `ffmpeg_encode_args`, `anim_fps_step`), `find_ffmpeg`/`run_process_argv`. |
@@ -297,8 +298,28 @@ voxel [--world <folder>] [--jar <path>] [--radius N] [--demo mesh|gradient]
   `--overlay-fit F` override the saved values (inline SPEC fields win over the separate flags).
 - `--overlay-fit fit|fill|stretch` - overlay image fit: Fit (contain, centred, nothing drawn
   outside the image), Fill (cover, centre crop), Stretch (full frame).
-- `--out DIR` — in-app still output directory (default `%USERPROFILE%\Pictures\Voxel`); useful
+- `--out DIR` - in-app still output directory (default `%USERPROFILE%\Pictures\Voxel`); useful
   for tests. `--render PATH` uses PATH directly and ignores `--out`.
+- `--save-shot NAME` - capture the current state (world/demo + all other startup flags: look,
+  filter, effect card, LUT, grade, camera, branding, overlay, lens dirt, FX emitters, aspect,
+  template, size, format, clip, custom card) as named shot NAME in `%LOCALAPPDATA%\Voxel\shots.json`
+  (env `VOXEL_SHOTS_PATH` overrides the file). Matching name (case-insensitive) updates in place;
+  prints `saved shot 'NAME' (N in <path>)`; exits 0 right after saving unless a render/run target
+  (`--render`, `--batch`, `--anim`, `--frames`) is also given. Missing/empty NAME exits 2.
+- `--use-shot NAME` - load a saved shot at startup. Precedence: defaults -> settings ->
+  `--use-shot` -> explicit CLI flags (so CLI flags tweak the loaded shot); uses the shot's
+  stored world folder when no `--world`/`--demo`/`--home` is given; unknown name exits 2 with
+  the available names.
+- `--render-shot NAME DIR` - headless one-shot render of saved shot NAME into
+  `DIR/<safe-name>.<ext>` using the shot's own camera/look/style/aspect/template/size/format/
+  branding; explicit `--samples`/`--renderer`/`--pt-*`/`--clock` override; world = `--world`
+  or the shot's stored world folder (else exit 2). Byte-identical to `--use-shot NAME --render`
+  at the same `--clock`.
+- `--render-all-shots DIR` - render every saved shot into `DIR` (one `shot:` line per shot +
+  `shots done: N files in N ms`); world = `--world` or the first shot's stored world folder;
+  empty list prints a note and exits 0.
+- `--list-shots` - print saved shot names + summaries from `shots.json` and exit 0.
+- `--shot N` remains the Find-a-shot candidate flag (unaffected by named shots).
 - `--frames N`, `--w N`, `--h N`, `--adapter N`, `--tearing`, `--help` as before. `--frames N`
   still renders the UI each frame and exits with code 0; ESC / `WM_CLOSE` exit; the title bar
   refreshes ~2×/s (`Voxel · <short adapter> · <fps> fps`).
@@ -3513,3 +3534,139 @@ delete or per-layer strength edit from the list; no layer masks); text fields ar
 only (no selection, clipboard, caret movement or cursor keys); lens dirt is one procedural layer
 with no per-rig defaults or user mask; placeholder text `credits` / `logo` typed explicitly in
 Clean/Cinema is treated as the placeholder (hidden) - use any other text.
+
+## Named shots list (M27, 2026-12-24)
+
+A named shot is a complete, reproducible snapshot of a still: camera + look + finishing stack +
+branding + output frame, persisted as readable JSON. Shots are global (not per world/save) and
+stored in `%LOCALAPPDATA%\Voxel\shots.json`; env `VOXEL_SHOTS_PATH` overrides the file path
+(scripted tests use a temp file, `--no-settings` does not disable shots). Pure model/list/state
+helpers live in `app/shotlist.blood` (`app/shots.blood` remains the Find-a-shot auto scout and
+`--shot N` keeps its meaning). Missing fields default gracefully, unknown keys are ignored,
+corrupt/wrong-typed JSON loads as an empty list without touching the file until the next save,
+and every field is clamped/normalized on decode.
+
+**`shots.json` format** - `{ "version": 1, "shots": [ NamedShot, ... ] }` (compact `std.json`;
+strings escaped, UTF-8). Names are trimmed and capped at 48 UTF-8 bytes; lookup/upsert is
+case-insensitive, saving an existing name replaces it in place and keeps its position, new names
+append, max 64 shots. Empty names are rejected. Per-shot fields (all defaulted):
+
+- `name`, `world` (informational + CLI world restore), `has_region`, `region_cx`, `region_cz`,
+  `world_pivot_x/y/z` (loaded region chunk + shadow/light/mist anchor).
+- Camera: `camera_mode` (`orbit`/`fly`/`iso`), `pivot_x/y/z`, `pivot_base_y`, `azimuth`,
+  `elevation_deg`, `distance`, `fly_x/y/z`, `fly_yaw`, `fly_pitch`, `fly_speed`, `iso_size`,
+  `fov_deg`; camera path `path_keys` (`ShotKey`: `time_s`, `ex/ey/ez`, `tx/ty/tz`, `fov_deg`),
+  `path_duration_s`, `path_easing`, `path_preview`, `path_playhead_s` (playback is paused on load).
+- Look/finishing: `look`, `time_mode_custom`, `time_hours`, `preset_time_hours`, `tweaks`
+  (`LookTweaks`: every live Studio override incl. DOF focus/aperture/max blur, tilt-shift,
+  particle kind/amount, cloud cover/altitude/thickness, mist, water, god rays, flares/leaks/star
+  filter, exposure/bloom/saturation/contrast/warmth/vignette/grain), `filter`, `fx_layer`.
+- Effect card: `style_kind`, `style_amount`, `style_param`..`style_param4`, `style_outline`,
+  `style_r/g/b`, `style_custom` (custom `.vxshader` card stem/name, takes precedence over
+  `style_kind` when the card is loaded; missing -> built-in fallback).
+- LUT + grade tail: `lut` (selected `.cube` path; resolved against the LUT folder at apply, a
+  stored path that exists is added to the cycle), `lut_strength`, `split_shadow`,
+  `split_highlight`, `split_strength`, `split_balance`, `sharpen`, `clarity`.
+- Branding/display: `credits_text`, `mark_text`, `logo_path`, `logo_scale`, `logo_opacity`,
+  `credits_scale`, `credits_opacity`, `lens_dirt`, `overlay_image`, `overlay_opacity`,
+  `overlay_blend` (`normal|screen|add|multiply|overlay|softlight`), `overlay_fit`
+  (`fit|fill|stretch`), `overlay_on`. Logo/overlay images reload from disk on load (missing file
+  clears that layer; missing custom card/LUT falls back).
+- Output frame: `aspect` (`16:9|1:1|4:5|3:2|9:16|2.39:1`), `template` (`""` = follow aspect,
+  else `clean|gallery|cinema`), `still_w`, `still_h` (0/0 = aspect default), `format`
+  (`png|jpg|webp`), `quality` (1..100), `transparent`, `samples` (1..32), `renderer`
+  (`raster|pathtrace`), `pt_samples` (1..512), `pt_bounces` (1..4), `pt_denoise`.
+- Diorama clip: `clip_enabled`, `clip_shape` (`cylinder|box`), `clip_radius`, `clip_half_w`,
+  `clip_half_d`, `clip_bottom_off`, `clip_top_off`, `clip_center_on_pivot`, `clip_cx`, `clip_cz`
+  (re-applies by remeshing the loaded region when the clip differs).
+- FX emitters: `fx_emitters` (`Vec<FxEmitterSave>`: kind, preset, position, radius, count, size,
+  speed, gravity, lifetime, wander, twinkle, streak, colour, intensity, colour preset).
+- Not captured (global/session state): material override rules (`materials.json`), theme,
+  Studio mode, output-folder preference, camera-path `anim_fps`, terrain/world data.
+
+**Studio → Render → Shots** (first section of the Render tab, `SEC_REN_SHOTS`): inline `Shot name`
+text field (`RK_TEXT` / `TEXT_FIELD_SHOT_NAME`, same focus/typing/Backspace mechanism as M26
+branding fields; shortcuts suppressed while focused; Enter saves, Esc blurs; starts as `Shot 1`),
+`Save shot` button (upserts current state under the typed name; status toast `Saved shot 'NAME'`),
+`saved shots` count (`n / 64`), empty-state row `No saved shots yet — type a name and Save shot`,
+then one row per shot (`RK_SHOTROW`, up to 16 visible; selected row highlighted; name + prebuilt
+summary `look · aspect · template · style|filter · W×H`; click selects and copies the name into
+the field) with `Load` / `Update` / `Delete` / `Render` buttons, `Render all` button and a
+`Last shot` status row. Load applies the full shot to the live session (camera snaps to the
+saved pose, look/time/tweaks/filter/card/LUT/grade/branding/overlay/lens dirt/emitters/output
+frame/clip update, logo/overlay upload and LUT sync run between frames, world re-lights and
+resamples; status `Loaded shot 'NAME'`). Update overwrites the shot with the current state keeping
+its name; Delete removes it; Render renders one shot into the effective output folder as
+`<safe-name>.<ext>` with the shot's own frame/style without permanently changing the session
+(state is snapshotted and restored); Render all queues every saved shot the same way (one per
+frame, clip remeshed per shot) and toasts `Rendered N shots to <dir>`. Studio edits persist to
+`shots.json` between frames when `shots_dirty` is set.
+
+**CLI** - `--save-shot NAME` captures the state configured by all other startup flags (world/demo
+flags, preset/filter/style/LUT/split/sharpen/clarity/aspect/template/size/format/branding/overlay/
+lens dirt/fx-emitter/clip/camera/center/shot/time/clock) and prints
+`saved shot 'NAME' (N in <path>)`; without a render/run target it exits 0 right after saving.
+`--use-shot NAME` loads a shot at startup: startup order is defaults → settings → `--use-shot` →
+explicit CLI flags (CLI flags tweak the loaded shot; a loaded shot becomes the settings layer via
+`shot_to_settings` and its extras — camera pose/mode, clip center, tweaks/time, effect-card
+params, camera path, custom card — apply before the explicit CLI override blocks). With no
+`--world`/`--demo`/`--home` the shot's stored world folder is loaded when it exists. The shot's
+stored region chunk is loaded first when no explicit center/fly flags are given, then the exact
+pivot/camera/world anchor are restored. `--render-shot NAME DIR` renders one shot headlessly to
+`DIR/<safe-name>.<ext>` (world = `--world` or stored world folder; output format/size/aspect/
+template/branding from the shot; explicit `--samples`/`--renderer`/`--pt-*`/`--clock` override);
+`--render-all-shots DIR` queues all saved shots (one `shot: i/N 'NAME' -> path (WxH, N ms)` line
+each, `shots done: N files in N ms`, exit 5 if any failed; empty list prints a note and exits 0;
+world = `--world` or the first stored world folder); `--list-shots` prints names + summaries and
+exits 0. Unknown shot names exit 2 with the available names; `--render-shot`/`--render-all-shots`
+cannot combine with `--render`/`--batch`/`--anim`/`--video` or `--use-shot`; `--shot N` is
+untouched. `--help` documents all flags.
+
+**Verification (2026-12-24).** Blood 0.0.22: `blood check gpu app` ok, `blood lint gpu app` 0
+findings, `blood test` **245 green** (4 new tests: full-field round-trip + JSON escaping, corrupt/
+partial/bogus-field decode, list ops/name truncation/cap/Studio helpers, `shot_to_settings` +
+Render tab Shots row layout), build ok (`target\voxel.exe`).
+- CLI round-trip (`target/m27-cli-test.ps1`): default path resolution (`%LOCALAPPDATA%\Voxel\
+  shots.json` without env override), empty list `--list-shots` exit 0, `--render-all-shots` empty
+  exit 0, 4 diverse `--save-shot` shots (Golden Wide / Noir Square / LUT Cinema / Pixel Diorama;
+  different looks, camera angles, aspects, templates, logo/overlay/credits/mark, cel/pixelate
+  cards, LUT, lens dirt, FX emitters), `--list-shots` prints names + summaries, unknown name
+  exit 2, `--render-shot "Noir Square" DIR` without `--world` (stored world, 512x512), explicit
+  `--preset`/`--size` override (320x180), `--render-all-shots DIR` 4 files with expected dims
+  (and 5 shots in the UI list: 640x360 / 512x512 / 800x336 / 640x640 / 960x540),
+  `--use-shot "Noir Square" --render` SHA-256 equal to `--render-shot`
+  (`D443E64F...C368CE`), `--render-all-shots` noir-square identical to render-shot, case-
+  insensitive upsert keeps count/position, `--save-shot` + `--render` saves then renders,
+  `--use-shot "Noir Square" --frames 60` live exit 0 (`summary: 60 frames`), `--demo mesh
+  --save-shot` exit 0, deterministic default still hash `420071B2...96BF50` (two runs; identical
+  to the pre-shot-feature 640x360 golden path; code paths unchanged when no shot flag is given).
+- Scripted UI (`target/m27-ui-test.ps1`, PostMessage, `target/m27-ui`): preseed 3 + 1 shots via
+  CLI, launch `--studio` 1280x960, click Render rail tab, Load Noir Square (look/aspect/template/
+  overlay/lens dirt/emitters apply live; toast + `Last shot` update), `]` twice changes custom
+  time, Update row 1 persists `time_mode_custom=true time_hours=23`, inline name field clear +
+  type `Temp Delete` + Enter saves, Delete row removes it, load Golden Wide + `]` + save
+  `UI Added Shot` (5 shots), focus name field capture, Render row 0 writes `golden-wide.png`,
+  Render all writes 5 files (clip remesh for Pixel Diorama, 590-720 ms total), Load Golden Wide
+  again, WM_CLOSE exit 0, app alive throughout, no leftover `voxel.exe`.
+- Debug layer (`VX_D3D12_DEBUG=1 VX_LOG=1`): baseline still, `--use-shot` still and `--use-shot`
+  live run all `0 errors`; only the pre-existing `ClearRenderTargetView` creation warning (4 for
+  still runs, more warnings on a 30-frame live run as each frame clears targets).
+- Memory (`target/m27-mem-test.ps1`): Studio Render tab with 5 shots loaded, Load clicked, 20 s
+  idle: private bytes `424.6 → 424.6 → 423.3` then flat (`423.3` MB, min 423.3 / max 424.6,
+  spread 1.3 MB; an earlier run measured 425.7 -> 424.5 MB, spread 1.2 MB) - no per-frame
+  allocation from the Shots UI (fixed-size row list, cached summaries/display strings).
+- Captures: `captures/m27-ui-shots.png` (Studio Render → Shots with 5 saved shots, selected row,
+  focused name field, toast), `captures/m27-ui-shots-loaded.png` (after Load of Golden Wide:
+  look chip/state updated, selected row + `Loaded 'Golden Wide'`), `captures/m27-shots-sheet.png`
+  (2x2 contact sheet of `--render-all-shots` output: Golden Wide, Noir Square, LUT Cinema,
+  Pixel Diorama).
+
+**Known gaps (M27).** Per-shot material override sets (material rules stay global in
+`materials.json`), shot thumbnails / previews in the list, encoding/output preview before render,
+drag reorder, rename UI (Save with a new name creates a copy; no in-place rename button), cross-
+world auto-switching for `--render-all-shots` / Studio Render all (one loaded world is used:
+`--world` or the first shot's stored world; Studio Load keeps the current world), per-shot
+`--clock`/animation/time-budget jobs (shots are stills only - no video/animation shots),
+`anim_fps`, list paging beyond the first 16 rows (shows `Showing first 16 of N`), no selection/
+clipboard/caret movement in the name field beyond M26's append/backspace editing, no
+multi-select or duplicate button, and no undo.

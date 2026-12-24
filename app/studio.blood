@@ -54,6 +54,8 @@ pub const RK_MATRULE: u32 = 13u32;
 pub const RK_TEXT: u32 = 14u32;
 /// Finishing stack overview row (arg = STACK_* layer index; togglable rows click to toggle/clear).
 pub const RK_STACK: u32 = 15u32;
+/// Render → Shots saved-shot row (arg = shot index; name + summary, click selects).
+pub const RK_SHOTROW: u32 = 16u32;
 
 // Section ids (bit positions in `QuickState.studio_collapsed`).
 pub const SEC_LOOK_PRESET: u32 = 1u32;
@@ -83,6 +85,7 @@ pub const SEC_OV_BRAND: u32 = 41u32;
 pub const SEC_REN_SIZE: u32 = 50u32;
 pub const SEC_REN_PRESENT: u32 = 51u32;
 pub const SEC_REN_SAVE: u32 = 52u32;
+pub const SEC_REN_SHOTS: u32 = 53u32;
 pub const SEC_SET_APPEARANCE: u32 = 60u32;
 pub const SEC_SET_APP: u32 = 61u32;
 pub const SEC_SET_DATA: u32 = 62u32;
@@ -291,6 +294,14 @@ pub const CID_B_LOGO_LOAD: u32 = 370u32;
 pub const CID_B_LOGO_CLEAR: u32 = 371u32;
 pub const CID_B_OVERLAY_LOAD: u32 = 372u32;
 pub const CID_B_OVERLAY_CLEAR: u32 = 373u32;
+// Named shots (M27, Studio → Render → Shots): Save shot + "Render all" + per-shot action buttons
+// (row i at CID_B_SHOT_LOAD0+i / UPD0+i / DEL0+i / REN0+i, arg = saved shot index).
+pub const CID_B_SHOT_SAVE: u32 = 390u32;
+pub const CID_B_SHOT_LOAD0: u32 = 400u32; // +0..15
+pub const CID_B_SHOT_UPD0: u32 = 420u32; // +0..15
+pub const CID_B_SHOT_DEL0: u32 = 440u32; // +0..15
+pub const CID_B_SHOT_REN0: u32 = 460u32; // +0..15
+pub const CID_B_SHOT_RENDER_ALL: u32 = 480u32;
 
 // Info row ids (RK_INFO / RK_INFO2).
 pub const I_WORLD_TITLE: u32 = 1u32;
@@ -341,6 +352,10 @@ pub const I_FX_INFO: u32 = 48u32;
 pub const I_FX_PICK: u32 = 49u32;
 pub const I_FX_TIP: u32 = 50u32;
 pub const I_OVERLAY_IMG: u32 = 51u32;
+pub const I_SHOT_COUNT: u32 = 52u32;
+pub const I_SHOT_EMPTY: u32 = 53u32;
+pub const I_SHOT_LAST: u32 = 54u32;
+pub const I_SHOT_MORE: u32 = 55u32;
 // Rig-info row ids (Finishing → Active effects; RK_RIGINFO).
 pub const R_STYLE: u32 = 10u32;
 pub const R_FILTER: u32 = 1u32;
@@ -392,66 +407,66 @@ pub fn size_preset_label(idx: u64) -> str {
 /// on the rig's exposure). `apply_tweaks` runs in `current_rig()` AFTER the Light-slider time
 /// merge (`time_in_rig`) and BEFORE the camera filter and FX layer. Selecting a look preset,
 /// pressing "Reset overrides", or double-clicking a slider resets the affected overrides.
-@derive(Eq, Show)
+@derive(std.Json, Eq, Show)
 pub struct LookTweaks {
-    pub has_exposure: bool,
-    pub exposure_mul: f32,
-    pub has_bloom: bool,
-    pub bloom: f32,
-    pub has_saturation: bool,
-    pub saturation: f32,
-    pub has_contrast: bool,
-    pub contrast: f32,
-    pub has_warmth: bool,
-    pub warmth: f32,
-    pub has_vignette: bool,
-    pub vignette: f32,
-    pub has_grain: bool,
-    pub grain: f32,
-    pub has_cloud_cover: bool,
-    pub cloud_cover: f32,
-    pub has_cloud_altitude: bool,
-    pub cloud_altitude: f32,
-    pub has_cloud_thickness: bool,
-    pub cloud_thickness: f32,
-    pub has_particle_kind: bool,
-    pub particle_kind: u32,
-    pub has_particle_amount: bool,
-    pub particle_amount: f32,
-    pub has_mist_density: bool,
-    pub mist_density: f32,
-    pub has_godray: bool,
-    pub godray: f32,
-    pub has_emissive: bool,
-    pub emissive_gain: f32,
-    pub has_leaf: bool,
-    pub leaf: f32,
-    pub has_water_wave: bool,
-    pub water_wave: f32,
-    pub has_water_reflection: bool,
-    pub water_reflection: f32,
-    pub has_caustics: bool,
-    pub caustics: f32,
-    pub has_foam: bool,
-    pub foam: f32,
-    pub has_micro_pbr: bool,
-    pub micro_pbr: f32,
-    pub has_dof_enabled: bool,
-    pub dof_enabled: bool,
-    pub has_dof_aperture: bool,
-    pub dof_aperture: f32,
-    pub has_dof_max_blur: bool,
-    pub dof_max_blur: f32,
-    pub has_dof_focus: bool,
-    pub dof_focus: f32,
-    pub has_tilt_shift: bool,
-    pub tilt_shift: f32,
-    pub has_lens_flare: bool,
-    pub lens_flare: f32,
-    pub has_leak: bool,
-    pub leak: f32,
-    pub has_star_filter: bool,
-    pub star_filter: f32,
+    pub has_exposure: bool = false,
+    pub exposure_mul: f32 = 1.0f32,
+    pub has_bloom: bool = false,
+    pub bloom: f32 = 0.0f32,
+    pub has_saturation: bool = false,
+    pub saturation: f32 = 1.0f32,
+    pub has_contrast: bool = false,
+    pub contrast: f32 = 1.0f32,
+    pub has_warmth: bool = false,
+    pub warmth: f32 = 0.0f32,
+    pub has_vignette: bool = false,
+    pub vignette: f32 = 0.0f32,
+    pub has_grain: bool = false,
+    pub grain: f32 = 0.0f32,
+    pub has_cloud_cover: bool = false,
+    pub cloud_cover: f32 = 0.0f32,
+    pub has_cloud_altitude: bool = false,
+    pub cloud_altitude: f32 = 128.0f32,
+    pub has_cloud_thickness: bool = false,
+    pub cloud_thickness: f32 = 64.0f32,
+    pub has_particle_kind: bool = false,
+    pub particle_kind: u32 = 0u32,
+    pub has_particle_amount: bool = false,
+    pub particle_amount: f32 = 0.0f32,
+    pub has_mist_density: bool = false,
+    pub mist_density: f32 = 0.0f32,
+    pub has_godray: bool = false,
+    pub godray: f32 = 0.0f32,
+    pub has_emissive: bool = false,
+    pub emissive_gain: f32 = 1.0f32,
+    pub has_leaf: bool = false,
+    pub leaf: f32 = 0.0f32,
+    pub has_water_wave: bool = false,
+    pub water_wave: f32 = 1.0f32,
+    pub has_water_reflection: bool = false,
+    pub water_reflection: f32 = 1.0f32,
+    pub has_caustics: bool = false,
+    pub caustics: f32 = 0.0f32,
+    pub has_foam: bool = false,
+    pub foam: f32 = 0.0f32,
+    pub has_micro_pbr: bool = false,
+    pub micro_pbr: f32 = 1.0f32,
+    pub has_dof_enabled: bool = false,
+    pub dof_enabled: bool = false,
+    pub has_dof_aperture: bool = false,
+    pub dof_aperture: f32 = 0.0f32,
+    pub has_dof_max_blur: bool = false,
+    pub dof_max_blur: f32 = 8.0f32,
+    pub has_dof_focus: bool = false,
+    pub dof_focus: f32 = 0.0f32,
+    pub has_tilt_shift: bool = false,
+    pub tilt_shift: f32 = 0.0f32,
+    pub has_lens_flare: bool = false,
+    pub lens_flare: f32 = 0.0f32,
+    pub has_leak: bool = false,
+    pub leak: f32 = 0.0f32,
+    pub has_star_filter: bool = false,
+    pub star_filter: f32 = 0.0f32,
 }
 
 pub fn LookTweaks.new() -> LookTweaks {
@@ -1802,6 +1817,12 @@ pub fn studio_button_label(id: u32, arg: u32) -> str {
     if id == CID_B_LOGO_CLEAR { return "Clear logo" }
     if id == CID_B_OVERLAY_LOAD { return "Load image..." }
     if id == CID_B_OVERLAY_CLEAR { return "Clear" }
+    if id == CID_B_SHOT_SAVE { return "Save shot" }
+    if id == CID_B_SHOT_RENDER_ALL { return "Render all" }
+    if id >= CID_B_SHOT_LOAD0 && id < CID_B_SHOT_LOAD0 + SHOT_LIST_VISIBLE.to_u32() { return "Load" }
+    if id >= CID_B_SHOT_UPD0 && id < CID_B_SHOT_UPD0 + SHOT_LIST_VISIBLE.to_u32() { return "Update" }
+    if id >= CID_B_SHOT_DEL0 && id < CID_B_SHOT_DEL0 + SHOT_LIST_VISIBLE.to_u32() { return "Delete" }
+    if id >= CID_B_SHOT_REN0 && id < CID_B_SHOT_REN0 + SHOT_LIST_VISIBLE.to_u32() { return "Render" }
     "Button"
 }
 
@@ -1829,6 +1850,7 @@ pub fn studio_button_active(q: QuickState, id: u32, arg: u32) -> bool {
     if id == CID_B_FX_PLACE { return q.fx_place_armed }
     if id == CID_B_LOGO_CLEAR { return q.logo.w > 0u32 }
     if id == CID_B_OVERLAY_CLEAR { return q.overlay.w > 0u32 }
+    if id == CID_B_SHOT_RENDER_ALL { return q.shot_render_all }
     false
 }
 
@@ -1839,6 +1861,42 @@ pub fn studio_control_click(
 ) {
     if id == CID_B_RENDER_STILL {
         q.request_render()
+        return
+    }
+    if id == CID_B_SHOT_SAVE {
+        shot_ui_save(mut q)
+        return
+    }
+    if id == CID_B_SHOT_RENDER_ALL {
+        if q.shots.len() == 0u64 {
+            q.show_toast("No saved shots yet", false, 2.2f32)
+        } else {
+            q.shot_render_all = true
+        }
+        return
+    }
+    if id >= CID_B_SHOT_LOAD0 && id < CID_B_SHOT_LOAD0 + SHOT_LIST_VISIBLE.to_u32() {
+        let si: u64 = arg.to_u64()
+        if si < q.shots.len() {
+            shot_ui_select(mut q, si)
+            q.shot_load_idx = si.to_i64()
+        }
+        return
+    }
+    if id >= CID_B_SHOT_UPD0 && id < CID_B_SHOT_UPD0 + SHOT_LIST_VISIBLE.to_u32() {
+        shot_ui_update(mut q, arg.to_u64())
+        return
+    }
+    if id >= CID_B_SHOT_DEL0 && id < CID_B_SHOT_DEL0 + SHOT_LIST_VISIBLE.to_u32() {
+        shot_ui_delete(mut q, arg.to_u64())
+        return
+    }
+    if id >= CID_B_SHOT_REN0 && id < CID_B_SHOT_REN0 + SHOT_LIST_VISIBLE.to_u32() {
+        let si: u64 = arg.to_u64()
+        if si < q.shots.len() {
+            q.shot_sel = si.to_i64()
+            q.shot_render_idx = si.to_i64()
+        }
         return
     }
     if id >= CID_B_PRESET0 && id < CID_B_PRESET0 + LOOK_COUNT.to_u32() {
@@ -2201,6 +2259,7 @@ pub fn stack_layer_click(mut q: QuickState, layer: u32) {
 pub fn text_field_label(id: u32) -> str {
     if id == TEXT_FIELD_CREDITS { return "Credits" }
     if id == TEXT_FIELD_MARK { return "Mark" }
+    if id == TEXT_FIELD_SHOT_NAME { return "Shot name" }
     "Text"
 }
 
@@ -2363,6 +2422,10 @@ pub fn studio_info_label(id: u32) -> str {
     if id == I_FX_PICK { return "Place" }
     if id == I_FX_TIP { return "Showing" }
     if id == I_OVERLAY_IMG { return "Overlay image" }
+    if id == I_SHOT_COUNT { return "Saved shots" }
+    if id == I_SHOT_EMPTY { return "Shots" }
+    if id == I_SHOT_LAST { return "Last shot" }
+    if id == I_SHOT_MORE { return "Showing" }
     "Info"
 }
 
@@ -2390,6 +2453,10 @@ pub fn studio_info_value(q: QuickState, info: StudioInfo, id: u32) -> str {
     if id == I_MARK { return non_empty(info.mark) }
     if id == I_LOGO { return non_empty(q.logo_info) }
     if id == I_OVERLAY_IMG { return non_empty(q.overlay_info) }
+    if id == I_SHOT_COUNT { return "${q.shots.len()} / ${SHOT_MAX_COUNT}" }
+    if id == I_SHOT_EMPTY { return "No saved shots yet — type a name and Save shot" }
+    if id == I_SHOT_LAST { return non_empty(q.shot_last_txt) }
+    if id == I_SHOT_MORE { return "first ${SHOT_LIST_VISIBLE} of ${q.shots.len()}" }
     if id == I_PLACEHOLDER { return "credits · logo" }
     if id == I_OUT_DIR { return non_empty(info.out_dir) }
     if id == I_TARGET { return q.target_label() }
@@ -2538,6 +2605,21 @@ priv fn rb_grid(
     rb.y = base_y + row_count.to_f32() * (h + gap) - gap
 }
 
+/// Per-shot action buttons row (Load / Update / Delete / Render) for saved shot `idx`: four
+/// equal cells with distinct control id bases, same arg = shot index.
+priv fn rb_shot_buttons(mut rb: RowBuilder, idx: u32) {
+    let gap: f32 = 4.0f32
+    let cw: f32 = (rb.w - gap * 3.0f32) / 4.0f32
+    let h: f32 = 24.0f32
+    let base_x: f32 = rb.x
+    let y0: f32 = rb.y
+    rb_push(mut rb, RK_BUTTON, CID_B_SHOT_LOAD0 + idx, idx, base_x, y0, cw, h)
+    rb_push(mut rb, RK_BUTTON, CID_B_SHOT_UPD0 + idx, idx, base_x + (cw + gap), y0, cw, h)
+    rb_push(mut rb, RK_BUTTON, CID_B_SHOT_DEL0 + idx, idx, base_x + (cw + gap) * 2.0f32, y0, cw, h)
+    rb_push(mut rb, RK_BUTTON, CID_B_SHOT_REN0 + idx, idx, base_x + (cw + gap) * 3.0f32, y0, cw, h)
+    rb.y = y0 + h
+}
+
 /// Section header label ("Preset", "Essentials", "Advanced", …).
 pub fn studio_section_label(sec: u32) -> str {
     if sec == SEC_LOOK_PRESET { return "Preset" }
@@ -2564,6 +2646,7 @@ pub fn studio_section_label(sec: u32) -> str {
     if sec == SEC_FIN_DIRT { return "Lens dirt" }
     if sec == SEC_OV_FRAME { return "Frame" }
     if sec == SEC_OV_BRAND { return "Branding" }
+    if sec == SEC_REN_SHOTS { return "Shots" }
     if sec == SEC_REN_SIZE { return "Output size" }
     if sec == SEC_REN_PRESENT { return "Presentation" }
     if sec == SEC_REN_SAVE { return "Save" }
@@ -3012,6 +3095,38 @@ pub fn studio_build_rows(q: QuickState, panel: Rect, view: Rect) -> StudioRows {
         }
     } else if tab == 5u64 {
         // ---- Render ------------------------------------------------------
+        rb_section(mut rb, SEC_REN_SHOTS)
+        if section_open(q, SEC_REN_SHOTS) {
+            // Named shots list: inline name field + Save shot, then one row per saved shot with
+            // Load / Update / Delete / Render buttons and Render all at the bottom.
+            rb_row(mut rb, RK_TEXT, TEXT_FIELD_SHOT_NAME, 0u32, 46.0f32)
+            rb.y += 2.0f32
+            rb_row(mut rb, RK_BUTTON, CID_B_SHOT_SAVE, 0u32, STUDIO_BTN_H + 2.0f32)
+            rb.y += 4.0f32
+            rb_row(mut rb, RK_INFO, I_SHOT_COUNT, 0u32, STUDIO_INFO_H)
+            let ns: u64 = q.shots.len()
+            if ns == 0u64 {
+                rb_row(mut rb, RK_INFO2, I_SHOT_EMPTY, 0u32, STUDIO_INFO2_H)
+            } else {
+                let vis: u64 = if ns < SHOT_LIST_VISIBLE { ns } else { SHOT_LIST_VISIBLE }
+                let si: u64 = 0u64
+                while si < vis {
+                    rb_row(mut rb, RK_SHOTROW, si.to_u32(), si.to_u32(), 40.0f32)
+                    rb.y += 2.0f32
+                    rb_shot_buttons(mut rb, si.to_u32())
+                    rb.y += 8.0f32
+                    si += 1u64
+                }
+                if ns > vis {
+                    rb_row(mut rb, RK_INFO, I_SHOT_MORE, 0u32, STUDIO_INFO_H)
+                }
+            }
+            rb.y += 4.0f32
+            rb_row(mut rb, RK_BUTTON, CID_B_SHOT_RENDER_ALL, 0u32, STUDIO_BTN_H + 2.0f32)
+            rb.y += 4.0f32
+            rb_row(mut rb, RK_INFO2, I_SHOT_LAST, 0u32, STUDIO_INFO2_H)
+            rb.y += 8.0f32
+        }
         rb_section(mut rb, SEC_REN_SIZE)
         if section_open(q, SEC_REN_SIZE) {
             rb_grid(mut rb, RK_BUTTON, CID_B_SIZE0, 0u32, 8u64, 2u64, 26.0f32, 6.0f32)
@@ -3389,9 +3504,11 @@ priv fn draw_studio_row(
     } else if r.kind == RK_TEXT {
         // Inline single-line text field: small label above a 24 px box; focused = accent border,
         // selected fill and a 1.5 px caret right after the (cached, truncated) text.
-        let focused: bool = q.text_focus == r.id;
+        let focused: bool = q.text_focus == r.id
         let label: str = text_field_label(r.id)
-        let txt: str = if r.id == TEXT_FIELD_CREDITS { q.credits_disp.clone() } else { q.mark_disp.clone() }
+        let txt: str = if r.id == TEXT_FIELD_CREDITS { q.credits_disp.clone() }
+            else if r.id == TEXT_FIELD_MARK { q.mark_disp.clone() }
+            else { q.shot_name_disp.clone() }
         ui_text_left_mid(app, mut b, r.rect.x, r.rect.y + 8.0f32, label, 11.0f32, gpu.TEXT_REGULAR,
                          if focused { th.text2 } else { th.text3 })
         let bx: f32 = r.rect.x
@@ -3440,6 +3557,22 @@ priv fn draw_studio_row(
             let hasn: bool = q.fx_emitters.len() > 0u64
             let fg: u32 = if hasn && hov { th.text1 } else if hasn { th.text2 } else { th.text3 }
             ui_text_right_mid(app, mut b, r.rect.right(), cy, "Clear", 10.5f32, gpu.TEXT_MEDIUM, fg)
+        }
+    } else if r.kind == RK_SHOTROW {
+        // Saved-shot row: selected/hover highlight; name on top, compact summary below.
+        let idx: u64 = r.arg.to_u64()
+        if idx < q.shots.len() {
+            let sel: bool = q.shot_sel == idx.to_i64()
+            let fill: u32 = if sel { th.selected } else if hov { th.hover } else { th.surface2 }
+            ui_rect(mut b, r.rect.x, r.rect.y + 1.0f32, r.rect.w, r.rect.h - 2.0f32, fill)
+            let border: u32 = if sel { if th.light { th.accent_ink } else { th.accent } } else { th.hairline }
+            ui_outline_rect(mut b, r.rect.x, r.rect.y + 1.0f32, r.rect.w, r.rect.h - 2.0f32, border)
+            let nm: str = q.shots.view_of()[idx].name.clone()
+            let fg: u32 = if sel || hov { th.text1 } else { th.text2 }
+            let wt: u32 = if sel { gpu.TEXT_MEDIUM } else { gpu.TEXT_REGULAR }
+            ui_text_left_mid(app, mut b, r.rect.x + 8.0f32, r.rect.y + 13.0f32, nm, 12.0f32, wt, fg)
+            let sum: str = if idx < q.shot_summaries.len() { q.shot_summaries.view_of()[idx].clone() } else { "" }
+            ui_text_left_mid(app, mut b, r.rect.x + 8.0f32, r.rect.y + 28.0f32, sum, 10.5f32, gpu.TEXT_REGULAR, th.text3)
         }
     } else if r.kind == RK_MATSTATE {
         // Inventory state row: highlighted while selected; label is preformatted ("<state> · N").
@@ -3577,6 +3710,11 @@ pub fn studio_on_mouse_down(
             q.press_flash = 0.12f32
             q.text_focus = r.id
             q.studio_drag_id = 0u32
+        } else if r.kind == RK_SHOTROW {
+            q.press_id = r.id
+            q.press_flash = 0.12f32
+            q.studio_drag_id = 0u32
+            shot_ui_select(mut q, r.arg.to_u64())
         } else if r.kind == RK_STACK {
             q.text_focus = TEXT_FIELD_NONE
             if stack_layer_action(r.arg) != 0u32 {

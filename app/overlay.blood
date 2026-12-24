@@ -256,6 +256,7 @@ pub const KEY_RETURN: i32 = 13i32
 pub const TEXT_FIELD_NONE: u32 = 0u32
 pub const TEXT_FIELD_CREDITS: u32 = 1u32
 pub const TEXT_FIELD_MARK: u32 = 2u32
+pub const TEXT_FIELD_SHOT_NAME: u32 = 3u32
 
 /// Max byte length of an edited branding text (UTF-8). Longer input is ignored.
 pub const TEXT_FIELD_MAX_BYTES: u64 = 96u64

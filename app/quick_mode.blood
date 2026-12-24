@@ -3132,7 +3132,31 @@ pub struct QuickState {
     /// Native file-picker requests (Load logo... / Load image...; drained by the app loop).
     pub logo_pick_requested: bool,
     pub overlay_pick_requested: bool,
-    /// Focused inline text field (0 none, TEXT_FIELD_CREDITS / TEXT_FIELD_MARK): while set,
+    // --- Named shots list (M27, app/shotlist.blood) ---
+    /// Saved named shots (loaded from shots.json at startup; edited by Studio → Render → Shots).
+    pub shots: Vec<NamedShot>,
+    /// Inline "Shot name" text field content + cached UTF-8-safe display copy.
+    pub shot_name_text: str,
+    pub shot_name_disp: str,
+    /// Prebuilt one-line summary per saved shot (rebuilt on list/state changes, never per frame).
+    pub shot_summaries: Vec<str>,
+    /// Selected saved-shot index (-1 = none).
+    pub shot_sel: i64,
+    /// Cached "last shot action" status line shown in Studio → Render → Shots.
+    pub shot_last_txt: str,
+    /// True when the saved shots list changed and shots.json must be rewritten by the app loop.
+    pub shots_dirty: bool,
+    /// Pending Studio actions drained by the app loop between frames: load shot index, render one
+    /// shot index (-1 = none) and render all saved shots.
+    pub shot_load_idx: i64,
+    pub shot_render_idx: i64,
+    pub shot_render_all: bool,
+    /// Mirror of the app loop's loaded region center + shadow/light anchor (captured into shots so
+    /// a re-loaded shot reproduces the same region/lighting anchor).
+    pub region_cx: i32,
+    pub region_cz: i32,
+    pub world_pivot: [f32; 3],
+    /// Focused inline text field (0 none, TEXT_FIELD_CREDITS / TEXT_FIELD_MARK / TEXT_FIELD_SHOT_NAME): while set,
     /// Event.Char appends to the field, Backspace deletes, Enter/Esc/click elsewhere blurs, and
     /// keyboard shortcuts are suppressed.
     pub text_focus: u32,
@@ -3356,6 +3380,19 @@ pub fn QuickState.new() -> QuickState {
         overlay_dirty: false,
         logo_pick_requested: false,
         overlay_pick_requested: false,
+        shots: Vec.new<NamedShot>(),
+        shot_name_text: "Shot 1",
+        shot_name_disp: "Shot 1",
+        shot_summaries: Vec.new<str>(),
+        shot_sel: -1i64,
+        shot_last_txt: "—",
+        shots_dirty: false,
+        shot_load_idx: -1i64,
+        shot_render_idx: -1i64,
+        shot_render_all: false,
+        region_cx: 0i32,
+        region_cz: 0i32,
+        world_pivot: [0.0f32, 0.0f32, 0.0f32],
         text_focus: TEXT_FIELD_NONE,
         mat_rules: Vec.new<MaterialRule>(),
         mat_states: Vec.new<MatStateCount>(),
@@ -3955,15 +3992,23 @@ pub fn QuickState.on_event(
                 // Inline text field focused: printable characters arrive as Event.Char; Backspace
                 // edits, Enter/Esc blur; every global shortcut is suppressed while editing.
                 if vk == gpu.KEY_ESCAPE || vk == KEY_RETURN {
+                    if vk == KEY_RETURN && q.text_focus == TEXT_FIELD_SHOT_NAME {
+                        shot_ui_save(mut q)
+                    }
                     q.text_focus = TEXT_FIELD_NONE
                 } else if vk == KEY_BACKSPACE {
                     if q.text_focus == TEXT_FIELD_CREDITS {
                         q.credits_text = text_drop_last_cp(q.credits_text)
+                        q.refresh_brand_cache()
+                        q.settings_rev += 1u64
                     } else if q.text_focus == TEXT_FIELD_MARK {
                         q.mark_text = text_drop_last_cp(q.mark_text)
+                        q.refresh_brand_cache()
+                        q.settings_rev += 1u64
+                    } else if q.text_focus == TEXT_FIELD_SHOT_NAME {
+                        q.shot_name_text = text_drop_last_cp(q.shot_name_text)
+                        shot_refresh_cache(mut q)
                     }
-                    q.refresh_brand_cache()
-                    q.settings_rev += 1u64
                 }
             } else if vk == gpu.KEY_ESCAPE {
                 // Esc clears interaction state: held keys, drags, mouse capture, Materials pick.
@@ -4045,6 +4090,15 @@ pub fn QuickState.on_event(
                     q.mark_text = next
                     q.refresh_brand_cache()
                     q.settings_rev += 1u64
+                }
+            } else if q.text_focus == TEXT_FIELD_SHOT_NAME {
+                let next: str = text_append_cp(q.shot_name_text, cp)
+                if next != q.shot_name_text {
+                    let capped: str = utf8_truncate(next, SHOT_NAME_MAX_BYTES)
+                    if capped != q.shot_name_text {
+                        q.shot_name_text = capped
+                        shot_refresh_cache(mut q)
+                    }
                 }
             }
         }

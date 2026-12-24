@@ -1,0 +1,1012 @@
+/// `app.shotlist`: named shots list (M27). A `NamedShot` is a complete snapshot of everything
+/// needed to reproduce a still — camera pose/mode/FOV/path, look preset + time + live tweaks,
+/// filter, FX layer, effect card (+ custom .vxshader card), LUT, split toning/detail, FX
+/// emitters, DOF/tilt-shift/particle tweaks, branding text/logo, overlay image, lens dirt,
+/// aspect/template/output size/format/renderer/transparent, diorama clip region, plus the loaded
+/// region center + shadow/light anchor and the world root path.
+///
+/// Shots persist to `%LOCALAPPDATA%\Voxel\shots.json` (readable JSON, escaped strings through
+/// `std.json`); env `VOXEL_SHOTS_PATH` overrides the file path (scripted tests/CI). Missing
+/// fields default gracefully and corrupt JSON loads as an empty list without touching the file
+/// until the next save. Pure encode/decode/list/state helpers are unit-tested in
+/// `app_tests.blood`; this module keeps `app.shots` (Find-a-shot auto scout) untouched.
+namespace app
+
+pub const SHOT_FILE_VERSION: u32 = 1u32;
+/// Cap on saved named shots.
+pub const SHOT_MAX_COUNT: u64 = 64u64;
+/// Cap on a shot name in UTF-8 bytes.
+pub const SHOT_NAME_MAX_BYTES: u64 = 48u64;
+/// Studio → Render → Shots shows at most this many saved-shot rows (the panel scrolls).
+pub const SHOT_LIST_VISIBLE: u64 = 16u64;
+
+/// One camera path keyframe persisted inside a shot (flat fields; `CameraKey` is not Json).
+@derive(std.Json, std.Eq, std.Show, Copy)
+pub struct ShotKey {
+    pub time_s: f32 = 0.0f32,
+    pub ex: f32 = 0.0f32,
+    pub ey: f32 = 0.0f32,
+    pub ez: f32 = 0.0f32,
+    pub tx: f32 = 0.0f32,
+    pub ty: f32 = 0.0f32,
+    pub tz: f32 = 0.0f32,
+    pub fov_deg: f32 = 45.0f32,
+}
+
+/// Full named-shot state snapshot (`shots.json` entries). Every field has a default so older or
+/// partial files still decode; unknown keys are ignored by `std.json`.
+@derive(std.Json, std.Eq, std.Show)
+pub struct NamedShot {
+    pub name: str = "",
+    // World / loaded region info (informational; used by CLI world + region restore).
+    pub world: str = "",
+    pub has_region: bool = false,
+    pub region_cx: i32 = 0i32,
+    pub region_cz: i32 = 0i32,
+    pub world_pivot_x: f32 = 0.0f32,
+    pub world_pivot_y: f32 = 0.0f32,
+    pub world_pivot_z: f32 = 0.0f32,
+    // Camera pose + mode.
+    pub camera_mode: str = "orbit",
+    pub pivot_x: f32 = 0.0f32,
+    pub pivot_y: f32 = 0.0f32,
+    pub pivot_z: f32 = 0.0f32,
+    pub pivot_base_y: f32 = 0.0f32,
+    pub azimuth: f32 = 0.72f32,
+    pub elevation_deg: f32 = 38.0f32,
+    pub distance: f32 = 40.0f32,
+    pub fly_x: f32 = 0.0f32,
+    pub fly_y: f32 = 0.0f32,
+    pub fly_z: f32 = 0.0f32,
+    pub fly_yaw: f32 = 0.0f32,
+    pub fly_pitch: f32 = 0.0f32,
+    pub fly_speed: f32 = 20.0f32,
+    pub iso_size: f32 = 60.0f32,
+    pub fov_deg: f32 = 45.0f32,
+    // Camera path.
+    pub path_keys: Vec<ShotKey> = [],
+    pub path_duration_s: f32 = 12.0f32,
+    pub path_easing: str = "smooth",
+    pub path_preview: bool = false,
+    pub path_playhead_s: f32 = 0.0f32,
+    // Look / time / live tweaks / filter / FX layer.
+    pub look: str = "golden_hour",
+    pub time_mode_custom: bool = false,
+    pub time_hours: f32 = 17.333f32,
+    pub preset_time_hours: f32 = 17.333f32,
+    pub tweaks: LookTweaks = LookTweaks {},
+    pub filter: str = "natural",
+    pub fx_layer: u32 = 0u32,
+    // Effect card (built-in kind or custom .vxshader card by stem).
+    pub style_kind: u32 = 0u32,
+    pub style_amount: f32 = 0.8f32,
+    pub style_param: f32 = 0.5f32,
+    pub style_param2: f32 = 0.5f32,
+    pub style_param3: f32 = 0.5f32,
+    pub style_param4: f32 = 0.5f32,
+    pub style_outline: u32 = 0u32,
+    pub style_r: f32 = 0.0f32,
+    pub style_g: f32 = 0.0f32,
+    pub style_b: f32 = 0.0f32,
+    pub style_custom: str = "",
+    // LUT + grade tail.
+    pub lut: str = "",
+    pub lut_strength: f32 = 1.0f32,
+    pub split_shadow: u32 = 0u32,
+    pub split_highlight: u32 = 0u32,
+    pub split_strength: f32 = 0.6f32,
+    pub split_balance: f32 = 0.5f32,
+    pub sharpen: f32 = 0.0f32,
+    pub clarity: f32 = 0.0f32,
+    // Branding / overlay / lens dirt.
+    pub credits_text: str = "credits",
+    pub mark_text: str = "logo",
+    pub logo_path: str = "",
+    pub logo_scale: f32 = 1.0f32,
+    pub logo_opacity: f32 = 1.0f32,
+    pub credits_scale: f32 = 1.0f32,
+    pub credits_opacity: f32 = 1.0f32,
+    pub lens_dirt: f32 = 0.0f32,
+    pub overlay_image: str = "",
+    pub overlay_opacity: f32 = 1.0f32,
+    pub overlay_blend: str = "normal",
+    pub overlay_fit: str = "fit",
+    pub overlay_on: bool = true,
+    // Frame / output.
+    pub aspect: str = "16:9",
+    pub template: str = "",
+    pub still_w: u32 = 0u32,
+    pub still_h: u32 = 0u32,
+    pub format: str = "png",
+    pub quality: u32 = 92u32,
+    pub transparent: bool = false,
+    pub samples: u32 = 1u32,
+    pub renderer: str = "raster",
+    pub pt_samples: u32 = 32u32,
+    pub pt_bounces: u32 = 2u32,
+    pub pt_denoise: bool = true,
+    // Diorama clip region.
+    pub clip_enabled: bool = false,
+    pub clip_shape: str = "cylinder",
+    pub clip_radius: f32 = 26.0f32,
+    pub clip_half_w: f32 = 28.0f32,
+    pub clip_half_d: f32 = 22.0f32,
+    pub clip_bottom_off: i32 = -14i32,
+    pub clip_top_off: i32 = 34i32,
+    pub clip_center_on_pivot: bool = true,
+    pub clip_cx: f32 = 0.0f32,
+    pub clip_cz: f32 = 0.0f32,
+    // 3D FX emitters.
+    pub fx_emitters: Vec<FxEmitterSave> = [],
+}
+
+/// `shots.json` document.
+@derive(std.Json, std.Eq, std.Show)
+pub struct NamedShotFile {
+    pub version: u32 = 1u32,
+    pub shots: Vec<NamedShot> = [],
+}
+
+// ---------------------------------------------------------------------------
+// Names + list operations (pure)
+// ---------------------------------------------------------------------------
+
+/// Trims spaces/tabs/CR/LF around `s`.
+fn shot_trim(s: str) -> str {
+    let b: [u8] = s
+    let a: u64 = 0u64
+    let e: u64 = b.len
+    while a < e && (b[a] == 32u8 || b[a] == 9u8 || b[a] == 13u8 || b[a] == 10u8) { a += 1u64 }
+    while e > a && (b[e - 1u64] == 32u8 || b[e - 1u64] == 9u8 || b[e - 1u64] == 13u8 || b[e - 1u64] == 10u8) { e -= 1u64 }
+    if e <= a { return "" }
+    s[a..e].clone()
+}
+
+/// Normalizes a shot name: trims whitespace, caps at `SHOT_NAME_MAX_BYTES` on a UTF-8 boundary,
+/// trims again. Empty result = invalid name.
+pub fn normalize_shot_name(name: str) -> str {
+    let t = shot_trim(name)
+    if t.len() == 0u64 { return "" }
+    let capped = utf8_truncate(t, SHOT_NAME_MAX_BYTES)
+    shot_trim(capped)
+}
+
+/// Case-insensitive shot name equality.
+pub fn shot_name_eq(a: str, b: str) -> bool {
+    std.text.lower(a) == std.text.lower(b)
+}
+
+/// Index of the shot named `name` (case-insensitive), or -1.
+pub fn shotlist_find(list: [NamedShot], name: str) -> i64 {
+    let want = normalize_shot_name(name)
+    if want.len() == 0u64 { return -1i64 }
+    let i: u64 = 0u64
+    while i < list.len() {
+        if shot_name_eq(list[i].name, want) { return i.to_i64() }
+        i += 1u64
+    }
+    -1i64
+}
+
+/// Appends a shot or replaces the existing shot with the same name (case-insensitive, keeps its
+/// position). Returns the resulting index, or -1 when the name is empty / the list is full
+/// (`SHOT_MAX_COUNT`) and the shot is new.
+pub fn shotlist_upsert(mut list: Vec<NamedShot>, sh: NamedShot) -> i64 {
+    let nm = normalize_shot_name(sh.name)
+    if nm.len() == 0u64 { return -1i64 }
+    let item = sh.clone()
+    item.name = nm.clone()
+    let idx: i64 = shotlist_find(list.view_of(), nm)
+    if idx >= 0i64 {
+        let iu: u64 = idx.to_u64()
+        let sv = list.slice_mut(iu, iu + 1u64)
+        sv[0u64] = item
+        return idx
+    }
+    if list.len() >= SHOT_MAX_COUNT { return -1i64 }
+    list.push(item)
+    list.len().to_i64() - 1i64
+}
+
+/// Removes the shot at `idx` (out-of-range returns an unchanged copy).
+pub fn shotlist_remove(list: [NamedShot], idx: u64) -> Vec<NamedShot> {
+    let out: Vec<NamedShot> = Vec.with_capacity<NamedShot>(list.len())
+    let i: u64 = 0u64
+    while i < list.len() {
+        if i != idx { out.push(list[i].clone()) }
+        i += 1u64
+    }
+    out
+}
+
+/// Normalizes one shot: trims/caps the name, clamps/normalizes every enum-ish and numeric field
+/// (unknown strings fall back to defaults), caps key count, normalizes FX emitters.
+pub fn normalize_named_shot(sh: NamedShot) -> NamedShot {
+    let s = sh.clone()
+    s.name = normalize_shot_name(sh.name)
+    s.world = path_trim_trailing(sh.world).clone()
+    match resolve_camera_arg(sh.camera_mode) {
+        .Some(_) => { s.camera_mode = std.text.lower(sh.camera_mode).clone() },
+        .None => { s.camera_mode = "orbit" },
+    }
+    if s.camera_mode != "orbit" && s.camera_mode != "fly" && s.camera_mode != "iso" { s.camera_mode = "orbit" }
+    s.elevation_deg = mat_clamp(sh.elevation_deg, -89.0f32, 89.0f32)
+    s.distance = mat_clamp(sh.distance, 1.0f32, 500.0f32)
+    s.fov_deg = mat_clamp(sh.fov_deg, 25.0f32, 80.0f32)
+    s.iso_size = mat_clamp(sh.iso_size, 5.0f32, 500.0f32)
+    s.fly_speed = mat_clamp(sh.fly_speed, 0.5f32, 200.0f32)
+    s.fly_pitch = mat_clamp(sh.fly_pitch, -1.553f32, 1.553f32)
+    // Camera path keys: clamp FOV, cap 128 keys.
+    let keys: Vec<ShotKey> = Vec.with_capacity<ShotKey>(if sh.path_keys.len() > 128u64 { 128u64 } else { sh.path_keys.len() })
+    let ki: u64 = 0u64
+    while ki < sh.path_keys.len() && ki < 128u64 {
+        let k = sh.path_keys.view_of()[ki]
+        k.fov_deg = mat_clamp(k.fov_deg, 25.0f32, 80.0f32)
+        keys.push(k)
+        ki += 1u64
+    }
+    s.path_keys = keys
+    s.path_duration_s = path_clamp_cli_duration(sh.path_duration_s)
+    match resolve_path_ease_arg(sh.path_easing) {
+        .Some(e) => {
+            let es: str = if e is .Linear { "linear" } else { "smooth" }
+            s.path_easing = es
+        },
+        .None => { s.path_easing = "smooth" },
+    }
+    s.path_playhead_s = mat_clamp(sh.path_playhead_s, 0.0f32, s.path_duration_s)
+    match resolve_look_arg(sh.look) {
+        .Some(id) => { s.look = id },
+        .None => { s.look = "golden_hour" },
+    }
+    s.time_hours = clamp_time_hours(sh.time_hours)
+    s.preset_time_hours = clamp_time_hours(sh.preset_time_hours)
+    match resolve_filter_arg(sh.filter) {
+        .Some(id) => { s.filter = id },
+        .None => { s.filter = "natural" },
+    }
+    s.fx_layer = (sh.fx_layer.to_u64() % fx_layer_count()).to_u32()
+    s.style_kind = (sh.style_kind.to_u64() % style_kind_count()).to_u32()
+    s.style_amount = style_clamp01(sh.style_amount)
+    s.style_param = clamp_vx_param(sh.style_param)
+    s.style_param2 = clamp_vx_param(sh.style_param2)
+    s.style_param3 = clamp_vx_param(sh.style_param3)
+    s.style_param4 = clamp_vx_param(sh.style_param4)
+    s.style_outline = (sh.style_outline.to_u64() % style_outline_count()).to_u32()
+    s.style_r = mat_clamp(sh.style_r, 0.0f32, 1.0f32)
+    s.style_g = mat_clamp(sh.style_g, 0.0f32, 1.0f32)
+    s.style_b = mat_clamp(sh.style_b, 0.0f32, 1.0f32)
+    s.style_custom = shot_trim(sh.style_custom)
+    s.lut = shot_trim(sh.lut)
+    s.lut_strength = style_clamp01(sh.lut_strength)
+    s.split_shadow = (sh.split_shadow.to_u64() % split_shadow_count()).to_u32()
+    s.split_highlight = (sh.split_highlight.to_u64() % split_highlight_count()).to_u32()
+    s.split_strength = style_clamp01(sh.split_strength)
+    s.split_balance = mat_clamp(sh.split_balance, 0.2f32, 0.8f32)
+    s.sharpen = style_clamp01(sh.sharpen)
+    s.clarity = style_clamp01(sh.clarity)
+    s.credits_text = utf8_truncate(sh.credits_text, TEXT_FIELD_MAX_BYTES)
+    s.mark_text = utf8_truncate(sh.mark_text, TEXT_FIELD_MAX_BYTES)
+    s.logo_path = path_trim_trailing(sh.logo_path).clone()
+    s.logo_scale = clamp_logo_scale(sh.logo_scale)
+    s.logo_opacity = clamp_logo_opacity(sh.logo_opacity)
+    s.credits_scale = clamp_credits_scale(sh.credits_scale)
+    s.credits_opacity = clamp_credits_opacity(sh.credits_opacity)
+    s.lens_dirt = clamp_lens_dirt(sh.lens_dirt)
+    s.overlay_image = path_trim_trailing(sh.overlay_image).clone()
+    s.overlay_opacity = clamp_overlay_opacity(sh.overlay_opacity)
+    match resolve_overlay_blend_arg(sh.overlay_blend) {
+        .Some(b) => { s.overlay_blend = overlay_blend_id(b).clone() },
+        .None => { s.overlay_blend = overlay_blend_id(OVERLAY_BLEND_NORMAL).clone() },
+    }
+    match resolve_overlay_fit_arg(sh.overlay_fit) {
+        .Some(f) => { s.overlay_fit = overlay_fit_id(f).clone() },
+        .None => { s.overlay_fit = overlay_fit_id(OVERLAY_FIT_CONTAIN).clone() },
+    }
+    match resolve_aspect_arg(sh.aspect) {
+        .Some(a) => { s.aspect = a.label().clone() },
+        .None => { s.aspect = "16:9" },
+    }
+    if sh.template.len() == 0u64 {
+        s.template = ""
+    } else {
+        match resolve_template_arg(sh.template) {
+            .Some(t) => { s.template = template_name(t).clone() },
+            .None => { s.template = "" },
+        }
+    }
+    let bad_size: bool = sh.still_w < 1u32 || sh.still_h < 1u32 || sh.still_w > 8192u32 || sh.still_h > 8192u32
+    if bad_size {
+        s.still_w = 0u32
+        s.still_h = 0u32
+    }
+    match resolve_format_arg(sh.format) {
+        .Some(f) => { s.format = format_name(f).clone() },
+        .None => { s.format = "png" },
+    }
+    if sh.quality < 1u32 || sh.quality > 100u32 {
+        s.quality = STILL_QUALITY_DEFAULT
+    } else {
+        s.quality = sh.quality
+    }
+    s.samples = clamp_samples(sh.samples)
+    match resolve_renderer_arg(sh.renderer) {
+        .Some(r) => { s.renderer = renderer_name(r).clone() },
+        .None => { s.renderer = "raster" },
+    }
+    s.pt_samples = clamp_pt_samples(sh.pt_samples)
+    s.pt_bounces = clamp_pt_bounces(sh.pt_bounces)
+    match resolve_clip_shape_arg(sh.clip_shape) {
+        .Some(c) => { s.clip_shape = clip_shape_name(c).clone() },
+        .None => { s.clip_shape = clip_shape_name(CLIP_DEFAULT_SHAPE).clone() },
+    }
+    s.clip_radius = clip_normalize_extent(sh.clip_radius, CLIP_DEFAULT_RADIUS)
+    s.clip_half_w = clip_normalize_extent(sh.clip_half_w, CLIP_DEFAULT_HALF_W)
+    s.clip_half_d = clip_normalize_extent(sh.clip_half_d, CLIP_DEFAULT_HALF_D)
+    s.clip_bottom_off = mat_clamp_i(sh.clip_bottom_off, CLIP_OFF_MIN, CLIP_OFF_MAX)
+    s.clip_top_off = mat_clamp_i(sh.clip_top_off, CLIP_OFF_MIN, CLIP_OFF_MAX)
+    if s.clip_bottom_off > s.clip_top_off {
+        s.clip_bottom_off = CLIP_DEFAULT_BOTTOM_OFF
+        s.clip_top_off = CLIP_DEFAULT_TOP_OFF
+    }
+    s.fx_emitters = fx_normalize_saves(sh.fx_emitters.view_of())
+    s
+}
+
+fn mat_clamp_i(v: i32, lo: i32, hi: i32) -> i32 {
+    if v < lo { return lo }
+    if v > hi { return hi }
+    v
+}
+
+/// Normalizes a list of shots: trims names, drops empty ones, replaces duplicates
+/// (case-insensitive, keeps first position) and caps at `SHOT_MAX_COUNT`.
+pub fn normalize_named_shots(list: [NamedShot]) -> Vec<NamedShot> {
+    let out: Vec<NamedShot> = Vec.new<NamedShot>()
+    let i: u64 = 0u64
+    while i < list.len() && out.len() < SHOT_MAX_COUNT {
+        let s = normalize_named_shot(list[i].clone())
+        if s.name.len() > 0u64 {
+            let idx = shotlist_find(out.view_of(), s.name)
+            if idx >= 0i64 {
+                let iu: u64 = idx.to_u64()
+                let sv = out.slice_mut(iu, iu + 1u64)
+                sv[0u64] = s
+            } else {
+                out.push(s)
+            }
+        }
+        i += 1u64
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Persistence: %LOCALAPPDATA%\Voxel\shots.json (env VOXEL_SHOTS_PATH overrides)
+// ---------------------------------------------------------------------------
+
+/// Encodes shots as compact JSON text (`shots.json`).
+pub fn encode_named_shots(shots: [NamedShot]) -> str {
+    let f = NamedShotFile { version: SHOT_FILE_VERSION, shots: normalize_named_shots(shots) }
+    std.json.encode<NamedShotFile>(f)
+}
+
+/// Decodes `shots.json` text; corrupt/wrong-typed documents give an empty list.
+pub fn decode_named_shots(text: str) -> Vec<NamedShot> {
+    let parsed: NamedShotFile = std.json.decode<NamedShotFile>(text) ?? NamedShotFile {}
+    normalize_named_shots(parsed.shots.view_of())
+}
+
+/// Resolved shots.json path: env `VOXEL_SHOTS_PATH` when set and non-empty, else
+/// `%LOCALAPPDATA%\Voxel\shots.json`, else "" when neither is available.
+pub fn shots_file_path() -> str needs { std.sys.Env } {
+    match std.sys.Env.var("VOXEL_SHOTS_PATH") {
+        .Some(p) => {
+            if shot_trim(p).len() > 0u64 { return shot_trim(p) }
+        },
+        .None => {},
+    }
+    match std.sys.Env.var("LOCALAPPDATA") {
+        .Some(p) => {
+            if p.len() > 0u64 { return "${p}\\Voxel\\shots.json" }
+        },
+        .None => {},
+    }
+    ""
+}
+
+/// Loads shots from `path`: missing/unreadable files and corrupt JSON give an empty list (the
+/// file is not touched).
+pub fn load_named_shots(path: str) -> Vec<NamedShot> needs { std.sys.Fs } {
+    if path.len() == 0u64 { return Vec.new<NamedShot>() }
+    let text: str = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => { return Vec.new<NamedShot>() },
+        std.Malformed { .. } => { return Vec.new<NamedShot>() },
+    }
+    decode_named_shots(text)
+}
+
+/// Writes shots to `path` (creating the parent folder when needed). Returns false when `path`
+/// is empty or the write fails.
+pub fn save_named_shots(path: str, shots: [NamedShot]) -> bool needs { std.sys.Fs } {
+    if path.len() == 0u64 { return false }
+    let dir: str = path_dir(path)
+    if dir.len() > 0u64 {
+        std.sys.Fs.make_dir_all(dir) catch {
+            std.sys.IoError { .. } => { return false },
+        }
+    }
+    let text: str = encode_named_shots(shots)
+    std.sys.write_text(path, text) catch {
+        std.sys.IoError { .. } => { return false },
+    }
+    true
+}
+
+// ---------------------------------------------------------------------------
+// State <-> shot capture / apply
+// ---------------------------------------------------------------------------
+
+fn shot_camera_mode_name(m: CameraMode) -> str {
+    if m is .Fly { return "fly" }
+    if m is .Iso { return "iso" }
+    "orbit"
+}
+
+fn shot_path_ease_name(e: PathEase) -> str {
+    if e is .Linear { return "linear" }
+    "smooth"
+}
+
+/// Captures the current session state as a named shot (pure; no file IO). `name` is normalized.
+pub fn shot_from_state(q: QuickState, name: str) -> NamedShot {
+    let keys: Vec<ShotKey> = Vec.with_capacity<ShotKey>(q.path.keys.len())
+    let qi: u64 = 0u64
+    while qi < q.path.keys.len() {
+        let k = q.path.keys.view_of()[qi]
+        keys.push(ShotKey {
+            time_s: k.time_s,
+            ex: k.eye[0u64], ey: k.eye[1u64], ez: k.eye[2u64],
+            tx: k.target[0u64], ty: k.target[1u64], tz: k.target[2u64],
+            fov_deg: k.fov_deg,
+        })
+        qi += 1u64
+    }
+    let custom: str = if q.custom_card_active() {
+        q.custom_cards.view_of()[q.style_custom.to_u64()].stem.clone()
+    } else {
+        ""
+    }
+    let lut: str = if q.lut_idx > 0u64 && q.lut_idx <= q.lut_files.len() {
+        q.lut_files.view_of()[q.lut_idx - 1u64].clone()
+    } else {
+        ""
+    }
+    let tpl: str = if q.has_template_pick { template_name(q.still_template).clone() } else { "" }
+    let has_region: bool = q.last_world.len() > 0u64
+    NamedShot {
+        name: normalize_shot_name(name),
+        world: q.last_world.clone(),
+        has_region: has_region,
+        region_cx: q.region_cx,
+        region_cz: q.region_cz,
+        world_pivot_x: q.world_pivot[0u64],
+        world_pivot_y: q.world_pivot[1u64],
+        world_pivot_z: q.world_pivot[2u64],
+        camera_mode: shot_camera_mode_name(q.camera_mode).clone(),
+        pivot_x: q.pivot[0u64],
+        pivot_y: q.pivot[1u64],
+        pivot_z: q.pivot[2u64],
+        pivot_base_y: q.pivot_base_y,
+        azimuth: q.azimuth,
+        elevation_deg: q.elevation_deg,
+        distance: q.distance,
+        fly_x: q.fly_pos[0u64],
+        fly_y: q.fly_pos[1u64],
+        fly_z: q.fly_pos[2u64],
+        fly_yaw: q.fly_yaw,
+        fly_pitch: q.fly_pitch,
+        fly_speed: q.fly_speed,
+        iso_size: q.iso_size,
+        fov_deg: q.fov_deg,
+        path_keys: keys,
+        path_duration_s: q.path.duration_s,
+        path_easing: shot_path_ease_name(q.path.easing),
+        path_preview: q.path_preview,
+        path_playhead_s: q.path_playhead_s,
+        look: q.look_id.clone(),
+        time_mode_custom: q.time_mode_custom,
+        time_hours: q.time_hours,
+        preset_time_hours: q.preset_time_hours,
+        tweaks: q.tweaks.clone(),
+        filter: filter_id_at(q.filter_idx).clone(),
+        fx_layer: q.fx_layer.to_u32(),
+        style_kind: q.style_kind.to_u32(),
+        style_amount: q.style_amount,
+        style_param: q.style_param,
+        style_param2: q.style_param2,
+        style_param3: q.style_param3,
+        style_param4: q.style_param4,
+        style_outline: q.style_outline.to_u32(),
+        style_r: q.style_rgb[0u64],
+        style_g: q.style_rgb[1u64],
+        style_b: q.style_rgb[2u64],
+        style_custom: custom,
+        lut: lut,
+        lut_strength: q.lut_strength,
+        split_shadow: q.split_shadow.to_u32(),
+        split_highlight: q.split_highlight.to_u32(),
+        split_strength: q.split_strength,
+        split_balance: q.split_balance,
+        sharpen: q.sharpen,
+        clarity: q.clarity,
+        credits_text: q.credits_text.clone(),
+        mark_text: q.mark_text.clone(),
+        logo_path: q.logo_path.clone(),
+        logo_scale: q.logo_scale,
+        logo_opacity: q.logo_opacity,
+        credits_scale: q.credits_scale,
+        credits_opacity: q.credits_opacity,
+        lens_dirt: q.lens_dirt,
+        overlay_image: q.overlay_image.clone(),
+        overlay_opacity: q.overlay_opacity,
+        overlay_blend: overlay_blend_id(q.overlay_blend).clone(),
+        overlay_fit: overlay_fit_id(q.overlay_fit).clone(),
+        overlay_on: q.overlay_on,
+        aspect: q.aspect.label().clone(),
+        template: tpl,
+        still_w: q.still_w,
+        still_h: q.still_h,
+        format: format_name(q.still_format).clone(),
+        quality: q.quality,
+        transparent: q.transparent,
+        samples: q.samples,
+        renderer: renderer_name(q.renderer).clone(),
+        pt_samples: q.pt_samples,
+        pt_bounces: q.pt_bounces,
+        pt_denoise: q.pt_denoise,
+        clip_enabled: q.clip_enabled,
+        clip_shape: clip_shape_name(q.clip_shape).clone(),
+        clip_radius: q.clip_radius,
+        clip_half_w: q.clip_half_w,
+        clip_half_d: q.clip_half_d,
+        clip_bottom_off: q.clip_bottom_off,
+        clip_top_off: q.clip_top_off,
+        clip_center_on_pivot: q.clip_center_on_pivot,
+        clip_cx: q.clip_cx,
+        clip_cz: q.clip_cz,
+        fx_emitters: fx_saves_from_q(q),
+    }
+}
+
+/// Applies a shot's pure state (everything except file-backed assets: logo/overlay image loading
+/// and LUT file list resolution — see `shot_apply_assets`). Custom effect cards resolve against
+/// the cards already loaded in `q.custom_cards` (by stem or display name).
+pub fn shot_apply_scalars(mut q: QuickState, sh: NamedShot) {
+    let s = normalize_named_shot(sh)
+    q.look_id = s.look.clone()
+    q.time_mode_custom = s.time_mode_custom
+    q.time_hours = clamp_time_hours(s.time_hours)
+    q.preset_time_hours = clamp_time_hours(s.preset_time_hours)
+    q.tweaks = s.tweaks.clone()
+    q.filter_idx = filter_index_of(s.filter)
+    q.fx_layer = s.fx_layer.to_u64() % fx_layer_count()
+    q.style_kind = s.style_kind.to_u64() % style_kind_count()
+    q.style_amount = style_clamp01(s.style_amount)
+    q.style_param = clamp_vx_param(s.style_param)
+    q.style_param2 = clamp_vx_param(s.style_param2)
+    q.style_param3 = clamp_vx_param(s.style_param3)
+    q.style_param4 = clamp_vx_param(s.style_param4)
+    q.style_outline = s.style_outline.to_u64() % style_outline_count()
+    q.style_rgb = [s.style_r, s.style_g, s.style_b]
+    q.style_custom = -1i64
+    if s.style_custom.len() > 0u64 {
+        let want = std.text.lower(s.style_custom)
+        let ci: u64 = 0u64
+        while ci < q.custom_cards.len() {
+            let c = q.custom_cards.view_of()[ci]
+            if std.text.lower(c.stem) == want || std.text.lower(c.name) == want {
+                q.style_custom = ci.to_i64()
+                break
+            }
+            ci += 1u64
+        }
+    }
+    q.lut_strength = style_clamp01(s.lut_strength)
+    q.split_shadow = s.split_shadow.to_u64() % split_shadow_count()
+    q.shadow_tint = split_shadow_rgb(q.split_shadow)
+    q.split_highlight = s.split_highlight.to_u64() % split_highlight_count()
+    q.highlight_tint = split_highlight_rgb(q.split_highlight)
+    q.split_strength = style_clamp01(s.split_strength)
+    q.split_balance = mat_clamp(s.split_balance, 0.2f32, 0.8f32)
+    q.sharpen = style_clamp01(s.sharpen)
+    q.clarity = style_clamp01(s.clarity)
+    q.aspect = resolve_aspect_arg(s.aspect) ?? FrameAspect.Wide16x9
+    if s.template.len() == 0u64 {
+        q.has_template_pick = false
+        q.still_template = StillTemplate.Clean
+    } else {
+        q.has_template_pick = true
+        q.still_template = resolve_template_arg(s.template) ?? StillTemplate.Clean
+    }
+    q.still_w = s.still_w
+    q.still_h = s.still_h
+    q.still_format = resolve_format_arg(s.format) ?? StillFormat.Png
+    q.quality = clamp_quality(s.quality)
+    q.transparent = s.transparent
+    q.samples = clamp_samples(s.samples)
+    q.renderer = resolve_renderer_arg(s.renderer) ?? Renderer.Raster
+    q.pt_samples = clamp_pt_samples(s.pt_samples)
+    q.pt_bounces = clamp_pt_bounces(s.pt_bounces)
+    q.pt_denoise = s.pt_denoise
+    // Branding / overlay (paths; images are loaded by shot_apply_assets).
+    q.credits_text = utf8_truncate(s.credits_text, TEXT_FIELD_MAX_BYTES)
+    q.mark_text = utf8_truncate(s.mark_text, TEXT_FIELD_MAX_BYTES)
+    q.logo_path = s.logo_path.clone()
+    q.logo_scale = clamp_logo_scale(s.logo_scale)
+    q.logo_opacity = clamp_logo_opacity(s.logo_opacity)
+    q.credits_scale = clamp_credits_scale(s.credits_scale)
+    q.credits_opacity = clamp_credits_opacity(s.credits_opacity)
+    q.lens_dirt = clamp_lens_dirt(s.lens_dirt)
+    q.overlay_image = s.overlay_image.clone()
+    q.overlay_name = if s.overlay_image.len() > 0u64 { brief_text(path_basename(s.overlay_image), 26u64) } else { "" }
+    q.overlay_opacity = clamp_overlay_opacity(s.overlay_opacity)
+    q.overlay_blend = resolve_overlay_blend_arg(s.overlay_blend) ?? OVERLAY_BLEND_NORMAL
+    q.overlay_fit = resolve_overlay_fit_arg(s.overlay_fit) ?? OVERLAY_FIT_CONTAIN
+    q.overlay_on = s.overlay_on
+    q.refresh_brand_cache()
+    // Diorama clip region.
+    q.clip_enabled = s.clip_enabled
+    q.clip_shape = resolve_clip_shape_arg(s.clip_shape) ?? CLIP_DEFAULT_SHAPE
+    q.clip_radius = clip_normalize_extent(s.clip_radius, CLIP_DEFAULT_RADIUS)
+    q.clip_half_w = clip_normalize_extent(s.clip_half_w, CLIP_DEFAULT_HALF_W)
+    q.clip_half_d = clip_normalize_extent(s.clip_half_d, CLIP_DEFAULT_HALF_D)
+    q.clip_bottom_off = mat_clamp_i(s.clip_bottom_off, CLIP_OFF_MIN, CLIP_OFF_MAX)
+    q.clip_top_off = mat_clamp_i(s.clip_top_off, CLIP_OFF_MIN, CLIP_OFF_MAX)
+    q.clip_center_on_pivot = s.clip_center_on_pivot
+    q.clip_cx = s.clip_cx
+    q.clip_cz = s.clip_cz
+    q.clip_dirty = true
+    q.refresh_clip_label()
+    // Camera + path.
+    q.camera_mode = resolve_camera_arg(s.camera_mode) ?? CameraMode.Orbit
+    q.pivot = [s.pivot_x, s.pivot_y, s.pivot_z]
+    q.pivot_base_y = s.pivot_base_y
+    q.azimuth = s.azimuth
+    q.elevation_deg = s.elevation_deg
+    q.distance = s.distance
+    q.fly_pos = [s.fly_x, s.fly_y, s.fly_z]
+    q.fly_yaw = s.fly_yaw
+    q.fly_pitch = s.fly_pitch
+    q.fly_speed = s.fly_speed
+    q.iso_size = s.iso_size
+    q.fov_deg = s.fov_deg
+    q.path.easing = resolve_path_ease_arg(s.path_easing) ?? PathEase.Smooth
+    q.path.duration_s = path_clamp_cli_duration(s.path_duration_s)
+    let ks: Vec<CameraKey> = Vec.with_capacity<CameraKey>(s.path_keys.len())
+    let ki: u64 = 0u64
+    while ki < s.path_keys.len() && ki < 128u64 {
+        let k = s.path_keys.view_of()[ki]
+        ks.push(CameraKey {
+            time_s: k.time_s,
+            eye: [k.ex, k.ey, k.ez],
+            target: [k.tx, k.ty, k.tz],
+            fov_deg: mat_clamp(k.fov_deg, 25.0f32, 80.0f32),
+        })
+        ki += 1u64
+    }
+    q.path.keys = ks
+    q.path_playing = false
+    q.path_preview = s.path_preview
+    q.path_playhead_s = mat_clamp(s.path_playhead_s, 0.0f32, q.path.duration_s)
+    q.path_refresh_cache()
+    keys_clear(mut q.keys)
+    // Loaded region mirror.
+    q.region_cx = s.region_cx
+    q.region_cz = s.region_cz
+    q.world_pivot = [s.world_pivot_x, s.world_pivot_y, s.world_pivot_z]
+    // FX emitters.
+    fx_load_saves(mut q, s.fx_emitters.view_of())
+    // Recipe / suggestion / editor state.
+    q.recipe_applied = false
+    q.recipe_idx = 0u64
+    q.suggested_look = ""
+    q.suggestion_active = false
+    q.suggestion_txt = ""
+    q.look_picked = true
+    q.text_focus = TEXT_FIELD_NONE
+    q.studio_drag_id = 0u32
+    q.settings_rev += 1u64
+}
+
+/// Applies file-backed shot assets: logo image (reloaded from `logo_path` when it exists),
+/// overlay image (reloaded and marked dirty for the GPU upload), custom card resolution is done
+/// in `shot_apply_scalars`; the LUT selection resolves against `q.lut_files` (a stored path that
+/// exists is added to the list). Missing files simply clear the layer (with a note in the info).
+pub fn shot_apply_assets(mut q: QuickState, sh: NamedShot) -> bool needs { std.sys.Fs } {
+    let s = normalize_named_shot(sh)
+    let mut_ok: bool = true
+    // LUT selection.
+    q.lut_idx = 0u64
+    if s.lut.len() > 0u64 {
+        let mut_found: bool = false
+        match resolve_lut_file(q.lut_files.view_of(), s.lut) {
+            .Some(p) => {
+                q.lut_idx = lut_index_of(q.lut_files.view_of(), p)
+                mut_found = true
+            },
+            .None => {},
+        }
+        if !mut_found {
+            let ex: bool = std.sys.Fs.exists(s.lut) catch { std.sys.IoError { .. } => false }
+            if ex {
+                q.lut_files.push(s.lut.clone())
+                q.lut_idx = q.lut_files.len()
+                mut_found = true
+            }
+        }
+        if !mut_found { mut_ok = false }
+    }
+    q.lut_refresh()
+    // Logo image.
+    if s.logo_path.len() > 0u64 {
+        let lex: bool = std.sys.Fs.exists(s.logo_path) catch { std.sys.IoError { .. } => false }
+        if lex {
+            match load_logo(s.logo_path) {
+                .Ok(img) => { q.set_logo_image(move img, s.logo_path) },
+                .Err(_) => { q.clear_logo(); mut_ok = false },
+            }
+        } else {
+            q.clear_logo()
+            mut_ok = false
+        }
+    } else {
+        q.clear_logo()
+    }
+    // Overlay image.
+    if s.overlay_image.len() > 0u64 {
+        let oex: bool = std.sys.Fs.exists(s.overlay_image) catch { std.sys.IoError { .. } => false }
+        if oex {
+            match load_overlay_image(s.overlay_image) {
+                .Ok(img) => { q.set_overlay_image_state(move img, s.overlay_image) },
+                .Err(_) => { q.clear_overlay_state(); mut_ok = false },
+            }
+        } else {
+            q.clear_overlay_state()
+            mut_ok = false
+        }
+    } else {
+        q.clear_overlay_state()
+    }
+    q.overlay_on = s.overlay_on
+    mut_ok
+}
+
+/// Full apply: pure state + file-backed assets. Does NOT switch the loaded world (the world stays
+/// the current session world; the shot's `world` is informational / used by CLI startup).
+pub fn shot_apply(mut q: QuickState, sh: NamedShot) -> bool needs { std.sys.Fs } {
+    shot_apply_scalars(mut q, sh)
+    let ok: bool = shot_apply_assets(mut q, sh)
+    ok
+}
+
+/// Maps the persisted part of a shot onto `base` settings (non-shot preferences — theme, Studio
+/// mode, output folder, recents/last world — are kept from `base`). Used by `--use-shot` /
+/// `--render-shot` so startup applies the shot as the "settings layer" and explicit CLI flags
+/// override it naturally.
+pub fn shot_to_settings(sh: NamedShot, base: AppSettings) -> AppSettings {
+    let s = normalize_named_shot(sh)
+    let out = base.clone()
+    out.look = s.look.clone()
+    out.filter = s.filter.clone()
+    out.fx_layer = s.fx_layer
+    out.aspect = s.aspect.clone()
+    out.template = s.template.clone()
+    out.still_w = s.still_w
+    out.still_h = s.still_h
+    out.samples = s.samples
+    out.format = s.format.clone()
+    out.quality = s.quality
+    out.transparent = s.transparent
+    out.renderer = s.renderer.clone()
+    out.pt_samples = s.pt_samples
+    out.pt_bounces = s.pt_bounces
+    out.pt_denoise = s.pt_denoise
+    out.clip_enabled = s.clip_enabled
+    out.clip_shape = s.clip_shape.clone()
+    out.clip_radius = s.clip_radius
+    out.clip_half_w = s.clip_half_w
+    out.clip_half_d = s.clip_half_d
+    out.clip_bottom_off = s.clip_bottom_off
+    out.clip_top_off = s.clip_top_off
+    out.style_kind = s.style_kind
+    out.style_amount = s.style_amount
+    out.style_param = style_clamp01(s.style_param)
+    out.style_outline = s.style_outline
+    out.lut_name = s.lut.clone()
+    out.lut_strength = s.lut_strength
+    out.split_shadow = s.split_shadow
+    out.split_highlight = s.split_highlight
+    out.split_strength = s.split_strength
+    out.split_balance = s.split_balance
+    out.sharpen = s.sharpen
+    out.clarity = s.clarity
+    out.fx_emitters = s.fx_emitters.clone()
+    out.credits_text = s.credits_text.clone()
+    out.mark_text = s.mark_text.clone()
+    out.logo_path = s.logo_path.clone()
+    out.logo_scale = s.logo_scale
+    out.logo_opacity = s.logo_opacity
+    out.credits_scale = s.credits_scale
+    out.credits_opacity = s.credits_opacity
+    out.lens_dirt = s.lens_dirt
+    out.overlay_image = s.overlay_image.clone()
+    out.overlay_opacity = s.overlay_opacity
+    out.overlay_blend = s.overlay_blend.clone()
+    out.overlay_fit = s.overlay_fit.clone()
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Summary / file naming / Studio helpers (pure)
+// ---------------------------------------------------------------------------
+
+/// Compact one-line Studio summary: look · aspect · template (· filter) (· card) (· size).
+pub fn shot_summary(sh: NamedShot) -> str {
+    let s = normalize_named_shot(sh)
+    let b: str = ""
+    b.push(look_title(s.look))
+    b.push(" · ")
+    b.push(s.aspect)
+    b.push(" · ")
+    if s.template.len() > 0u64 {
+        match resolve_template_arg(s.template) {
+            .Some(t) => { b.push(template_title(t)) },
+            .None => { b.push("Clean") },
+        }
+    } else {
+        let a = resolve_aspect_arg(s.aspect) ?? FrameAspect.Wide16x9
+        b.push(template_title(still_template_for(a)))
+    }
+    if s.style_custom.len() > 0u64 {
+        b.push(" · ")
+        b.push(brief_text(s.style_custom, 14u64))
+    } else if s.style_kind != 0u32 {
+        b.push(" · ")
+        b.push(style_kind_title(s.style_kind.to_u64()))
+    } else if filter_index_of(s.filter) != 0u64 {
+        b.push(" · ")
+        b.push(filter_name(filter_index_of(s.filter)))
+    }
+    if s.still_w > 0u32 && s.still_h > 0u32 {
+        b.push(" · ${s.still_w}×${s.still_h}")
+    }
+    brief_text(b, 56u64)
+}
+
+/// Comma-separated saved shot names for CLI error messages ("none" when empty; capped at 12).
+pub fn shot_names_joined(list: [NamedShot]) -> str {
+    if list.len() == 0u64 { return "none" }
+    let s: str = ""
+    let i: u64 = 0u64
+    while i < list.len() && i < 12u64 {
+        if i > 0u64 { s.push(", ") }
+        s.push(list[i].name)
+        i += 1u64
+    }
+    if list.len() > 12u64 { s.push(", …") }
+    s
+}
+
+/// Safe file stem for a shot name (ASCII lower/digits, '-' runs, fallback "shot").
+pub fn shot_file_slug(name: str) -> str {
+    let b = std.text.Builder.new()
+    let bytes: [u8] = name
+    let pending_dash: bool = false
+    let i: u64 = 0u64
+    while i < bytes.len {
+        let c: u8 = bytes[i]
+        let keep: u8 = 0u8
+        if c >= 65u8 && c <= 90u8 {
+            keep = c + 32u8
+        } else if (c >= 97u8 && c <= 122u8) || (c >= 48u8 && c <= 57u8) {
+            keep = c
+        }
+        if keep != 0u8 {
+            if pending_dash && b.len() > 0u64 { b.push_byte(45u8) }
+            pending_dash = false
+            b.push_byte(keep)
+        } else if b.len() > 0u64 {
+            pending_dash = true
+        }
+        i += 1u64
+    }
+    if b.len() == 0u64 { return "shot" }
+    b.finish()
+}
+
+/// Output file name for a shot: `<safe-name>.<ext>`.
+pub fn shot_file_name(name: str, fmt: StillFormat) -> str {
+    let slug = shot_file_slug(name)
+    "${slug}.${format_ext(fmt)}"
+}
+
+/// Full output path for a shot inside `dir`.
+pub fn shot_output_path(dir: str, name: str, fmt: StillFormat) -> str {
+    std.path.join(dir, shot_file_name(name, fmt))
+}
+
+/// Rebuilds caches after the shots list / name field changes: cached name display text and the
+/// per-shot summary strings (never called per frame).
+pub fn shot_refresh_cache(mut q: QuickState) {
+    q.shot_name_disp = utf8_truncate(q.shot_name_text, 42u64)
+    let sums: Vec<str> = Vec.with_capacity<str>(q.shots.len())
+    let i: u64 = 0u64
+    while i < q.shots.len() {
+        sums.push(shot_summary(q.shots.view_of()[i].clone()))
+        i += 1u64
+    }
+    q.shot_summaries = sums
+    if q.shot_sel >= q.shots.len().to_i64() { q.shot_sel = q.shots.len().to_i64() - 1i64 }
+}
+
+/// Studio → Render → Shots "Save shot" (Enter in the name field): captures the current state under
+/// the typed name, replacing an existing shot with the same name (case-insensitive). Pure state;
+/// the app loop persists `q.shots` when `q.shots_dirty` is set.
+pub fn shot_ui_save(mut q: QuickState) {
+    let nm = normalize_shot_name(q.shot_name_text)
+    if nm.len() == 0u64 {
+        q.show_toast("Type a shot name first", false, 2.2f32)
+        return
+    }
+    let sh = shot_from_state(q, nm)
+    let idx: i64 = shotlist_upsert(mut q.shots, sh)
+    if idx < 0i64 {
+        q.show_toast("Shots list full (${SHOT_MAX_COUNT})", false, 2.5f32)
+        return
+    }
+    q.shot_name_text = nm.clone()
+    q.shot_sel = idx
+    q.shots_dirty = true
+    q.shot_last_txt = "Saved '${nm}'"
+    shot_refresh_cache(mut q)
+    q.show_toast("Saved shot '${nm}'", true, 2.5f32)
+}
+
+/// Studio "Update": overwrites shot `idx` with the current state, keeping its name.
+pub fn shot_ui_update(mut q: QuickState, idx: u64) {
+    if idx >= q.shots.len() { return }
+    let nm: str = q.shots.view_of()[idx].name.clone()
+    let sh = shot_from_state(q, nm)
+    let at: i64 = shotlist_upsert(mut q.shots, sh)
+    q.shot_sel = at
+    q.shots_dirty = true
+    q.shot_last_txt = "Updated '${nm}'"
+    shot_refresh_cache(mut q)
+    q.show_toast("Updated shot '${nm}'", true, 2.5f32)
+}
+
+/// Studio "Delete": removes shot `idx`.
+pub fn shot_ui_delete(mut q: QuickState, idx: u64) {
+    if idx >= q.shots.len() { return }
+    let nm: str = q.shots.view_of()[idx].name.clone()
+    let next = shotlist_remove(q.shots.view_of(), idx)
+    q.shots = next
+    if q.shot_sel == idx.to_i64() {
+        q.shot_sel = -1i64
+    } else if q.shot_sel > idx.to_i64() {
+        q.shot_sel -= 1i64
+    }
+    q.shots_dirty = true
+    q.shot_last_txt = "Deleted '${nm}'"
+    shot_refresh_cache(mut q)
+    q.show_toast("Deleted shot '${nm}'", true, 2.5f32)
+}
+
+/// Studio shot row click: selects shot `idx` and copies its name into the name field.
+pub fn shot_ui_select(mut q: QuickState, idx: u64) {
+    if idx >= q.shots.len() { return }
+    q.shot_sel = idx.to_i64()
+    q.shot_name_text = q.shots.view_of()[idx].name.clone()
+    shot_refresh_cache(mut q)
+}

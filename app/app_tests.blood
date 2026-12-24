@@ -8364,3 +8364,376 @@ priv fn utf8_decode_first(b: [u8]) -> u32 {
     }
     0u32
 }
+
+// ---------------------------------------------------------------------------
+// M27 named shots list (app/shotlist.blood): model, persistence, list ops, helpers
+// ---------------------------------------------------------------------------
+
+test "named shots: round-trip all state fields through shot_from_state / shot_apply" {
+    let q = QuickState.new()
+    q.last_world = "C:\\Worlds\\Winter"
+    q.region_cx = 31i32
+    q.region_cz = 56i32
+    q.world_pivot = [499.25f32, 68.5f32, 899.75f32]
+    q.camera_mode = CameraMode.Fly
+    q.pivot = [500.5f32, 70.25f32, 900.5f32]
+    q.pivot_base_y = 68.0f32
+    q.azimuth = 1.234f32
+    q.elevation_deg = 27.5f32
+    q.distance = 55.0f32
+    q.fly_pos = [510.0f32, 80.0f32, 890.0f32]
+    q.fly_yaw = 0.5f32
+    q.fly_pitch = -0.25f32
+    q.fly_speed = 33.0f32
+    q.iso_size = 77.0f32
+    q.fov_deg = 52.0f32
+    let key = CameraKey { time_s: 1.5f32, eye: [1.0f32, 2.0f32, 3.0f32], target: [4.0f32, 5.0f32, 6.0f32], fov_deg: 40.0f32 }
+    q.path.keys.push(key)
+    q.path.duration_s = 8.0f32
+    q.path.easing = PathEase.Linear
+    q.path_preview = true
+    q.path_playhead_s = 2.5f32
+    q.look_id = "noir"
+    q.time_mode_custom = true
+    q.time_hours = 21.5f32
+    q.preset_time_hours = 17.3f32
+    let t = LookTweaks.new()
+    t.has_exposure = true
+    t.exposure_mul = 1.25f32
+    t.has_cloud_cover = true
+    t.cloud_cover = 0.65f32
+    t.has_dof_enabled = true
+    t.dof_enabled = true
+    t.has_tilt_shift = true
+    t.tilt_shift = 0.4f32
+    t.has_particle_kind = true
+    t.particle_kind = 3u32
+    t.has_particle_amount = true
+    t.particle_amount = 0.7f32
+    t.has_lens_flare = true
+    t.lens_flare = 0.8f32
+    q.tweaks = t
+    q.filter_idx = filter_index_of("tungsten_800")
+    q.fx_layer = 4u64
+    q.style_kind = 3u64
+    q.style_amount = 0.66f32
+    q.style_param = 0.22f32
+    q.style_param2 = 0.33f32
+    q.style_param3 = 0.44f32
+    q.style_param4 = 0.55f32
+    q.style_outline = 2u64
+    q.style_rgb = [0.9f32, 0.4f32, 0.1f32]
+    q.lut_strength = 0.75f32
+    q.split_shadow = 1u64
+    q.shadow_tint = split_shadow_rgb(1u64)
+    q.split_highlight = 2u64
+    q.highlight_tint = split_highlight_rgb(2u64)
+    q.split_strength = 0.7f32
+    q.split_balance = 0.35f32
+    q.sharpen = 0.4f32
+    q.clarity = 0.55f32
+    q.credits_text = "WINTER 2026 | LINE"
+    q.mark_text = "mark-x"
+    q.logo_path = "C:\\art\\logo.png"
+    q.logo_scale = 1.4f32
+    q.logo_opacity = 0.6f32
+    q.credits_scale = 0.8f32
+    q.credits_opacity = 0.5f32
+    q.lens_dirt = 0.9f32
+    q.overlay_image = "C:\\art\\grain.png"
+    q.overlay_opacity = 0.45f32
+    q.overlay_blend = OVERLAY_BLEND_SCREEN
+    q.overlay_fit = OVERLAY_FIT_STRETCH
+    q.overlay_on = false
+    q.aspect = FrameAspect.Square1x1
+    q.has_template_pick = true
+    q.still_template = StillTemplate.Gallery
+    q.still_w = 1024u32
+    q.still_h = 1024u32
+    q.still_format = StillFormat.Jpg
+    q.quality = 87u32
+    q.transparent = true
+    q.samples = 8u32
+    q.renderer = Renderer.PathTrace
+    q.pt_samples = 64u32
+    q.pt_bounces = 3u32
+    q.pt_denoise = false
+    q.clip_enabled = true
+    q.clip_shape = CLIP_SHAPE_BOX
+    q.clip_radius = 40.0f32
+    q.clip_half_w = 30.0f32
+    q.clip_half_d = 20.0f32
+    q.clip_bottom_off = -20i32
+    q.clip_top_off = 30i32
+    q.clip_center_on_pivot = false
+    q.clip_cx = 512.5f32
+    q.clip_cz = 901.5f32
+    let saves: Vec<FxEmitterSave> = Vec.new<FxEmitterSave>()
+    saves.push(FxEmitterSave { kind: "orbs", preset: "fireflies", px: 501.0f32, py: 72.0f32, pz: 899.0f32, count: 64u32, size: 1.0f32, speed: 2.0f32 })
+    saves.push(FxEmitterSave { kind: "sparks", preset: "ember_burst", px: 495.0f32, py: 69.0f32, pz: 905.0f32, count: 32u32, size: 0.8f32, speed: 1.5f32 })
+    fx_load_saves(mut q, saves.view_of())
+
+    let shot = shot_from_state(q, "  Hero | One  ")
+    assert shot.name == "Hero | One"
+    assert shot.world == "C:\\Worlds\\Winter"
+    assert shot.has_region && shot.region_cx == 31i32 && shot.region_cz == 56i32
+    assert near(shot.world_pivot_x, 499.25f32) && near(shot.world_pivot_z, 899.75f32)
+    assert shot.camera_mode == "fly"
+    assert shot.fx_emitters.len() == 2u64
+    assert shot.format == "jpg" && shot.renderer == "pathtrace" && shot.template == "gallery"
+    assert shot.aspect == "1:1" && shot.overlay_blend == "screen" && shot.overlay_fit == "stretch"
+    assert shot.style_kind == 3u32 && shot.split_shadow == 1u32 && shot.clip_shape == "box"
+
+    // JSON encode/decode preserves every field exactly (including escaping/unicode).
+    let enc = encode_named_shots([shot.clone()])
+    let dec = decode_named_shots(enc)
+    assert dec.len() == 1u64
+    assert dec.view_of()[0u64] == shot
+
+    // Apply onto a fresh state and capture again -> identical shot.
+    let q2 = QuickState.new()
+    shot_apply_scalars(mut q2, shot)
+    q2.last_world = q.last_world.clone()
+    let shot2 = shot_from_state(q2, shot.name)
+    assert shot2 == shot
+    assert q2.look_id == "noir" && q2.time_mode_custom && near(q2.time_hours, 21.5f32)
+    assert q2.filter_idx == filter_index_of("tungsten_800") && q2.fx_layer == 4u64
+    assert q2.camera_mode is .Fly && near(q2.fly_pos[1u64], 80.0f32) && near(q2.fov_deg, 52.0f32)
+    assert q2.path.keys.len() == 1u64 && q2.path.easing is .Linear && q2.path_preview
+    assert q2.style_param4 == 0.55f32 && q2.style_rgb == [0.9f32, 0.4f32, 0.1f32]
+    assert q2.split_shadow == 1u64 && q2.shadow_tint == split_shadow_rgb(1u64)
+    assert q2.aspect is .Square1x1 && q2.effective_template() is .Gallery
+    assert q2.still_format is .Jpg && q2.renderer is .PathTrace && q2.pt_denoise == false
+    assert q2.clip_enabled && q2.clip_shape == CLIP_SHAPE_BOX && !q2.clip_center_on_pivot && near(q2.clip_cx, 512.5f32)
+    assert q2.fx_emitters.len() == 2u64 && q2.overlay_on == false
+    assert q2.credits_text == "WINTER 2026 | LINE" && q2.mark_text == "mark-x"
+    assert q2.tweaks.has_exposure && near(q2.tweaks.exposure_mul, 1.25f32) && q2.tweaks.dof_enabled
+}
+
+test "named shots: JSON escaping, corrupt and partial files, field defaults/clamps" {
+    // Corrupt / empty documents -> empty list (never panic).
+    assert decode_named_shots("").len() == 0u64
+    assert decode_named_shots("{not json").len() == 0u64
+    assert decode_named_shots("[1,2,3]").len() == 0u64
+    assert decode_named_shots("{}").len() == 0u64
+    // Partial entry: missing fields default gracefully, unknown keys ignored.
+    let part = decode_named_shots("{\"version\":1,\"extra\":true,\"shots\":[{\"name\":\"Solo\",\"look\":\"noir\",\"future_field\":42}]}")
+    assert part.len() == 1u64
+    let s = part.view_of()[0u64]
+    assert s.name == "Solo" && s.look == "noir"
+    assert s.filter == "natural" && s.aspect == "16:9" && s.template == "" && s.format == "png"
+    assert s.samples == 1u32 && s.quality == 92u32 && s.pt_denoise && s.camera_mode == "orbit"
+    assert s.still_w == 0u32 && s.clip_shape == "cylinder" && s.clip_enabled == false
+    // Strings needing escapes round-trip through JSON (quotes, backslash, newline, tab, unicode, pipes).
+    let tricky = "Quotes \"here\"; back\\slash\nnew\ttab — café 雪人 🎄 | end"
+    let tricky2 = tricky.clone()
+    let sh = NamedShot { name: "Unicode 雪人", credits_text: tricky.clone(), mark_text: tricky2, overlay_image: "C:\\a\\b.png" }
+    let dec = decode_named_shots(encode_named_shots([sh]))
+    assert dec.len() == 1u64
+    assert dec.view_of()[0u64].credits_text == tricky
+    assert dec.view_of()[0u64].mark_text == tricky
+    assert dec.view_of()[0u64].overlay_image == "C:\\a\\b.png"
+    assert dec.view_of()[0u64].name == "Unicode 雪人"
+    // Out-of-range / bogus enum fields are normalized on decode.
+    let raw = "{\"shots\":[{\"name\":\"  Bad  \",\"look\":\"bogus\",\"filter\":\"bogus\",\"aspect\":\"bogus\",\"template\":\"bogus\",\"format\":\"bogus\",\"renderer\":\"bogus\",\"fx_layer\":9,\"style_kind\":99,\"split_shadow\":99,\"split_highlight\":99,\"still_w\":9000,\"still_h\":9000,\"samples\":999,\"quality\":0,\"pt_samples\":9999,\"pt_bounces\":99,\"split_balance\":0.01,\"clip_shape\":\"bogus\",\"clip_radius\":-5,\"clip_bottom_off\":99,\"clip_top_off\":-99,\"overlay_blend\":\"bogus\",\"overlay_fit\":\"bogus\",\"camera_mode\":\"bogus\",\"path_easing\":\"bogus\"}]}"
+    let bad = decode_named_shots(raw)
+    assert bad.len() == 1u64
+    let b = bad.view_of()[0u64]
+    assert b.name == "Bad"
+    assert b.look == "golden_hour" && b.filter == "natural" && b.aspect == "16:9" && b.template == ""
+    assert b.format == "png" && b.renderer == "raster" && b.camera_mode == "orbit" && b.path_easing == "smooth"
+    assert b.fx_layer == 4u32 && b.style_kind == 0u32 && b.split_shadow == 4u32 && b.split_highlight == 3u32
+    assert b.still_w == 0u32 && b.still_h == 0u32 && b.samples == 32u32 && b.quality == 92u32
+    assert b.pt_samples == 512u32 && b.pt_bounces == 4u32
+    assert near(b.split_balance, 0.2f32)
+    assert b.clip_shape == "cylinder" && near(b.clip_radius, 26.0f32)
+    assert b.clip_bottom_off == -14i32 && b.clip_top_off == 34i32
+    assert b.overlay_blend == "normal" && b.overlay_fit == "fit"
+    // Duplicate names (case-insensitive) collapse to the first position with the later content.
+    let dups = decode_named_shots("{\"shots\":[{\"name\":\"A\",\"look\":\"noir\"},{\"name\":\"B\"},{\"name\":\"a\",\"look\":\"blue_hour\"}]}")
+    assert dups.len() == 2u64
+    assert dups.view_of()[0u64].name == "a" && dups.view_of()[0u64].look == "blue_hour"
+    assert dups.view_of()[1u64].name == "B"
+}
+
+test "named shots: list ops, names, truncation, cap and Studio helpers" {
+    // Name normalization: trim, cap at 48 UTF-8 bytes on a code-point boundary, empty rejected.
+    assert normalize_shot_name("  Shot One \t") == "Shot One"
+    assert normalize_shot_name("   ").len() == 0u64
+    let long_cjk = "雪雪雪雪雪雪雪雪雪雪雪雪雪雪雪雪雪雪雪雪雪雪雪雪雪雪雪"
+    let capped = normalize_shot_name(long_cjk)
+    assert capped.len() <= SHOT_NAME_MAX_BYTES && capped.len() == 48u64
+
+    let list: Vec<NamedShot> = Vec.new<NamedShot>()
+    let a = shotlist_upsert(mut list, NamedShot { name: "Alpha", look: "noir" })
+    let b = shotlist_upsert(mut list, NamedShot { name: "Beta", look: "blue_hour" })
+    assert a == 0i64 && b == 1i64 && list.len() == 2u64
+    assert shotlist_find(list.view_of(), "alpha") == 0i64
+    assert shotlist_find(list.view_of(), "BETA") == 1i64
+    assert shotlist_find(list.view_of(), "missing") == -1i64
+    // Upsert with a differently cased existing name replaces in place, keeps order.
+    let c = shotlist_upsert(mut list, NamedShot { name: "ALPHA", look: "golden_hour" })
+    assert c == 0i64 && list.len() == 2u64
+    assert list.view_of()[0u64].name == "ALPHA" && list.view_of()[0u64].look == "golden_hour"
+    assert list.view_of()[1u64].name == "Beta"
+    // Empty name rejected.
+    assert shotlist_upsert(mut list, NamedShot { name: "  " }) == -1i64 && list.len() == 2u64
+    // Remove keeps order; out-of-range is a no-op copy.
+    let rem = shotlist_remove(list.view_of(), 0u64)
+    assert rem.len() == 1u64 && rem.view_of()[0u64].name == "Beta"
+    assert shotlist_remove(list.view_of(), 99u64).len() == 2u64
+    assert shot_names_joined(list.view_of()) == "ALPHA, Beta"
+
+    // Cap at SHOT_MAX_COUNT (64).
+    let many: Vec<NamedShot> = Vec.new<NamedShot>()
+    let i: u64 = 0u64
+    let last_idx: i64 = 0i64
+    while i < SHOT_MAX_COUNT + 2u64 {
+        last_idx = shotlist_upsert(mut many, NamedShot { name: "S${i}" })
+        i += 1u64
+    }
+    assert many.len() == SHOT_MAX_COUNT && last_idx == -1i64
+    // Replacing an existing name still works when full.
+    let rep = shotlist_upsert(mut many, NamedShot { name: "s0", look: "noir" })
+    assert rep == 0i64 && many.len() == SHOT_MAX_COUNT && many.view_of()[0u64].look == "noir"
+
+    // File naming + summary.
+    assert shot_file_slug("Golden Hour!") == "golden-hour"
+    assert shot_file_slug("!!!") == "shot"
+    assert shot_file_name("My Shot 2", StillFormat.Jpg) == "my-shot-2.jpg"
+    let p = shot_output_path("out", "My Shot 2", StillFormat.Png)
+    assert p == "out\\my-shot-2.png" || p == "out/my-shot-2.png"
+    let sum = shot_summary(NamedShot { name: "x", look: "golden_hour", aspect: "1:1", template: "gallery", filter: "noir" })
+    assert std.text.contains(sum, "Golden Hour") && std.text.contains(sum, "1:1")
+    assert std.text.contains(sum, "Gallery") && std.text.contains(sum, "Noir")
+    let sum_style = shot_summary(NamedShot { name: "x", look: "noir", aspect: "16:9", style_kind: 1u32 })
+    assert std.text.contains(sum_style, "Cel / Toon")
+    let sum_size = shot_summary(NamedShot { name: "x", look: "noir", aspect: "1:1", still_w: 1024u32, still_h: 1024u32 })
+    assert std.text.contains(sum_size, "Gallery") && std.text.contains(sum_size, "1024")
+    let sum_default = shot_summary(NamedShot { name: "y", look: "noir", aspect: "1:1" })
+    assert std.text.contains(sum_default, "Noir") && std.text.contains(sum_default, "Gallery")
+    assert !std.text.contains(sum_default, "Natural") && !std.text.contains(sum_default, "1024")
+
+    // Studio helpers: save (new + replace), update, select, delete, empty name no-op.
+    let q = QuickState.new()
+    q.shot_name_text = "  First Shot  "
+    q.look_id = "noir"
+    shot_ui_save(mut q)
+    assert q.shots.len() == 1u64 && q.shots_dirty
+    assert q.shots.view_of()[0u64].name == "First Shot" && q.shots.view_of()[0u64].look == "noir"
+    assert q.shot_sel == 0i64 && q.shot_name_text == "First Shot"
+    assert q.shot_summaries.len() == 1u64 && std.text.contains(q.shot_summaries.view_of()[0u64], "Noir")
+    q.shots_dirty = false
+    q.shot_name_text = "first shot"
+    q.look_id = "blue_hour"
+    shot_ui_save(mut q)
+    assert q.shots.len() == 1u64 && q.shots.view_of()[0u64].name == "first shot"
+    assert q.shots.view_of()[0u64].look == "blue_hour" && q.shots_dirty
+    q.shot_name_text = "   "
+    shot_ui_save(mut q)
+    assert q.shots.len() == 1u64
+    // Studio button dispatch: Save shot / Update / Delete through studio_control_click.
+    q.shot_name_text = "Second"
+    q.look_id = "noir"
+    studio_control_click(mut q, CID_B_SHOT_SAVE, 0u32, false, scene.builtin_presets().view_of())
+    assert q.shots.len() == 2u64 && q.shots.view_of()[1u64].name == "Second"
+    q.look_id = "golden_hour"
+    studio_control_click(mut q, CID_B_SHOT_UPD0 + 1u32, 1u32, false, scene.builtin_presets().view_of())
+    assert q.shots.view_of()[1u64].look == "golden_hour"
+    // Selecting a row copies its name to the field; Render queues the index; Delete removes it.
+    shot_ui_select(mut q, 0u64)
+    assert q.shot_name_text == "first shot" && q.shot_sel == 0i64
+    studio_control_click(mut q, CID_B_SHOT_REN0 + 1u32, 1u32, false, scene.builtin_presets().view_of())
+    assert q.shot_render_idx == 1i64
+    studio_control_click(mut q, CID_B_SHOT_LOAD0 + 0u32, 0u32, false, scene.builtin_presets().view_of())
+    assert q.shot_load_idx == 0i64
+    studio_control_click(mut q, CID_B_SHOT_DEL0 + 0u32, 0u32, false, scene.builtin_presets().view_of())
+    assert q.shots.len() == 1u64 && q.shots.view_of()[0u64].name == "Second"
+    assert q.shot_sel == -1i64
+    studio_control_click(mut q, CID_B_SHOT_RENDER_ALL, 0u32, false, scene.builtin_presets().view_of())
+    assert q.shot_render_all
+}
+
+test "named shot settings mapping + Studio Render Shots rows" {
+    let sh = NamedShot {
+        name: "Look", look: "noir", filter: "vintage_90s", fx_layer: 2u32, aspect: "4:5", template: "cinema",
+        still_w: 1080u32, still_h: 1350u32, format: "webp", samples: 4u32, quality: 80u32, transparent: true,
+        renderer: "pathtrace", pt_samples: 16u32, pt_bounces: 3u32, pt_denoise: false,
+        style_kind: 5u32, style_amount: 0.4f32, style_param: 0.7f32, style_outline: 1u32,
+        lut_strength: 0.6f32, split_shadow: 2u32, split_highlight: 1u32, split_strength: 0.5f32, split_balance: 0.4f32,
+        sharpen: 0.3f32, clarity: 0.2f32, clip_enabled: true, clip_shape: "box", clip_radius: 33.0f32,
+        credits_text: "TITLE", mark_text: "BY ME", logo_scale: 1.3f32, logo_opacity: 0.7f32,
+        credits_scale: 0.9f32, credits_opacity: 0.8f32, lens_dirt: 0.5f32, overlay_opacity: 0.25f32,
+        overlay_blend: "add", overlay_fit: "fill", fx_emitters: [FxEmitterSave { kind: "orbs", preset: "fireflies", count: 64u32 }],
+    }
+    let base = AppSettings { theme: "light", studio_on: true, out_dir: "C:\\out", last_world: "C:\\world", recent_worlds: ["C:\\world"] }
+    let st = shot_to_settings(sh, base)
+    // Non-shot preferences stay from the base settings.
+    assert st.theme == "light" && st.studio_on && st.out_dir == "C:\\out" && st.last_world == "C:\\world"
+    assert st.look == "noir" && st.filter == "vintage_90s" && st.fx_layer == 2u32
+    assert st.aspect == "4:5" && st.template == "cinema" && st.still_w == 1080u32 && st.still_h == 1350u32
+    assert st.format == "webp" && st.samples == 4u32 && st.quality == 80u32 && st.transparent
+    assert st.renderer == "pathtrace" && st.pt_samples == 16u32 && st.pt_bounces == 3u32 && !st.pt_denoise
+    assert st.style_kind == 5u32 && near(st.style_amount, 0.4f32) && near(st.style_param, 0.7f32) && st.style_outline == 1u32
+    assert near(st.lut_strength, 0.6f32) && st.split_shadow == 2u32 && st.split_highlight == 1u32
+    assert near(st.sharpen, 0.3f32) && near(st.clarity, 0.2f32)
+    assert st.clip_enabled && st.clip_shape == "box" && near(st.clip_radius, 33.0f32)
+    assert st.credits_text == "TITLE" && st.mark_text == "BY ME" && near(st.logo_scale, 1.3f32)
+    assert near(st.credits_scale, 0.9f32) && near(st.lens_dirt, 0.5f32)
+    assert near(st.overlay_opacity, 0.25f32) && st.overlay_blend == "add" && st.overlay_fit == "fill"
+    assert st.fx_emitters.len() == 1u64 && st.fx_emitters.view_of()[0u64].preset == "fireflies"
+
+    // Studio → Render tab: Shots section is first; empty state, then shot row + 4 buttons + Render all.
+    let q = QuickState.new()
+    q.studio = true
+    q.set_studio_tab(5u64)
+    let panel = Rect.new(48.0f32, 48.0f32, 320.0f32, 900.0f32)
+    let view = Rect.new(48.0f32, 88.0f32, 320.0f32, 860.0f32)
+    let rows0: StudioRows = studio_build_rows(q, panel, view)
+    assert rows0.items[0u64].kind == RK_SECTION && rows0.items[0u64].id == SEC_REN_SHOTS
+    assert rows0.items[1u64].kind == RK_TEXT && rows0.items[1u64].id == TEXT_FIELD_SHOT_NAME
+    assert rows0.items[2u64].kind == RK_BUTTON && rows0.items[2u64].id == CID_B_SHOT_SAVE
+    let has_empty: bool = false
+    let has_ren_all: bool = false
+    let has_load_btn: bool = false
+    let ri: u64 = 0u64
+    while ri < rows0.n {
+        let r = rows0.items[ri]
+        if r.kind == RK_INFO2 && r.id == I_SHOT_EMPTY { has_empty = true }
+        if r.kind == RK_BUTTON && r.id == CID_B_SHOT_RENDER_ALL { has_ren_all = true }
+        if r.kind == RK_BUTTON && r.id == CID_B_SHOT_LOAD0 { has_load_btn = true }
+        ri += 1u64
+    }
+    assert has_empty && has_ren_all && !has_load_btn
+    q.shots.push(NamedShot { name: "One", look: "noir" })
+    q.shot_sel = 0i64
+    shot_refresh_cache(mut q)
+    let rows1: StudioRows = studio_build_rows(q, panel, view)
+    assert rows1.n < STUDIO_MAX_ROWS
+    let has_row: bool = false
+    let has_load: bool = false
+    let has_upd: bool = false
+    let has_del: bool = false
+    let has_ren: bool = false
+    let ri2: u64 = 0u64
+    while ri2 < rows1.n {
+        let r = rows1.items[ri2]
+        if r.kind == RK_SHOTROW && r.arg == 0u32 { has_row = true }
+        if r.kind == RK_BUTTON && r.id == CID_B_SHOT_LOAD0 && r.arg == 0u32 { has_load = true }
+        if r.kind == RK_BUTTON && r.id == CID_B_SHOT_UPD0 && r.arg == 0u32 { has_upd = true }
+        if r.kind == RK_BUTTON && r.id == CID_B_SHOT_DEL0 && r.arg == 0u32 { has_del = true }
+        if r.kind == RK_BUTTON && r.id == CID_B_SHOT_REN0 && r.arg == 0u32 { has_ren = true }
+        ri2 += 1u64
+    }
+    assert has_row && has_load && has_upd && has_del && has_ren
+    assert studio_button_label(CID_B_SHOT_SAVE, 0u32) == "Save shot"
+    assert studio_button_label(CID_B_SHOT_RENDER_ALL, 0u32) == "Render all"
+    assert studio_button_label(CID_B_SHOT_LOAD0, 0u32) == "Load"
+    assert studio_button_label(CID_B_SHOT_UPD0, 0u32) == "Update"
+    assert studio_button_label(CID_B_SHOT_DEL0, 0u32) == "Delete"
+    assert studio_button_label(CID_B_SHOT_REN0, 0u32) == "Render"
+    assert studio_section_label(SEC_REN_SHOTS) == "Shots"
+    assert text_field_label(TEXT_FIELD_SHOT_NAME) == "Shot name"
+    assert studio_info_label(I_SHOT_COUNT) == "Saved shots"
+    assert studio_info_label(I_SHOT_LAST) == "Last shot"
+}

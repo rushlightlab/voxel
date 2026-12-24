@@ -226,6 +226,8 @@ priv fn usage() -> str {
     s.push("             [--renderer raster|pathtrace] [--pathtrace] [--pt-samples N] [--pt-bounces N]\n")
     s.push("             [--pt-denoise on|off]\n")
     s.push("             [--batch <outdir>] [--batch-recipes a,b,c] [--batch-size WxH] [--headless]\n")
+    s.push("             [--save-shot NAME] [--use-shot NAME] [--list-shots]\n")
+    s.push("             [--render-shot NAME DIR] [--render-all-shots DIR]\n")
     s.push("             [--clip cylinder,R|box,HW,HD] [--clip-y BOT,TOP] [--clip-center X Z] [--no-clip]\n")
     s.push("  --world DIR   render a Minecraft Java world around the player/spawn instead of the demo\n")
     s.push("  --jar PATH    client jar with blockstates/models/textures (default: auto-detect;\n")
@@ -313,6 +315,28 @@ priv fn usage() -> str {
     s.push("                the path is persisted in settings.json and reloaded at startup\n")
     s.push("  --overlay-opacity N / --overlay-blend B / --overlay-fit F  individual overlay controls\n")
     s.push("  --out DIR     in-app still output directory (default: %USERPROFILE%\\Pictures\\Voxel)\n")
+    s.push("  --save-shot NAME  capture the current state (world/demo + all other flags: look/filter/\n")
+    s.push("                style/LUT/camera/branding/overlay/lens dirt/emitters/aspect/template/size/\n")
+    s.push("                format/clip...) as named shot NAME in shots.json; a matching name\n")
+    s.push("                (case-insensitive) is updated in place; prints \"saved shot 'NAME'\";\n")
+    s.push("                exits 0 after saving unless a render/run target (--render, --batch, --anim,\n")
+    s.push("                --frames) is also given\n")
+    s.push("  --use-shot NAME  load saved shot NAME at startup: startup order is defaults -> settings ->\n")
+    s.push("                --use-shot -> explicit CLI flags (so CLI flags tweak the loaded shot);\n")
+    s.push("                loads the shot's stored world folder when no --world/--demo/--home is given;\n")
+    s.push("                unknown name -> exit 2 with the available shot names\n")
+    s.push("  --render-shot NAME DIR  headless one-shot render of saved shot NAME into\n")
+    s.push("                DIR/<safe-name>.<ext> using the shot's own camera/look/style/aspect/template/\n")
+    s.push("                size/format/branding; explicit --samples/--renderer/--pt-*/--clock flags\n")
+    s.push("                override the shot values; world = --world or the shot's stored world folder\n")
+    s.push("                (else exit 2); prints 'still saved: ...' and exits 0\n")
+    s.push("  --render-all-shots DIR  render every saved shot into DIR (files <safe-name>.<ext>, each\n")
+    s.push("                at its own aspect/template/size/format), prints one 'shot:' line per shot\n")
+    s.push("                plus 'shots done: N files'; world = --world or the first shot's stored world\n")
+    s.push("                folder; empty shots list prints a note and exits 0\n")
+    s.push("  --list-shots  print saved shot names + summaries from shots.json and exit 0\n")
+    s.push("  (named shots file: %LOCALAPPDATA%\\Voxel\\shots.json; env VOXEL_SHOTS_PATH overrides;\n")
+    s.push("   --shot N below remains the Find-a-shot candidate flag, unaffected by named shots)\n")
     s.push("  --lights MODE emissive local lights + god rays: on (default) or off (A/B captures)\n")
     s.push("  --fxaa MODE   FXAA anti-aliasing pass: on (default) or off (A/B captures)\n")
     s.push("  --particles M atmosphere particles: on/rig (default), off/none, snow, dust, embers\n")
@@ -3409,6 +3433,17 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     let has_video_arg: bool = false
     let anim_fps_arg: u32 = ANIM_FPS_DEFAULT
     let has_anim_fps_arg: bool = false
+    // Named shots (M27): --save-shot / --use-shot / --render-shot / --render-all-shots / --list-shots.
+    let save_shot_arg: str = ""
+    let has_save_shot_arg: bool = false
+    let use_shot_arg: str = ""
+    let has_use_shot_arg: bool = false
+    let render_shot_name: str = ""
+    let shot_render_dir: str = ""
+    let has_render_shot_arg: bool = false
+    let render_all_dir_arg: str = ""
+    let has_render_all_shots_arg: bool = false
+    let list_shots_arg: bool = false
     let ai: u64 = 0u64
     while ai < args.len() {
         let a: str = args[ai]
@@ -4228,6 +4263,58 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             no_settings = true
         } else if a == "--tearing" {
             tearing = true
+        } else if a == "--save-shot" && ai + 1u64 < args.len() {
+            let snm: str = normalize_shot_name(args[ai + 1u64])
+            if snm.len() == 0u64 {
+                let _ = write_out("error: --save-shot expects a non-empty NAME\n")
+                return 2u8
+            }
+            save_shot_arg = snm
+            has_save_shot_arg = true
+            ai += 1u64
+        } else if a == "--save-shot" {
+            let _ = write_out("error: --save-shot expects a NAME\n")
+            return 2u8
+        } else if a == "--use-shot" && ai + 1u64 < args.len() {
+            let unm: str = normalize_shot_name(args[ai + 1u64])
+            if unm.len() == 0u64 {
+                let _ = write_out("error: --use-shot expects a non-empty NAME\n")
+                return 2u8
+            }
+            use_shot_arg = unm
+            has_use_shot_arg = true
+            ai += 1u64
+        } else if a == "--use-shot" {
+            let _ = write_out("error: --use-shot expects a NAME\n")
+            return 2u8
+        } else if a == "--render-shot" && ai + 2u64 < args.len() {
+            let rnm: str = normalize_shot_name(args[ai + 1u64])
+            let rdir: str = args[ai + 2u64].clone()
+            if rnm.len() == 0u64 || rdir.len() == 0u64 {
+                let _ = write_out("error: --render-shot expects NAME DIR\n")
+                return 2u8
+            }
+            render_shot_name = rnm
+            shot_render_dir = rdir
+            has_render_shot_arg = true
+            ai += 2u64
+        } else if a == "--render-shot" {
+            let _ = write_out("error: --render-shot expects NAME DIR\n")
+            return 2u8
+        } else if a == "--render-all-shots" && ai + 1u64 < args.len() {
+            let rdir2: str = args[ai + 1u64].clone()
+            if rdir2.len() == 0u64 {
+                let _ = write_out("error: --render-all-shots expects DIR\n")
+                return 2u8
+            }
+            render_all_dir_arg = rdir2
+            has_render_all_shots_arg = true
+            ai += 1u64
+        } else if a == "--render-all-shots" {
+            let _ = write_out("error: --render-all-shots expects DIR\n")
+            return 2u8
+        } else if a == "--list-shots" {
+            list_shots_arg = true
         } else {
             let msg: str = "error: unknown argument '"
             msg.push(a)
@@ -4237,6 +4324,92 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             return 2u8
         }
         ai += 1u64
+    }
+    // --- Named shots (M27) early resolution: load shots.json, handle --list-shots, validate
+    //     --use-shot / --render-shot names (exit 2 with the available names), pick the world for
+    //     --render-shot / --render-all-shots / --use-shot from the shot's stored world folder. ---
+    let shots_path: str = shots_file_path()
+    let shots_path_show: str = if shots_path.len() > 0u64 { shots_path.clone() } else { "(no shots path)" }
+    let initial_shots: Vec<NamedShot> = load_named_shots(shots_path)
+    if list_shots_arg {
+        let lout: str = ""
+        if initial_shots.len() == 0u64 {
+            lout.push("shots: none saved (${shots_path_show})\n")
+        } else {
+            lout.push("shots: ${initial_shots.len()} saved (${shots_path_show})\n")
+            let lsi: u64 = 0u64
+            while lsi < initial_shots.len() {
+                let ls = initial_shots.view_of()[lsi]
+                lout.push("  ${ls.name}  —  ${shot_summary(ls)}\n")
+                lsi += 1u64
+            }
+        }
+        let _ = write_out(lout)
+        return 0u8
+    }
+    if has_render_shot_arg && has_use_shot_arg {
+        let _ = write_out("error: --render-shot and --use-shot cannot be combined\n")
+        return 2u8
+    }
+    if has_render_all_shots_arg && (has_render_shot_arg || has_use_shot_arg) {
+        let _ = write_out("error: --render-all-shots cannot be combined with --use-shot/--render-shot\n")
+        return 2u8
+    }
+    if has_render_shot_arg && (has_render_arg || has_batch_arg || has_anim_arg || has_video_arg) {
+        let _ = write_out("error: --render-shot cannot be combined with --render/--batch/--anim/--video\n")
+        return 2u8
+    }
+    if has_render_all_shots_arg && (has_render_arg || has_batch_arg || has_anim_arg || has_video_arg) {
+        let _ = write_out("error: --render-all-shots cannot be combined with --render/--batch/--anim/--video\n")
+        return 2u8
+    }
+    let use_name_eff: str = if has_render_shot_arg { render_shot_name.clone() } else { use_shot_arg.clone() }
+    let has_active_shot: bool = has_use_shot_arg || has_render_shot_arg
+    let active_shot_idx: i64 = if has_active_shot { shotlist_find(initial_shots.view_of(), use_name_eff) } else { -1i64 }
+    if has_active_shot && active_shot_idx < 0i64 {
+        let um: str = "error: unknown shot '${use_name_eff}' in ${shots_path_show} (available: ${shot_names_joined(initial_shots.view_of())})\n"
+        let _ = write_out(um)
+        return 2u8
+    }
+    let active_shot: NamedShot = if active_shot_idx >= 0i64 { initial_shots.view_of()[active_shot_idx.to_u64()].clone() } else { NamedShot {} }
+    let shot_render_dir_eff: str = if has_render_shot_arg { shot_render_dir.clone() } else { "" }
+    if has_render_all_shots_arg && initial_shots.len() == 0u64 {
+        let _ = write_out("render-all-shots: no saved shots in ${shots_path_show}\n")
+        return 0u8
+    }
+    // World selection when no explicit --world: use the shot's stored world folder when it exists.
+    if !world_mode && !has_demo_arg && !home_flag {
+        if has_render_shot_arg || has_render_all_shots_arg {
+            let want_world: str = ""
+            if has_render_shot_arg {
+                if active_shot.world.len() > 0u64 && jar_exists(active_shot.world) { want_world = active_shot.world.clone() }
+            } else {
+                let wi: u64 = 0u64
+                while wi < initial_shots.len() {
+                    let w = initial_shots.view_of()[wi].world
+                    if w.len() > 0u64 && jar_exists(w) {
+                        want_world = w.clone()
+                        break
+                    }
+                    wi += 1u64
+                }
+            }
+            if want_world.len() > 0u64 {
+                world_arg = want_world
+                world_mode = true
+            } else {
+                let wm: str = "error: --render-shot/--render-all-shots: no stored world folder found; pass --world <folder>\n"
+                let _ = write_out(wm)
+                return 2u8
+            }
+        } else if has_active_shot && active_shot.world.len() > 0u64 && jar_exists(active_shot.world) {
+            world_arg = active_shot.world.clone()
+            world_mode = true
+        }
+    }
+    if (has_render_shot_arg || has_render_all_shots_arg) && !world_mode {
+        let _ = write_out("error: --render-shot/--render-all-shots require --world <folder> (or a shot with a stored world folder)\n")
+        return 2u8
     }
     if has_render_arg && !world_mode {
         let _ = write_out("error: --render requires --world <folder>\n")
@@ -4301,7 +4474,15 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     // App-level settings: %LOCALAPPDATA%\Voxel\settings.json (skipped with --no-settings).
     // Precedence: CLI flag > loaded settings > built-in default.
     let settings_path: str = if no_settings { "" } else { settings_file_path() }
-    let loaded_settings: AppSettings = if no_settings { AppSettings {} } else { load_app_settings(settings_path) }
+    let loaded_settings_base: AppSettings = if no_settings { AppSettings {} } else { load_app_settings(settings_path) }
+    // Named shot startup layer (`--use-shot` / `--render-shot`): the shot's persisted render
+    // settings replace the settings layer; explicit CLI flags applied below still win on top.
+    let loaded_settings: AppSettings = if has_active_shot {
+        shot_to_settings(active_shot, loaded_settings_base.clone())
+    } else {
+        loaded_settings_base.clone()
+    }
+    let saved_layer: bool = !no_settings || has_active_shot
     let out_dir_arg_override: str = if has_out_arg {
         out_dir_arg.clone()
     } else if loaded_settings.out_dir.len() > 0u64 {
@@ -4401,12 +4582,15 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     // appearance and the output-folder override follow.
     let presets = scene.builtin_presets()
     let q = QuickState.new()
+    // Saved named shots list (M27) + cached summaries for Studio → Render → Shots.
+    q.shots = initial_shots.clone()
+    shot_refresh_cache(mut q)
     // Precedence: explicit CLI flags > --recipe bundle > loaded settings > defaults. A recipe is
     // applied after the look/settings selection; explicit --preset/--filter/--fx/--aspect/
     // --template/--size flags then override the matching recipe facet.
     if has_preset_arg {
         q.set_look(preset_arg, presets.view_of())
-    } else if !no_settings && !has_recipe_arg {
+    } else if saved_layer && !has_recipe_arg {
         match resolve_look_arg(loaded_settings.look) {
             .Some(id) => { q.set_look(id, presets.view_of()) },
             .None => {},
@@ -4426,7 +4610,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     q.look_picked = false
     if has_filter_arg {
         q.filter_idx = filter_index_of(filter_arg)
-    } else if !no_settings && !has_recipe_arg {
+    } else if saved_layer && !has_recipe_arg {
         match resolve_filter_arg(loaded_settings.filter) {
             .Some(id) => { q.filter_idx = filter_index_of(id) },
             .None => {},
@@ -4434,7 +4618,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     }
     if has_fx_arg {
         q.fx_layer = fx_layer_arg
-    } else if !no_settings && !has_recipe_arg && loaded_settings.fx_layer <= 4u32 {
+    } else if saved_layer && !has_recipe_arg && loaded_settings.fx_layer <= 4u32 {
         q.fx_layer = loaded_settings.fx_layer.to_u64()
     }
     // Stylised effect card: precedence --style > recipe (always resets to None) > settings > None.
@@ -4448,7 +4632,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         if style_arg.has_param { q.style_param = style_arg.param }
         if q.style_kind == 0u64 { q.style_amount = 0.0f32 }
         q.settings_rev += 1u64
-    } else if !has_hlsl_arg && !no_settings && !has_recipe_arg {
+    } else if !has_hlsl_arg && saved_layer && !has_recipe_arg {
         q.style_kind = loaded_settings.style_kind.to_u64() % style_kind_count()
         q.style_amount = style_clamp01(loaded_settings.style_amount)
         q.style_param = style_clamp01(loaded_settings.style_param)
@@ -4460,7 +4644,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     }
     // Grade tail persisted in settings (not touched by recipes or --style; LUT name resolved
     // once the LUT folder is scanned below).
-    if !no_settings {
+    if saved_layer {
         q.lut_strength = style_clamp01(loaded_settings.lut_strength)
         q.split_shadow = loaded_settings.split_shadow.to_u64() % split_shadow_count()
         q.shadow_tint = split_shadow_rgb(q.split_shadow)
@@ -4486,7 +4670,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     if has_clarity_arg { q.clarity = clarity_arg }
     if has_aspect_arg {
         q.aspect = aspect_arg
-    } else if !no_settings && !has_recipe_arg {
+    } else if saved_layer && !has_recipe_arg {
         match resolve_aspect_arg(loaded_settings.aspect) {
             .Some(a) => { q.aspect = a },
             .None => {},
@@ -4495,7 +4679,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     if has_template_arg {
         q.still_template = template_arg
         q.has_template_pick = true
-    } else if !no_settings && !has_recipe_arg && loaded_settings.template.len() > 0u64 {
+    } else if saved_layer && !has_recipe_arg && loaded_settings.template.len() > 0u64 {
         match resolve_template_arg(loaded_settings.template) {
             .Some(t) => {
                 q.still_template = t
@@ -4507,18 +4691,18 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     if has_size_arg {
         q.still_w = still_w
         q.still_h = still_h
-    } else if !no_settings && loaded_settings.still_w >= 1u32 && loaded_settings.still_h >= 1u32 {
+    } else if saved_layer && loaded_settings.still_w >= 1u32 && loaded_settings.still_h >= 1u32 {
         q.still_w = loaded_settings.still_w
         q.still_h = loaded_settings.still_h
     }
     if studio_flag {
         q.studio = true
-    } else if !no_settings {
+    } else if saved_layer {
         q.studio = loaded_settings.studio_on
     }
     if has_theme_arg {
         q.appearance = theme_arg.clone()
-    } else if !no_settings {
+    } else if saved_layer {
         q.appearance = normalize_appearance(loaded_settings.theme).clone()
     }
     // System appearance: read the Windows AppsUseLightTheme flag once at startup (refreshed at
@@ -4536,7 +4720,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         format_arg
     } else if has_render_arg {
         format_for_path(render_arg) ?? StillFormat.Png
-    } else if !no_settings {
+    } else if saved_layer {
         resolve_format_arg(loaded_settings.format) ?? StillFormat.Png
     } else {
         StillFormat.Png
@@ -4544,14 +4728,14 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     q.still_format = fmt_eff
     if has_samples_arg {
         q.samples = samples_arg
-    } else if !no_settings {
+    } else if saved_layer {
         q.samples = clamp_samples(loaded_settings.samples)
     } else {
         q.samples = 1u32
     }
     if has_quality_arg {
         q.quality = quality_arg
-    } else if !no_settings {
+    } else if saved_layer {
         let lq: u32 = loaded_settings.quality
         q.quality = if lq >= 1u32 && lq <= 100u32 { lq } else { STILL_QUALITY_DEFAULT }
     } else {
@@ -4559,7 +4743,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     }
     if has_transparent_arg {
         q.transparent = transparent_arg
-    } else if !no_settings {
+    } else if saved_layer {
         q.transparent = loaded_settings.transparent
     } else {
         q.transparent = false
@@ -4567,28 +4751,28 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     // Still renderer + DXR path-trace settings: CLI > loaded settings > defaults.
     if has_renderer_arg {
         q.renderer = renderer_arg
-    } else if !no_settings {
+    } else if saved_layer {
         q.renderer = resolve_renderer_arg(loaded_settings.renderer) ?? Renderer.Raster
     } else {
         q.renderer = Renderer.Raster
     }
     if has_pt_samples_arg {
         q.pt_samples = pt_samples_arg
-    } else if !no_settings {
+    } else if saved_layer {
         q.pt_samples = clamp_pt_samples(loaded_settings.pt_samples)
     } else {
         q.pt_samples = PT_SAMPLES_DEFAULT
     }
     if has_pt_bounces_arg {
         q.pt_bounces = pt_bounces_arg
-    } else if !no_settings {
+    } else if saved_layer {
         q.pt_bounces = clamp_pt_bounces(loaded_settings.pt_bounces)
     } else {
         q.pt_bounces = PT_BOUNCES_DEFAULT
     }
     if has_pt_denoise_arg {
         q.pt_denoise = pt_denoise_arg
-    } else if !no_settings {
+    } else if saved_layer {
         q.pt_denoise = loaded_settings.pt_denoise
     } else {
         q.pt_denoise = PT_DENOISE_DEFAULT
@@ -4602,7 +4786,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     // over settings/recipes; --clip-y / --clip-center refine the Y offsets / XZ center. Settings
     // only persist the framing (enabled, shape, extents, Y offsets): the center re-resolves on
     // the pivot at start.
-    if !no_settings && !has_recipe_arg {
+    if saved_layer && !has_recipe_arg {
         q.clip_enabled = loaded_settings.clip_enabled
         q.clip_shape = resolve_clip_shape_arg(loaded_settings.clip_shape) ?? CLIP_DEFAULT_SHAPE
         q.clip_radius = loaded_settings.clip_radius
@@ -4634,6 +4818,78 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     }
     q.clip_dirty = false
     q.refresh_clip_label()
+    // Named shot extras (M27): state not carried by AppSettings — clip center, camera pose/mode,
+    // time/tweaks, effect-card params and camera path. Applied here (after the settings layer and
+    // before the explicit CLI override blocks below, so explicit flags still tweak the shot).
+    let shot_style_custom_name: str = ""
+    if has_active_shot {
+        shot_style_custom_name = active_shot.style_custom.clone()
+        if !has_clip_center_arg && !has_clip_arg {
+            q.clip_center_on_pivot = active_shot.clip_center_on_pivot
+            q.clip_cx = active_shot.clip_cx
+            q.clip_cz = active_shot.clip_cz
+            q.refresh_clip_label()
+        }
+        q.camera_mode = resolve_camera_arg(active_shot.camera_mode) ?? CameraMode.Orbit
+        q.distance = active_shot.distance
+        q.fov_deg = active_shot.fov_deg
+        q.iso_size = active_shot.iso_size
+        q.fly_speed = active_shot.fly_speed
+        q.fly_pos = [active_shot.fly_x, active_shot.fly_y, active_shot.fly_z]
+        q.fly_yaw = active_shot.fly_yaw
+        q.fly_pitch = active_shot.fly_pitch
+        if !has_elev_arg { q.elevation_deg = active_shot.elevation_deg }
+        if !has_azimuth_arg { q.azimuth = active_shot.azimuth }
+        if !has_preset_arg && !has_recipe_arg {
+            q.tweaks = active_shot.tweaks.clone()
+            if !has_time_arg {
+                q.time_mode_custom = active_shot.time_mode_custom
+                q.time_hours = active_shot.time_hours
+                q.preset_time_hours = active_shot.preset_time_hours
+            }
+            q.style_param2 = active_shot.style_param2
+            q.style_param3 = active_shot.style_param3
+            q.style_param4 = active_shot.style_param4
+            if !has_style_color_arg {
+                q.style_rgb = [active_shot.style_r, active_shot.style_g, active_shot.style_b]
+            }
+        }
+        if !has_path_keys_arg {
+            let pks: Vec<CameraKey> = Vec.with_capacity<CameraKey>(active_shot.path_keys.len())
+            let pi: u64 = 0u64
+            while pi < active_shot.path_keys.len() && pi < 128u64 {
+                let k = active_shot.path_keys.view_of()[pi]
+                pks.push(CameraKey {
+                    time_s: k.time_s,
+                    eye: [k.ex, k.ey, k.ez],
+                    target: [k.tx, k.ty, k.tz],
+                    fov_deg: k.fov_deg,
+                })
+                pi += 1u64
+            }
+            if pks.len() > 0u64 {
+                q.path.easing = resolve_path_ease_arg(active_shot.path_easing) ?? PathEase.Smooth
+                q.path.duration_s = path_clamp_cli_duration(active_shot.path_duration_s)
+                if has_path_duration_arg {
+                    q.path.duration_s = path_clamp_cli_duration(path_duration_arg)
+                    q.path.keys = scale_path_keys_to_duration(pks, q.path.duration_s)
+                } else {
+                    q.path.keys = pks
+                }
+                q.path_playhead_s = active_shot.path_playhead_s
+                q.path_playing = false
+                q.path_preview = active_shot.path_preview
+                q.path_refresh_cache()
+            } else if active_shot.path_preview {
+                q.path.duration_s = path_clamp_cli_duration(active_shot.path_duration_s)
+                q.path_preview = true
+                q.path_playhead_s = active_shot.path_playhead_s
+                q.path_refresh_cache()
+            }
+            if has_path_ease_arg { q.path.easing = path_ease_arg }
+        }
+        if q.last_world.len() == 0u64 { q.last_world = active_shot.world.clone() }
+    }
     // Camera path (M18): --path-keys defines the keyframes (sorted by time); --path-duration /
     // --seconds sets the duration and rescales key times so the last key lands at it; --path-ease
     // selects Linear / Smooth (default Smooth). Preview stays off so the interactive camera is
@@ -4676,7 +4932,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         q.time_hours = time_arg
     }
     // Branding + display effects (M26): precedence CLI flag > loaded settings > defaults.
-    if !no_settings {
+    if saved_layer {
         q.credits_text = utf8_truncate(loaded_settings.credits_text, TEXT_FIELD_MAX_BYTES)
         q.mark_text = utf8_truncate(loaded_settings.mark_text, TEXT_FIELD_MAX_BYTES)
         q.logo_scale = clamp_logo_scale(loaded_settings.logo_scale)
@@ -4700,7 +4956,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     // explicit --logo exits 2; a stale saved path is ignored (and cleared on the next save).
     let logo_path_eff: str = if has_logo_arg {
         logo_arg.clone()
-    } else if !no_settings {
+    } else if saved_layer {
         loaded_settings.logo_path.clone()
     } else {
         ""
@@ -4734,7 +4990,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     }
     let overlay_path_eff: str = if has_overlay_image_arg {
         overlay_arg.path.clone()
-    } else if !no_settings {
+    } else if saved_layer {
         loaded_settings.overlay_image.clone()
     } else {
         ""
@@ -4806,7 +5062,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         fx_set_list(mut q, cli_fx_emitters.view_of())
         let fm: str = "fx emitters: ${q.fx_emitters.len()} from --fx-emitter\n"
         let _ = write_out(fm)
-    } else if !no_settings && !no_fx_emitters_arg {
+    } else if saved_layer && !no_fx_emitters_arg {
         fx_load_saves(mut q, loaded_settings.fx_emitters.view_of())
         if q.fx_emitters.len() > 0u64 {
             let fm: str = "fx emitters: ${q.fx_emitters.len()} from settings\n"
@@ -4837,6 +5093,18 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     q.custom_cards = load_custom_cards(app, shader_dir, dxc_path)
     q.style_custom_refresh()
     log_custom_cards(q, shader_dir)
+    // Named shot custom effect card (by stem or display name) when no explicit --style wins.
+    if has_active_shot && shot_style_custom_name.len() > 0u64 && !has_hlsl_arg && !has_style_arg && !has_recipe_arg {
+        let want_c: str = std.text.lower(shot_style_custom_name)
+        let found_c: i64 = -1i64
+        let ci_c: u64 = 0u64
+        while ci_c < q.custom_cards.len() {
+            let c = q.custom_cards.view_of()[ci_c]
+            if std.text.lower(c.stem) == want_c || std.text.lower(c.name) == want_c { found_c = ci_c.to_i64() }
+            ci_c += 1u64
+        }
+        q.style_custom = found_c
+    }
     // Style precedence: --style hlsl:... > recipe > settings > none (resolved against the
     // loaded cards by exact name / stem, else case-insensitive substring; unknown -> exit 2).
     if has_hlsl_arg {
@@ -4905,7 +5173,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 }
             }
         }
-    } else if !no_settings && !has_recipe_arg && loaded_settings.lut_name.len() > 0u64 {
+    } else if saved_layer && !has_recipe_arg && loaded_settings.lut_name.len() > 0u64 {
         let ex: bool = std.sys.Fs.exists(loaded_settings.lut_name) catch { std.sys.IoError { .. } => false }
         if ex && (std.text.contains(loaded_settings.lut_name, "\\") || std.text.contains(loaded_settings.lut_name, "/")) {
             q.lut_files.push(loaded_settings.lut_name.clone())
@@ -4954,8 +5222,9 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     let region_cx: i32 = 0i32
     let region_cz: i32 = 0i32
     let region_anchor_y: f32 = 0.0f32
-    // World-mood suggestion muting: an explicit --preset or --recipe counts as an explicit choice.
-    let suggest_muted: bool = has_preset_arg || has_recipe_arg
+    // World-mood suggestion muting: an explicit --preset, --recipe or loaded shot counts as an
+    // explicit choice.
+    let suggest_muted: bool = has_preset_arg || has_recipe_arg || has_active_shot
 
     // 3a. World mode: prepare (validation, no GPU state touched) then commit (region load +
     // editor state). The same helpers drive live world switching and home-screen picks below.
@@ -4968,14 +5237,21 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 return 1u8
             },
         }
+        // Named shot startup: load the shot's stored region chunk when no explicit camera/center
+        // flags are given (falls back to the shot pivot XZ when the shot has no region info).
+        let shot_opts_center: bool = has_active_shot && !has_center_arg && !has_center_chunk_arg && !has_fly_arg
+        let shot_opts_chunk: bool = shot_opts_center && active_shot.has_region
+        let shot_opts_center_xy: bool = shot_opts_center && !active_shot.has_region
+        let shot_cx_i: i64 = floor_to_i32(active_shot.pivot_x.to_f64()).to_i64()
+        let shot_cz_i: i64 = floor_to_i32(active_shot.pivot_z.to_f64()).to_i64()
         let init_opts: WorldOpts = WorldOpts {
             radius: radius.to_i32(),
-            has_center: has_center_arg,
-            center_x: center_x,
-            center_z: center_z,
-            has_center_chunk: has_center_chunk_arg,
-            center_chunk_x: center_chunk_x,
-            center_chunk_z: center_chunk_z,
+            has_center: has_center_arg || shot_opts_center_xy,
+            center_x: if has_center_arg { center_x } else { shot_cx_i },
+            center_z: if has_center_arg { center_z } else { shot_cz_i },
+            has_center_chunk: has_center_chunk_arg || shot_opts_chunk,
+            center_chunk_x: if has_center_chunk_arg { center_chunk_x } else { active_shot.region_cx.to_i64() },
+            center_chunk_z: if has_center_chunk_arg { center_chunk_z } else { active_shot.region_cz.to_i64() },
             has_fly: has_fly_arg,
             fly_x: fly_x,
             fly_y: fly_y,
@@ -5003,6 +5279,42 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 region_cz = rt.region_cz
                 region_anchor_y = rt.region_anchor_y
                 let _ = write_out(world_report)
+                // Named shot startup (M27): restore the shot's exact pivot, camera pose / fly pose
+                // and (when the same world is loaded) its region anchor on top of commit_world's
+                // world-derived framing; explicit --center/--camera/--fly flags still win.
+                if has_active_shot {
+                    let use_shot_region: bool = active_shot.has_region
+                        && path_eq_ci(active_shot.world, world_dir)
+                        && !has_center_arg && !has_center_chunk_arg
+                    if !has_center_arg && !has_center_chunk_arg {
+                        q.pivot = [active_shot.pivot_x, active_shot.pivot_y, active_shot.pivot_z]
+                        q.pivot_base_y = active_shot.pivot_base_y
+                    }
+                    if !camera_arg_set && !has_fly_arg {
+                        q.camera_mode = resolve_camera_arg(active_shot.camera_mode) ?? CameraMode.Orbit
+                        q.fly_pos = [active_shot.fly_x, active_shot.fly_y, active_shot.fly_z]
+                        q.fly_yaw = active_shot.fly_yaw
+                        q.fly_pitch = active_shot.fly_pitch
+                    }
+                    if use_shot_region {
+                        region_cx = active_shot.region_cx
+                        region_cz = active_shot.region_cz
+                        world_pivot = [active_shot.world_pivot_x, active_shot.world_pivot_y, active_shot.world_pivot_z]
+                        q.region_cx = region_cx
+                        q.region_cz = region_cz
+                        q.world_pivot = world_pivot
+                    } else {
+                        q.region_cx = region_cx
+                        q.region_cz = region_cz
+                        q.world_pivot = world_pivot
+                    }
+                    q.refresh_clip_label()
+                    if q.clip_enabled { q.clip_dirty = true }
+                } else {
+                    q.region_cx = region_cx
+                    q.region_cz = region_cz
+                    q.world_pivot = world_pivot
+                }
                 // CLI --mat rules: a connected capture with an empty position list means the seed
                 // matched no block of the loaded region -> report and exit 2.
                 let ck: u64 = persisted_rule_count
@@ -5058,14 +5370,42 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         }
     }
 
+    // --- Named shots (M27): --save-shot captures the state configured by all startup flags
+    //     (world/demo + look/filter/style/LUT/branding/camera/...) and upserts it into shots.json.
+    //     With no render/run target the app exits 0 right after saving. ---
+    let mut_save_failed: bool = false
+    if has_save_shot_arg {
+        let nsh = shot_from_state(q, save_shot_arg)
+        let nidx: i64 = shotlist_upsert(mut q.shots, nsh)
+        if nidx < 0i64 {
+            let _ = err_line("--save-shot: shots list is full (${SHOT_MAX_COUNT}) or the name is empty")
+            mut_save_failed = true
+        } else {
+            q.shot_sel = nidx
+            shot_refresh_cache(mut q)
+            q.shot_last_txt = "Saved '${save_shot_arg}'"
+            let saved_ok: bool = save_named_shots(shots_path, q.shots.view_of())
+            if saved_ok {
+                let sl: str = "saved shot '${save_shot_arg}' (${q.shots.len()} in ${shots_path_show})\n"
+                let _ = write_out(sl)
+            } else {
+                let _ = err_line("--save-shot: could not write ${shots_path_show}")
+                mut_save_failed = true
+            }
+        }
+    }
+    let save_only_exit: bool = has_save_shot_arg && !mut_save_failed && !has_render_arg
+        && shot_render_dir_eff.len() == 0u64 && !has_batch_arg && !has_anim_arg && !has_video_arg
+        && !has_render_all_shots_arg && max_frames == 0u64
+
     // 4. Render loop.
     let t_start = std.sys.Clock.now()
     let last_title_ns = t_start
     let title_window_start = t_start
     let title_frames: u64 = 0u64
     let frames_done: u64 = 0u64
-    let running: bool = true
-    let exit_code: u8 = 0u8
+    let running: bool = !save_only_exit && !mut_save_failed
+    let exit_code: u8 = if mut_save_failed { 1u8 } else { 0u8 }
     let fail_msg: str = ""
 
     let fov_y: f32 = 45.0f32 * (std.f32.PI / 180.0f32)
@@ -5075,7 +5415,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     let last_frame_ns: u64 = t_start
     let fps_display: u64 = 0u64
     // CLI render mode: let the scene/GPU warm up for a few frames, then render + save + exit.
-    let render_mode: bool = has_render_arg
+    let render_mode: bool = has_render_arg || has_render_shot_arg
     let render_done: bool = false
     let warmup_frames: u64 = if max_frames > 0u64 && max_frames < 3u64 { max_frames } else { 3u64 }
     // CLI batch render (--batch DIR): one recipe per loop iteration after warm-up.
@@ -5091,6 +5431,30 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     // In-app batch queue state (one recipe per frame; restored when the last one finishes).
     let batch_snap: BatchState = batch_capture(q)
     let batch_snap_valid: bool = false
+    // Named shots render queue (M27): Studio → Render → Shots "Render"/"Render all" and CLI
+    // --render-all-shots share one-job-per-frame rendering (between frames: apply shot + upload
+    // assets + remesh clip; after presenting: render still with the shot's own aspect/template/
+    // size/format; restore the pre-job state after the last job).
+    let shot_jobs: Vec<NamedShot> = Vec.new<NamedShot>()
+    let shot_job_dir: str = ""
+    let shot_job_pos: u64 = 0u64
+    let shot_job_ok: u64 = 0u64
+    let shot_job_fail: u64 = 0u64
+    let shot_job_cli: bool = false
+    let shot_job_time0: u64 = 0u64
+    let shot_job_prepared: bool = false
+    let shot_job_snap: NamedShot = NamedShot {}
+    let shot_job_snap_valid: bool = false
+    let shot_out_name: str = if active_shot_idx >= 0i64 { active_shot.name.clone() } else { use_name_eff.clone() }
+    if has_render_all_shots_arg {
+        let ji0: u64 = 0u64
+        while ji0 < initial_shots.len() {
+            shot_jobs.push(initial_shots.view_of()[ji0].clone())
+            ji0 += 1u64
+        }
+        shot_job_dir = render_all_dir_arg.clone()
+        shot_job_cli = true
+    }
     // Camera path animation export (M18): CLI --anim / --video share the in-app queue
     // (`q.anim_active`) and `anim_render_next`; one frame per UI loop iteration so the window
     // stays responsive. `anim_cli_started` flips once the CLI queue has been planned.
@@ -5222,6 +5586,81 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 },
                 .None => {},
             }
+        }
+        // --- Named shots (M27): persist Studio edits to shots.json, load a shot into the live
+        //     session on "Load", and start/prepare queued shot renders (Studio Render / Render all
+        //     or CLI --render-all-shots). Runs between frames so the overlay upload / LUT sync /
+        //     clip remesh / region streaming below pick up the applied shot state. ---
+        if q.shots_dirty {
+            q.shots_dirty = false
+            let s_ok: bool = save_named_shots(shots_path, q.shots.view_of())
+            if !s_ok {
+                let _ = err_line("shots: could not write ${shots_path_show}")
+                q.show_toast("Shots save failed", false, 2.5f32)
+            }
+        }
+        if q.shot_load_idx >= 0i64 {
+            let li_shot: u64 = q.shot_load_idx.to_u64()
+            q.shot_load_idx = -1i64
+            if li_shot < q.shots.len() {
+                let lsh = q.shots.view_of()[li_shot].clone()
+                let same_region: bool = lsh.has_region && path_eq_ci(lsh.world, world_dir)
+                    && lsh.region_cx == region_cx && lsh.region_cz == region_cz
+                let lok: bool = shot_apply(mut q, lsh)
+                q.shot_name_text = lsh.name.clone()
+                q.shot_sel = li_shot.to_i64()
+                q.shot_last_txt = "Loaded '${lsh.name}'"
+                shot_refresh_cache(mut q)
+                if same_region && lsh.world.len() > 0u64 {
+                    world_pivot = [lsh.world_pivot_x, lsh.world_pivot_y, lsh.world_pivot_z]
+                    q.world_pivot = world_pivot
+                } else {
+                    q.world_pivot = world_pivot
+                }
+                q.region_cx = region_cx
+                q.region_cz = region_cz
+                q.show_toast("Loaded shot '${lsh.name}'", lok, 2.5f32)
+                studio_info_dirty = true
+                q.clip_dirty = true
+            }
+        }
+        if world_mode && (q.shot_render_all || q.shot_render_idx >= 0i64) {
+            let want_all: bool = q.shot_render_all
+            let want_one: i64 = q.shot_render_idx
+            q.shot_render_all = false
+            q.shot_render_idx = -1i64
+            if shot_jobs.len() == 0u64 && !q.batch_active && !q.anim_active {
+                let out_dir_j: str = if q.out_dir.len() > 0u64 { q.out_dir.clone() } else { default_out_dir() }
+                if want_all {
+                    let sj: u64 = 0u64
+                    while sj < q.shots.len() {
+                        shot_jobs.push(q.shots.view_of()[sj].clone())
+                        sj += 1u64
+                    }
+                } else if want_one >= 0i64 && want_one.to_u64() < q.shots.len() {
+                    shot_jobs.push(q.shots.view_of()[want_one.to_u64()].clone())
+                }
+                if shot_jobs.len() > 0u64 {
+                    shot_job_dir = out_dir_j
+                    shot_job_pos = 0u64
+                    shot_job_ok = 0u64
+                    shot_job_fail = 0u64
+                    shot_job_cli = false
+                    shot_job_time0 = std.sys.Clock.now()
+                    shot_job_prepared = false
+                    shot_job_snap = shot_from_state(q, "__snapshot__")
+                    shot_job_snap_valid = true
+                }
+            } else if want_all || want_one >= 0i64 {
+                q.show_toast("Render in progress", false, 2.0f32)
+            }
+        }
+        if world_mode && shot_jobs.len() > 0u64 && shot_job_pos < shot_jobs.len() && !shot_job_prepared
+            && frames_done + 1u64 >= warmup_frames {
+            let psh = shot_jobs.view_of()[shot_job_pos].clone()
+            let _pj_ok: bool = shot_apply(mut q, psh)
+            shot_job_prepared = true
+            q.clip_dirty = true
         }
         if q.overlay_dirty {
             q.overlay_dirty = false
@@ -5380,6 +5819,9 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                             region_cx = rt.region_cx
                             region_cz = rt.region_cz
                             region_anchor_y = rt.region_anchor_y
+                            q.region_cx = region_cx
+                            q.region_cz = region_cz
+                            q.world_pivot = world_pivot
                             let sw_ms: u64 = (std.sys.Clock.now() - t_sw0) / 1_000_000u64
                             if home_mode {
                                 home_mode = false
@@ -5433,6 +5875,9 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                                                     region_cx = rt2.region_cx
                                                     region_cz = rt2.region_cz
                                                     region_anchor_y = rt2.region_anchor_y
+                                                    q.region_cx = region_cx
+                                                    q.region_cz = region_cz
+                                                    q.world_pivot = world_pivot
                                                     let _ = write_out(rr)
                                                     studio_info_dirty = true
                                                     studio_info_focus = [1.0e9f32, 1.0e9f32, 1.0e9f32]
@@ -5577,6 +6022,9 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                                 region_anchor_y,
                                 (region_cz * 16i32 + 8i32).to_f32(),
                             ]
+                            q.region_cx = region_cx
+                            q.region_cz = region_cz
+                            q.world_pivot = world_pivot
                             let _ = write_out(region_line(rs, region_cx, region_cz, rl_ms))
                             let _ = write_out(shots_line(rs.shot_cands))
                             let _ = write_out(region_suggest_line(rs))
@@ -5898,7 +6346,11 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 let still_ms: u64 = (std.sys.Clock.now() - t_still0) / 1_000_000u64
                 let dst: str = ""
                 if cli_still {
-                    dst = render_arg.clone()
+                    if shot_render_dir_eff.len() > 0u64 {
+                        dst = shot_output_path(shot_render_dir_eff, shot_out_name, q.still_format)
+                    } else {
+                        dst = render_arg.clone()
+                    }
                 } else {
                     let stamp = wall_stamp()
                     let preset_slug: str = if q.time_mode_custom { "custom" } else { q.look_id }
@@ -6075,6 +6527,95 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                     exit_code = 0u8
                 }
                 running = false
+            }
+        }
+
+        // --- Named shots render queue (M27): one prepared shot per loop iteration after the
+        //     frame is presented. Renders each shot with its OWN aspect/size/template/format/look/
+        //     branding (q state was applied between frames), writes <dir>/<safe-name>.<ext>,
+        //     prints one line per shot and restores the pre-job state after the last shot. ---
+        if world_mode && shot_job_prepared && shot_jobs.len() > 0u64 && shot_job_pos < shot_jobs.len() {
+            if shot_job_pos == 0u64 { shot_job_time0 = std.sys.Clock.now() }
+            let jsh = shot_jobs.view_of()[shot_job_pos].clone()
+            let (jw, jh) = still_target_size(q.aspect, q.still_w > 0u32 && q.still_h > 0u32, q.still_w, q.still_h)
+            let jtpl: StillTemplate = q.effective_template()
+            let jfmt: StillFormat = q.still_format
+            if lights_on {
+                let jeye = camera_shade_eye(q.camera_mode, q.pivot, q.azimuth, q.elevation_deg, q.distance, q.fly_pos)
+                select_lights_into(rs.light_cands, jeye, mut light_picks, mut frame_lights)
+            } else {
+                frame_lights.clear()
+            }
+            let _ = app.set_lights(frame_lights)
+            let jt0 = std.sys.Clock.now()
+            let jres = render_current_still(
+                app, rs.tex_id, jw, jh, q, world_pivot, radius, still_clock, lights_on,
+                rs.mesh_ids.view_of(), rs.mesh_origins.view_of(), rs.trans_mesh_ids.view_of(),
+                rs.trans_origins.view_of(), jtpl, rs.has_water, rs.water_level_y, fxaa_on,
+                particle_mode, dxr_ok,
+            )
+            let jms: u64 = (std.sys.Clock.now() - jt0) / 1_000_000u64
+            match jres {
+                .Ok(bytes) => {
+                    let jdst: str = shot_output_path(shot_job_dir, jsh.name, jfmt)
+                    match save_still_bytes(jdst, bytes) {
+                        .Ok(path) => {
+                            shot_job_ok += 1u64
+                            let jline: str = "shot: ${shot_job_pos + 1u64}/${shot_jobs.len()} '${jsh.name}' -> ${path} (${jw}x${jh}, ${jms} ms)\n"
+                            let _ = write_out(jline)
+                            q.last_saved_path = path.clone()
+                            q.last_saved_name = brief_text(path_basename(path), 44u64)
+                        },
+                        .Err(m) => {
+                            shot_job_fail += 1u64
+                            let jerr: str = "error: shot '${jsh.name}': ${m}\n"
+                            let _ = write_out(jerr)
+                        },
+                    }
+                },
+                .Err(m) => {
+                    shot_job_fail += 1u64
+                    let jerr: str = "error: shot '${jsh.name}': ${m}\n"
+                    let _ = write_out(jerr)
+                },
+            }
+            shot_job_pos += 1u64
+            shot_job_prepared = false
+            if shot_job_pos >= shot_jobs.len() {
+                let done_ms: u64 = (std.sys.Clock.now() - shot_job_time0) / 1_000_000u64
+                let okn: u64 = shot_job_ok
+                let failn: u64 = shot_job_fail
+                let dir_show: str = brief_text(shot_job_dir, 34u64)
+                let done_line: str = "shots done: ${okn} files in ${done_ms} ms (${shot_job_dir})\n"
+                let _ = write_out(done_line)
+                if shot_job_cli {
+                    if failn > 0u64 {
+                        fail_msg = "shot render failed"
+                        exit_code = 5u8
+                    } else {
+                        exit_code = 0u8
+                    }
+                    running = false
+                } else {
+                    if shot_job_snap_valid {
+                        let _sr_ok: bool = shot_apply(mut q, shot_job_snap)
+                        shot_job_snap_valid = false
+                    }
+                    if failn == 0u64 {
+                        q.shot_last_txt = "Rendered ${okn} shot(s) → ${dir_show}"
+                        if okn == 1u64 {
+                            q.show_toast("Rendered shot '${jsh.name}'", true, 3.0f32)
+                        } else {
+                            q.show_toast("Rendered ${okn} shots to ${dir_show}", true, 3.0f32)
+                        }
+                    } else {
+                        q.shot_last_txt = "Rendered ${okn}, failed ${failn}"
+                        q.show_toast("Rendered ${okn} shots, ${failn} failed", false, 3.2f32)
+                    }
+                    studio_info_dirty = true
+                }
+                shot_jobs.clear()
+                shot_job_pos = 0u64
             }
         }
 

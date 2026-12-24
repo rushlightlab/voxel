@@ -1,20 +1,28 @@
 # Voxel — Progress Tracker
 
 Working checklist against [PLAN.md](PLAN.md). Updated as each slice lands; the git log is the source of truth
-for exact code. Latest verified state: **M26 overlay & branding layers + lens dirt + finishing stack overview**
-(2026-12-24). Editable Studio -> Overlay branding (Credits/Mark inline text fields with native WM_CHAR ->
-`VX_EV_CHAR` / `Event.Char` input, logo file picker, logo/credits size + opacity sliders), branding persisted in
-`settings.json` + CLI flags, stills/guide honour scale/opacity; user overlay image layer (PNG/JPG/WebP/BMP via
-`pkg/image`, `vx_set_overlay_image` SRV slot 78 / composite `t6`, Normal/Screen/Add/Multiply/Overlay/Soft Light,
-Fit/Fill/Stretch, opacity, live + raster/PT stills + batch + animations), procedural display-space lens dirt
-(`lens_dirt` 0..1.2, default 0), and the Studio -> Finishing "Finishing stack" overview (9 pipeline-order rows with
-On/Off toggles); `SceneParams` 656 -> 688 B, `VxSceneGpu` 688 -> 720 B. Toolchain: Blood **0.0.22**
-(`blood 0.0.22 (#bf91a928, store vintage #97d9c993)`). **241 workspace tests green** (5 new), check ok, scoped
-lint 0, build ok; `--frames 60` / `--batch` / DXR PT / animation / transparent + overlay / debug-layer (0 errors) /
-20 s idle flat 425.7 MB pass; captures `m26-branded-still.png`, `m26-ui-overlay.png`, `m26-overlay-image.png`,
-`m26-lens-dirt.png`, `m26-ui-finishing-stack.png`; earlier: M25 3D FX emitters + Blood 0.0.22, M24 legacy
-asset-pack layout + 1.8.9 fixture render, DXR denoiser/clouds/mist, 22 presets, custom `.vxshader` cards + LUT +
-split tone, UX home/picker/recents, camera path + MP4, material overrides, Diorama clip region.
+for exact code. Latest verified state: **M27 named shots list** (2026-12-24). `NamedShot` snapshots
+(camera pose/mode/FOV/path, look + time + live tweaks, filter, FX layer, effect card incl. custom
+`.vxshader` card name, LUT, split tone/detail, FX emitters, branding text/logo/scales/opacities,
+overlay image path/opacity/blend/fit, lens dirt, aspect/template/size/format/quality/transparent/
+samples/renderer/PT settings, diorama clip region, loaded region chunk + shadow/light anchor, world
+path) persisted to `%LOCALAPPDATA%\Voxel\shots.json` (readable JSON, `VOXEL_SHOTS_PATH` override,
+case-insensitive upsert in place, cap 64, 48-byte names, corrupt/partial decode graceful) in new
+`app/shotlist.blood`; Studio -> Render -> Shots section (inline `Shot name` field + Save shot, saved
+list with summary + Load/Update/Delete/Render, Render all, Last shot status; full live apply incl.
+logo/overlay/LUT/custom card + clip remesh; state snapshot/restore around shot renders); CLI
+`--save-shot NAME`, `--use-shot NAME` (precedence defaults -> settings -> shot -> explicit CLI flags),
+`--render-shot NAME DIR`, `--render-all-shots DIR`, `--list-shots` (`--shot N` Find-a-shot untouched);
+`LookTweaks` is now `std.Json` for shot persistence. Toolchain: Blood **0.0.22**
+(`blood 0.0.22 (#bf91a928, store vintage #97d9c993)`). **245 workspace tests green** (4 new), check ok,
+scoped lint 0, build ok; `--frames 60` live `--use-shot`, `--render-shot` == `--use-shot --render`
+SHA-256 identical, `--render-all-shots` 5 diverse shots, scripted PostMessage Studio UI flow, debug-layer
+(0 errors, only pre-existing ClearRenderTargetView warnings) / 20 s idle flat 423.3-424.6 MB (spread
+1.3 MB; earlier run 425.7 -> 424.5 MB) pass; captures `m27-ui-shots.png`, `m27-ui-shots-loaded.png`, `m27-shots-sheet.png`; earlier:
+M26 overlay & branding layers + lens dirt + finishing stack, M25 3D FX emitters + Blood 0.0.22, M24
+legacy asset-pack layout + 1.8.9 fixture render, DXR denoiser/clouds/mist, 22 presets, custom
+`.vxshader` cards + LUT + split tone, UX home/picker/recents, camera path + MP4, material overrides,
+Diorama clip region.
 
 ## Test worlds (community downloads, `C:\Users\Abraham\Downloads\worlds\_extracted\`)
 
@@ -165,7 +173,7 @@ is left uncommitted:
 | **M3** First world view | Done (v0) | `mesh` (culling, AO, biome tints, alpha cutout, translucent split, parallel meshing 37 ms), orbit + wheel camera at player, 2048 shadow map, sky, first UI (`m3-world.png`, `m4-look*.png`). |
 | **M4** Realism + core finishing | Partial | HDR RGBA16F pipeline + 7-pass post (bloom ½+¼, exposure, ACES, contrast/saturation/warmth/vignette), water + glass/ice shader (fresnel, analytic sky/sun reflection, depth refraction + Beer-Lambert absorption, rippled normals), sky fbm clouds + moon + stars, `--elev` (`m5-water.png`, `m5-sky.png`, `m5-night.png`). Studio backdrops (StudioWhite/Solid/Gradient) + mist band/cloud sea, 10 camera filters + grain/halation/mono/lift/tint, DOF + tilt-shift, 8 preset rigs wired to chip + `--preset`/`--filter` (`still-diorama-card.png`, `m6-diorama.png`, `m6-noir.png`, `m6-pastel.png`, `m6-snow-spires.png`). Emissive blocks as coloured local lights (658 emissive candidates radius 4, nearest 64 uploaded per frame), backlit foliage translucency, quarter-res god rays, `--azimuth`/`--time`/`--lights` flags (`m7-lights-night.png`, `m7-godrays-golden.png`, `m7-foliage-golden.png`, `m7-lights-ui.png`). Realism pass 5 done: water SSR + caustics + foam + underwater tint + calm/ocean moods, derived micro-PBR relief/specular + metal family (`VERTEX_METAL`, 1,213 metal blocks), FXAA LDR intermediate pass (`m8-water-golden.png`, `m8-water-day.png`, `m8-water-calm-night.png`, `m8-fxaa-on/off.png`). |
 | **M5** Editor + Quick + Finishing UI | Partial | Quick mode UI over the live world: top bar, chips, dock, **working Light slider**, preset chip, aspect chip (16:9 ↔ 1:1 guide), hover/press states, DirectWrite Geist text, dark/light themes (`m5-ui.png`, `m5-ui-1x1.png`). **Not yet:** Studio rail + panels, popovers, Finishing stack UI, Recipes, Find-a-shot, watermarks UI, adapter selector, persistence, shortcuts beyond RMB/wheel/F9. |
-| **M6** Output | Mostly | Real offscreen still up to 8192, templates/border/dim/credits/logo overlays, `Render 4K` + `F9` + toast, CLI `--render/--size/--template/--credits/--logo/--mark/--out` (`still-golden.png`, `still-card-1x1.png`, `still-cinema-odd.png`); M14: `--samples` 1..32 linear-light accumulation, PNG/JPG/WebP + quality, transparent-background alpha matte (`--transparent`), 7-recipe batch (CLI `--batch`/`--batch-recipes`/`--batch-size` + in-app queue), `--headless`, clipboard copy + open folder, `--clock` deterministic stills (`m14-*` captures). **Not yet:** named shots list (save/re-render one/all), time-budget accumulation/progress/cancel, EXR/16-bit output, Studio quality slider, lossy WebP. |
+| **M6** Output | Mostly | Real offscreen still up to 8192, templates/border/dim/credits/logo overlays, `Render 4K` + `F9` + toast, CLI `--render/--size/--template/--credits/--logo/--mark/--out` (`still-golden.png`, `still-card-1x1.png`, `still-cinema-odd.png`); M14: `--samples` 1..32 linear-light accumulation, PNG/JPG/WebP + quality, transparent-background alpha matte (`--transparent`), 7-recipe batch (CLI `--batch`/`--batch-recipes`/`--batch-size` + in-app queue), `--headless`, clipboard copy + open folder, `--clock` deterministic stills (`m14-*` captures); M27 named shots list (`shots.json` + Studio Render -> Shots + `--save-shot`/`--use-shot`/`--render-shot`/`--render-all-shots`/`--list-shots`). **Not yet:** time-budget accumulation/progress/cancel, EXR/16-bit output, Studio quality slider, lossy WebP; per-shot material overrides / thumbnails / video shots (see M27 gaps). |
 | **M7** Octane-class + extras | Partial | DXR 1.1 path-traced stills Phase 1 (`--renderer pathtrace`, see Extras checklist; raster remains default/live/fallback) + M21 polish (2026-12-23: à-trous denoiser with primary-hit guides, per-mesh BLAS cache, PT mist band/cloud sea + volumetric cloud slab in Miss, leaf translucency; `pt_denoise` default on). Still open: DOF/tilt-shift parity, micro-PBR/caustics/water absorption, EXR, live PT viewport, LOD, entity rendering (custom HLSL cards landed in M23 below; legacy asset layout landed in M24 above). |
 
 ---
@@ -444,8 +452,25 @@ is left uncommitted:
       `batch: n/7 …` + `batch done: 7 files in 404 ms` at 1280×720 headless; Studio Render `Render batch`
       queues one recipe per frame at a 1280-long-edge preview, toasts `Rendered n/7` → `Batch: 7 saved`,
       restores pre-batch state.)
-- [ ] **Shots list** (named shots: save camera + look + output size + watermark state, re-render one/all;
-      batch queue progress UI done for the 7 recipes).
+- [x] **Shots list** (named shots: save camera + look + output size + watermark state, re-render one/all).
+      (2026-12-24: new `app/shotlist.blood` `NamedShot` full state snapshot (camera/scene focus/path/FOV,
+      look/time/tweaks/filter/FX/card/custom card/LUT/split+detail/emitters, branding text/logo/scales/
+      opacities, overlay image path/opacity/blend/fit, lens dirt, aspect/template/size/format/quality/
+      transparent/samples/renderer/PT, clip region, region chunk + world anchor, world path) in
+      `%LOCALAPPDATA%\Voxel\shots.json` (readable JSON, `VOXEL_SHOTS_PATH` override, case-insensitive
+      upsert in place, cap 64, 48-byte UTF-8 names, corrupt/partial decode graceful) + pure list/state/
+      summary/file-name helpers; Studio -> Render -> Shots section (inline Shot name field + Save shot,
+      saved list rows with summaries + Load/Update/Delete/Render, Render all, Last shot status, empty
+      state; Load applies full state live incl. logo/overlay upload + LUT sync + camera snap + clip
+      remesh; Render/Render all snapshot+restore state and render each shot with its own aspect/template/
+      size/format into `<dir>/<safe-name>.<ext>`); CLI `--save-shot NAME`, `--use-shot NAME` (defaults ->
+      settings -> shot -> explicit CLI flags), `--render-shot NAME DIR`, `--render-all-shots DIR`,
+      `--list-shots` (`--shot N` Find-a-shot untouched); verification: 245 tests (4 new), lint 0,
+      `--render-shot` == `--use-shot --render` SHA-256 identical, 5-shot `--render-all-shots` + scripted
+      UI flow (save/load/update/delete/render/render-all) + debug-layer 0 errors + 20 s idle flat
+      423.3-424.6 MB (spread 1.3 MB); captures `m27-ui-shots.png`, `m27-ui-shots-loaded.png`, `m27-shots-sheet.png`.
+      Remaining: per-shot material override sets, thumbnails, encoding preview, drag reorder, rename UI,
+      cross-world auto-switching in render-all/Studio, video/animation shots, list paging beyond 16 rows.)
 - [x] **Output presets UI** (aspect × size table: 1080×1080, 1920×1080, 3840×2160, 2160×3840…), remembered target.
       (2026-12-23: full aspect set 16:9 / 1:1 / 4:5 / 3:2 / 9:16 / 2.39:1 with live frame guides + per-aspect
       default still sizes/templates, 8 Render size presets incl. 2160×3840, remembered target via settings.json.)
