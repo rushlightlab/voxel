@@ -1157,3 +1157,387 @@ test "subset fallback matches legacy descending-bitmask enumeration on tricky va
     assert bake_state_subset_fallback_cached(pack, s_empty, mut cache) is .None
     }
 }
+
+// ---------------------------------------------------------------------------
+// Slice 3E: blockstate rotations + uvlock + element rescale
+// ---------------------------------------------------------------------------
+
+priv fn rot_test_pack() -> Pack {
+    let pack = Pack.new()
+    add_model(mut pack, "block/rcube", cube_element_model_json("block/rcube_tex"))
+    add_blockstate(mut pack, "rotblock", "{\"variants\":{\"r=id\":{\"model\":\"block/rcube\"},\"r=y90\":{\"model\":\"block/rcube\",\"y\":90},\"r=y270\":{\"model\":\"block/rcube\",\"y\":270},\"r=x90\":{\"model\":\"block/rcube\",\"x\":90},\"r=x180\":{\"model\":\"block/rcube\",\"x\":180},\"r=xy\":{\"model\":\"block/rcube\",\"x\":90,\"y\":90},\"r=z90\":{\"model\":\"block/rcube\",\"z\":90}}}")
+    add_model(mut pack, "block/uvtop", "{\"elements\":[{\"from\":[0,0,0],\"to\":[16,16,16],\"faces\":{\"up\":{\"texture\":\"block/t\",\"uv\":[0,0,16,16]},\"north\":{\"texture\":\"block/t\",\"uv\":[0,0,16,16]}}}]}")
+    add_blockstate(mut pack, "uvrot", "{\"variants\":{\"l=plain\":{\"model\":\"block/uvtop\",\"y\":90},\"l=locked\":{\"model\":\"block/uvtop\",\"y\":90,\"uvlock\":true},\"l=locked270\":{\"model\":\"block/uvtop\",\"y\":270,\"uvlock\":true}}}")
+    add_model(mut pack, "block/uvpartial", "{\"elements\":[{\"from\":[0,0,0],\"to\":[16,16,16],\"faces\":{\"north\":{\"texture\":\"block/t\",\"uv\":[0,8,16,16]}}}]}")
+    add_blockstate(mut pack, "uvpartial_rot", "{\"variants\":{\"\":{\"model\":\"block/uvpartial\",\"x\":180,\"uvlock\":true}}}")
+    add_blockstate(mut pack, "mp_rot", "{\"multipart\":[{\"when\":\"north=true\",\"apply\":{\"model\":\"block/uvtop\",\"y\":90}},{\"when\":\"north=true\",\"apply\":{\"model\":\"block/rcube\",\"x\":90}}]}")
+    add_blockstate(mut pack, "wrot", "{\"variants\":{\"\":[{\"model\":\"block/rcube\",\"y\":180,\"uvlock\":true,\"weight\":10}]}}")
+    pack
+}
+
+test "blockstate variants parse rotations and apply y/x/z face mappings" {
+    provide { std.sys.SystemFs } {
+    let pack = rot_test_pack()
+    let entries = resolve_model_entries(pack, state_of("rotblock", "r=y90"))
+    assert entries.len() == 1u64
+    assert entries.view_of()[0u64].rot == ModelRot { x: 0i32, y: 90i32, z: 0i32, uvlock: false }
+    let w_entries = resolve_model_entries(pack, state_of("wrot", ""))
+    assert w_entries.len() == 1u64
+    assert w_entries.view_of()[0u64].rot == ModelRot { x: 0i32, y: 180i32, z: 0i32, uvlock: true }
+
+    // Identity keeps every face where it was.
+    let .Some(m_id) = bake_state(pack, state_of("rotblock", "r=id")) else { assert false; return }
+    assert m_id.quads.len() == 6u64
+    assert face_quad(m_id, FACE_NORTH).cullface == .Some(FACE_NORTH)
+
+    // y=90 (vanilla): north -> east, east -> south, south -> west, west -> north; up/down stay.
+    let .Some(my) = bake_state(pack, state_of("rotblock", "r=y90")) else { assert false; return }
+    assert my.quads.len() == 6u64
+    let qe = face_quad(my, FACE_EAST)
+    assert qe.cullface == .Some(FACE_EAST)
+    assert near(qe.normal[0u64], 1.0f32) && near(qe.normal[1u64], 0.0f32) && near(qe.normal[2u64], 0.0f32)
+    // Original north face (z=0) now lies on the east plane x=1.
+    assert near(qe.positions[0u64], 1.0f32) && near(qe.positions[1u64], 0.0f32) && near(qe.positions[2u64], 1.0f32)
+    assert near(qe.positions[3u64], 1.0f32) && near(qe.positions[4u64], 0.0f32) && near(qe.positions[5u64], 0.0f32)
+    assert near(qe.positions[6u64], 1.0f32) && near(qe.positions[7u64], 1.0f32) && near(qe.positions[8u64], 0.0f32)
+    assert near(qe.positions[9u64], 1.0f32) && near(qe.positions[10u64], 1.0f32) && near(qe.positions[11u64], 1.0f32)
+    check_winding(qe)
+    let qs = face_quad(my, FACE_SOUTH)
+    assert qs.cullface == .Some(FACE_SOUTH) && near(qs.normal[2u64], 1.0f32)
+    // Original east face (x=1) now lies on the south plane z=1.
+    assert near(qs.positions[0u64], 0.0f32) && near(qs.positions[2u64], 1.0f32)
+    assert near(qs.positions[5u64], 1.0f32) && near(qs.positions[8u64], 1.0f32) && near(qs.positions[11u64], 1.0f32)
+    let qw = face_quad(my, FACE_WEST)
+    assert qw.cullface == .Some(FACE_WEST) && near(qw.normal[0u64], -1.0f32)
+    assert near(qw.positions[0u64], 0.0f32)
+    let qn = face_quad(my, FACE_NORTH)
+    assert qn.cullface == .Some(FACE_NORTH) && near(qn.normal[2u64], -1.0f32)
+    assert near(qn.positions[2u64], 0.0f32)
+    let qu = face_quad(my, FACE_UP)
+    assert qu.cullface == .Some(FACE_UP) && near(qu.normal[1u64], 1.0f32) && near(qu.positions[1u64], 1.0f32)
+    check_winding(qu)
+
+    // x=90 (vanilla): up -> south, north -> up, south -> down, down -> north.
+    let .Some(mx) = bake_state(pack, state_of("rotblock", "r=x90")) else { assert false; return }
+    assert mx.quads.len() == 6u64
+    let xs = face_quad(mx, FACE_SOUTH)
+    assert xs.cullface == .Some(FACE_SOUTH)
+    assert near(xs.normal[0u64], 0.0f32) && near(xs.normal[1u64], 0.0f32) && near(xs.normal[2u64], 1.0f32)
+    // Original up face (y=1) now lies on the south plane z=1; v0=(0,1,0) -> (0,1,1).
+    assert near(xs.positions[0u64], 0.0f32) && near(xs.positions[1u64], 1.0f32) && near(xs.positions[2u64], 1.0f32)
+    assert near(xs.positions[3u64], 0.0f32) && near(xs.positions[4u64], 0.0f32) && near(xs.positions[5u64], 1.0f32)
+    assert near(xs.positions[6u64], 1.0f32) && near(xs.positions[7u64], 0.0f32) && near(xs.positions[8u64], 1.0f32)
+    assert near(xs.positions[9u64], 1.0f32) && near(xs.positions[10u64], 1.0f32) && near(xs.positions[11u64], 1.0f32)
+    check_winding(xs)
+    let xu = face_quad(mx, FACE_UP)
+    assert xu.cullface == .Some(FACE_UP) && near(xu.normal[1u64], 1.0f32) && near(xu.positions[1u64], 1.0f32)
+    let xd = face_quad(mx, FACE_DOWN)
+    assert xd.cullface == .Some(FACE_DOWN) && near(xd.normal[1u64], -1.0f32) && near(xd.positions[1u64], 0.0f32)
+    check_winding(xu)
+    check_winding(xd)
+
+    // x=180 flips up/down and north/south.
+    let .Some(mx180) = bake_state(pack, state_of("rotblock", "r=x180")) else { assert false; return }
+    let d180 = face_quad(mx180, FACE_DOWN)
+    assert d180.cullface == .Some(FACE_DOWN) && near(d180.positions[1u64], 0.0f32)
+    let u180 = face_quad(mx180, FACE_UP)
+    assert u180.cullface == .Some(FACE_UP) && near(u180.positions[1u64], 1.0f32)
+    check_winding(d180)
+    check_winding(u180)
+
+    // Combined x=90 then y=90 (oak_log axis=x convention): up +Y -> Rx +Z -> Ry -X.
+    let .Some(mxy) = bake_state(pack, state_of("rotblock", "r=xy")) else { assert false; return }
+    let wxy = face_quad(mxy, FACE_WEST)
+    assert wxy.cullface == .Some(FACE_WEST)
+    assert near(wxy.normal[0u64], -1.0f32) && near(wxy.normal[1u64], 0.0f32) && near(wxy.normal[2u64], 0.0f32)
+    assert near(wxy.positions[0u64], 0.0f32) && near(wxy.positions[1u64], 1.0f32) && near(wxy.positions[2u64], 0.0f32)
+    assert near(wxy.positions[3u64], 0.0f32) && near(wxy.positions[6u64], 0.0f32) && near(wxy.positions[9u64], 0.0f32)
+    check_winding(wxy)
+    let uxy = face_quad(mxy, FACE_UP)
+    assert uxy.cullface == .Some(FACE_UP) && near(uxy.positions[1u64], 1.0f32)
+    check_winding(uxy)
+
+    // z=90 extension (right-handed around +Z): east -> up, up -> west.
+    let .Some(mz) = bake_state(pack, state_of("rotblock", "r=z90")) else { assert false; return }
+    let uz = face_quad(mz, FACE_UP)
+    assert uz.cullface == .Some(FACE_UP) && near(uz.normal[1u64], 1.0f32)
+    let wz = face_quad(mz, FACE_WEST)
+    assert wz.cullface == .Some(FACE_WEST) && near(wz.normal[0u64], -1.0f32) && near(wz.positions[0u64], 0.0f32)
+    check_winding(uz)
+    check_winding(wz)
+    }
+}
+
+test "blockstate uvlock rotates UVs with the block rotation around texture center" {
+    provide { std.sys.SystemFs } {
+    let pack = rot_test_pack()
+    // y=90 without uvlock: top face UVs ride with the vertices.
+    let .Some(plain) = bake_state(pack, state_of("uvrot", "l=plain")) else { assert false; return }
+    let pu = face_quad(plain, FACE_UP)
+    assert near(pu.positions[0u64], 1.0f32) && near(pu.positions[2u64], 0.0f32)
+    assert near(pu.uv[0u64], 0.0f32) && near(pu.uv[1u64], 0.0f32)
+    assert near(pu.uv[2u64], 0.0f32) && near(pu.uv[3u64], 1.0f32)
+    assert near(pu.uv[4u64], 1.0f32) && near(pu.uv[5u64], 1.0f32)
+    assert near(pu.uv[6u64], 1.0f32) && near(pu.uv[7u64], 0.0f32)
+    // North face becomes the east face under y=90, and vertical faces' UV axes already line up.
+    let pe = face_quad(plain, FACE_EAST)
+    assert near(pe.uv[0u64], 0.0f32) && near(pe.uv[1u64], 1.0f32)
+
+    // Same state with uvlock: geometry identical, top-face UVs rotate +90 clockwise.
+    let .Some(locked) = bake_state(pack, state_of("uvrot", "l=locked")) else { assert false; return }
+    let lu = face_quad(locked, FACE_UP)
+    assert near(lu.positions[0u64], pu.positions[0u64]) && near(lu.positions[2u64], pu.positions[2u64])
+    assert near(lu.positions[1u64], 1.0f32)
+    assert near(lu.uv[0u64], 1.0f32) && near(lu.uv[1u64], 0.0f32)
+    assert near(lu.uv[2u64], 0.0f32) && near(lu.uv[3u64], 0.0f32)
+    assert near(lu.uv[4u64], 0.0f32) && near(lu.uv[5u64], 1.0f32)
+    assert near(lu.uv[6u64], 1.0f32) && near(lu.uv[7u64], 1.0f32)
+    // Vertical faces are unaffected by y-axis uvlock.
+    let le = face_quad(locked, FACE_EAST)
+    assert near(le.uv[0u64], 0.0f32) && near(le.uv[1u64], 1.0f32)
+
+    // y=270 uvlock: +270 (equivalently -90) rotation, corners map back to canonical up UVs.
+    let .Some(l270) = bake_state(pack, state_of("uvrot", "l=locked270")) else { assert false; return }
+    let u270 = face_quad(l270, FACE_UP)
+    assert near(u270.positions[0u64], 0.0f32) && near(u270.positions[2u64], 1.0f32)
+    assert near(u270.uv[0u64], 0.0f32) && near(u270.uv[1u64], 1.0f32)
+    assert near(u270.uv[2u64], 1.0f32) && near(u270.uv[3u64], 1.0f32)
+    assert near(u270.uv[4u64], 1.0f32) && near(u270.uv[5u64], 0.0f32)
+    assert near(u270.uv[6u64], 0.0f32) && near(u270.uv[7u64], 0.0f32)
+
+    // x=180 uvlock on a partial face rect rotates around texture center (0.5, 0.5):
+    // north [0,0.5,1,1] UVs become 180-rotated and the face id becomes south.
+    let .Some(partial) = bake_state(pack, state_of("uvpartial_rot", "")) else { assert false; return }
+    let qp = face_quad(partial, FACE_SOUTH)
+    assert qp.cullface == .None && near(qp.positions[2u64], 1.0f32)
+    assert near(qp.uv[0u64], 1.0f32) && near(qp.uv[1u64], 0.0f32)
+    assert near(qp.uv[2u64], 0.0f32) && near(qp.uv[3u64], 0.0f32)
+    assert near(qp.uv[4u64], 0.0f32) && near(qp.uv[5u64], 0.5f32)
+    assert near(qp.uv[6u64], 1.0f32) && near(qp.uv[7u64], 0.5f32)
+    check_winding(qp)
+    }
+}
+
+test "multipart apply rotations are parsed and baked" {
+    provide { std.sys.SystemFs } {
+    let pack = rot_test_pack()
+    let st = state_of("mp_rot", "north=true")
+    let entries = resolve_model_entries(pack, st)
+    assert entries.len() == 2u64
+    assert entries.view_of()[0u64].rot == ModelRot { x: 0i32, y: 90i32, z: 0i32, uvlock: false }
+    assert entries.view_of()[1u64].rot == ModelRot { x: 90i32, y: 0i32, z: 0i32, uvlock: false }
+    let .Some(bm) = bake_state(pack, st) else { assert false; return }
+    // uvtop (up + north = 2 quads) + rcube (6 quads).
+    assert bm.quads.len() == 8u64
+    let qs = face_quad(bm, FACE_SOUTH)
+    assert qs.cullface == .Some(FACE_SOUTH) && near(qs.positions[2u64], 1.0f32)
+    check_winding(qs)
+    let qu = face_quad(bm, FACE_UP)
+    assert near(qu.positions[1u64], 1.0f32)
+    // Multipart rotation is also cached per (model, rotation) in BakeCache.
+    let cache = BakeCache.new()
+    let .Some(cached_bm) = bake_state_cached(pack, st, mut cache) else { assert false; return }
+    assert same_baked(.Some(bm), .Some(cached_bm))
+    assert BakeCache.cached_rotated_model_count(cache) == 2u64
+    }
+}
+
+test "element rotation rescale expands 22.5 and 45 degree elements like vanilla" {
+    provide { std.sys.SystemFs } {
+    let pack = Pack.new()
+    add_model(mut pack, "block/rescale_off", "{\"elements\":[{\"from\":[0,0,8],\"to\":[16,16,8],\"rotation\":{\"origin\":[8,8,8],\"axis\":\"y\",\"angle\":22.5},\"faces\":{\"north\":{\"texture\":\"block/t\"},\"south\":{\"texture\":\"block/t\"}}}]}")
+    add_model(mut pack, "block/rescale_on", "{\"elements\":[{\"from\":[0,0,8],\"to\":[16,16,8],\"rotation\":{\"origin\":[8,8,8],\"axis\":\"y\",\"angle\":22.5,\"rescale\":true},\"faces\":{\"north\":{\"texture\":\"block/t\"},\"south\":{\"texture\":\"block/t\"}}}]}")
+    add_model(mut pack, "block/rescale45", "{\"elements\":[{\"from\":[0,0,8],\"to\":[16,16,8],\"rotation\":{\"origin\":[8,8,8],\"axis\":\"y\",\"angle\":45,\"rescale\":true},\"faces\":{\"north\":{\"texture\":\"block/t\"},\"south\":{\"texture\":\"block/t\"}}}]}")
+
+    let .Some(off) = bake_model(pack, ModelRef.parse("block/rescale_off")) else { assert false; return }
+    let .Some(on) = bake_model(pack, ModelRef.parse("block/rescale_on")) else { assert false; return }
+    let .Some(on45) = bake_model(pack, ModelRef.parse("block/rescale45")) else { assert false; return }
+    assert off.quads.len() == 2u64 && on.quads.len() == 2u64 && on45.quads.len() == 2u64
+
+    // X extents: without rescale a 16-long element shrinks to 16*cos(22.5); with rescale it
+    // stays 16 long, so its width ratio is 1/cos(22.5) ~= 1.0823922.
+    let qoff = face_quad(off, FACE_NORTH)
+    let qon = face_quad(on, FACE_NORTH)
+    let q45 = face_quad(on45, FACE_NORTH)
+    let min_off: f32 = 9.0f32
+    let max_off: f32 = -1.0f32
+    let min_on: f32 = 9.0f32
+    let max_on: f32 = -1.0f32
+    let min_45: f32 = 9.0f32
+    let max_45: f32 = -1.0f32
+    let vi: u64 = 0u64
+    while vi < 4u64 {
+        let xo = qoff.positions[vi * 3u64]
+        if xo < min_off { min_off = xo }
+        if xo > max_off { max_off = xo }
+        let xn = qon.positions[vi * 3u64]
+        if xn < min_on { min_on = xn }
+        if xn > max_on { max_on = xn }
+        let x4 = q45.positions[vi * 3u64]
+        if x4 < min_45 { min_45 = x4 }
+        if x4 > max_45 { max_45 = x4 }
+        vi += 1u64
+    }
+    let width_off: f32 = max_off - min_off
+    let width_on: f32 = max_on - min_on
+    let width_45: f32 = max_45 - min_45
+    assert near(width_off, 0.9238795f32)     // cos(22.5)
+    assert near(width_on, 1.0f32)
+    assert near(width_45, 1.0f32)
+    assert near(width_on / width_off, 1.0823922f32) // 1 / cos(22.5)
+    // Rescale restores the unrotated X endpoints exactly (0 and 1 block units).
+    assert near(min_on, 0.0f32) && near(max_on, 1.0f32)
+    assert near(min_45, 0.0f32) && near(max_45, 1.0f32)
+    // Y (rotation axis) is unchanged by rescale.
+    assert near(qoff.positions[1u64], 0.0f32) && near(qoff.positions[7u64], 1.0f32)
+    assert near(qon.positions[1u64], 0.0f32) && near(qon.positions[7u64], 1.0f32)
+    // Normals keep unit length and rotated direction; winding stays outward-CCW.
+    let n22 = qon.normal
+    assert near(n22[0u64], -0.38268343f32) && near(n22[1u64], 0.0f32) && near(n22[2u64], -0.9238795f32)
+    let n45 = q45.normal
+    assert near(n45[0u64], -0.70710677f32) && near(n45[1u64], 0.0f32) && near(n45[2u64], -0.70710677f32)
+    check_winding(qoff)
+    // Rescale expands edge lengths before rotating, so the vertex cross product has magnitude
+    // 1/cos(angle) along the same outward normal direction as the unit face normal.
+    let pn = qon.positions
+    let an_x: f32 = pn[3u64] - pn[0u64]
+    let an_y: f32 = pn[4u64] - pn[1u64]
+    let an_z: f32 = pn[5u64] - pn[2u64]
+    let bn_x: f32 = pn[6u64] - pn[0u64]
+    let bn_y: f32 = pn[7u64] - pn[1u64]
+    let bn_z: f32 = pn[8u64] - pn[2u64]
+    let cnx: f32 = an_y * bn_z - an_z * bn_y
+    let cny: f32 = an_z * bn_x - an_x * bn_z
+    let cnz: f32 = an_x * bn_y - an_y * bn_x
+    assert near(cnx, 1.0823922f32 * n22[0u64]) && near(cny, 1.0823922f32 * n22[1u64]) && near(cnz, 1.0823922f32 * n22[2u64])
+    let p4 = q45.positions
+    let a4_x: f32 = p4[3u64] - p4[0u64]
+    let a4_y: f32 = p4[4u64] - p4[1u64]
+    let a4_z: f32 = p4[5u64] - p4[2u64]
+    let b4_x: f32 = p4[6u64] - p4[0u64]
+    let b4_y: f32 = p4[7u64] - p4[1u64]
+    let b4_z: f32 = p4[8u64] - p4[2u64]
+    let c4x: f32 = a4_y * b4_z - a4_z * b4_y
+    let c4y: f32 = a4_z * b4_x - a4_x * b4_z
+    let c4z: f32 = a4_x * b4_y - a4_y * b4_x
+    assert near(c4x, 1.4142135f32 * n45[0u64]) && near(c4y, 1.4142135f32 * n45[1u64]) && near(c4z, 1.4142135f32 * n45[2u64])
+    }
+}
+
+priv fn stair_cull_up_xspan(bm: BakedModel) -> f32 {
+    let found: bool = false
+    let minx: f32 = 9.0f32
+    let maxx: f32 = -1.0f32
+    for q in bm.quads.view_of() {
+        match q.cullface {
+            .Some(cf) => {
+                if cf == FACE_UP {
+                    found = true
+                    let i: u64 = 0u64
+                    while i < 4u64 {
+                        let x = q.positions[i * 3u64]
+                        if x < minx { minx = x }
+                        if x > maxx { maxx = x }
+                        i += 1u64
+                    }
+                }
+            },
+            .None => {}
+        }
+    }
+    if !found { return 0.0f32 }
+    maxx - minx
+}
+
+priv fn validate_local_jar_rotations() needs { std.sys.Fs } {
+    let .Some(jar_path) = local_jar_path() else {
+        return
+    }
+    let raw: Vec<u8> = std.sys.Fs.read(jar_path) catch {
+        std.sys.IoError { .. } => return,
+    }
+    let pack = match Pack.from_jar(raw.view_of()) {
+        .Ok(p) => p,
+        .Err(_) => {
+            assert false
+            return
+        },
+    }
+    // oak_log: axis=x/z use cube_column_horizontal (end textures on up/down) rotated x=90 (+y=90 for x),
+    // so end-texture quads must end up on the east/west (x) or north/south (z) faces.
+    let .Some(mx) = bake_state(pack, state_of("minecraft:oak_log", "axis=x")) else { assert false; return }
+    let ex: u64 = 0u64
+    for q in mx.quads.view_of() {
+        if std.text.contains(q.texture, "oak_log_top") {
+            assert q.face == FACE_EAST || q.face == FACE_WEST
+            assert q.cullface == .Some(q.face)
+            ex += 1u64
+        }
+    }
+    assert ex == 2u64
+    let .Some(mz) = bake_state(pack, state_of("minecraft:oak_log", "axis=z")) else { assert false; return }
+    let ez: u64 = 0u64
+    for q in mz.quads.view_of() {
+        if std.text.contains(q.texture, "oak_log_top") {
+            assert q.face == FACE_NORTH || q.face == FACE_SOUTH
+            assert q.cullface == .Some(q.face)
+            ez += 1u64
+        }
+    }
+    assert ez == 2u64
+    let .Some(my) = bake_state(pack, state_of("minecraft:oak_log", "axis=y")) else { assert false; return }
+    let ey: u64 = 0u64
+    for q in my.quads.view_of() {
+        if std.text.contains(q.texture, "oak_log_top") {
+            assert q.face == FACE_UP || q.face == FACE_DOWN
+            ey += 1u64
+        }
+    }
+    assert ey == 2u64
+
+    // furnace facing=east uses y=90; its front texture moves from north to east.
+    let .Some(fe) = bake_state(pack, state_of("minecraft:furnace", "facing=east,lit=false")) else { assert false; return }
+    let saw_front: bool = false
+    for q in fe.quads.view_of() {
+        if q.texture == "block/furnace_front" {
+            assert q.face == FACE_EAST
+            saw_front = true
+        }
+    }
+    assert saw_front
+
+    // cobblestone_stairs: the upper step (y=1 top face) sits on the facing side.
+    let facings = ["east", "south", "west", "north"]
+    for f in facings {
+        let st = state_of("minecraft:cobblestone_stairs", "facing=${f},half=bottom,shape=straight")
+        let .Some(bm) = bake_state(pack, st) else { assert false; return }
+        let found: bool = false
+        for q in bm.quads.view_of() {
+            if q.face == FACE_UP && near(q.positions[1u64], 1.0f32) && near(q.positions[4u64], 1.0f32)
+                && near(q.positions[7u64], 1.0f32) && near(q.positions[10u64], 1.0f32) {
+                let cx: f32 = (q.positions[0u64] + q.positions[3u64] + q.positions[6u64] + q.positions[9u64]) * 0.25f32
+                let cz: f32 = (q.positions[2u64] + q.positions[5u64] + q.positions[8u64] + q.positions[11u64]) * 0.25f32
+                if f == "east" { assert cx > 0.6f32 && near(cz, 0.5f32) }
+                if f == "south" { assert cz > 0.6f32 && near(cx, 0.5f32) }
+                if f == "west" { assert cx < 0.4f32 && near(cz, 0.5f32) }
+                if f == "north" { assert cz < 0.4f32 && near(cx, 0.5f32) }
+                found = true
+            }
+        }
+        assert found
+    }
+    // half=top (x=180 + uvlock) flips the full bottom face to the top (cullface up spans full width),
+    // whereas half=bottom's cullface-up face is only the half-width upper step.
+    let .Some(bot) = bake_state(pack, state_of("minecraft:cobblestone_stairs", "facing=east,half=bottom,shape=straight")) else { assert false; return }
+    let .Some(top) = bake_state(pack, state_of("minecraft:cobblestone_stairs", "facing=east,half=top,shape=straight")) else { assert false; return }
+    let bot_up_span: f32 = stair_cull_up_xspan(bot)
+    let top_up_span: f32 = stair_cull_up_xspan(top)
+    assert near(bot_up_span, 0.5f32)
+    assert near(top_up_span, 1.0f32)
+}
+
+test "local 1.20.4 jar rotations match vanilla blockstate orientation" {
+    provide { std.sys.SystemFs } {
+    validate_local_jar_rotations()
+    }
+}

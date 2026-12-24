@@ -74,6 +74,17 @@ pub struct StateMesh {
     /// True when the baked model is exactly the six full-size 0..1 cube faces (material class
     /// overrides to Snow/Stone treat a full cube as opaque; non-cube models keep their shape).
     pub full_cube: bool,
+    /// True when the state is eligible for greedy face merging: a plain opaque full cube whose
+    /// texture layers have no alpha cutout (`opaque && !cutout`). Cutout/non-cube/translucent
+    /// states keep the regular per-block emission path.
+    pub greedy: bool,
+    /// For a full cube, the quad index (0..5) whose `cullface` is the face code
+    /// (0=down, 1=up, 2=north, 3=south, 4=west, 5=east); zeros for non-cube states.
+    pub face_quad: [u8; 6],
+    /// Bitmask (bit d = face code d) of full-cube faces whose per-cell UV deltas are integers,
+    /// so repeating them across a merged rectangle is wrap-equivalent to per-block UVs. Faces
+    /// with fractional UV spans stay 1x1 (exact UVs preserved) rather than shifting the pattern.
+    pub greedy_uv_mask: u8,
     /// Per-state name heuristics precomputed once at bake time (hot mesher loop reads these
     /// instead of re-scanning strings for every block): water / emissive / foliage / metal.
     pub water: bool,
@@ -107,7 +118,8 @@ pub struct TintLookup {
 pub struct MeshTable {
     pub entries: Vec<StateMesh>,
     /// Dense per-state packed info indexed by state id: bit 0 opaque, bit 1 translucent, bit 2
-    /// cutout, bits 8.. = translucent cull group (same-name translucent blocks share a group).
+    /// cutout, bit 3 greedy-mergeable full cube, bits 8.. = translucent cull group (same-name
+    /// translucent blocks share a group).
     /// One extra sentinel entry (0) at index `state_count` stands in for missing neighbors, so
     /// the mesher's hot neighbor/AO loops never need Option lookups or bounds branches.
     pub state_info: Vec<u32>,
@@ -258,6 +270,47 @@ pub fn name_is_metal(name: str) -> bool {
 /// True when `quads` are exactly the six full-size 0..1 cube faces (each face once, each with
 /// `cullface == Some(face)`). Used together with the transparent keyword list to derive
 /// `StateMesh.opaque` from the baked model instead of a block-name allowlist.
+/// True when `v` is within rounding tolerance of an integer (used to decide whether a face's
+/// per-block UV delta can be repeated across merged cells under the wrap sampler).
+priv fn near_integer(v: f32) -> bool {
+    let av: f32 = if v < 0.0f32 { -v } else { v }
+    let frac: f32 = av - std.f32.floor(av)
+    frac < 0.001f32 || frac > 0.999f32
+}
+
+/// True when the full-cube face `d` quad has integer UV deltas along its two tangent axes, so
+/// scaling its UVs by rectangle extents preserves the exact per-cell texture mapping modulo the
+/// wrap sampler. Returns false if the corner layout is degenerate or any delta is fractional.
+priv fn face_uv_mergeable(p: [f32; 12], uv: [f32; 8], d: u64) -> bool {
+    let ua: u64 = if d < 4u64 { 0u64 } else { 2u64 }
+    let va: u64 = if d < 2u64 { 2u64 } else { 1u64 }
+    let i00: i32 = -1i32
+    let i10: i32 = -1i32
+    let i01: i32 = -1i32
+    let ci: u64 = 0u64
+    while ci < 4u64 {
+        let a = p[ci * 3u64 + ua]
+        let b = p[ci * 3u64 + va]
+        if a < 0.5f32 && b < 0.5f32 { i00 = ci.to_i32() }
+        else if a > 0.5f32 && b < 0.5f32 { i10 = ci.to_i32() }
+        else if a < 0.5f32 && b > 0.5f32 { i01 = ci.to_i32() }
+        ci += 1u64
+    }
+    if i00 < 0i32 || i10 < 0i32 || i01 < 0i32 {
+        return false
+    }
+    let a0 = i00.to_u64()
+    let a1 = i10.to_u64()
+    let a2 = i01.to_u64()
+    let bu = uv[a0 * 2u64]
+    let bv = uv[a0 * 2u64 + 1u64]
+    let du_u = uv[a1 * 2u64] - bu
+    let du_v = uv[a1 * 2u64 + 1u64] - bv
+    let dv_u = uv[a2 * 2u64] - bu
+    let dv_v = uv[a2 * 2u64 + 1u64] - bv
+    near_integer(du_u) && near_integer(du_v) && near_integer(dv_u) && near_integer(dv_v)
+}
+
 priv fn quads_form_full_cube(quads: [mcdata.BakedQuad]) -> bool {
     if quads.len() != 6u64 {
         return false
@@ -806,6 +859,30 @@ priv fn finish_mesh_table(
         }
         let full_cube: bool = quads_form_full_cube(quads.view_of())
         let opaque: bool = !is_air && !translucent && name_is_opaque(name) && full_cube
+        let face_quad: [u8; 6] = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+        let fi: u64 = 0u64
+        while fi < quads.len() {
+            match quads.view_of()[fi].cullface {
+                .Some(f) => if f < 6u8 { face_quad[f.to_u64()] = fi.to_u8() },
+                .None => {}
+            }
+            fi += 1u64
+        }
+        let greedy_uv_mask: u8 = 0u8
+        if full_cube {
+            let fd: u64 = 0u64
+            while fd < 6u64 {
+                let fqi = face_quad[fd].to_u64()
+                if fqi < quads.len() {
+                    let fq: view mcdata.BakedQuad = quads.view_of()[fqi]
+                    if face_uv_mergeable(fq.positions, fq.uv, fd) {
+                        greedy_uv_mask = greedy_uv_mask | (1u32 << fd.to_u32()).to_u8()
+                    }
+                }
+                fd += 1u64
+            }
+        }
+        let greedy: bool = opaque && !has_cutout
         let tint_kind: u8 = if name_is_water(name) {
             2u8
         } else if std.text.contains(name, "leaves") || std.text.contains(name, "vine") {
@@ -830,11 +907,13 @@ priv fn finish_mesh_table(
         if opaque { info = info | 1u32 }
         if translucent { info = info | 2u32 }
         if has_cutout { info = info | 4u32 }
+        if greedy { info = info | 8u32 }
         info = info | (group << 8u32)
         state_info.push(info)
         entries.push(StateMesh {
             name: name, is_air: is_air, opaque: opaque, translucent: translucent,
             cutout: has_cutout, tint_kind: tint_kind, full_cube: full_cube,
+            greedy: greedy, face_quad: face_quad, greedy_uv_mask: greedy_uv_mask,
             water: name_is_water(name), emissive: name_is_emissive(name),
             leaf: name_is_foliage(name), metal: name_is_metal(name),
             quads: quads, layers: layers, normals: normals, ao_dirs: ao_dirs,
@@ -1170,6 +1249,714 @@ priv fn ao_level(
     (3i32 - occ).to_u8()
 }
 
+// ---------------------------------------------------------------------------
+// Greedy meshing of full-cube opaque states (base path: no overrides/clip)
+// ---------------------------------------------------------------------------
+
+/// O(1) opaque-neighbor test for the greedy pass at a cell-relative offset `(ox, oy, oz)`.
+/// In-chunk samples read the dense chunk-local opacity grid (`ogrid`); the trimmed Y range
+/// excludes only non-opaque sections, so out-of-range in-chunk samples are non-opaque. Samples
+/// crossing a chunk border fall back to `ChunkSet.state_at` (base `state_info` bit 0, exact
+/// because the greedy pass only runs without overrides/clips).
+@inline(always)
+@overflow(wrap)
+priv fn greedy_sample_opaque(
+    ogrid: [u8], y_rows: i32, lx: i32, lz: i32, row: i32, y_min: i32,
+    chunk_wx0: i32, chunk_wz0: i32,
+    world: ChunkSet, info_table: [u32], entry_count: u64,
+    ox: i32, oy: i32, oz: i32,
+) -> bool {
+    let sx = lx + ox
+    let sz = lz + oz
+    let rr = row + oy
+    if sx >= 0i32 && sx < 16i32 && sz >= 0i32 && sz < 16i32 {
+        if rr >= 0i32 && rr < y_rows {
+            let idx = rr.to_u64() * 256u64 + sz.to_u64() * 16u64 + sx.to_u64()
+            return ogrid[idx] != 0u8
+        }
+        return false
+    }
+    match world.state_at(chunk_wx0 + sx, y_min + rr, chunk_wz0 + sz) {
+        .Some(nid) => {
+            let nu = nid.to_u64()
+            nu < entry_count && nu < info_table.len() && (info_table[nu] & 1u32) != 0u32
+        },
+        .None => false,
+    }
+}
+
+/// Same classic voxel vertex AO as `ao_level`, but using the greedy pass's dense grid and
+/// cell-relative local coordinates. Produces identical AO values for the base path.
+@inline(always)
+@overflow(wrap)
+priv fn greedy_ao_level(
+    ogrid: [u8], y_rows: i32, lx: i32, lz: i32, row: i32, y_min: i32,
+    chunk_wx0: i32, chunk_wz0: i32,
+    world: ChunkSet, info_table: [u32], entry_count: u64,
+    dir_code: u8, px: f32, py: f32, pz: f32,
+) -> u8 {
+    let dx: i32 = if dir_code == 4u8 { -1i32 } else if dir_code == 5u8 { 1i32 } else { 0i32 }
+    let dy: i32 = if dir_code == 0u8 { -1i32 } else if dir_code == 1u8 { 1i32 } else { 0i32 }
+    let dz: i32 = if dir_code == 2u8 { -1i32 } else if dir_code == 3u8 { 1i32 } else { 0i32 }
+    let s1: bool = false
+    let s2: bool = false
+    let co: bool = false
+    if dx != 0i32 {
+        let sy: i32 = if py > 0.5f32 { 1i32 } else { -1i32 }
+        let sz: i32 = if pz > 0.5f32 { 1i32 } else { -1i32 }
+        s1 = greedy_sample_opaque(ogrid, y_rows, lx, lz, row, y_min, chunk_wx0, chunk_wz0, world, info_table, entry_count, dx, dy + sy, dz)
+        s2 = greedy_sample_opaque(ogrid, y_rows, lx, lz, row, y_min, chunk_wx0, chunk_wz0, world, info_table, entry_count, dx, dy, dz + sz)
+        co = greedy_sample_opaque(ogrid, y_rows, lx, lz, row, y_min, chunk_wx0, chunk_wz0, world, info_table, entry_count, dx, dy + sy, dz + sz)
+    } else if dy != 0i32 {
+        let sx: i32 = if px > 0.5f32 { 1i32 } else { -1i32 }
+        let sz: i32 = if pz > 0.5f32 { 1i32 } else { -1i32 }
+        s1 = greedy_sample_opaque(ogrid, y_rows, lx, lz, row, y_min, chunk_wx0, chunk_wz0, world, info_table, entry_count, dx + sx, dy, dz)
+        s2 = greedy_sample_opaque(ogrid, y_rows, lx, lz, row, y_min, chunk_wx0, chunk_wz0, world, info_table, entry_count, dx, dy, dz + sz)
+        co = greedy_sample_opaque(ogrid, y_rows, lx, lz, row, y_min, chunk_wx0, chunk_wz0, world, info_table, entry_count, dx + sx, dy, dz + sz)
+    } else {
+        let sx: i32 = if px > 0.5f32 { 1i32 } else { -1i32 }
+        let sy: i32 = if py > 0.5f32 { 1i32 } else { -1i32 }
+        s1 = greedy_sample_opaque(ogrid, y_rows, lx, lz, row, y_min, chunk_wx0, chunk_wz0, world, info_table, entry_count, dx + sx, dy, dz)
+        s2 = greedy_sample_opaque(ogrid, y_rows, lx, lz, row, y_min, chunk_wx0, chunk_wz0, world, info_table, entry_count, dx, dy + sy, dz)
+        co = greedy_sample_opaque(ogrid, y_rows, lx, lz, row, y_min, chunk_wx0, chunk_wz0, world, info_table, entry_count, dx + sx, dy + sy, dz)
+    }
+    if s1 && s2 {
+        return 0u8
+    }
+    let occ: i32 = (if s1 { 1i32 } else { 0i32 }) + (if s2 { 1i32 } else { 0i32 })
+        + (if co { 1i32 } else { 0i32 })
+    (3i32 - occ).to_u8()
+}
+
+/// Biome tint color for a tinted face of a greedy-eligible block, matching the regular loop's
+/// tint path without cloning the biome name string.
+@inline(always)
+priv fn greedy_tint_color(
+    tint: TintLookup, sec: view SectionData, tk: u8, lx: i32, ly: i32, lz: i32,
+) -> u32 {
+    let col: u32 = 0u32
+    let bpal_len = sec.biome_palette.len()
+    if bpal_len > 0u64 {
+        let bi = SectionData.biome_index(sec, lx / 4i32, ly / 4i32, lz / 4i32)
+        let bii = if bi < bpal_len { bi } else { 0u64 }
+        let bname: str = sec.biome_palette.view_of()[bii]
+        if tk == 2u8 {
+            col = map_tint(tint.water, bname, tint.default_water)
+        } else if tk == 1u8 {
+            col = map_tint(tint.foliage, bname, tint.default_foliage)
+        } else {
+            col = map_tint(tint.grass, bname, tint.default_grass)
+        }
+    } else if tk == 2u8 {
+        col = tint.default_water
+    } else if tk == 1u8 {
+        col = tint.default_foliage
+    } else {
+        col = tint.default_grass
+    }
+    let parts = mcdata.rgba_parts(col)
+    gpu.tint_rgba(parts[0u64], parts[1u64], parts[2u64], 255u8)
+}
+
+/// Computes the greedy merge key for one visible face of a greedy-eligible block cell.
+/// Returns `(NONE, 0)` when the face is occluded by an opaque neighbor. The key is
+/// `(state_id, tint, uniform AO level)` packed into `u64` + `u32`; cells whose four corner AO
+/// values differ (or whose face UV deltas are not integer-tileable) get a unique key so they
+/// never merge, preserving exact AO interpolation and UVs.
+@inline(always)
+@overflow(wrap)
+priv fn greedy_face_key(
+    d: i32, sid: u32,
+    sec: view SectionData, lx: i32, ly: i32, lz: i32, row: i32, grid_idx: u64,
+    entries: [StateMesh], info_table: [u32], entry_count: u64,
+    world: ChunkSet, ogrid: [u8], y_rows: i32, y_min: i32,
+    chunk_wx0: i32, chunk_wz0: i32, tint: TintLookup,
+) -> (u64, u32) {
+    let dx = if d == 4i32 { -1i32 } else if d == 5i32 { 1i32 } else { 0i32 }
+    let dy = if d == 0i32 { -1i32 } else if d == 1i32 { 1i32 } else { 0i32 }
+    let dz = if d == 2i32 { -1i32 } else if d == 3i32 { 1i32 } else { 0i32 }
+    if greedy_sample_opaque(
+        ogrid, y_rows, lx, lz, row, y_min, chunk_wx0, chunk_wz0, world, info_table, entry_count,
+        dx, dy, dz,
+    ) {
+        return (0xFFFFFFFFFFFFFFFFu64, 0u32)
+    }
+    let entry: view StateMesh = entries[sid.to_u64()]
+    let qi = entry.face_quad[d.to_u64()].to_u64()
+    let quads: [mcdata.BakedQuad] = entry.quads.view_of()
+    let q: view mcdata.BakedQuad = quads[qi]
+    let tint_val: u32 = gpu.TINT_WHITE
+    let tk: u8 = if q.tintindex >= 0i32 { entry.tint_kind } else { 255u8 }
+    if tk != 255u8 && tint.has_tints {
+        tint_val = greedy_tint_color(tint, sec, tk, lx, ly, lz)
+    }
+    let p = q.positions
+    let dir_code: u8 = entry.ao_dirs.view_of()[qi]
+    let ao_v: [u8; 4] = [gpu.VERTEX_AO_MAX, gpu.VERTEX_AO_MAX, gpu.VERTEX_AO_MAX, gpu.VERTEX_AO_MAX]
+    let vi: u64 = 0u64
+    while vi < 4u64 {
+        let ao: u8 = if dir_code != 255u8 {
+            greedy_ao_level(
+                ogrid, y_rows, lx, lz, row, y_min, chunk_wx0, chunk_wz0, world, info_table, entry_count,
+                dir_code, p[vi * 3u64], p[vi * 3u64 + 1u64], p[vi * 3u64 + 2u64],
+            )
+        } else {
+            gpu.VERTEX_AO_MAX
+        }
+        ao_v[vi] = ao
+        vi += 1u64
+    }
+    let uniform = ao_v[0u64] == ao_v[1u64] && ao_v[1u64] == ao_v[2u64]
+        && ao_v[2u64] == ao_v[3u64]
+    let uv_bit: u8 = (1u32 << d.to_u32()).to_u8()
+    let uv_ok = (entry.greedy_uv_mask & uv_bit) != 0u8
+    let ka: u64 = 0u64
+    if uniform && uv_ok {
+        ka = (sid.to_u64() << 8u64) | ao_v[0u64].to_u64()
+    } else {
+        ka = 0x8000000000000000u64 | (sid.to_u64() << 24u64) | (grid_idx & 0xFFFFFFu64)
+    }
+    (ka, tint_val)
+}
+
+/// Emits one greedy (possibly merged) quad for face direction `d`. `rep_lx/rep_wy/rep_lz` is the
+/// chunk-local/world-space origin of the rectangle's representative (minimum u,v) block cell;
+/// `w`/`h` are the rectangle extents along the face's u/v tangent axes. UVs come from the
+/// original full-cube quad scaled by the rectangle extents so the wrap sampler tiles once per
+/// block with the exact original orientation; winding/normals/diagonal-flip match the regular
+/// path.
+@inline(always)
+@overflow(wrap)
+priv fn greedy_emit_quad(
+    d: i32, ka: u64, kb: u32,
+    rep_lx: i32, rep_wy: i32, rep_lz: i32,
+    w: i32, h: i32,
+    entries: [StateMesh],
+    info_table: [u32], entry_count: u64, world: ChunkSet,
+    ogrid: [u8], y_rows: i32, y_min: i32,
+    chunk_wx0: i32, chunk_wz0: i32,
+    mut vertices: Vec<gpu.WorldVertex>, mut indices: Vec<u32>,
+) {
+    let nonuniform = (ka & 0x8000000000000000u64) != 0u64
+    let sid: u32 = 0u32
+    if nonuniform {
+        sid = ((ka & 0x7FFFFFFFFFFFFFFFu64) >> 24u64).to_u32()
+    } else {
+        sid = (ka >> 8u64).to_u32()
+    }
+    let entry: view StateMesh = entries[sid.to_u64()]
+    let qi = entry.face_quad[d.to_u64()].to_u64()
+    let quads: [mcdata.BakedQuad] = entry.quads.view_of()
+    let q: view mcdata.BakedQuad = quads[qi]
+    let e_normals: [[i8; 3]] = entry.normals.view_of()
+    let e_layers: [u32] = entry.layers.view_of()
+    let e_ao_dirs: [u8] = entry.ao_dirs.view_of()
+    let ni: [i8; 3] = e_normals[qi]
+    let layer: u32 = e_layers[qi]
+    let dir_code: u8 = e_ao_dirs[qi]
+    let base_flags: u8 = 0u8
+    if entry.emissive { base_flags = base_flags | gpu.VERTEX_EMISSIVE }
+    if entry.leaf { base_flags = base_flags | gpu.VERTEX_LEAF }
+    if entry.metal { base_flags = base_flags | gpu.VERTEX_METAL }
+    let ua: i32 = if d < 4i32 { 0i32 } else { 2i32 }
+    let va: i32 = if d < 2i32 { 2i32 } else { 1i32 }
+    let orig: [f32; 3] = [rep_lx.to_f32(), rep_wy.to_f32(), rep_lz.to_f32()]
+    let p = q.positions
+    let uv = q.uv
+    let wf = w.to_f32()
+    let hf = h.to_f32()
+    // UV affine coefficients from the original single-cell quad's corners.
+    let i00: i32 = -1i32
+    let i10: i32 = -1i32
+    let i01: i32 = -1i32
+    let ci: u64 = 0u64
+    while ci < 4u64 {
+        let a = p[ci * 3u64 + ua.to_u64()]
+        let b = p[ci * 3u64 + va.to_u64()]
+        if a < 0.5f32 && b < 0.5f32 { i00 = ci.to_i32() }
+        else if a > 0.5f32 && b < 0.5f32 { i10 = ci.to_i32() }
+        else if a < 0.5f32 && b > 0.5f32 { i01 = ci.to_i32() }
+        ci += 1u64
+    }
+    let base_u: f32 = uv[0u64]
+    let base_v: f32 = uv[1u64]
+    let du_u: f32 = 0.0f32
+    let du_v: f32 = 0.0f32
+    let dv_u: f32 = 0.0f32
+    let dv_v: f32 = 0.0f32
+    if i00 >= 0i32 && i10 >= 0i32 && i01 >= 0i32 {
+        let a0 = i00.to_u64()
+        let a1 = i10.to_u64()
+        let a2 = i01.to_u64()
+        base_u = uv[a0 * 2u64]
+        base_v = uv[a0 * 2u64 + 1u64]
+        du_u = uv[a1 * 2u64] - base_u
+        du_v = uv[a1 * 2u64 + 1u64] - base_v
+        dv_u = uv[a2 * 2u64] - base_u
+        dv_v = uv[a2 * 2u64 + 1u64] - base_v
+    }
+    let base: u32 = vertices.len().to_u32()
+    let ao_v: [u8; 4] = [gpu.VERTEX_AO_MAX, gpu.VERTEX_AO_MAX, gpu.VERTEX_AO_MAX, gpu.VERTEX_AO_MAX]
+    let rep_row = rep_wy - y_min
+    let vi: u64 = 0u64
+    while vi < 4u64 {
+        let lpx = p[vi * 3u64]
+        let lpy = p[vi * 3u64 + 1u64]
+        let lpz = p[vi * 3u64 + 2u64]
+        let posx: f32 = 0.0f32
+        let posy: f32 = 0.0f32
+        let posz: f32 = 0.0f32
+        if d < 2i32 {
+            posx = orig[0u64] + lpx * wf
+            posy = orig[1u64] + lpy
+            posz = orig[2u64] + lpz * hf
+        } else if d < 4i32 {
+            posx = orig[0u64] + lpx * wf
+            posy = orig[1u64] + lpy * hf
+            posz = orig[2u64] + lpz
+        } else {
+            posx = orig[0u64] + lpx
+            posy = orig[1u64] + lpy * hf
+            posz = orig[2u64] + lpz * wf
+        }
+        let uv_u: f32 = 0.0f32
+        let uv_v: f32 = 0.0f32
+        if w == 1i32 && h == 1i32 {
+            uv_u = uv[vi * 2u64]
+            uv_v = uv[vi * 2u64 + 1u64]
+        } else {
+            let a = p[vi * 3u64 + ua.to_u64()]
+            let b = p[vi * 3u64 + va.to_u64()]
+            uv_u = base_u + du_u * (a * wf) + dv_u * (b * hf)
+            uv_v = base_v + du_v * (a * wf) + dv_v * (b * hf)
+        }
+        let ao: u8 = 0u8
+        if nonuniform {
+            ao = if dir_code != 255u8 {
+                greedy_ao_level(
+                    ogrid, y_rows, rep_lx, rep_lz, rep_row, y_min, chunk_wx0, chunk_wz0,
+                    world, info_table, entry_count, dir_code, lpx, lpy, lpz,
+                )
+            } else {
+                gpu.VERTEX_AO_MAX
+            }
+        } else {
+            ao = (ka & 0xFFu64).to_u8()
+        }
+        ao_v[vi] = ao
+        vertices.push(gpu.WorldVertex {
+            pos: [posx, posy, posz], normal: ni,
+            flags: base_flags | (ao & gpu.VERTEX_AO_MASK),
+            uv: [uv_u, uv_v], layer: layer, tint: kb,
+        })
+        vi += 1u64
+    }
+    let flip: bool = (ao_v[0u64].to_u32() + ao_v[2u64].to_u32())
+        < (ao_v[1u64].to_u32() + ao_v[3u64].to_u32())
+    if flip {
+        indices.push(base)
+        indices.push(base + 1u32)
+        indices.push(base + 3u32)
+        indices.push(base + 1u32)
+        indices.push(base + 2u32)
+        indices.push(base + 3u32)
+    } else {
+        indices.push(base)
+        indices.push(base + 1u32)
+        indices.push(base + 2u32)
+        indices.push(base)
+        indices.push(base + 2u32)
+        indices.push(base + 3u32)
+    }
+}
+
+/// Runs the greedy rectangle decomposition over one face-direction slice plane (`rows` rows of
+/// 16 cells; keys are cleared to NONE as rectangles are consumed) and emits merged quads.
+@overflow(wrap)
+priv fn greedy_scan_plane(
+    d: i32, plane: i32, rows: i32, y_min: i32,
+    entries: [StateMesh], info_table: [u32], entry_count: u64, world: ChunkSet,
+    ogrid: [u8], y_rows: i32, chunk_wx0: i32, chunk_wz0: i32,
+    mut k1: [u64], mut k2: [u32],
+    mut vertices: Vec<gpu.WorldVertex>, mut indices: Vec<u32>,
+) -> u64 {
+    let quads: u64 = 0u64
+    let v: i32 = 0i32
+    while v < rows {
+        let u: i32 = 0i32
+        while u < 16i32 {
+            let idx = v.to_u64() * 16u64 + u.to_u64()
+            let ka = k1[idx]
+            if ka != 0xFFFFFFFFFFFFFFFFu64 {
+                let kb = k2[idx]
+                let w = 1i32
+                let grow_w = true
+                while u + w < 16i32 && grow_w {
+                    let j = idx + w.to_u64()
+                    if k1[j] == ka && k2[j] == kb {
+                        w += 1i32
+                    } else {
+                        grow_w = false
+                    }
+                }
+                let h = 1i32
+                let grow_h = true
+                while v + h < rows && grow_h {
+                    let row_ok = true
+                    let j: i32 = 0i32
+                    while j < w {
+                        let ni = (v + h).to_u64() * 16u64 + (u + j).to_u64()
+                        if k1[ni] != ka || k2[ni] != kb {
+                            row_ok = false
+                            break
+                        }
+                        j += 1i32
+                    }
+                    if row_ok {
+                        h += 1i32
+                    } else {
+                        grow_h = false
+                    }
+                }
+                let vv: i32 = 0i32
+                while vv < h {
+                    let uu: i32 = 0i32
+                    while uu < w {
+                        k1[(v + vv).to_u64() * 16u64 + (u + uu).to_u64()] = 0xFFFFFFFFFFFFFFFFu64
+                        uu += 1i32
+                    }
+                    vv += 1i32
+                }
+                let rep_lx: i32 = 0i32
+                let rep_wy: i32 = 0i32
+                let rep_lz: i32 = 0i32
+                if d < 2i32 {
+                    rep_lx = u
+                    rep_lz = v
+                    rep_wy = plane
+                } else if d < 4i32 {
+                    rep_lx = u
+                    rep_lz = plane
+                    rep_wy = y_min + v
+                } else {
+                    rep_lx = plane
+                    rep_lz = u
+                    rep_wy = y_min + v
+                }
+                greedy_emit_quad(
+                    d, ka, kb, rep_lx, rep_wy, rep_lz, w, h,
+                    entries, info_table, entry_count, world, ogrid, y_rows, y_min,
+                    chunk_wx0, chunk_wz0, mut vertices, mut indices,
+                )
+                quads += 1u64
+            }
+            u += 1i32
+        }
+        v += 1i32
+    }
+    quads
+}
+
+/// Greedy-merges all visible faces of `StateMesh.greedy` states in one chunk (base path: no
+/// material overrides and no diorama clip) into the opaque buffers, returning the quad count.
+/// Builds dense chunk-local opacity/greedy-state grids plus per-row 16-bit occupancy masks once
+/// (O(1) neighbor/AO lookups, plane scans visit only greedy cells), then iterates all 6 face
+/// directions over their slice planes; vertical faces (±X/±Z) span the chunk's full world-Y
+/// section extent so quads merge across section boundaries.
+@overflow(wrap)
+priv fn greedy_emit_chunk(
+    chunk: view ChunkData, world: ChunkSet,
+    entries: [StateMesh], info_table: [u32], entry_count: u64,
+    tint: TintLookup, chunk_wx0: i32, chunk_wz0: i32,
+    mut vertices: Vec<gpu.WorldVertex>, mut indices: Vec<u32>,
+) -> u64 {
+    let sn = chunk.sections.len()
+    if sn == 0u64 { return 0u64 }
+    let secs: [SectionData] = chunk.sections.view_of()
+    // Trim the dense grid Y range to sections that can hold opaque or greedy blocks (skip
+    // uniform air/translucent/cutout-only sections); uniform non-relevant sections are
+    // non-opaque and non-greedy, so out-of-range lookups returning false are exact.
+    let have_y = false
+    let gy0: i32 = 0i32
+    let gy1: i32 = 0i32
+    let syi: u64 = 0u64
+    while syi < sn {
+        let sec: view SectionData = secs[syi]
+        let rel = if sec.uniform {
+            let uid = sec.uniform_state.to_u64()
+            let valid = uid < entry_count && uid < info_table.len()
+            valid && (info_table[uid] & 9u32) != 0u32
+        } else {
+            true
+        }
+        if rel {
+            let a = sec.y * 16i32
+            let b = a + 16i32
+            if !have_y {
+                gy0 = a
+                gy1 = b
+                have_y = true
+            } else {
+                if a < gy0 { gy0 = a }
+                if b > gy1 { gy1 = b }
+            }
+        }
+        syi += 1u64
+    }
+    if !have_y {
+        return 0u64
+    }
+    let y_min = gy0
+    let y_max = gy1
+    let y_rows = y_max - y_min
+    let row_sec: Vec<i32> = Vec.filled(y_rows.to_u64(), -1i32)
+    let rs = row_sec.slice_mut(0u64, y_rows.to_u64())
+    let si: u64 = 0u64
+    while si < sn {
+        let sec: view SectionData = secs[si]
+        let base = sec.y * 16i32 - y_min
+        let ly: i32 = 0i32
+        while ly < 16i32 {
+            let ri = base + ly
+            if ri >= 0i32 && ri < y_rows {
+                rs[ri.to_u64()] = si.to_i32()
+            }
+            ly += 1i32
+        }
+        si += 1u64
+    }
+    let row_sec_v: [i32] = row_sec.view_of()
+
+    // Dense chunk-local grids:
+    //   ogrid: 1 byte per cell, base opaque classification (culling + AO samples);
+    //   sgrid: 0 = not greedy-mergeable, otherwise state_id + 1 for greedy-eligible cells;
+    //   mask_yz[row*16 + z]: 16-bit mask of x cells that are greedy at (row, z) — used by ±Y
+    //   slices (ET z rows) and ±Z planes (fixed z, rows = world y);
+    //   mask_x[row*16 + x]: 16-bit mask of z cells that are greedy at (row, x) — used by ±X planes.
+    let cell_total = y_rows.to_u64() * 256u64
+    let mask_total = y_rows.to_u64() * 16u64
+    let ogrid: Vec<u8> = Vec.filled(cell_total, 0u8)
+    let sgrid: Vec<u32> = Vec.filled(cell_total, 0u32)
+    let mask_yz: Vec<u16> = Vec.filled(mask_total, 0u16)
+    let mask_x: Vec<u16> = Vec.filled(mask_total, 0u16)
+    let og = ogrid.slice_mut(0u64, cell_total)
+    let sg = sgrid.slice_mut(0u64, cell_total)
+    let myz = mask_yz.slice_mut(0u64, mask_total)
+    let mxm = mask_x.slice_mut(0u64, mask_total)
+    let si2: u64 = 0u64
+    while si2 < sn {
+        let sec: view SectionData = secs[si2]
+        let ybase = sec.y * 16i32 - y_min
+        let base_i = ybase.to_u64() * 256u64
+        if sec.uniform {
+            let uid = sec.uniform_state.to_u64()
+            let valid = uid < entry_count && uid < info_table.len()
+            let op = valid && (info_table[uid] & 1u32) != 0u32
+            let gr = valid && (info_table[uid] & 8u32) != 0u32
+            if op || gr {
+                let ly: i32 = 0i32
+                while ly < 16i32 {
+                    let row = ybase + ly
+                    if row >= 0i32 && row < y_rows {
+                        let rb = row.to_u64() * 256u64
+                        let mb = row.to_u64() * 16u64
+                        if op {
+                            let j: u64 = 0u64
+                            while j < 256u64 {
+                                og[rb + j] = 1u8
+                                j += 1u64
+                            }
+                        }
+                        if gr {
+                            let j: u64 = 0u64
+                            let sv = sec.uniform_state + 1u32
+                            while j < 256u64 {
+                                sg[rb + j] = sv
+                                j += 1u64
+                            }
+                            let k: u64 = 0u64
+                            while k < 16u64 {
+                                myz[mb + k] = 0xFFFFu16
+                                mxm[mb + k] = 0xFFFFu16
+                                k += 1u64
+                            }
+                        }
+                    }
+                    ly += 1i32
+                }
+            }
+        } else {
+            let cells: [u32] = sec.cells.view_of()
+            let clen = sec.cells.len()
+            let i: u64 = 0u64
+            while i < clen && i < 4096u64 {
+                let sid = cells[i]
+                let su = sid.to_u64()
+                if su < entry_count && su < info_table.len() {
+                    let inf = info_table[su]
+                    if (inf & 1u32) != 0u32 {
+                        og[base_i + i] = 1u8
+                    }
+                    if (inf & 8u32) != 0u32 {
+                        sg[base_i + i] = sid + 1u32
+                        let lx = (i & 15u64).to_i32()
+                        let lz = ((i >> 4u64) & 15u64).to_i32()
+                        let row = ybase + ((i >> 8u64) & 15u64).to_i32()
+                        if row >= 0i32 && row < y_rows {
+                            let mb = row.to_u64() * 16u64
+                            let xb = (1u32 << lx.to_u32()).to_u16()
+                            let zb = (1u32 << lz.to_u32()).to_u16()
+                            myz[mb + lz.to_u64()] = myz[mb + lz.to_u64()] | xb
+                            mxm[mb + lx.to_u64()] = mxm[mb + lx.to_u64()] | zb
+                        }
+                    }
+                }
+                i += 1u64
+            }
+        }
+        si2 += 1u64
+    }
+    let ogrid_v: [u8] = ogrid.view_of()
+    let sgrid_v: [u32] = sgrid.view_of()
+    let myz_v: [u16] = mask_yz.view_of()
+    let mxm_v: [u16] = mask_x.view_of()
+
+    let max_cells: u64 = if y_rows > 16i32 { y_rows.to_u64() * 16u64 } else { 256u64 }
+    let key1: Vec<u64> = Vec.filled(max_cells, 0xFFFFFFFFFFFFFFFFu64)
+    let key2: Vec<u32> = Vec.filled(max_cells, 0u32)
+    let k1 = key1.slice_mut(0u64, max_cells)
+    let k2 = key2.slice_mut(0u64, max_cells)
+    let quads_out: u64 = 0u64
+    let d: i32 = 0i32
+    while d < 6i32 {
+        if d < 2i32 {
+            let si3: u64 = 0u64
+            while si3 < sn {
+                let sec: view SectionData = secs[si3]
+                let skip_sec = false
+                if sec.uniform {
+                    let uu = sec.uniform_state.to_u64()
+                    if uu >= entry_count {
+                        skip_sec = true
+                    } else if (info_table[uu] & 8u32) == 0u32 {
+                        skip_sec = true
+                    }
+                }
+                if !skip_sec {
+                    let sec_wy0 = sec.y * 16i32
+                    let ly: i32 = 0i32
+                    while ly < 16i32 {
+                        let cy = sec_wy0 + ly
+                        let row = cy - y_min
+                        if row >= 0i32 && row < y_rows {
+                            let any = false
+                            let rb = row.to_u64() * 16u64
+                            let sbase = row.to_u64() * 256u64
+                            let lz: i32 = 0i32
+                            while lz < 16i32 {
+                                let mask = myz_v[rb + lz.to_u64()].to_u32()
+                                let m: u32 = mask
+                                while m != 0u32 {
+                                    let lx = std.u32.trailing_zeros(m).to_i32()
+                                    m = m & (m - 1u32)
+                                    let gidx = lz.to_u64() * 16u64 + lx.to_u64()
+                                    let sv = sgrid_v[sbase + gidx]
+                                    if sv != 0u32 {
+                                        let sid = sv - 1u32
+                                        let res = greedy_face_key(
+                                            d, sid, sec, lx, ly, lz, row, gidx,
+                                            entries, info_table, entry_count, world,
+                                            ogrid_v, y_rows, y_min, chunk_wx0, chunk_wz0, tint,
+                                        )
+                                        if res.0 != 0xFFFFFFFFFFFFFFFFu64 {
+                                            k1[gidx] = res.0
+                                            k2[gidx] = res.1
+                                            any = true
+                                        }
+                                    }
+                                }
+                                lz += 1i32
+                            }
+                            if any {
+                                quads_out += greedy_scan_plane(
+                                    d, cy, 16i32, y_min, entries, info_table, entry_count, world,
+                                    ogrid_v, y_rows, chunk_wx0, chunk_wz0,
+                                    mut k1, mut k2, mut vertices, mut indices,
+                                )
+                            }
+                        }
+                        ly += 1i32
+                    }
+                }
+                si3 += 1u64
+            }
+        } else {
+            let plane: i32 = 0i32
+            while plane < 16i32 {
+                let any = false
+                let vv: i32 = 0i32
+                while vv < y_rows {
+                    let mask: u32 = 0u32
+                    if d < 4i32 {
+                        mask = myz_v[vv.to_u64() * 16u64 + plane.to_u64()].to_u32()
+                    } else {
+                        mask = mxm_v[vv.to_u64() * 16u64 + plane.to_u64()].to_u32()
+                    }
+                    if mask != 0u32 {
+                        let si_row = row_sec_v[vv.to_u64()]
+                        if si_row >= 0i32 {
+                            let sec: view SectionData = secs[si_row.to_u64()]
+                            let cell_wy = y_min + vv
+                            let ly_row = cell_wy - sec.y * 16i32
+                            let sbase = vv.to_u64() * 256u64
+                            let m: u32 = mask
+                            while m != 0u32 {
+                                let u = std.u32.trailing_zeros(m).to_i32()
+                                m = m & (m - 1u32)
+                                let lx: i32 = 0i32
+                                let lz: i32 = 0i32
+                                if d < 4i32 {
+                                    lx = u
+                                    lz = plane
+                                } else {
+                                    lx = plane
+                                    lz = u
+                                }
+                                let gidx = vv.to_u64() * 16u64 + u.to_u64()
+                                let sv = sgrid_v[sbase + lz.to_u64() * 16u64 + lx.to_u64()]
+                                if sv != 0u32 {
+                                    let sid = sv - 1u32
+                                    let res = greedy_face_key(
+                                        d, sid, sec, lx, ly_row, lz, vv, gidx,
+                                        entries, info_table, entry_count, world,
+                                        ogrid_v, y_rows, y_min, chunk_wx0, chunk_wz0, tint,
+                                    )
+                                    if res.0 != 0xFFFFFFFFFFFFFFFFu64 {
+                                        k1[gidx] = res.0
+                                        k2[gidx] = res.1
+                                        any = true
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    vv += 1i32
+                }
+                if any {
+                    quads_out += greedy_scan_plane(
+                        d, plane, y_rows, y_min, entries, info_table, entry_count, world,
+                        ogrid_v, y_rows, chunk_wx0, chunk_wz0,
+                        mut k1, mut k2, mut vertices, mut indices,
+                    )
+                }
+                plane += 1i32
+            }
+        }
+        d += 1i32
+    }
+    quads_out
+}
+
 /// Empty result buffers (absent chunk or a chunk fully outside the clip).
 priv fn empty_mesh_buffers() -> MeshBuffers {
     MeshBuffers {
@@ -1263,6 +2050,16 @@ priv fn mesh_chunk_impl(
     let ov_on: bool = ov_rules.len() > 0u64 && ov.state_start.len() == entry_count + 1u64
     let chunk_wx0: i32 = chunk.cx * 16i32
     let chunk_wz0: i32 = chunk.cz * 16i32
+    // Greedy merging applies to plain opaque full cubes on the base path (no material
+    // overrides, no clip); override/clip paths keep the exact per-block emission path.
+    let use_greedy: bool = !ov_on && !clip_on
+    if use_greedy {
+        let gq = greedy_emit_chunk(
+            chunk, world, entries, info_table, entry_count, tint,
+            chunk_wx0, chunk_wz0, mut vertices, mut indices,
+        )
+        quad_count += gq
+    }
     // Reused per-section scratch buffers (cleared per section) so the parallel mesher does not
     // hammer the allocator with per-section allocations.
     let grid: Vec<u32> = Vec.with_capacity<u32>(4096u64)
@@ -1375,6 +2172,11 @@ priv fn mesh_chunk_impl(
                 continue
             }
         }
+        // Uniform greedy-eligible section: all of its faces were emitted by the greedy pass.
+        if use_greedy && sec.uniform && uid < entry_count && entries[uid].greedy {
+            si += 1u64
+            continue
+        }
         // Per-section biome palette tint colors (resolved once per palette entry; no per-quad
         // string allocations or map lookups).
         let bpal_len = sec.biome_palette.len()
@@ -1407,6 +2209,10 @@ priv fn mesh_chunk_impl(
                 continue
             }
             let entry: view StateMesh = entries[su]
+            if use_greedy && entry.greedy {
+                k += 1u64
+                continue
+            }
             if entry.is_air || entry.quads.len() == 0u64 {
                 k += 1u64
                 continue
@@ -1672,6 +2478,25 @@ priv fn mesh_chunk_impl(
             k += 1u64
         }
         si += 1u64
+    }
+    if use_greedy {
+        // Greedy quads were emitted before the section loop; derive opaque Y bounds from the
+        // final emitted vertex set (same floor/ceil world-space contract).
+        op_has = false
+        let bv: [gpu.WorldVertex] = vertices.view_of()
+        let bi: u64 = 0u64
+        while bi < bv.len() {
+            let py = bv[bi].pos[1u64]
+            if !op_has {
+                op_min_f = py
+                op_max_f = py
+                op_has = true
+            } else {
+                if py < op_min_f { op_min_f = py }
+                if py > op_max_f { op_max_f = py }
+            }
+            bi += 1u64
+        }
     }
     let min_y: i32 = if op_has { std.f32.floor(op_min_f).to_i32() } else { 0i32 }
     let max_y: i32 = if op_has { std.f32.ceil(op_max_f).to_i32() } else { 0i32 }

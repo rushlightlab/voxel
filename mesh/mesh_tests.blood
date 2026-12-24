@@ -258,15 +258,17 @@ test "adjacent cubes cull shared faces; non-opaque neighbors keep them" {
     assert table.state_is_opaque(stone_id)
     assert !table.state_is_opaque(leaves_id)
 
-    // Two opaque cubes side by side along X: (0,0,0) and (1,0,0) -> 6 + 6 - 2 = 10 quads.
+    // Two opaque cubes side by side along X: (0,0,0) and (1,0,0). Greedy merging combines the
+    // shared coplanar faces: top/bottom/north/south are 2x1 quads, west/east stay 1x1 -> 6
+    // quads (was 10 unmerged due to the culled shared face: 6 + 6 - 2).
     // Cell index = y*256 + z*16 + x, so x=1 is index 1.
     let sec_opaque = make_section(0i32, air_id, [(0u64, stone_id), (1u64, stone_id)])
     let set1 = ChunkSet.new()
     set1.insert(ChunkData { cx: 0i32, cz: 0i32, sections: [sec_opaque] })
     let m1 = mesh_chunk_at(set1, 0i32, 0i32, table, TintLookup.none())
-    assert m1.quads == 10u64
-    assert m1.vertices.len() == 40u64
-    assert m1.indices.len() == 60u64
+    assert m1.quads == 6u64
+    assert m1.vertices.len() == 24u64
+    assert m1.indices.len() == 36u64
 
     // Leaves neighbor: stone keeps its east face (leaves non-opaque), leaves' west face is
     // culled by opaque stone -> 6 + 5 = 11 quads.
@@ -751,8 +753,9 @@ test "uniform sections, air sections and missing models are handled" {
         .None => assert false,
     }
 
-    // A uniform air section is skipped quickly (no geometry); a uniform stone section emits
-    // only its exposed outer shell: 6 * 16 * 16 = 1536 quads.
+    // A uniform air section is skipped quickly (no geometry); a uniform stone section would
+    // emit its exposed outer shell as 6 * 16 * 16 = 1536 single-cell quads, but greedy merging
+    // collapses each 16x16 outer face into one merged quad -> 6 quads total.
     let air_sec = SectionData {
         y: 0i32, uniform: true, uniform_state: air_id, cells: Vec.new<u32>(),
         biome_palette: Vec.new<str>(), biome_uniform: true, biome_cells: Vec.new<u16>(),
@@ -771,7 +774,7 @@ test "uniform sections, air sections and missing models are handled" {
     let set_stone = ChunkSet.new()
     set_stone.insert(ChunkData { cx: 0i32, cz: 0i32, sections: [stone_sec] })
     let m_stone = mesh_chunk_at(set_stone, 0i32, 0i32, table, TintLookup.none())
-    assert m_stone.quads == 1536u64
+    assert m_stone.quads == 6u64
     assert count_nonempty_sections(set_stone, table) == 1u64
     }
 }
@@ -841,12 +844,13 @@ test "emissive and foliage flags: lantern 32, leaves 64, grass/stone/water neith
     let grass_bad: u32 = 0u32
     let stone_bad: u32 = 0u32
     let plant_bad: u32 = 0u32
-    // Cells are scanned in index order, so vertex ranges are 24 per block: stone, lantern,
-    // leaves, grass_block, short_grass.
+    // Greedy-eligible full cubes (stone, lantern, grass_block) are emitted by the greedy pass
+    // first and cutout/plant states (leaves, short_grass) by the regular pass, so identify each
+    // isolated block by its X cell (block i at x = 2*i spans [2*i, 2*i+1]).
     let i: u64 = 0u64
     while i < m.vertices.len() {
         let v: view gpu.WorldVertex = m.vertices.view_of()[i]
-        let bi: u64 = i / 24u64
+        let bi: u64 = (v.pos[0u64] / 2.0f32).to_u64()
         if bi == 0u64 {
             n_stone += 1u32
             if (v.flags & (gpu.VERTEX_EMISSIVE | gpu.VERTEX_LEAF)) != 0u8 { stone_bad += 1u32 }
@@ -879,7 +883,7 @@ test "emissive and foliage flags: lantern 32, leaves 64, grass/stone/water neith
     assert n_grass == 24u32 && grass_bad == 0u32
     assert n_plant == 24u32 && plant_bad == 0u32
     // AO bits still live alongside the new flag bits.
-    let lv: view gpu.WorldVertex = m.vertices.view_of()[24u64]
+    let lv: view gpu.WorldVertex = m.vertices.view_of()[0u64]
     assert (lv.flags & gpu.VERTEX_AO_MASK) <= gpu.VERTEX_AO_MAX
 
     // Water/translucent vertices are never flagged emissive or leaf, even for names like
@@ -991,8 +995,9 @@ test "metal flag: gold_block 128, stone neither, water translucent never metal" 
     let i: u64 = 0u64
     while i < m.vertices.len() {
         let v: view gpu.WorldVertex = m.vertices.view_of()[i]
-        // Cell index order: stone (0..23), gold_block (24..47).
-        if i < 24u64 {
+            // Isolated cubes: stone at x=0..1, gold_block at x=2..3 (greedy pass emits both before
+        // the translucent water, ordered by face plane rather than cell index).
+        if v.pos[0u64] < 2.0f32 {
             n_stone += 1u32
             if (v.flags & gpu.VERTEX_METAL) != 0u8 { stone_bad += 1u32 }
         } else {
@@ -1235,9 +1240,10 @@ test "override: opaque stone turned to water inside a zone stops culling its opa
     let sec = make_section(0i32, air_id, [(0u64, stone_id), (1u64, stone_id)])
     let set = ChunkSet.new()
     set.insert(ChunkData { cx: 0i32, cz: 0i32, sections: [sec] })
-    // Base: both opaque -> shared faces culled, 10 opaque quads.
+    // Base: both opaque -> shared faces culled, and greedy merging collapses the four 2x1
+    // coplanar pairs (top/bottom/north/south) plus west/east -> 6 opaque quads (was 10).
     let base_m = mesh_chunk_at(set, 0i32, 0i32, table, TintLookup.none())
-    assert base_m.quads == 10u64
+    assert base_m.quads == 6u64
     assert base_m.translucent_quads == 0u64
     // Stone at (0,0,0) -> Water: stone (1,0,0) keeps all 6 faces (its neighbour is translucent),
     // the water block keeps 5 (its face toward opaque stone is culled): 6 opaque + 5 translucent.
@@ -1514,9 +1520,11 @@ test "clip: cylinder keeps only inside blocks and emits faces on the cut side (s
     let set = ChunkSet.new()
     set.insert(ChunkData { cx: 0i32, cz: 0i32, sections: [sec] })
 
-    // Unclipped: full 3x3x3 surface = 54 quads.
+    // Unclipped: full 3x3x3 surface would be 54 single-cell quads; greedy merging collapses each
+    // 3x3 face into one merged quad -> 6 quads. (The clipped path below disables greedy and
+    // keeps the per-block emission counts.)
     let full = mesh_chunk_at(set, 0i32, 0i32, table, TintLookup.none())
-    assert full.quads == 54u64
+    assert full.quads == 6u64
 
     // Cylinder radius 1.0 around (2.0, 2.0): cells with centres 1.5/2.5 on X and Z (2x2 columns),
     // all 3 Y layers kept -> 2x2x3 prism: surface 2*(2*3 + 2*3 + 2*2) = 32 quads.
@@ -1557,9 +1565,9 @@ test "clip: cylinder keeps only inside blocks and emits faces on the cut side (s
     }
     assert cut_quads == 6u64
 
-    // Clip disabled via MeshClip.none() equals the plain path.
+    // Clip disabled via MeshClip.none() equals the plain (greedy-merged) path: 6 quads.
     let m0 = mesh_chunk_at_clip(set, 0i32, 0i32, table, TintLookup.none(), MeshClip.none(), ov)
-    assert m0.quads == 54u64
+    assert m0.quads == 6u64
     }
 }
 
@@ -2072,6 +2080,484 @@ test "AO diagonal flip changes only triangle indices on asymmetric top-face AO" 
         q += 1u64
     }
     assert found
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Greedy meshing of full-cube opaque states
+// ---------------------------------------------------------------------------
+
+/// Verifies that the single merged quad with normal `(nx, ny, nz)` in `vs` has UVs that equal
+/// the reference single-cell quad's affine UV mapping extended by the merged rectangle's
+/// actual tangent extents (exact orientation: no mirroring/transposition).
+priv fn greedy_check_merged_face(
+    ref_vs: [gpu.WorldVertex], vs: [gpu.WorldVertex], nx: i8, ny: i8, nz: i8,
+) {
+    let rq: u64 = 0u64
+    let found_r = false
+    let q: u64 = 0u64
+    while q * 4u64 < ref_vs.len() {
+        let v = ref_vs[q * 4u64]
+        if v.normal[0u64] == nx && v.normal[1u64] == ny && v.normal[2u64] == nz {
+            rq = q
+            found_r = true
+            break
+        }
+        q += 1u64
+    }
+    assert found_r
+    let mq: u64 = 0u64
+    let found_m = false
+    let q2: u64 = 0u64
+    while q2 * 4u64 < vs.len() {
+        let v = vs[q2 * 4u64]
+        if v.normal[0u64] == nx && v.normal[1u64] == ny && v.normal[2u64] == nz {
+            mq = q2
+            found_m = true
+            break
+        }
+        q2 += 1u64
+    }
+    assert found_m
+    let ua: u64 = 0u64
+    let va: u64 = 1u64
+    if ny != 0i8 {
+        ua = 0u64
+        va = 2u64
+    } else if nz != 0i8 {
+        ua = 0u64
+        va = 1u64
+    } else {
+        ua = 2u64
+        va = 1u64
+    }
+    let ruv: [f32; 8] = [
+        0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32,
+    ]
+    let j: u64 = 0u64
+    while j < 4u64 {
+        let rv = ref_vs[rq * 4u64 + j]
+        let ra: u64 = if rv.pos[ua] > 0.5f32 { 2u64 } else { 0u64 }
+        let rb: u64 = if rv.pos[va] > 0.5f32 { 1u64 } else { 0u64 }
+        let code = ra + rb
+        ruv[code * 2u64] = rv.uv[0u64]
+        ruv[code * 2u64 + 1u64] = rv.uv[1u64]
+        j += 1u64
+    }
+    let bu = ruv[0u64]
+    let bv = ruv[1u64]
+    let du_u = ruv[4u64] - bu
+    let du_v = ruv[5u64] - bv
+    let dv_u = ruv[2u64] - bu
+    let dv_v = ruv[3u64] - bv
+    let mv0 = vs[mq * 4u64]
+    let min_u = mv0.pos[ua]
+    let max_u = mv0.pos[ua]
+    let min_v = mv0.pos[va]
+    let max_v = mv0.pos[va]
+    let i: u64 = 1u64
+    while i < 4u64 {
+        let mv = vs[mq * 4u64 + i]
+        if mv.pos[ua] < min_u { min_u = mv.pos[ua] }
+        if mv.pos[ua] > max_u { max_u = mv.pos[ua] }
+        if mv.pos[va] < min_v { min_v = mv.pos[va] }
+        if mv.pos[va] > max_v { max_v = mv.pos[va] }
+        i += 1u64
+    }
+    let eu = max_u - min_u
+    let ev = max_v - min_v
+    let k: u64 = 0u64
+    while k < 4u64 {
+        let mv = vs[mq * 4u64 + k]
+        let a: f32 = if eu > 0.0001f32 && (mv.pos[ua] - min_u) > eu * 0.5f32 { 1.0f32 } else { 0.0f32 }
+        let b: f32 = if ev > 0.0001f32 && (mv.pos[va] - min_v) > ev * 0.5f32 { 1.0f32 } else { 0.0f32 }
+        let exp_u = bu + du_u * (a * eu) + dv_u * (b * ev)
+        let exp_v = bv + du_v * (a * eu) + dv_v * (b * ev)
+        assert is_near(mv.uv[0u64], exp_u)
+        assert is_near(mv.uv[1u64], exp_v)
+        k += 1u64
+    }
+}
+
+test "greedy: solid 16 cube merges to 6 quads with full-face extents, UV orientation, winding and normals" {
+    provide { std.sys.SystemFs } {
+    let pack = cube_pack()
+    let registry = mcdata.BlockStateRegistry.new()
+    let air_id = registry.intern("minecraft:air", Vec.new<mcdata.Property>())
+    let stone_id = registry.intern("minecraft:stone", Vec.new<mcdata.Property>())
+    let table = bake_registry(pack, registry)
+    assert table.entry_view(stone_id) is .Some(e) && e.greedy
+
+    // Reference single stone cube (its six quads keep the original single-cell UVs).
+    let ref_sec = make_section(0i32, air_id, [(0u64, stone_id)])
+    let ref_set = ChunkSet.new()
+    ref_set.insert(ChunkData { cx: 0i32, cz: 0i32, sections: [ref_sec] })
+    let ms = mesh_chunk_at(ref_set, 0i32, 0i32, table, TintLookup.none())
+    assert ms.quads == 6u64
+
+    // Solid 16x16x16 uniform stone section -> one merged 16x16 quad per outer face.
+    let stone_sec = SectionData {
+        y: 0i32, uniform: true, uniform_state: stone_id, cells: Vec.new<u32>(),
+        biome_palette: Vec.new<str>(), biome_uniform: true, biome_cells: Vec.new<u16>(),
+    }
+    let set = ChunkSet.new()
+    set.insert(ChunkData { cx: 0i32, cz: 0i32, sections: [stone_sec] })
+    let m = mesh_chunk_at(set, 0i32, 0i32, table, TintLookup.none())
+    assert m.quads == 6u64
+    assert m.vertices.len() == 24u64
+    assert m.indices.len() == 36u64
+    assert m.translucent_quads == 0u64
+    assert m.min_y == 0i32 && m.max_y == 16i32
+    // Exactly one quad per face direction.
+    assert count_dir(m.vertices.view_of(), 0i8, -127i8, 0i8) == 1u64
+    assert count_dir(m.vertices.view_of(), 0i8, 127i8, 0i8) == 1u64
+    assert count_dir(m.vertices.view_of(), 0i8, 0i8, -127i8) == 1u64
+    assert count_dir(m.vertices.view_of(), 0i8, 0i8, 127i8) == 1u64
+    assert count_dir(m.vertices.view_of(), -127i8, 0i8, 0i8) == 1u64
+    assert count_dir(m.vertices.view_of(), 127i8, 0i8, 0i8) == 1u64
+
+    let vs = m.vertices.view_of()
+    let q: u64 = 0u64
+    while q < 6u64 {
+        let v0 = vs[q * 4u64]
+        let v1 = vs[q * 4u64 + 1u64]
+        let v2 = vs[q * 4u64 + 2u64]
+        let v3 = vs[q * 4u64 + 3u64]
+        // All four vertices share the quad's unit axis normal and full-bright uniform AO.
+        assert v0.normal[0u64] == v1.normal[0u64] && v0.normal[1u64] == v1.normal[1u64]
+        assert v0.normal[2u64] == v1.normal[2u64]
+        assert v0.normal == v2.normal && v0.normal == v3.normal
+        assert (v0.flags & gpu.VERTEX_AO_MASK) == gpu.VERTEX_AO_MAX
+        assert (v1.flags & gpu.VERTEX_AO_MASK) == gpu.VERTEX_AO_MAX
+        assert (v2.flags & gpu.VERTEX_AO_MASK) == gpu.VERTEX_AO_MAX
+        assert (v3.flags & gpu.VERTEX_AO_MASK) == gpu.VERTEX_AO_MAX
+        // Tangent extents span the full 16x16 face and the normal plane sits at 0 or 16.
+        let nx = v0.normal[0u64]
+        let ny = v0.normal[1u64]
+        let nz = v0.normal[2u64]
+        let minx = v0.pos[0u64]
+        let maxx = v0.pos[0u64]
+        let miny = v0.pos[1u64]
+        let maxy = v0.pos[1u64]
+        let minz = v0.pos[2u64]
+        let maxz = v0.pos[2u64]
+        let i: u64 = 1u64
+        while i < 4u64 {
+            let v = vs[q * 4u64 + i]
+            if v.pos[0u64] < minx { minx = v.pos[0u64] }
+            if v.pos[0u64] > maxx { maxx = v.pos[0u64] }
+            if v.pos[1u64] < miny { miny = v.pos[1u64] }
+            if v.pos[1u64] > maxy { maxy = v.pos[1u64] }
+            if v.pos[2u64] < minz { minz = v.pos[2u64] }
+            if v.pos[2u64] > maxz { maxz = v.pos[2u64] }
+            i += 1u64
+        }
+        if ny != 0i8 {
+            assert is_near(minx, 0.0f32) && is_near(maxx, 16.0f32)
+            assert is_near(minz, 0.0f32) && is_near(maxz, 16.0f32)
+            assert is_near(miny, maxy)
+            assert is_near(miny, if ny > 0i8 { 16.0f32 } else { 0.0f32 })
+        } else if nz != 0i8 {
+            assert is_near(minx, 0.0f32) && is_near(maxx, 16.0f32)
+            assert is_near(miny, 0.0f32) && is_near(maxy, 16.0f32)
+            assert is_near(minz, maxz)
+            assert is_near(minz, if nz > 0i8 { 16.0f32 } else { 0.0f32 })
+        } else {
+            assert is_near(miny, 0.0f32) && is_near(maxy, 16.0f32)
+            assert is_near(minz, 0.0f32) && is_near(maxz, 16.0f32)
+            assert is_near(minx, maxx)
+            assert is_near(minx, if nx > 0i8 { 16.0f32 } else { 0.0f32 })
+        }
+        // Uniform AO keeps the default 0-1-2 / 0-2-3 diagonal, same winding as single cells.
+        let base = (q * 4u64).to_u32()
+        assert m.indices.view_of()[q * 6u64] == base
+        assert m.indices.view_of()[q * 6u64 + 1u64] == base + 1u32
+        assert m.indices.view_of()[q * 6u64 + 2u64] == base + 2u32
+        assert m.indices.view_of()[q * 6u64 + 3u64] == base
+        assert m.indices.view_of()[q * 6u64 + 4u64] == base + 2u32
+        assert m.indices.view_of()[q * 6u64 + 5u64] == base + 3u32
+        // Both triangles wind counter-clockwise around the outward vertex normal.
+        let tri: u64 = 0u64
+        while tri < 2u64 {
+            let i0 = m.indices.view_of()[q * 6u64 + tri * 3u64]
+            let i1 = m.indices.view_of()[q * 6u64 + tri * 3u64 + 1u64]
+            let i2 = m.indices.view_of()[q * 6u64 + tri * 3u64 + 2u64]
+            let a = vs[i0.to_u64()].pos
+            let b = vs[i1.to_u64()].pos
+            let c = vs[i2.to_u64()].pos
+            let ux = b[0u64] - a[0u64]
+            let uy = b[1u64] - a[1u64]
+            let uz = b[2u64] - a[2u64]
+            let vx = c[0u64] - a[0u64]
+            let vy = c[1u64] - a[1u64]
+            let vz = c[2u64] - a[2u64]
+            let cx = uy * vz - uz * vy
+            let cy = uz * vx - ux * vz
+            let cz = ux * vy - uy * vx
+            let dot = cx * nx.to_f32() + cy * ny.to_f32() + cz * nz.to_f32()
+            assert dot > 0.0f32
+            tri += 1u64
+        }
+        q += 1u64
+    }
+    // Exact UV orientation/scale vs the reference single-cell quad on every face.
+    let rvs = ms.vertices.view_of()
+    greedy_check_merged_face(rvs, vs, 0i8, -127i8, 0i8)
+    greedy_check_merged_face(rvs, vs, 0i8, 127i8, 0i8)
+    greedy_check_merged_face(rvs, vs, 0i8, 0i8, -127i8)
+    greedy_check_merged_face(rvs, vs, 0i8, 0i8, 127i8)
+    greedy_check_merged_face(rvs, vs, -127i8, 0i8, 0i8)
+    greedy_check_merged_face(rvs, vs, 127i8, 0i8, 0i8)
+    }
+}
+
+test "greedy: vertical faces merge across chunk sections and UVs scale along the height" {
+    provide { std.sys.SystemFs } {
+    let pack = cube_pack()
+    let registry = mcdata.BlockStateRegistry.new()
+    let air_id = registry.intern("minecraft:air", Vec.new<mcdata.Property>())
+    let stone_id = registry.intern("minecraft:stone", Vec.new<mcdata.Property>())
+    let table = bake_registry(pack, registry)
+
+    let ref_sec = make_section(0i32, air_id, [(0u64, stone_id)])
+    let ref_set = ChunkSet.new()
+    ref_set.insert(ChunkData { cx: 0i32, cz: 0i32, sections: [ref_sec] })
+    let ms = mesh_chunk_at(ref_set, 0i32, 0i32, table, TintLookup.none())
+
+    // 1x1x2 stone column split across sections y=0 (local y=15 -> world y=15) and y=1
+    // (local y=0 -> world y=16): the four vertical faces merge across the section boundary,
+    // top/bottom stay 1x1 -> 6 quads instead of 10.
+    let sec0 = make_section(0i32, air_id, [(15u64 * 256u64, stone_id)])
+    let sec1 = make_section(1i32, air_id, [(0u64, stone_id)])
+    let set = ChunkSet.new()
+    set.insert(ChunkData { cx: 0i32, cz: 0i32, sections: [sec0, sec1] })
+    let m = mesh_chunk_at(set, 0i32, 0i32, table, TintLookup.none())
+    assert m.quads == 6u64
+    assert m.vertices.len() == 24u64
+    assert m.indices.len() == 36u64
+    assert m.min_y == 15i32 && m.max_y == 17i32
+    assert count_dir(m.vertices.view_of(), 0i8, -127i8, 0i8) == 1u64
+    assert count_dir(m.vertices.view_of(), 0i8, 127i8, 0i8) == 1u64
+    assert count_dir(m.vertices.view_of(), 0i8, 0i8, -127i8) == 1u64
+    assert count_dir(m.vertices.view_of(), 0i8, 0i8, 127i8) == 1u64
+    assert count_dir(m.vertices.view_of(), -127i8, 0i8, 0i8) == 1u64
+    assert count_dir(m.vertices.view_of(), 127i8, 0i8, 0i8) == 1u64
+    // Every vertical quad spans world y 15..17 (one merged height-2 rectangle).
+    let q: u64 = 0u64
+    while q < 6u64 {
+        let v = m.vertices.view_of()[q * 4u64]
+        if v.normal[1u64] == 0i8 {
+            let miny = v.pos[1u64]
+            let maxy = v.pos[1u64]
+            let i: u64 = 1u64
+            while i < 4u64 {
+                let p = m.vertices.view_of()[q * 4u64 + i].pos[1u64]
+                if p < miny { miny = p }
+                if p > maxy { maxy = p }
+                i += 1u64
+            }
+            assert is_near(miny, 15.0f32) && is_near(maxy, 17.0f32)
+        }
+        q += 1u64
+    }
+    // UV scaling along the merged height matches the single-cell mapping on all faces.
+    let rvs = ms.vertices.view_of()
+    let vs = m.vertices.view_of()
+    greedy_check_merged_face(rvs, vs, 0i8, -127i8, 0i8)
+    greedy_check_merged_face(rvs, vs, 0i8, 127i8, 0i8)
+    greedy_check_merged_face(rvs, vs, 0i8, 0i8, -127i8)
+    greedy_check_merged_face(rvs, vs, 0i8, 0i8, 127i8)
+    greedy_check_merged_face(rvs, vs, -127i8, 0i8, 0i8)
+    greedy_check_merged_face(rvs, vs, 127i8, 0i8, 0i8)
+    }
+}
+
+test "greedy: differing tint/state/flags prevent merging; AO variation stays unmerged; cutout unchanged" {
+    provide { std.sys.SystemFs } {
+    // 1) Biome tint difference on grass_block top faces prevents merging (sides/bottom still
+    // merge because they are untinted): top = 2 quads, four sides merged except east/west 1x1,
+    // bottom merged -> 7 quads total.
+    let pack = tint_pack()
+    add_cube_model(mut pack, "lantern", "block/stone", "block/stone", "block/stone", false, false)
+    let registry = mcdata.BlockStateRegistry.new()
+    let air_id = registry.intern("minecraft:air", Vec.new<mcdata.Property>())
+    let grass_id = registry.intern("minecraft:grass_block", Vec.new<mcdata.Property>())
+    let stone_id = registry.intern("minecraft:stone", Vec.new<mcdata.Property>())
+    let snow_id = registry.intern("minecraft:snow_block", Vec.new<mcdata.Property>())
+    let lantern_id = registry.intern("minecraft:lantern", Vec.new<mcdata.Property>())
+    let leaves_id = registry.intern("minecraft:oak_leaves", Vec.new<mcdata.Property>())
+    let table = bake_registry(pack, registry)
+    assert table.entry_view(grass_id) is .Some(e) && e.greedy
+
+    let lookup = TintLookup.from_tints(custom_tints())
+    let bp: Vec<str> = ["minecraft:plains", "minecraft:snowy_plains"]
+    let bc: Vec<u16> = Vec.filled(64u64, 1u16)
+    let bcv = bc.slice_mut(0u64, 64u64)
+    let qz: u64 = 0u64
+    while qz < 4u64 {
+        let qy: u64 = 0u64
+        while qy < 4u64 {
+            bcv[qy * 16u64 + qz * 4u64 + 0u64] = 0u16
+            qy += 1u64
+        }
+        qz += 1u64
+    }
+    // Adjacent blocks crossing the quart boundary x=3 (plains) -> x=4 (snowy_plains).
+    let gcells = make_section(0i32, air_id, [(3u64, grass_id), (4u64, grass_id)]).cells
+    let gsec = SectionData {
+        y: 0i32, uniform: false, uniform_state: air_id, cells: gcells,
+        biome_palette: bp, biome_uniform: false, biome_cells: bc,
+    }
+    let gset = ChunkSet.new()
+    gset.insert(ChunkData { cx: 0i32, cz: 0i32, sections: [gsec] })
+    let mg = mesh_chunk_at(gset, 0i32, 0i32, table, lookup)
+    assert mg.quads == 7u64
+    assert count_dir(mg.vertices.view_of(), 0i8, 127i8, 0i8) == 2u64
+    let plains = gpu.tint_rgba(0x11u8, 0x22u8, 0x33u8, 255u8)
+    let snowy = gpu.tint_rgba(0xAAu8, 0xBBu8, 0xCCu8, 255u8)
+    let saw_plains = false
+    let saw_snowy = false
+    let gi: u64 = 0u64
+    while gi * 4u64 < mg.vertices.len() {
+        let v = mg.vertices.view_of()[gi * 4u64]
+        if v.normal[1u64] == 127i8 {
+            if v.tint == plains { saw_plains = true }
+            if v.tint == snowy { saw_snowy = true }
+        }
+        gi += 1u64
+    }
+    assert saw_plains && saw_snowy
+
+    // 2) Different state/layer: stone + snow_block adjacent -> no face pairs merge (10 quads).
+    let ss = make_section(0i32, air_id, [(0u64, stone_id), (1u64, snow_id)])
+    let sset = ChunkSet.new()
+    sset.insert(ChunkData { cx: 0i32, cz: 0i32, sections: [ss] })
+    let mss = mesh_chunk_at(sset, 0i32, 0i32, table, TintLookup.none())
+    assert mss.quads == 10u64
+
+    // 3) Same texture layer but different state and emissive flag: stone + lantern adjacent ->
+    // keys differ by state/flags, so no merging (10 quads).
+    let sl = make_section(0i32, air_id, [(0u64, stone_id), (1u64, lantern_id)])
+    let slset = ChunkSet.new()
+    slset.insert(ChunkData { cx: 0i32, cz: 0i32, sections: [sl] })
+    let msl = mesh_chunk_at(slset, 0i32, 0i32, table, TintLookup.none())
+    assert msl.quads == 10u64
+
+    // 4) Cutout full-cube leaves stay on the regular path (never greedy-merged): two adjacent
+    // leaves keep all 12 faces.
+    let lsec = make_section(0i32, air_id, [(0u64, leaves_id), (1u64, leaves_id)])
+    let lset = ChunkSet.new()
+    lset.insert(ChunkData { cx: 0i32, cz: 0i32, sections: [lsec] })
+    let ml = mesh_chunk_at(lset, 0i32, 0i32, table, TintLookup.none())
+    assert ml.quads == 12u64
+
+    // 5) AO variation prevents merging: a 2x2 stone floor (y=0) with a stone wall block at
+    // (2,1,0). Top faces of cells (0,0,0)/(0,0,1) have uniform AO 3 and merge into one 1x2
+    // quad; the two cells next to the wall have non-uniform corner AO and stay 1x1 -> 3 top
+    // quads instead of 1 (all merged) or 4 (none merged).
+    let cells: Vec<(u64, u32)> = [
+        (0u64, stone_id),
+        (1u64, stone_id),
+        (16u64, stone_id),
+        (17u64, stone_id),
+        (1u64 * 256u64 + 2u64, stone_id),
+    ]
+    let fsec = make_section(0i32, air_id, cells.view_of())
+    let fset = ChunkSet.new()
+    fset.insert(ChunkData { cx: 0i32, cz: 0i32, sections: [fsec] })
+    let mf = mesh_chunk_at(fset, 0i32, 0i32, table, TintLookup.none())
+    // Floor top faces (y=1) = 3 quads; the wall's own top face at y=2 adds 1 more +Y quad.
+    let floor_tops: u64 = 0u64
+    let tq: u64 = 0u64
+    while tq * 4u64 < mf.vertices.len() {
+        let v0 = mf.vertices.view_of()[tq * 4u64]
+        if v0.normal[1u64] == 127i8 && is_near(v0.pos[1u64], 1.0f32) {
+            floor_tops += 1u64
+        }
+        tq += 1u64
+    }
+    assert floor_tops == 3u64
+    // One floor-top quad spans z 0..2 (merged), and the AO<3 top cells each have a single
+    // cell quad.
+    let merged_top = false
+    let ao_low_top = false
+    let tq2: u64 = 0u64
+    while tq2 * 4u64 < mf.vertices.len() {
+        let v0 = mf.vertices.view_of()[tq2 * 4u64]
+        if v0.normal[1u64] == 127i8 && is_near(v0.pos[1u64], 1.0f32) {
+            let minz = v0.pos[2u64]
+            let maxz = v0.pos[2u64]
+            let j: u64 = 1u64
+            while j < 4u64 {
+                let pz = mf.vertices.view_of()[tq2 * 4u64 + j].pos[2u64]
+                if pz < minz { minz = pz }
+                if pz > maxz { maxz = pz }
+                j += 1u64
+            }
+            if is_near(minz, 0.0f32) && is_near(maxz, 2.0f32) { merged_top = true }
+            let aj: u64 = 0u64
+            while aj < 4u64 {
+                let av = mf.vertices.view_of()[tq2 * 4u64 + aj]
+                if (av.flags & gpu.VERTEX_AO_MASK) < gpu.VERTEX_AO_MAX { ao_low_top = true }
+                aj += 1u64
+            }
+        }
+        tq2 += 1u64
+    }
+    assert merged_top
+    assert ao_low_top
+    }
+}
+
+test "greedy: fractional per-block UV spans stay 1x1 (exact UVs preserved)" {
+    provide { std.sys.SystemFs } {
+    let pack = mcdata.Pack.new()
+    pack.add_memory("textures/block/stone.png", solid_png(16u32, 16u32, 128u8, 128u8, 132u8, 255u8).view_of())
+    // Full cube whose faces use only the lower-left quarter of the texture (UV delta 0.5).
+    let model: str = "{\"textures\":{\"all\":\"block/stone\"},\"elements\":[{\"from\":[0,0,0],\"to\":[16,16,16],\"faces\":{\"down\":{\"texture\":\"#all\",\"cullface\":\"down\",\"uv\":[0,0,8,8]},\"up\":{\"texture\":\"#all\",\"cullface\":\"up\",\"uv\":[0,0,8,8]},\"north\":{\"texture\":\"#all\",\"cullface\":\"north\",\"uv\":[0,0,8,8]},\"south\":{\"texture\":\"#all\",\"cullface\":\"south\",\"uv\":[0,0,8,8]},\"west\":{\"texture\":\"#all\",\"cullface\":\"west\",\"uv\":[0,0,8,8]},\"east\":{\"texture\":\"#all\",\"cullface\":\"east\",\"uv\":[0,0,8,8]}}}]}"
+    pack.add_memory("blockstates/frac_block.json", std.bytes.of_str("{\"variants\":{\"\":\"block/frac_block\"}}").view_of())
+    pack.add_memory("models/block/frac_block.json", std.bytes.of_str(model).view_of())
+    let registry = mcdata.BlockStateRegistry.new()
+    let air_id = registry.intern("minecraft:air", Vec.new<mcdata.Property>())
+    let frac_id = registry.intern("minecraft:frac_block", Vec.new<mcdata.Property>())
+    let table = bake_registry(pack, registry)
+    match table.entry_view(frac_id) {
+        .Some(e) => {
+            assert e.greedy
+            assert e.greedy_uv_mask == 0u8
+        },
+        .None => assert false,
+    }
+    // Two adjacent blocks would be 6 quads if merged; fractional UVs force 1x1 faces -> 10.
+    let sec = make_section(0i32, air_id, [(0u64, frac_id), (1u64, frac_id)])
+    let set = ChunkSet.new()
+    set.insert(ChunkData { cx: 0i32, cz: 0i32, sections: [sec] })
+    let m = mesh_chunk_at(set, 0i32, 0i32, table, TintLookup.none())
+    assert m.quads == 10u64
+    let vs = m.vertices.view_of()
+    // Every vertical side keeps the original 0..0.5 UV span per block (never scaled to 0..1).
+    let q: u64 = 0u64
+    while q * 4u64 < vs.len() {
+        let v0 = vs[q * 4u64]
+        if v0.normal[1u64] == 0i8 {
+            let min_u = v0.uv[0u64]
+            let max_u = v0.uv[0u64]
+            let min_v = v0.uv[1u64]
+            let max_v = v0.uv[1u64]
+            let j: u64 = 1u64
+            while j < 4u64 {
+                let vv = vs[q * 4u64 + j]
+                if vv.uv[0u64] < min_u { min_u = vv.uv[0u64] }
+                if vv.uv[0u64] > max_u { max_u = vv.uv[0u64] }
+                if vv.uv[1u64] < min_v { min_v = vv.uv[1u64] }
+                if vv.uv[1u64] > max_v { max_v = vv.uv[1u64] }
+                j += 1u64
+            }
+            assert is_near(max_u - min_u, 0.5f32)
+            assert is_near(max_v - min_v, 0.5f32)
+        }
+        q += 1u64
+    }
     }
 }
 

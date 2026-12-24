@@ -13,7 +13,7 @@ compiles 0 shaders (custom `.vxshader` cards compile at app level).
 | Path | Role |
 |---|---|
 | `native/vx_gpu.h` | Public C ABI (structs, constants, events, all `vx_*`). |
-| `native/vx_internal.h` | Private `VxApp`, `VxSceneGpu` (720 B), `VxPtGpu` (352 B), `VxPtMeshRecord` (64 B), slot maps, PT caches. |
+| `native/vx_internal.h` | Private `VxApp`, `VxSceneGpu` (720 B), `VxPtGpu` (352 B), `VxPtMeshRecord` (64 B), `VxPtTargets`, slot maps, PT caches. |
 | `native/vx_win32.c` | Window/PMv2 DPI, event ring (`WM_CHAR` -> `VX_EV_CHAR`, `WM_DROPFILES`), mouse capture, folder/file pickers (`VOXEL_TEST_WORLD_PICK` / `VOXEL_TEST_FILE_PICK`), theme read. |
 | `native/vx_gpu.c` | DXGI/D3D12 init, targets, pipelines, heaps, tables, uploads, frame loop, still renderer, DXR driver. |
 | `native/vx_text.c` | DirectWrite: Geist 400/500/600 (+ Segoe UI / Symbol), 4 subpixel bins, 1024x1024 RGBA8 atlas, 8192-entry cache. |
@@ -28,8 +28,8 @@ compiles 0 shaders (custom `.vxshader` cards compile at app level).
 | `shaders/fx.hlsl` | FX billboards: closed-form sparks/orbs, 52 root dwords, additive HDR, alpha 0. |
 | `shaders/post.hlsl` | `post_vs/custom_vs/bright_ps/down_ps/blur_ps/godray_ps/composite_ps/fxaa_ps/style_ps` (post + finishing chain). |
 | `shaders/ui2d.hlsl` | 2D UI batch: pixel -> NDC, sRGB vertex color x texture, premultiplied alpha. |
-| `shaders/pathtrace.hlsl` | DXR `lib_6_3`: RayGen, Miss (sky + clouds + mist ray), AnyHit (cutout/translucent shadows), ClosestHit (NEE, GGX, emissive, leaf, lights, dielectric water/glass, bounce, guides). |
-| `shaders/pt_denoise.hlsl` | A-trous denoiser `cs_6_0`: 5x5 B3-spline, 5 passes (steps 1/2/4/8/16), edge stops. |
+| `shaders/pathtrace.hlsl` | DXR `lib_6_3`: iterative RayGen path loop + sample batching (payload 72 B, recursion 2), Miss (full primary sky/clouds/mist, cheap indirect sky), fast-path AnyHit (cutout/translucent shadows), ClosestHit hit decode + sample-0 guides, stochastic light NEE, 1/PI-calibrated diffuse, GGX metal bounce, dielectric water/glass. |
+| `shaders/pt_denoise.hlsl` | A-trous denoiser `cs_6_0`: 5x5 B3-spline, 5 passes (steps 1/2/4/8/16), normal/depth/albedo/luma/coverage edge stops, albedo demod/remod. |
 | `shaders/pathtrace_resolve.hlsl` | Resolve VS/PS: accumulated/samples or denoised -> still RGBA16F. |
 | `package.blood` | FFI manifest: `symbols: ["vx_*"]`, 3 C files (`-std=c23`), links `d3d12 dxgi dxguid dwmapi user32 gdi32 dwrite shell32 ole32 oleaut32 advapi32 uuid`. |
 | `abi.blood` | `@repr(C)` records (`AdapterRaw`, `EventRaw`, `StatsRaw`, `WorldVertex`, `SceneParamsRaw`, `LightRaw`, `FxEmitterRaw`, `UiVertexRaw`, `StillDrawRaw`) + `extern service Vx`. |
@@ -213,19 +213,70 @@ Gradient-only: `frame_begin -> draw -> frame_end`; no shadow pass forces `shadow
 - **DXR PT stills:** enabled when `pt_samples >= 1`, tier >= 1.1, no `VX_NO_DXR`, init ok
   (`dxr_ok`/`pt_ready`, `Stats.dxr/dxr_tier`, `VX_STATS_FLAG_DXR = 0x200`); else raster
   fallback. `VX_PT_MAX_SAMPLES = 512`, `VX_PT_MAX_BOUNCES = 4`, `pt_denoise` on. `VxPtGpu` 352 B
-  x 512 slots; lights 2048 B. Root sig: `b0` `VxPtGpu`, `b1` lights, `t0` `PtVertex` (32 B),
+  x 512 slots (per-batch slots: `pt[3]` = batch base sample index, `sky_extra[3]` = samples in
+  this batch); lights 2048 B. Root sig: `b0` `VxPtGpu`, `b1` lights, `t0` `PtVertex` (32 B),
   `t1` indices, `t2` `PtMeshRecord` (64 B), `t3` albedo + `t4` TLAS, UAV `u0` acc, `u1` guide0
   (normal/dist), `u2` guide1 (albedo/coverage). State object exports RayGen/Miss/ClosestHit/
-  AnyHit, `TriangleHitGroup`, payload 48 B, recursion 8, SBT 3 x 64 B. Geometry cache keyed by
-  `mesh_revision` (unified VB/IB, per-mesh BLAS reused until revision changes);
-  TLAS/scratch/acc/guides/ping-pong per-still. Driver: BLAS -> TLAS -> RGBA32F acc ->
-  `DispatchRays` per sample -> a-trous denoise (`k_normal 24`, `k_depth 16`, `k_albedo 6`; 5
-  passes 1/2/4/8/16; sky <= 4 px; alpha through) -> resolve -> raster post/overlay/readback.
-  Transport: Halton(2,3), PCG, cone sun NEE (`VX_PT_SUN_CONE_RAD = 0.014`), GGX, emissive x3, 64
-  lights, leaf, dielectric water/glass (F0 0.02/0.04, straight transmission, ripples; no
-  refraction bending/absorption/caustics/foam), transparent translucent shadows, bounces, hit
-  fog + mist; Miss = backdrops + sky + 14-step clouds + mist ray (`dir.y < 0.03`). PT disables
-  DOF/tilt-shift/FXAA and FX emitters; flare occlusion reads empty depth.
+  AnyHit, `TriangleHitGroup`, payload 72 B, recursion 2, SBT 3 x 64 B.
+  - **Shader structure (iterative):** RayGen owns the entire path loop (origin/dir,
+    throughput, radiance, PCG RNG, bounce depth as locals) and calls `TraceRay` sequentially for
+    each bounce and each shadow ray; ClosestHit only decodes the hit (`fetch_tri` position/normal,
+    albedo texture/tint, material flags, primary distance, sample-0 denoiser guides); Miss
+    evaluates the sky/backdrop; AnyHit fast-paths on vertex 0 flags (cutout faces load the other
+    two vertices + alpha sample; shadow hits use translucent pass-through/occlusion bit).
+  - **Sample batching:** one DispatchRays runs up to 16 samples per pixel (`batch` capped by
+    `16M sample-pixels / (W*H)`: 16 at 720p, 8 at 1080p, 2 at 4K for TDR safety) with Halton(2,3)
+    jitter indexed by `base + s`; the batch accumulates locally and writes RGBA32F `u0` once
+    (write on base 0, add on later batches), with one UAV barrier between `ceil(samples/batch)`
+    dispatches (1 dispatch for 1/8/16 spp, 2 for 32 spp, partial tail batch supported). Results
+    are deterministic for a given sample count.
+  - **Lighting / units:** primary Halton jitter + PCG; sun cone NEE (`VX_PT_SUN_CONE_RAD =
+    0.014`) + cutout-aware shadow ray per shaded bounce; direct Lambert NEE is normalized
+    `albedo/PI * NdotL` multiplied by `PT_DIFFUSE_COMP = PI` (brightness calibration that
+    cancels 1/PI to keep the old PT/raster units; mean luminance within ~2%); specular uses
+    `ggx_spec` (already BRDF*NdotL) once; local point lights use stochastic NEE at the primary
+    hit only: weight `att * intensity` over lights with `NdotL > 0`, pick one proportional to
+    weight, trace one shortened shadow ray (`max(dist-0.95, 0.02)`), weight contribution by the
+    weight sum `W` (unbiased; indirect hits skip local NEE). Emissive x3, leaf translucency,
+    dielectric water/glass (F0 0.02/0.04, straight tinted transmission, ripples, translucent
+    shadow pass-through; no refraction/absorption/caustics/foam), hit fog + mist.
+  - **Metal:** flag 0x80 surfaces keep reduced diffuse + direct GGX NEE but bounce via GGX
+    half-vector importance sampling around N (`sample_ggx_half`, roughness 0.30) with
+    throughput `F * G * (V.H) / (N.V * N.H)`; non-metal bounces use cosine hemisphere with
+    `throughput *= diffuse_albedo`.
+  - **Miss / sky:** primary misses evaluate full `sky_color` (14-step cloud slab, jittered) plus
+    `mist_ray_color` for `dir.y < 0.03`; indirect (`depth > 0`) misses use a cheap analytic sky
+    without the cloud march plus a cheap cloud-lit blend (`cover * horizon_fade * 0.75`) to keep
+    diffuse cloud energy/colour close to the primary sky; translucent max-bounce env uses the
+    cheap sky.
+  - **Denoiser (`pt_denoise.hlsl`):** 5 à-trous passes (steps 1/2/4/8/16, B3-spline 5x5), edge
+    stops `k_normal 24`, `k_depth 16`, `k_albedo 6`, `k_luma 0.75` (symmetric relative luma:
+    `exp(-k_luma * |L1-L0| / (max(L0,L1) + 0.05))`), coverage weight, sky filtered only at
+    steps <= 4; hit pixels are filtered in irradiance space (demodulate by
+    `max(albedo, 0.05)` via `rcp`, remodulate by center albedo; sky/miss skips demodulation);
+    coverage/alpha passes through -> resolve -> raster post/overlay/readback.
+  - **Caches / reuse:** `VxPtTargets` in `VxApp` caches RGBA32F acc/guides/denoise ping-pong
+    keyed by (width, height) and TLAS/scratch/instances/records keyed by capacity + mesh revision,
+    with explicit per-buffer state tracking; released on still-size change, mesh-revision change
+    (AS buffers), `vx_app_resize`, and app/pipeline destroy. Unified VB/IB geometry cache is
+    built with GPU `CopyBufferRegion`; when the live-mesh layout is unchanged an incremental
+    update copies only changed slot generations and invalidates only those BLAS; layout changes
+    rebuild the unified buffers and flush all BLAS. Per-mesh BLAS cache is keyed by (slot,
+    generation, vertex/index counts); BLAS + TLAS build with `PREFER_FAST_TRACE`. Mesh upload
+    scans vertex flags into `VxMesh.pt_opaque`; only meshes proven free of cutout/translucent
+    flags get `D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE` (skips AnyHit), everything else keeps
+    AnyHit for alpha-cutout/translucent-shadow semantics. Direct-from-raster-buffer BLAS remains
+    deferred: batched meshes span shared upload-arena blocks, so the shader still needs the
+    unified VB/IB SRV layout for `fetch_tri` (one copy per layout).
+  - **Numbers (RTX 3060 Laptop, 1280x720 Java CardyCraft r4):** PT still first-run GPU ms
+    16/32/64 spp + denoise: ~438/682-690/1292 before, ~260/400/722 after (-41%..-44%; in-process
+    second F9 warm 32 spp 610 -> 266 ms with 74 BLAS reused, 0 built). In-process F9 first still
+    builds 74 BLAS/chunk; geometry cache ~61.1 MB vertex + 11.5 MB index in ~6 ms (mesh slices
+    concurrently reduced the world from 74.7 + 14.0 MB). Mean luminance old/new 32 spp ratio
+    ~0.98 (barely any shift). GPU-only changes do not touch raster; current raster still matches
+    its pre-change mean luminance (0.6116 -> 0.6111) though its PNG hash differs from the
+    pre-existing baseline because concurrent mesh/mcdata changes altered world quads.
+    PT disables DOF/tilt-shift/FXAA and FX emitters; flare occlusion reads empty depth.
 
 ## C ABI (`vx_gpu.h`)
 
@@ -273,6 +324,17 @@ always non-NULL.
   nesting/interleaved frame): copies are recorded and staging buffers freed on the single
   `vx_upload_end` submit+wait. Non-batched calls stay self-contained and use
   `gpu_idle_since_submit` to skip redundant fence waits.
+  - **Batched mesh arenas:** mesh uploads inside a batch suballocate from shared 16 MB
+    blocks instead of creating per-mesh resources: mapped UPLOAD staging blocks (256-byte aligned
+    ranges, non-temporal `wc_memcpy` + `sfence`) and separate DEFAULT-heap vertex/index arena
+    blocks (`VxUploadArena`, 256-byte aligned ranges, one COPY_DEST -> VERTEX_AND_CONSTANT_BUFFER
+    / INDEX_BUFFER transition per block in `upload_end`). `VxMesh` stores `vb_off`/`ib_off` plus
+    refcounted `vb_owner`/`ib_owner`; draw/shadow/still/PT-cache paths add the offsets (PT cache
+    transitions each distinct shared source buffer once). Arena blocks persist until the last
+    mesh referencing them is destroyed (or `release_app`); standalone non-batched meshes keep
+    their own buffers. Java CardyCraft release numbers (`--release --opt 3 --lto thin`):
+    r4 upload 55 ms (was 236 ms batched / 179 ms pre-Slice-2), r6 122 ms (was 496 / 359 ms),
+    with still PNGs byte-identical. Texarray staging still uses `batch_temp_res`.
 
 ## Blood API (`namespace gpu`)
 
@@ -327,20 +389,28 @@ source SHA-256 header); commit regenerated `.inc`.
 
 ## Known gaps
 
-- **PT:** stills only; 5-pass a-trous denoise (no OIDN/ML/temporal reuse); TLAS per still, BLAS
-  cache flushed on any mesh upload/destroy; per-still RGBA32F acc + guides + ping-pong (5 x 16
-  B/px); no DOF/tilt-shift, FX emitters, micro-PBR normals, underwater fog or cloud shadows;
-  lens-flare occlusion reads empty PT depth; water/glass Fresnel + straight transmission with
-  transparent shadows (no refraction bending/Beer-Lambert/caustics/foam); 14-step single-scatter
-  cloud slab; mist ray only `dir.y < 0.03`.
+- **PT:** stills only; 5-pass à-trous denoise (no OIDN/ML/temporal reuse). TLAS is rebuilt each
+  still (its buffer/scratch/instances capacity-cached and reused); per-mesh BLAS reused across
+  stills, incremental re-copy/re-build only for changed slot generations when the mesh layout is
+  unchanged, full flush on layout change; direct-from-raster-buffer BLAS deferred (shared arena
+  blocks keep the unified VB/IB cache needed by `fetch_tri`). RGBA32F acc + guides + ping-pong
+  (5 x 16 B/px) cached per (width,height) and reused across same-size stills (released on size
+  change/resize/mesh-revision AS change/app destroy). Local point lights sample one stochastic
+  light at the primary hit only (no local NEE on indirect bounces); indirect misses skip the
+  cloud slab and use a cheap analytic cloud-lit blend. No DOF/tilt-shift, FX emitters, micro-PBR
+  normals, underwater fog or cloud shadows; lens-flare occlusion reads empty PT depth;
+  water/glass Fresnel + straight transmission with transparent shadows (no refraction
+  bending/Beer-Lambert/caustics/foam); 14-step single-scatter cloud slab on primary misses only;
+  mist ray only `dir.y < 0.03`.
 - **Raster:** single 2048² sun cascade (3x3 PCF, no PCSS/cascades/cloud shadows, god rays not
   cloud-occluded); hash stars, single moon disc; linear fog; screen-space water only (no planar
   mirror/wave displacement); binary cutout; particles composite after DOF; translucent sorted
   per draw/chunk.
-- **Resources/device:** no MSAA, static anisotropic sampler; synchronous create-per-mesh
-  uploads (no ring/suballocation; batch API amortizes the fence wait); fixed mesh/array tables;
-  destroy waits GPU idle; no device-removed recovery; 8-bit swapchain only; vsync via DXGI
-  without runtime toggle; one app per device (`VX_MAX_APPS = 8`).
+- **Resources/device:** no MSAA, static anisotropic sampler; non-batched mesh uploads still
+  create per-mesh resources (batched uploads use 16 MB arena blocks, no cross-batch arena reuse
+  beyond live meshes); fixed mesh/array tables; destroy waits GPU idle; no device-removed
+  recovery; 8-bit swapchain only; vsync via DXGI without runtime toggle; one app per device
+  (`VX_MAX_APPS = 8`).
 - **UI/output:** 1024² atlas, 16384 verts/draw, no scissor/rotation/gradients, CPU rounded
   corners, no kerning/shaping/bidi, physical pixels only, `last_frame_gpu_ms` reserved; still
   targets per call, 8-bit RGBA readback, 8192 max edge. No EXR/16-bit, AgX, TAA, LabPBR/normal

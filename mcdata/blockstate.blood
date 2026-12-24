@@ -5,6 +5,14 @@ priv struct VariantEntry {
     key: str,
     properties: Vec<Property>,
     model: ModelRef,
+    rot: ModelRot,
+}
+
+/// One resolved blockstate model reference together with its variant/apply rotation.
+@derive(Eq, Show)
+pub struct ResolvedModel {
+    pub model: ModelRef,
+    pub rot: ModelRot,
 }
 
 priv enum Condition {
@@ -16,6 +24,7 @@ priv enum Condition {
 priv struct MultipartPart {
     when: Option<Condition>,
     model: ModelRef,
+    rot: ModelRot,
 }
 
 priv struct BlockstateDef {
@@ -211,6 +220,41 @@ priv fn extract_model_ref(v: std.json.Value) -> Option<ModelRef> {
     }
 }
 
+/// Parses a variant/apply rotation: `"x"`, `"y"`, `"z"` (degrees, multiples of 90) and
+/// `"uvlock"` (bool). Strings and nulls have no rotation; weighted-variant arrays use the
+/// first entry, matching `extract_model_ref`.
+priv fn parse_model_rot(v: std.json.Value) -> ModelRot {
+    match v {
+        .Object { .. } => {
+            let x: i64 = match v.get_view("x") {
+                .Some(xv) => xv.as_i64() ?? 0i64,
+                .None => 0i64,
+            }
+            let y: i64 = match v.get_view("y") {
+                .Some(yv) => yv.as_i64() ?? 0i64,
+                .None => 0i64,
+            }
+            let z: i64 = match v.get_view("z") {
+                .Some(zv) => zv.as_i64() ?? 0i64,
+                .None => 0i64,
+            }
+            let uvlock: bool = match v.get_view("uvlock") {
+                .Some(uv) => uv.as_bool() ?? false,
+                .None => false,
+            }
+            ModelRot.new(x, y, z, uvlock)
+        },
+        .List { items } => {
+            if items.len() == 0u64 {
+                ModelRot.none()
+            } else {
+                parse_model_rot(items.get(0u64))
+            }
+        },
+        .Str { .. } | .Null | .Bool { .. } | .Number { .. } => ModelRot.none(),
+    }
+}
+
 priv fn parse_blockstate(bytes: [u8]) -> Option<BlockstateDef> {
     let doc: std.json.Value = std.json.Value.parse_bytes(bytes) catch {
         std.json.Bad { .. } => return .None,
@@ -228,12 +272,14 @@ priv fn parse_blockstate(bytes: [u8]) -> Option<BlockstateDef> {
                     while i < n {
                         let props = parse_properties(keys.get(i))
                         let canonical = properties_key(props.view_of())
-                        match extract_model_ref(values.get(i)) {
+                        let entry_val = values.get(i)
+                        match extract_model_ref(entry_val) {
                             .Some(model) => {
                                 variants.push(VariantEntry {
                                     key: canonical,
                                     properties: props,
                                     model: model,
+                                    rot: parse_model_rot(entry_val),
                                 })
                             },
                             .None => {}
@@ -259,17 +305,18 @@ priv fn parse_blockstate(bytes: [u8]) -> Option<BlockstateDef> {
                             .Some(av) => {
                                 match extract_model_ref(av) {
                                     .Some(model) => {
+                                        let rot = parse_model_rot(av)
                                         match item.get_view("when") {
                                             .Some(wv) => {
                                                 match parse_condition(wv) {
                                                     .Some(cond) => {
-                                                        multipart.push(MultipartPart { when: Option.Some(cond), model: model })
+                                                        multipart.push(MultipartPart { when: Option.Some(cond), model: model, rot: rot })
                                                     },
                                                     .None => {}
                                                 }
                                             },
                                             .None => {
-                                                multipart.push(MultipartPart { when: Option.None, model: model })
+                                                multipart.push(MultipartPart { when: Option.None, model: model, rot: rot })
                                             },
                                         }
                                     },
@@ -295,8 +342,8 @@ priv fn clone_model(model: ModelRef) -> ModelRef {
 
 /// All model parts selected by a blockstate: one variant model, or every matching multipart
 /// part's first model. Falls back to the `""` variant when present, else returns empty.
-priv fn BlockstateDef.resolve_all(def: BlockstateDef, state: BlockState) -> Vec<ModelRef> {
-    let out: Vec<ModelRef> = []
+priv fn BlockstateDef.resolve_all(def: BlockstateDef, state: BlockState) -> Vec<ResolvedModel> {
+    let out: Vec<ResolvedModel> = []
     if def.is_multipart {
         for part in def.multipart {
             let applies: bool = match part.when {
@@ -304,7 +351,7 @@ priv fn BlockstateDef.resolve_all(def: BlockstateDef, state: BlockState) -> Vec<
                 .None => true,
             }
             if applies {
-                out.push(clone_model(part.model))
+                out.push(ResolvedModel { model: clone_model(part.model), rot: part.rot })
             }
         }
         return out
@@ -314,7 +361,7 @@ priv fn BlockstateDef.resolve_all(def: BlockstateDef, state: BlockState) -> Vec<
     while i < def.variants.view_of().len() {
         let v = def.variants.view_of()[i]
         if v.key == target {
-            out.push(clone_model(v.model))
+            out.push(ResolvedModel { model: clone_model(v.model), rot: v.rot })
             return out
         }
         i += 1u64
@@ -323,7 +370,7 @@ priv fn BlockstateDef.resolve_all(def: BlockstateDef, state: BlockState) -> Vec<
     while j < def.variants.view_of().len() {
         let v = def.variants.view_of()[j]
         if v.key.len() == 0u64 {
-            out.push(clone_model(v.model))
+            out.push(ResolvedModel { model: clone_model(v.model), rot: v.rot })
             return out
         }
         j += 1u64
@@ -348,16 +395,17 @@ priv fn ensure_blockstate_cached(
     key
 }
 
-/// Resolves every model part for `state`. Missing blockstate JSON returns an empty list;
-/// unmatched variants fall back to `""`, then to the block-named model `block/<path>`.
-pub fn resolve_models(pack: Pack, state: BlockState) -> Vec<ModelRef> needs { std.sys.Fs } {
+/// Resolves every model part for `state`, including variant/multipart rotation and `uvlock`.
+/// Missing blockstate JSON returns an empty list; unmatched variants fall back to `""`, then to
+/// the block-named model `block/<path>` (with no rotation).
+pub fn resolve_model_entries(pack: Pack, state: BlockState) -> Vec<ResolvedModel> needs { std.sys.Fs } {
     let cache = BakeCache.new()
-    resolve_models_cached(pack, state, mut cache)
+    resolve_model_entries_cached(pack, state, mut cache)
 }
 
-pub fn resolve_models_cached(
+pub fn resolve_model_entries_cached(
     pack: Pack, state: BlockState, mut cache: BakeCache,
-) -> Vec<ModelRef> needs { std.sys.Fs } {
+) -> Vec<ResolvedModel> needs { std.sys.Fs } {
     let (ns, path) = split_name(state.name)
     let key = ensure_blockstate_cached(pack, mut cache, ns, path)
     match cache.blockstates.get_view(key) {
@@ -369,14 +417,33 @@ pub fn resolve_models_cached(
                         return out
                     }
                 },
-                .None => return Vec.new<ModelRef>(),
+                .None => return Vec.new<ResolvedModel>(),
             }
         },
-        .None => return Vec.new<ModelRef>(),
+        .None => return Vec.new<ResolvedModel>(),
     }
-    let fallback: Vec<ModelRef> = []
-    fallback.push(ModelRef { ns: ns, path: "block/${path}" })
+    let fallback: Vec<ResolvedModel> = []
+    fallback.push(ResolvedModel { model: ModelRef { ns: ns, path: "block/${path}" }, rot: ModelRot.none() })
     fallback
+}
+
+/// Resolves every model part for `state` as plain model refs (rotations omitted). Missing
+/// blockstate JSON returns an empty list; unmatched variants fall back to `""`, then to the
+/// block-named model `block/<path>`.
+pub fn resolve_models(pack: Pack, state: BlockState) -> Vec<ModelRef> needs { std.sys.Fs } {
+    let cache = BakeCache.new()
+    resolve_models_cached(pack, state, mut cache)
+}
+
+pub fn resolve_models_cached(
+    pack: Pack, state: BlockState, mut cache: BakeCache,
+) -> Vec<ModelRef> needs { std.sys.Fs } {
+    let entries = resolve_model_entries_cached(pack, state, mut cache)
+    let out: Vec<ModelRef> = Vec.with_capacity<ModelRef>(entries.len())
+    for e in entries.view_of() {
+        out.push(clone_model(e.model))
+    }
+    out
 }
 
 /// Resolves the primary model reference for `state`. Returns `.None` when no blockstate JSON
@@ -446,7 +513,7 @@ priv fn bake_state_compute_cached(
     let (ns, path) = split_name(state.name)
     let key = ensure_blockstate_cached(pack, mut cache, ns, path)
     let found_def: bool = false
-    let models: Vec<ModelRef> = Vec.new<ModelRef>()
+    let models: Vec<ResolvedModel> = Vec.new<ResolvedModel>()
     match cache.blockstates.get_view(key) {
         .Some(entry) => {
             match entry {
@@ -475,11 +542,13 @@ priv fn bake_state_compute_cached(
     } else {
         let i: u64 = 0u64
         while i < models.len() {
-            let m = clone_model(models.view_of()[i])
+            let entry = models.view_of()[i]
+            let m = clone_model(entry.model)
+            let rot = entry.rot
             if same_model(m, fallback_ref) {
                 fallback_tried = true
             }
-            if append_model_cached(pack, m, mut cache, mut quads) {
+            if append_model_rotated_cached(pack, m, rot, mut cache, mut quads) {
                 baked_any = true
             }
             i += 1u64

@@ -69,6 +69,44 @@ pub fn ModelRef.canonical(model: ModelRef) -> str {
     "${model.ns}:${model.path}"
 }
 
+/// Blockstate model rotation in quarter-turn degrees (always normalized to 0/90/180/270)
+/// plus vanilla `uvlock`. Applied around the block center (0.5, 0.5, 0.5 in block units):
+/// first `x` around +X (right-handed, matches vanilla `BlockModelRotation`; `x=90` maps up to
+/// south), then `-y` around +Y (right-handed; vanilla `y=90` maps north to east), then `z`
+/// around +Z (right-handed; vanilla Java blockstates only use x/y, `z` is a compatible
+/// extension). Face ids, cullfaces and normals follow the rotated directions.
+@derive(Eq, Show, Copy)
+pub struct ModelRot {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub uvlock: bool,
+}
+
+pub fn ModelRot.none() -> ModelRot {
+    ModelRot { x: 0i32, y: 0i32, z: 0i32, uvlock: false }
+}
+
+/// Normalizes an arbitrary degree value to the nearest quarter turn (0/90/180/270).
+pub fn normalize_rotation_degrees(deg: i64) -> i32 {
+    let r: i64 = ((deg % 360i64) + 360i64) % 360i64
+    let q: i64 = ((r + 45i64) / 90i64) % 4i64
+    (q * 90i64).to_i32()
+}
+
+pub fn ModelRot.new(x: i64, y: i64, z: i64, uvlock: bool) -> ModelRot {
+    ModelRot {
+        x: normalize_rotation_degrees(x),
+        y: normalize_rotation_degrees(y),
+        z: normalize_rotation_degrees(z),
+        uvlock: uvlock,
+    }
+}
+
+pub fn ModelRot.is_identity(rot: ModelRot) -> bool {
+    rot.x == 0i32 && rot.y == 0i32 && rot.z == 0i32
+}
+
 /// One baked face: four outward-CCW vertices, outward normal, normalized UVs, texture name
 /// (minecraft namespace stripped), cullface face id and tint index.
 pub struct BakedQuad {
@@ -94,6 +132,7 @@ pub struct BakeCache {
     priv blockstates: Map<str, Option<BlockstateDef>>,
     priv raw_models: Map<str, Option<RawModel>>,
     priv baked_models: Map<str, Option<BakedModel>>,
+    priv rotated_models: Map<str, Option<BakedModel>>,
     priv baked_states: Map<str, Option<BakedModel>>,
 }
 
@@ -102,6 +141,7 @@ pub fn BakeCache.new() -> BakeCache {
         blockstates: Map.new<str, Option<BlockstateDef>>(),
         raw_models: Map.new<str, Option<RawModel>>(),
         baked_models: Map.new<str, Option<BakedModel>>(),
+        rotated_models: Map.new<str, Option<BakedModel>>(),
         baked_states: Map.new<str, Option<BakedModel>>(),
     }
 }
@@ -116,6 +156,10 @@ pub fn BakeCache.cached_raw_model_count(cache: BakeCache) -> u64 {
 
 pub fn BakeCache.cached_model_count(cache: BakeCache) -> u64 {
     cache.baked_models.len()
+}
+
+pub fn BakeCache.cached_rotated_model_count(cache: BakeCache) -> u64 {
+    cache.rotated_models.len()
 }
 
 pub fn BakeCache.cached_state_count(cache: BakeCache) -> u64 {
@@ -144,6 +188,7 @@ priv struct RawRotation {
     origin: [f32; 3],
     axis: u8,
     angle: f32,
+    rescale: bool,
 }
 
 priv struct RawElementFace {
@@ -244,7 +289,11 @@ priv fn parse_rotation(v: std.json.Value) -> Option<RawRotation> {
         .Some(vv) => (vv.as_f64() ?? 0.0f64).to_f32(),
         .None => 0.0f32,
     }
-    .Some(RawRotation { origin: origin, axis: axis, angle: angle })
+    let rescale: bool = match v.get_view("rescale") {
+        .Some(rv) => rv.as_bool() ?? false,
+        .None => false,
+    }
+    .Some(RawRotation { origin: origin, axis: axis, angle: angle, rescale: rescale })
 }
 
 priv fn parse_raw_face(face: u8, v: std.json.Value) -> Option<RawElementFace> {
@@ -499,6 +548,66 @@ priv fn append_model_cached(
         },
         .None => false,
     }
+}
+
+/// Appends clones of `model_ref`'s baked quads after applying blockstate rotation `rot`.
+/// Rotated models are memoized in `cache` keyed by (model ref, rotation, uvlock), so states
+/// that share a model + rotation (log/stairs/furnace variants) reuse one rotated quad set.
+pub fn append_model_rotated_cached(
+    pack: Pack, model_ref: ModelRef, rot: ModelRot, mut cache: BakeCache, mut quads: Vec<BakedQuad>,
+) -> bool needs { std.sys.Fs } {
+    if ModelRot.is_identity(rot) {
+        return append_model_cached(pack, model_ref, mut cache, mut quads)
+    }
+    let lock_key: str = if rot.uvlock { "uv" } else { "plain" }
+    let rot_key = "${model_ref.canonical()}|${rot.x},${rot.y},${rot.z},${lock_key}"
+    match cache.rotated_models.get_view(rot_key) {
+        .Some(entry) => {
+            match entry {
+                .Some(bm) => {
+                    for q in bm.quads.view_of() {
+                        quads.push(clone_quad(q))
+                    }
+                    return true
+                },
+                .None => return false,
+            }
+        },
+        .None => {}
+    }
+    if !ensure_baked_model(pack, model_ref, mut cache) {
+        cache.rotated_models.insert(rot_key, Option.None)
+        return false
+    }
+    let base_key = model_ref.canonical()
+    let found: bool = false
+    let rotated_quads: Vec<BakedQuad> = []
+    match cache.baked_models.get_view(base_key) {
+        .Some(entry) => {
+            match entry {
+                .Some(bm) => {
+                    found = true
+                    for q in bm.quads.view_of() {
+                        rotated_quads.push(rotate_baked_quad(q, rot))
+                    }
+                },
+                .None => {}
+            }
+        },
+        .None => {}
+    }
+    if !found {
+        cache.rotated_models.insert(rot_key, Option.None)
+        return false
+    }
+    // Clone into the caller first, then move the owned quads into the cache.
+    let stored: Vec<BakedQuad> = Vec.with_capacity<BakedQuad>(rotated_quads.len())
+    for q in rotated_quads.view_of() {
+        quads.push(clone_quad(q))
+        stored.push(clone_quad(q))
+    }
+    cache.rotated_models.insert(rot_key, Option.Some(BakedModel { quads: stored }))
+    true
 }
 
 /// Populates the model cache for `model_ref`; returns true when the root model exists and
@@ -798,8 +907,45 @@ priv fn rotate_vector(v: [f32; 3], axis: u8, angle_deg: f32) -> [f32; 3] {
     }
 }
 
+priv fn absf(x: f32) -> f32 {
+    if x < 0.0f32 { -x } else { x }
+}
+
+priv fn max2f(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+
+/// Vanilla `BlockElement` rescale factor for one local axis: scale the axis unit vector by the
+/// element rotation matrix and use `1 / max(|x|, |y|, |z|)` (for the valid +/-45 degree range
+/// this equals `1 / cos(angle)` on the two axes perpendicular to the rotation axis, and 1 on
+/// the rotation axis / for 90-degree multiples).
+priv fn element_rescale_factor(rot: RawRotation, axis: u8) -> f32 {
+    if !rot.rescale || rot.angle == 0.0f32 {
+        return 1.0f32
+    }
+    let e: [f32; 3] = if axis == 0u8 {
+        [1.0f32, 0.0f32, 0.0f32]
+    } else if axis == 1u8 {
+        [0.0f32, 1.0f32, 0.0f32]
+    } else {
+        [0.0f32, 0.0f32, 1.0f32]
+    }
+    let t = rotate_vector(e, rot.axis, rot.angle)
+    let m = max2f(absf(t[0]), max2f(absf(t[1]), absf(t[2])))
+    if m <= 0.000001f32 { 1.0f32 } else { 1.0f32 / m }
+}
+
+/// Rotates a model-space point around the element rotation origin. With `rescale: true` the
+/// local axes are scaled before rotation per vanilla (`R * S`), matching block/cross plants.
 priv fn rotate_point(p: [f32; 3], rot: RawRotation) -> [f32; 3] {
-    let rel: [f32; 3] = [p[0] - rot.origin[0], p[1] - rot.origin[1], p[2] - rot.origin[2]]
+    let sx = element_rescale_factor(rot, 0u8)
+    let sy = element_rescale_factor(rot, 1u8)
+    let sz = element_rescale_factor(rot, 2u8)
+    let rel: [f32; 3] = [
+        (p[0] - rot.origin[0]) * sx,
+        (p[1] - rot.origin[1]) * sy,
+        (p[2] - rot.origin[2]) * sz,
+    ]
     let rv = rotate_vector(rel, rot.axis, rot.angle)
     [rv[0] + rot.origin[0], rv[1] + rot.origin[1], rv[2] + rot.origin[2]]
 }
@@ -887,5 +1033,251 @@ priv fn bake_element(
             tintindex: f.tintindex,
             uv_rotation: f.rotation,
         })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Blockstate model rotation (x / y / z quarter turns + uvlock)
+// ---------------------------------------------------------------------------
+
+@derive(Copy)
+priv struct RotMat {
+    m: [i32; 9],
+}
+
+priv fn rotmat_identity() -> RotMat {
+    RotMat { m: [1i32, 0i32, 0i32, 0i32, 1i32, 0i32, 0i32, 0i32, 1i32] }
+}
+
+/// Right-handed rotation around +X by `q` quarter turns (+90 maps +Y to +Z / south).
+priv fn rotmat_x(q: i32) -> RotMat {
+    let a: i32 = ((q % 4i32) + 4i32) % 4i32
+    if a == 0i32 {
+        rotmat_identity()
+    } else if a == 1i32 {
+        RotMat { m: [1i32, 0i32, 0i32, 0i32, 0i32, -1i32, 0i32, 1i32, 0i32] }
+    } else if a == 2i32 {
+        RotMat { m: [1i32, 0i32, 0i32, 0i32, -1i32, 0i32, 0i32, 0i32, -1i32] }
+    } else {
+        RotMat { m: [1i32, 0i32, 0i32, 0i32, 0i32, 1i32, 0i32, -1i32, 0i32] }
+    }
+}
+
+/// Right-handed rotation around +Y by `q` quarter turns (+90 maps +Z to +X).
+priv fn rotmat_y(q: i32) -> RotMat {
+    let a: i32 = ((q % 4i32) + 4i32) % 4i32
+    if a == 0i32 {
+        rotmat_identity()
+    } else if a == 1i32 {
+        RotMat { m: [0i32, 0i32, 1i32, 0i32, 1i32, 0i32, -1i32, 0i32, 0i32] }
+    } else if a == 2i32 {
+        RotMat { m: [-1i32, 0i32, 0i32, 0i32, 1i32, 0i32, 0i32, 0i32, -1i32] }
+    } else {
+        RotMat { m: [0i32, 0i32, -1i32, 0i32, 1i32, 0i32, 1i32, 0i32, 0i32] }
+    }
+}
+
+/// Right-handed rotation around +Z by `q` quarter turns (+90 maps +X to +Y).
+priv fn rotmat_z(q: i32) -> RotMat {
+    let a: i32 = ((q % 4i32) + 4i32) % 4i32
+    if a == 0i32 {
+        rotmat_identity()
+    } else if a == 1i32 {
+        RotMat { m: [0i32, -1i32, 0i32, 1i32, 0i32, 0i32, 0i32, 0i32, 1i32] }
+    } else if a == 2i32 {
+        RotMat { m: [-1i32, 0i32, 0i32, 0i32, -1i32, 0i32, 0i32, 0i32, 1i32] }
+    } else {
+        RotMat { m: [0i32, 1i32, 0i32, -1i32, 0i32, 0i32, 0i32, 0i32, 1i32] }
+    }
+}
+
+/// Matrix product `a * b` (apply `b` first, then `a`).
+priv fn rotmat_mul(a: RotMat, b: RotMat) -> RotMat {
+    let out: [i32; 9] = [0i32; 9]
+    let i: u64 = 0u64
+    while i < 3u64 {
+        let j: u64 = 0u64
+        while j < 3u64 {
+            let s: i32 = a.m[i * 3u64] * b.m[j] + a.m[i * 3u64 + 1u64] * b.m[3u64 + j] + a.m[i * 3u64 + 2u64] * b.m[6u64 + j]
+            out[i * 3u64 + j] = s
+            j += 1u64
+        }
+        i += 1u64
+    }
+    RotMat { m: out }
+}
+
+/// Composite blockstate rotation: apply Rx(+x), then Ry(-y), then Rz(+z).
+priv fn block_rot_matrix(rot: ModelRot) -> RotMat {
+    let rx = rotmat_x(rot.x / 90i32)
+    let ry = rotmat_y(-(rot.y / 90i32))
+    let rz = rotmat_z(rot.z / 90i32)
+    rotmat_mul(rz, rotmat_mul(ry, rx))
+}
+
+priv fn rotmat_apply_vec(m: RotMat, v: [i32; 3]) -> [i32; 3] {
+    [
+        m.m[0u64] * v[0u64] + m.m[1u64] * v[1u64] + m.m[2u64] * v[2u64],
+        m.m[3u64] * v[0u64] + m.m[4u64] * v[1u64] + m.m[5u64] * v[2u64],
+        m.m[6u64] * v[0u64] + m.m[7u64] * v[1u64] + m.m[8u64] * v[2u64],
+    ]
+}
+
+priv fn face_axis_vector(face: u8) -> [i32; 3] {
+    if face == FACE_DOWN {
+        [0i32, -1i32, 0i32]
+    } else if face == FACE_UP {
+        [0i32, 1i32, 0i32]
+    } else if face == FACE_NORTH {
+        [0i32, 0i32, -1i32]
+    } else if face == FACE_SOUTH {
+        [0i32, 0i32, 1i32]
+    } else if face == FACE_WEST {
+        [-1i32, 0i32, 0i32]
+    } else {
+        [1i32, 0i32, 0i32]
+    }
+}
+
+priv fn face_from_axis_vector(v: [i32; 3]) -> u8 {
+    if v[1u64] < 0i32 {
+        FACE_DOWN
+    } else if v[1u64] > 0i32 {
+        FACE_UP
+    } else if v[2u64] < 0i32 {
+        FACE_NORTH
+    } else if v[2u64] > 0i32 {
+        FACE_SOUTH
+    } else if v[0u64] < 0i32 {
+        FACE_WEST
+    } else {
+        FACE_EAST
+    }
+}
+
+priv fn rotate_face(face: u8, m: RotMat) -> u8 {
+    face_from_axis_vector(rotmat_apply_vec(m, face_axis_vector(face)))
+}
+
+/// Canonical texture U direction in model space for each face (matches `default_uv_rect`).
+priv fn face_uv_u(face: u8) -> [i32; 3] {
+    if face == FACE_NORTH {
+        [-1i32, 0i32, 0i32]
+    } else if face == FACE_WEST {
+        [0i32, 0i32, 1i32]
+    } else if face == FACE_EAST {
+        [0i32, 0i32, -1i32]
+    } else {
+        [1i32, 0i32, 0i32]
+    }
+}
+
+/// Canonical texture V direction (increasing V / downward in texture space) in model space.
+priv fn face_uv_v(face: u8) -> [i32; 3] {
+    if face == FACE_DOWN {
+        [0i32, 0i32, -1i32]
+    } else if face == FACE_UP {
+        [0i32, 0i32, 1i32]
+    } else {
+        [0i32, -1i32, 0i32]
+    }
+}
+
+priv fn vec_dot_i(a: [i32; 3], b: [i32; 3]) -> i32 {
+    a[0u64] * b[0u64] + a[1u64] * b[1u64] + a[2u64] * b[2u64]
+}
+
+/// UV-lock counter rotation in degrees (0/90/180/270), using the same clockwise-in-UV-space
+/// convention as `rotate_uv` (`90` maps `(du, dv)` to `(-dv, du)`). Derived from vanilla's
+/// `AffineTransformations.setupUvLock` / `ModelRotation.reverse(face)` composition: the
+/// rotated canonical U axis expressed in the rotated face's canonical frame.
+priv fn uvlock_rotation_degrees(face: u8, m: RotMat) -> i32 {
+    let new_face = rotate_face(face, m)
+    let u_rot = rotmat_apply_vec(m, face_uv_u(face))
+    let cos_v: i32 = vec_dot_i(u_rot, face_uv_u(new_face))
+    let sin_v: i32 = vec_dot_i(u_rot, face_uv_v(new_face))
+    if cos_v == 1i32 {
+        0i32
+    } else if sin_v == 1i32 {
+        90i32
+    } else if cos_v == -1i32 {
+        180i32
+    } else if sin_v == -1i32 {
+        270i32
+    } else {
+        0i32
+    }
+}
+
+/// Rotates normalized UVs around the texture center (0.5, 0.5) by 0/90/180/270 degrees.
+priv fn rotate_uv_locked(u: f32, v: f32, deg: i32) -> (f32, f32) {
+    if deg == 0i32 {
+        return (u, v)
+    }
+    let du: f32 = u - 0.5f32
+    let dv: f32 = v - 0.5f32
+    if deg == 90i32 {
+        (0.5f32 - dv, 0.5f32 + du)
+    } else if deg == 180i32 {
+        (0.5f32 - du, 0.5f32 - dv)
+    } else if deg == 270i32 {
+        (0.5f32 + dv, 0.5f32 - du)
+    } else {
+        (u, v)
+    }
+}
+
+/// Applies a blockstate rotation to one baked quad. Positions and normals rotate around the
+/// block center (0.5, 0.5, 0.5); the face id and cullface rotate with the quad's direction so
+/// culling/AO stay correct. With `uvlock` true the UVs are counter-rotated around the texture
+/// center so textures stay aligned to world axes; otherwise UVs stay attached to vertices.
+pub fn rotate_baked_quad(q: BakedQuad, rot: ModelRot) -> BakedQuad {
+    let m = block_rot_matrix(rot)
+    let positions: [f32; 12] = [0.0f32; 12]
+    let uv: [f32; 8] = [0.0f32; 8]
+    let vi: u64 = 0u64
+    while vi < 4u64 {
+        let px: f32 = q.positions[vi * 3u64] - 0.5f32
+        let py: f32 = q.positions[vi * 3u64 + 1u64] - 0.5f32
+        let pz: f32 = q.positions[vi * 3u64 + 2u64] - 0.5f32
+        positions[vi * 3u64] = m.m[0u64].to_f32() * px + m.m[1u64].to_f32() * py + m.m[2u64].to_f32() * pz + 0.5f32
+        positions[vi * 3u64 + 1u64] = m.m[3u64].to_f32() * px + m.m[4u64].to_f32() * py + m.m[5u64].to_f32() * pz + 0.5f32
+        positions[vi * 3u64 + 2u64] = m.m[6u64].to_f32() * px + m.m[7u64].to_f32() * py + m.m[8u64].to_f32() * pz + 0.5f32
+        uv[vi * 2u64] = q.uv[vi * 2u64]
+        uv[vi * 2u64 + 1u64] = q.uv[vi * 2u64 + 1u64]
+        vi += 1u64
+    }
+    let n = q.normal
+    let normal: [f32; 3] = [
+        m.m[0u64].to_f32() * n[0u64] + m.m[1u64].to_f32() * n[1u64] + m.m[2u64].to_f32() * n[2u64],
+        m.m[3u64].to_f32() * n[0u64] + m.m[4u64].to_f32() * n[1u64] + m.m[5u64].to_f32() * n[2u64],
+        m.m[6u64].to_f32() * n[0u64] + m.m[7u64].to_f32() * n[1u64] + m.m[8u64].to_f32() * n[2u64],
+    ]
+    let new_face: u8 = rotate_face(q.face, m)
+    let new_cull: Option<u8> = match q.cullface {
+        .Some(cf) => Option.Some(rotate_face(cf, m)),
+        .None => Option.None,
+    }
+    if rot.uvlock {
+        let deg = uvlock_rotation_degrees(q.face, m)
+        if deg != 0i32 {
+            let ui: u64 = 0u64
+            while ui < 4u64 {
+                let (nu, nv) = rotate_uv_locked(uv[ui * 2u64], uv[ui * 2u64 + 1u64], deg)
+                uv[ui * 2u64] = nu
+                uv[ui * 2u64 + 1u64] = nv
+                ui += 1u64
+            }
+        }
+    }
+    BakedQuad {
+        positions: positions,
+        normal: normal,
+        face: new_face,
+        cullface: new_cull,
+        uv: uv,
+        texture: q.texture.clone(),
+        tintindex: q.tintindex,
+        uv_rotation: q.uv_rotation,
     }
 }

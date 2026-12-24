@@ -16,6 +16,7 @@
 #include "pathtrace_resolve_dxil.inc"
 #include "pt_denoise_dxil.inc"
 #include <math.h>
+#include <emmintrin.h>
 
 _Static_assert(sizeof(VxAdapterInfo) == 144u, "VxAdapterInfo ABI size");
 _Static_assert(offsetof(VxAdapterInfo, name) == 16u, "VxAdapterInfo.name offset");
@@ -2261,10 +2262,10 @@ static bool create_pt_pipeline(VxApp *a) {
     hg.ClosestHitShaderImport = L"ClosestHit";
     hg.IntersectionShaderImport = NULL;
     D3D12_RAYTRACING_SHADER_CONFIG sc;
-    sc.MaxPayloadSizeInBytes = 48u; // sizeof(Payload) in pathtrace.hlsl
+    sc.MaxPayloadSizeInBytes = 72u; // sizeof(Payload) in pathtrace.hlsl (iterative RayGen loop)
     sc.MaxAttributeSizeInBytes = 8u; // 2 floats (barycentrics)
     D3D12_RAYTRACING_PIPELINE_CONFIG pc;
-    pc.MaxTraceRecursionDepth = 8u; // primary + up to 4 bounces + 1 shadow ray
+    pc.MaxTraceRecursionDepth = 2u; // RayGen -> hit (ClosestHit/Miss) or RayGen -> shadow AnyHit
     D3D12_GLOBAL_ROOT_SIGNATURE grs;
     grs.pGlobalRootSignature = a->pt_global_rs;
     LPCWSTR assoc_exports[4] = { L"RayGen", L"Miss", L"ClosestHit", L"AnyHit" };
@@ -2384,7 +2385,48 @@ static void pt_blas_cache_release_all(VxApp *a) {
         }
         a->pt_blas_vc[i] = 0u;
         a->pt_blas_ic[i] = 0u;
+        a->pt_blas_gen[i] = 0u;
+        a->pt_cache_vc[i] = 0u;
+        a->pt_cache_ic[i] = 0u;
+        a->pt_cache_gen[i] = 0u;
     }
+}
+
+// Releases the per-resolution render targets (acc/guides/ping-pong) and the AS/instance buffers
+// cached in VxApp->pt_tgt. Caller must ensure the GPU is idle.
+static void pt_targets_release_geom(VxApp *a) {
+    VxPtTargets *t = &a->pt_tgt;
+    COM_RELEASE(t->acc);
+    COM_RELEASE(t->guide0);
+    COM_RELEASE(t->guide1);
+    COM_RELEASE(t->dn_a);
+    COM_RELEASE(t->dn_b);
+    t->acc_state = D3D12_RESOURCE_STATE_COMMON;
+    t->guide0_state = D3D12_RESOURCE_STATE_COMMON;
+    t->guide1_state = D3D12_RESOURCE_STATE_COMMON;
+    t->dna_state = D3D12_RESOURCE_STATE_COMMON;
+    t->dnb_state = D3D12_RESOURCE_STATE_COMMON;
+    t->has_dn = false;
+    t->w = 0u;
+    t->h = 0u;
+}
+
+static void pt_targets_release_as(VxApp *a) {
+    VxPtTargets *t = &a->pt_tgt;
+    COM_RELEASE(t->tlas);
+    COM_RELEASE(t->scratch);
+    COM_RELEASE(t->instances);
+    COM_RELEASE(t->records);
+    t->tlas_cap = 0u;
+    t->scratch_cap = 0u;
+    t->inst_cap = 0u;
+    t->rec_cap = 0u;
+    t->mesh_rev = 0u;
+}
+
+static void pt_targets_release(VxApp *a) {
+    pt_targets_release_geom(a);
+    pt_targets_release_as(a);
 }
 
 static void pt_release(VxApp *a) {
@@ -2396,6 +2438,7 @@ static void pt_release(VxApp *a) {
     COM_RELEASE(a->pt_denoise_rs);
     COM_RELEASE(a->pt_denoise_pso);
     pt_blas_cache_release_all(a);
+    pt_targets_release(a);
     COM_RELEASE(a->pt_heap);
     COM_RELEASE(a->pt_sbt);
     if (a->pt_cb && a->pt_cb_mapped) ID3D12Resource_Unmap(a->pt_cb, 0u, NULL);
@@ -2957,12 +3000,193 @@ static uint8_t srgb_encode_u8(float lin) {
 // queue, signal the shared fence and wait for it. Only valid between frames.
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Batched upload arenas: shared 16 MB DEFAULT-heap vertex / index arenas (suballocated at
+// 256-byte alignment, refcounted by live meshes) + per-batch 16 MB mapped UPLOAD staging blocks.
+// ---------------------------------------------------------------------------
+#define VX_ARENA_BLOCK_BYTES (16ull * 1024ull * 1024ull)
+
+struct VxUploadArena {
+    ID3D12Resource *res;
+    uint64_t size;
+    uint64_t used;
+    uint32_t refs;            // live meshes referencing this block
+    bool is_index;            // true = INDEX_BUFFER final state, false = VERTEX_AND_CONSTANT_BUFFER
+    bool need_transition;     // copies recorded in the open batch; transition COPY_DEST -> VB/IB in upload_end
+    VxUploadArena *next;      // app-wide list of live arena blocks
+};
+
+struct VxStagingBlock {
+    ID3D12Resource *res;
+    uint8_t *mapped;
+    uint64_t size;
+    uint64_t used;
+};
+
+// Copies into write-combined UPLOAD staging memory using non-temporal 16-byte stores (dst is
+// 256-byte aligned so every vector store is aligned); regular memcpy on WC memory is much
+// slower because it read-modify-writes partial cache lines. Call _mm_sfence before submitting.
+static void wc_memcpy(uint8_t *dst, const void *src, size_t n) {
+    const uint8_t *s = (const uint8_t *)src;
+    size_t i = 0u;
+    for (; i + 16u <= n; i += 16u) {
+        __m128i v = _mm_loadu_si128((const __m128i *)(const void *)(s + i));
+        _mm_stream_si128((__m128i *)(void *)(dst + i), v);
+    }
+    if (i < n) memcpy(dst + i, s + i, n - i);
+}
+
 static void batch_temp_release_all(VxApp *a) {
     if (!a) return;
     for (uint32_t i = 0u; i < a->batch_temp_count; i++) {
         COM_RELEASE(a->batch_temp_res[i]);
     }
     a->batch_temp_count = 0u;
+}
+
+static void batch_staging_release_all(VxApp *a) {
+    if (!a) return;
+    for (uint32_t i = 0u; i < a->batch_staging_count; i++) {
+        VxStagingBlock *b = &a->batch_staging[i];
+        if (b->res && b->mapped) ID3D12Resource_Unmap(b->res, 0u, NULL);
+        b->mapped = NULL;
+        COM_RELEASE(b->res);
+        b->size = 0u;
+        b->used = 0u;
+    }
+    a->batch_staging_count = 0u;
+    a->batch_staging_cur = 0u;
+}
+
+static void upload_batch_release_temp(VxApp *a) {
+    batch_temp_release_all(a);
+    batch_staging_release_all(a);
+    a->batch_cur_vb_arena = NULL;
+    a->batch_cur_ib_arena = NULL;
+}
+
+// Unlinks and frees one arena block (caller guarantees no live meshes reference it and the GPU
+// is idle, or it is a rollback of a just-created block with no recorded commands).
+static void arena_unlink_release(VxApp *a, VxUploadArena *ar) {
+    if (!a || !ar) return;
+    VxUploadArena **pp = &a->upload_arenas;
+    while (*pp && *pp != ar) pp = &(*pp)->next;
+    if (*pp == ar) *pp = ar->next;
+    if (a->batch_cur_vb_arena == ar) a->batch_cur_vb_arena = NULL;
+    if (a->batch_cur_ib_arena == ar) a->batch_cur_ib_arena = NULL;
+    COM_RELEASE(ar->res);
+    free(ar);
+}
+
+static VxUploadArena *arena_new(VxApp *a, bool is_index, uint64_t min_bytes) {
+    VxUploadArena *ar = (VxUploadArena *)calloc(1u, sizeof(*ar));
+    if (!ar) {
+        vx_set_error("upload arena allocation failed");
+        return NULL;
+    }
+    uint64_t sz = VX_ARENA_BLOCK_BYTES;
+    if (min_bytes > sz) sz = align_up_u64(min_bytes, 4096u);
+    ar->res = create_buffer_resource(a->device, D3D12_HEAP_TYPE_DEFAULT,
+                                     D3D12_RESOURCE_STATE_COPY_DEST, sz);
+    if (!ar->res) {
+        vx_set_error("upload arena buffer allocation (%llu bytes) failed", (unsigned long long)sz);
+        free(ar);
+        return NULL;
+    }
+    ar->size = sz;
+    ar->used = 0u;
+    ar->refs = 0u;
+    ar->is_index = is_index;
+    ar->need_transition = false;
+    ar->next = a->upload_arenas;
+    a->upload_arenas = ar;
+    return ar;
+}
+
+// Reserves a 256-byte-aligned range from the current arena block for this batch, allocating a
+// new block when the current one does not have room. Does not record any GPU command.
+static bool arena_reserve(VxApp *a, VxUploadArena **cur_ptr, bool is_index, uint64_t alloc_bytes,
+                          VxUploadArena **out_ar, uint64_t *out_off) {
+    alloc_bytes = align_up_u64(alloc_bytes, 256u);
+    VxUploadArena *ar = *cur_ptr;
+    if (ar) {
+        uint64_t off = align_up_u64(ar->used, 256u);
+        if (off + alloc_bytes <= ar->size) {
+            ar->used = off + alloc_bytes;
+            *out_ar = ar;
+            *out_off = off;
+            return true;
+        }
+    }
+    ar = arena_new(a, is_index, alloc_bytes);
+    if (!ar) return false;
+    ar->used = alloc_bytes; // starts at offset 0 (256-aligned)
+    *cur_ptr = ar;
+    *out_ar = ar;
+    *out_off = 0u;
+    return true;
+}
+
+static void arena_drop_ref(VxApp *a, VxUploadArena *ar) {
+    if (!a || !ar) return;
+    if (ar->refs > 0u) ar->refs--;
+    if (ar->refs == 0u) arena_unlink_release(a, ar);
+}
+
+// Reserves a 256-byte-aligned range in the open batch's mapped UPLOAD staging blocks. New
+// blocks are appended to a->batch_staging and released/unmapped at upload_end.
+static bool batch_staging_reserve(VxApp *a, uint64_t alloc_bytes, ID3D12Resource **out_res,
+                                  uint8_t **out_ptr, uint64_t *out_off) {
+    if (!a || !a->upload_cmd) return false;
+    alloc_bytes = align_up_u64(alloc_bytes, 256u);
+    if (alloc_bytes == 0u) return false;
+    if (a->batch_staging_count > 0u && a->batch_staging_cur < a->batch_staging_count) {
+        VxStagingBlock *cur = &a->batch_staging[a->batch_staging_cur];
+        uint64_t off = align_up_u64(cur->used, 256u);
+        if (off + alloc_bytes <= cur->size) {
+            cur->used = off + alloc_bytes;
+            *out_res = cur->res;
+            *out_ptr = cur->mapped + off;
+            *out_off = off;
+            return true;
+        }
+    }
+    if (a->batch_staging_count >= a->batch_staging_cap) {
+        uint32_t cap = a->batch_staging_cap ? a->batch_staging_cap * 2u : 4u;
+        VxStagingBlock *grown = (VxStagingBlock *)realloc(a->batch_staging, (size_t)cap * sizeof(*grown));
+        if (!grown) {
+            vx_set_error("upload batch staging block table allocation failed");
+            return false;
+        }
+        a->batch_staging = grown;
+        a->batch_staging_cap = cap;
+    }
+    uint64_t sz = VX_ARENA_BLOCK_BYTES;
+    if (alloc_bytes > sz) sz = align_up_u64(alloc_bytes, 4096u);
+    ID3D12Resource *res = create_buffer_resource(a->device, D3D12_HEAP_TYPE_UPLOAD,
+                                                 D3D12_RESOURCE_STATE_GENERIC_READ, sz);
+    if (!res) {
+        vx_set_error("upload batch staging block allocation (%llu bytes) failed", (unsigned long long)sz);
+        return false;
+    }
+    void *mapped = NULL;
+    HRESULT hr = ID3D12Resource_Map(res, 0u, NULL, &mapped);
+    if (FAILED(hr) || !mapped) {
+        vx_set_error("upload batch staging block Map failed (0x%08lX)", (unsigned long)hr);
+        COM_RELEASE(res);
+        return false;
+    }
+    uint32_t idx = a->batch_staging_count++;
+    VxStagingBlock *b = &a->batch_staging[idx];
+    b->res = res;
+    b->mapped = (uint8_t *)mapped;
+    b->size = sz;
+    b->used = alloc_bytes;
+    a->batch_staging_cur = idx;
+    *out_res = b->res;
+    *out_ptr = b->mapped;
+    *out_off = 0u;
+    return true;
 }
 
 // Ensures room for `extra` more deferred staging resources in the open upload batch. Called
@@ -3024,11 +3248,23 @@ static bool upload_begin(VxApp *a) {
 }
 
 static bool upload_end(VxApp *a) {
+    // Make all non-temporal staging stores visible before the copy commands are submitted.
+    _mm_sfence();
+    // Transition each shared arena block that received copies in this batch once: the implicit
+    // COMMON -> COPY_DEST promotion from the CopyBufferRegion commands becomes copy-dest, then
+    // the whole block lands in its final VB or IB state for all meshes suballocated in it.
+    for (VxUploadArena *ar = a->upload_arenas; ar; ar = ar->next) {
+        if (!ar->res || !ar->need_transition) continue;
+        D3D12_RESOURCE_STATES after = ar->is_index ? D3D12_RESOURCE_STATE_INDEX_BUFFER
+                                                   : D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER;
+        barrier_transition(a->upload_cmd, ar->res, D3D12_RESOURCE_STATE_COPY_DEST, after);
+        ar->need_transition = false;
+    }
     HRESULT hr = ID3D12GraphicsCommandList_Close(a->upload_cmd);
     if (FAILED(hr)) {
         if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) mark_device_removed(a, hr);
         else vx_set_error("upload GraphicsCommandList::Close failed (0x%08lX)", (unsigned long)hr);
-        batch_temp_release_all(a);
+        upload_batch_release_temp(a);
         a->upload_batching = false;
         return false;
     }
@@ -3040,14 +3276,14 @@ static bool upload_end(VxApp *a) {
     if (FAILED(hr)) {
         if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) mark_device_removed(a, hr);
         else vx_set_error("upload CommandQueue::Signal failed (0x%08lX)", (unsigned long)hr);
-        batch_temp_release_all(a);
+        upload_batch_release_temp(a);
         a->upload_batching = false;
         return false;
     }
     a->upload_fence_value = sig;
     wait_fence_value(a, sig);
     a->gpu_idle_since_submit = true;
-    batch_temp_release_all(a);
+    upload_batch_release_temp(a);
     a->upload_batching = false;
     return true;
 }
@@ -3068,7 +3304,11 @@ bool vx_upload_begin(uint64_t handle) {
         return false;
     }
     if (!upload_begin(a)) return false;
-    a->batch_temp_count = 0u;
+    batch_temp_release_all(a);
+    batch_staging_release_all(a);
+    a->batch_cur_vb_arena = NULL;
+    a->batch_cur_ib_arena = NULL;
+    a->batch_staging_cur = 0u;
     a->upload_batching = true;
     return true;
 }
@@ -3122,6 +3362,30 @@ static ID3D12Resource *create_buffer_resource(ID3D12Device *dev, D3D12_HEAP_TYPE
 // Meshes: DEFAULT-heap vertex/index buffers uploaded through UPLOAD staging + fence wait
 // ---------------------------------------------------------------------------
 
+static uint64_t mesh_commit_entry(VxApp *a, uint32_t slot, ID3D12Resource *vb, uint64_t vb_off,
+                                  VxUploadArena *vb_owner, ID3D12Resource *ib, uint64_t ib_off,
+                                  VxUploadArena *ib_owner, uint32_t vertex_count, uint32_t index_count,
+                                  const float center[3], bool pt_opaque) {
+    VxMesh *m = &a->meshes[slot];
+    m->gen = (uint16_t)((m->gen + 1u) & 0xFFFFu);
+    if (m->gen == 0u) m->gen = 1u;
+    m->vb = vb;
+    m->ib = ib;
+    m->vb_off = vb_off;
+    m->ib_off = ib_off;
+    m->vb_owner = vb_owner;
+    m->ib_owner = ib_owner;
+    m->vertex_count = vertex_count;
+    m->index_count = index_count;
+    m->pt_opaque = pt_opaque;
+    m->center[0] = center[0];
+    m->center[1] = center[1];
+    m->center[2] = center[2];
+    m->alive = true;
+    a->mesh_revision++; // invalidates the DXR path-trace unified geometry cache
+    return res_id_make(slot, m->gen);
+}
+
 uint64_t vx_mesh_upload(uint64_t handle, const VxWorldVertex *vertices, size_t vertex_count,
                         const uint32_t *indices, size_t index_count) {
     g_last_error[0] = '\0';
@@ -3162,6 +3426,78 @@ uint64_t vx_mesh_upload(uint64_t handle, const VxWorldVertex *vertices, size_t v
     uint64_t vb_alloc = align_up_u64(vb_bytes, 256u);
     uint64_t ib_alloc = align_up_u64(ib_bytes, 256u);
 
+    // Local-space AABB center, used to sort translucent meshes back-to-front in vx_still_render.
+    float bmin[3] = { vertices[0].pos[0], vertices[0].pos[1], vertices[0].pos[2] };
+    float bmax[3] = { vertices[0].pos[0], vertices[0].pos[1], vertices[0].pos[2] };
+    for (size_t i = 1u; i < vertex_count; i++) {
+        for (int k = 0; k < 3; k++) {
+            float v = vertices[i].pos[k];
+            if (v < bmin[k]) bmin[k] = v;
+            if (v > bmax[k]) bmax[k] = v;
+        }
+    }
+    float center[3] = {
+        (bmin[0] + bmax[0]) * 0.5f,
+        (bmin[1] + bmax[1]) * 0.5f,
+        (bmin[2] + bmax[2]) * 0.5f,
+    };
+    // Per-mesh DXR opaque flag: only meshes with no cutout (0x04) / translucent (0x08) vertex
+    // flags can safely skip AnyHit (D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE on the BLAS).
+    bool pt_opaque = true;
+    for (size_t i = 0u; i < vertex_count; i++) {
+        if ((vertices[i].flags & 0x0Cu) != 0u) {
+            pt_opaque = false;
+            break;
+        }
+    }
+
+    if (a->upload_batching) {
+        // Fast batched path: reserve 256-byte-aligned ranges in the mapped UPLOAD staging blocks
+        // and in the shared DEFAULT-heap vertex/index arena blocks, copy straight into staging,
+        // and record one CopyBufferRegion per buffer into the open upload command list.
+        ID3D12Resource *svb = NULL;
+        ID3D12Resource *sib = NULL;
+        uint8_t *svb_ptr = NULL;
+        uint8_t *sib_ptr = NULL;
+        uint64_t svb_off = 0u;
+        uint64_t sib_off = 0u;
+        if (!batch_staging_reserve(a, vb_alloc, &svb, &svb_ptr, &svb_off) ||
+            !batch_staging_reserve(a, ib_alloc, &sib, &sib_ptr, &sib_off)) {
+            return 0u;
+        }
+        VxUploadArena *old_vcur = a->batch_cur_vb_arena;
+        uint64_t old_vused = old_vcur ? old_vcur->used : 0u;
+        VxUploadArena *va = NULL;
+        VxUploadArena *ia = NULL;
+        uint64_t voff = 0u;
+        uint64_t ioff = 0u;
+        if (!arena_reserve(a, &a->batch_cur_vb_arena, false, vb_alloc, &va, &voff)) return 0u;
+        if (!arena_reserve(a, &a->batch_cur_ib_arena, true, ib_alloc, &ia, &ioff)) {
+            // Roll back the vertex reservation (no commands recorded yet): restore the previous
+            // block cursor or unlink/free a freshly created block.
+            if (va == old_vcur) {
+                if (va) va->used = old_vused;
+            } else {
+                a->batch_cur_vb_arena = old_vcur;
+                arena_unlink_release(a, va);
+            }
+            return 0u;
+        }
+        wc_memcpy(svb_ptr, vertices, (size_t)vb_bytes);
+        wc_memcpy(sib_ptr, indices, (size_t)ib_bytes);
+        ID3D12GraphicsCommandList *cmd = a->upload_cmd;
+        ID3D12GraphicsCommandList_CopyBufferRegion(cmd, va->res, voff, svb, svb_off, vb_bytes);
+        ID3D12GraphicsCommandList_CopyBufferRegion(cmd, ia->res, ioff, sib, sib_off, ib_bytes);
+        va->need_transition = true;
+        ia->need_transition = true;
+        va->refs++;
+        ia->refs++;
+        return mesh_commit_entry(a, slot, va->res, voff, va, ia->res, ioff, ia,
+                                 (uint32_t)vertex_count, (uint32_t)index_count, center, pt_opaque);
+    }
+
+    // Non-batched path: standalone per-mesh DEFAULT buffers + dedicated UPLOAD staging, executed
+    // and waited on the fence by this call.
     ID3D12Resource *vb = create_buffer_resource(a->device, D3D12_HEAP_TYPE_DEFAULT,
                                                 D3D12_RESOURCE_STATE_COPY_DEST, vb_alloc);
     ID3D12Resource *ib = create_buffer_resource(a->device, D3D12_HEAP_TYPE_DEFAULT,
@@ -3204,16 +3540,7 @@ uint64_t vx_mesh_upload(uint64_t handle, const VxWorldVertex *vertices, size_t v
     memcpy(p, indices, (size_t)ib_bytes);
     ID3D12Resource_Unmap(ib_up, 0u, NULL);
 
-    bool batched = a->upload_batching;
-    if (batched) {
-        if (!batch_temp_reserve(a, 2u)) {
-            COM_RELEASE(vb);
-            COM_RELEASE(ib);
-            COM_RELEASE(vb_up);
-            COM_RELEASE(ib_up);
-            return 0u;
-        }
-    } else if (!upload_begin(a)) {
+    if (!upload_begin(a)) {
         COM_RELEASE(vb);
         COM_RELEASE(ib);
         COM_RELEASE(vb_up);
@@ -3238,45 +3565,16 @@ uint64_t vx_mesh_upload(uint64_t handle, const VxWorldVertex *vertices, size_t v
     barriers[1].Transition.StateAfter = D3D12_RESOURCE_STATE_INDEX_BUFFER;
     ID3D12GraphicsCommandList_ResourceBarrier(cmd, 2u, barriers);
 
-    if (batched) {
-        // Keep the staging buffers alive until vx_upload_end flushes and waits on the fence.
-        a->batch_temp_res[a->batch_temp_count++] = vb_up;
-        a->batch_temp_res[a->batch_temp_count++] = ib_up;
-    } else {
-        bool ok = upload_end(a);
-        COM_RELEASE(vb_up);
-        COM_RELEASE(ib_up);
-        if (!ok) {
-            COM_RELEASE(vb);
-            COM_RELEASE(ib);
-            return 0u;
-        }
+    bool ok = upload_end(a);
+    COM_RELEASE(vb_up);
+    COM_RELEASE(ib_up);
+    if (!ok) {
+        COM_RELEASE(vb);
+        COM_RELEASE(ib);
+        return 0u;
     }
-
-    // Local-space AABB center, used to sort translucent meshes back-to-front in vx_still_render.
-    float bmin[3] = { vertices[0].pos[0], vertices[0].pos[1], vertices[0].pos[2] };
-    float bmax[3] = { vertices[0].pos[0], vertices[0].pos[1], vertices[0].pos[2] };
-    for (size_t i = 1u; i < vertex_count; i++) {
-        for (int k = 0; k < 3; k++) {
-            float v = vertices[i].pos[k];
-            if (v < bmin[k]) bmin[k] = v;
-            if (v > bmax[k]) bmax[k] = v;
-        }
-    }
-
-    VxMesh *m = &a->meshes[slot];
-    m->gen = (uint16_t)((m->gen + 1u) & 0xFFFFu);
-    if (m->gen == 0u) m->gen = 1u;
-    m->vb = vb;
-    m->ib = ib;
-    m->vertex_count = (uint32_t)vertex_count;
-    m->index_count = (uint32_t)index_count;
-    m->center[0] = (bmin[0] + bmax[0]) * 0.5f;
-    m->center[1] = (bmin[1] + bmax[1]) * 0.5f;
-    m->center[2] = (bmin[2] + bmax[2]) * 0.5f;
-    m->alive = true;
-    a->mesh_revision++; // invalidates the DXR path-trace unified geometry cache
-    return res_id_make(slot, m->gen);
+    return mesh_commit_entry(a, slot, vb, 0u, NULL, ib, 0u, NULL, (uint32_t)vertex_count,
+                             (uint32_t)index_count, center, pt_opaque);
 }
 
 bool vx_mesh_destroy(uint64_t handle, uint64_t mesh_id) {
@@ -3293,10 +3591,25 @@ bool vx_mesh_destroy(uint64_t handle, uint64_t mesh_id) {
         return false;
     }
     wait_gpu_idle(a);
-    COM_RELEASE(m->vb);
-    COM_RELEASE(m->ib);
+    if (m->vb_owner) {
+        arena_drop_ref(a, m->vb_owner);
+    } else {
+        COM_RELEASE(m->vb);
+    }
+    if (m->ib_owner) {
+        arena_drop_ref(a, m->ib_owner);
+    } else {
+        COM_RELEASE(m->ib);
+    }
+    m->vb = NULL;
+    m->ib = NULL;
+    m->vb_off = 0u;
+    m->ib_off = 0u;
+    m->vb_owner = NULL;
+    m->ib_owner = NULL;
     m->vertex_count = 0u;
     m->index_count = 0u;
+    m->pt_opaque = true;
     m->alive = false;
     a->mesh_revision++; // invalidates the DXR path-trace unified geometry cache
     return true;
@@ -4035,19 +4348,47 @@ static void release_app(VxApp *a) {
     vx_win32_destroy_window(a);
     COM_RELEASE(a->cmd);
     for (uint32_t i = 0u; i < VX_MAX_MESHES; i++) {
-        COM_RELEASE(a->meshes[i].vb);
-        COM_RELEASE(a->meshes[i].ib);
-        a->meshes[i].alive = false;
+        VxMesh *m = &a->meshes[i];
+        if (m->vb_owner) {
+            m->vb = NULL; // shared arena block released below
+        } else {
+            COM_RELEASE(m->vb);
+        }
+        if (m->ib_owner) {
+            m->ib = NULL;
+        } else {
+            COM_RELEASE(m->ib);
+        }
+        m->vb_off = 0u;
+        m->ib_off = 0u;
+        m->vb_owner = NULL;
+        m->ib_owner = NULL;
+        m->alive = false;
+    }
+    {
+        VxUploadArena *ar = a->upload_arenas;
+        while (ar) {
+            VxUploadArena *nx = ar->next;
+            COM_RELEASE(ar->res);
+            free(ar);
+            ar = nx;
+        }
+        a->upload_arenas = NULL;
+        a->batch_cur_vb_arena = NULL;
+        a->batch_cur_ib_arena = NULL;
     }
     for (uint32_t i = 0u; i < VX_MAX_TEXARRAYS; i++) {
         COM_RELEASE(a->texarrays[i].res);
         a->texarrays[i].alive = false;
     }
-    for (uint32_t i = 0u; i < a->batch_temp_count; i++) COM_RELEASE(a->batch_temp_res[i]);
+    batch_temp_release_all(a);
     free(a->batch_temp_res);
     a->batch_temp_res = NULL;
-    a->batch_temp_count = 0u;
     a->batch_temp_cap = 0u;
+    batch_staging_release_all(a);
+    free(a->batch_staging);
+    a->batch_staging = NULL;
+    a->batch_staging_cap = 0u;
     COM_RELEASE(a->upload_cmd);
     COM_RELEASE(a->upload_alloc);
     for (uint32_t i = 0u; i < VX_SWAPCHAIN_BUFFERS; i++) {
@@ -4267,6 +4608,7 @@ bool vx_app_resize(uint64_t handle, uint32_t width, uint32_t height) {
     }
 
     wait_gpu_idle(a);
+    pt_targets_release(a); // release cached PT still targets on resize
     for (uint32_t i = 0u; i < a->buffer_count; i++) COM_RELEASE(a->sc_bufs[i]);
 
     HRESULT hr = IDXGISwapChain3_ResizeBuffers(a->swapchain, 0u, width, height, DXGI_FORMAT_UNKNOWN,
@@ -4874,12 +5216,12 @@ bool vx_shadow_draw_mesh(uint64_t handle, uint64_t mesh_id, const float *model16
     ID3D12GraphicsCommandList_SetGraphicsRoot32BitConstants(cmd, 1u, VX_SHADOW_MODEL_DWORDS, model16, 0u);
 
     D3D12_VERTEX_BUFFER_VIEW vb;
-    vb.BufferLocation = ID3D12Resource_GetGPUVirtualAddress(m->vb);
+    vb.BufferLocation = ID3D12Resource_GetGPUVirtualAddress(m->vb) + m->vb_off;
     vb.SizeInBytes = (UINT)((uint64_t)m->vertex_count * sizeof(VxWorldVertex));
     vb.StrideInBytes = (UINT)sizeof(VxWorldVertex);
     ID3D12GraphicsCommandList_IASetVertexBuffers(cmd, 0u, 1u, &vb);
     D3D12_INDEX_BUFFER_VIEW ib;
-    ib.BufferLocation = ID3D12Resource_GetGPUVirtualAddress(m->ib);
+    ib.BufferLocation = ID3D12Resource_GetGPUVirtualAddress(m->ib) + m->ib_off;
     ib.SizeInBytes = (UINT)((uint64_t)m->index_count * sizeof(uint32_t));
     ib.Format = DXGI_FORMAT_R32_UINT;
     ID3D12GraphicsCommandList_IASetIndexBuffer(cmd, &ib);
@@ -5397,12 +5739,12 @@ static bool draw_world_mesh(VxApp *a, VxMesh *m, const float *model16, bool blen
     ID3D12GraphicsCommandList_SetGraphicsRoot32BitConstants(cmd, 1u, VX_WORLD_MODEL_DWORDS, draw, 0u);
 
     D3D12_VERTEX_BUFFER_VIEW vb;
-    vb.BufferLocation = ID3D12Resource_GetGPUVirtualAddress(m->vb);
+    vb.BufferLocation = ID3D12Resource_GetGPUVirtualAddress(m->vb) + m->vb_off;
     vb.SizeInBytes = (UINT)((uint64_t)m->vertex_count * sizeof(VxWorldVertex));
     vb.StrideInBytes = (UINT)sizeof(VxWorldVertex);
     ID3D12GraphicsCommandList_IASetVertexBuffers(cmd, 0u, 1u, &vb);
     D3D12_INDEX_BUFFER_VIEW ib;
-    ib.BufferLocation = ID3D12Resource_GetGPUVirtualAddress(m->ib);
+    ib.BufferLocation = ID3D12Resource_GetGPUVirtualAddress(m->ib) + m->ib_off;
     ib.SizeInBytes = (UINT)((uint64_t)m->index_count * sizeof(uint32_t));
     ib.Format = DXGI_FORMAT_R32_UINT;
     ID3D12GraphicsCommandList_IASetIndexBuffer(cmd, &ib);
@@ -5923,19 +6265,11 @@ static ID3D12Resource *create_still_image(VxApp *a, uint32_t w, uint32_t h) {
 // ---------------------------------------------------------------------------
 
 typedef struct VxPtStill {
-    ID3D12Resource *acc;       // RGBA32F accumulation (W*H float4, UAV)
-    ID3D12Resource *guide0;    // RGBA32F denoiser guides: world normal xyz + hit distance (W*H)
-    ID3D12Resource *guide1;    // RGBA32F denoiser guides: linear albedo rgb + coverage (W*H)
-    ID3D12Resource *dn_a;      // RGBA32F denoise ping-pong A (final denoised result lands here)
-    ID3D12Resource *dn_b;      // RGBA32F denoise ping-pong B
-    ID3D12Resource *instances; // UPLOAD TLAS instance descs
-    ID3D12Resource *records;   // UPLOAD One VxPtMeshRecord per draw
-    ID3D12Resource *scratch;   // DEFAULT scratch for BLAS + TLAS builds
-    ID3D12Resource *tlas;      // DEFAULT top-level acceleration structure
     ID3D12Resource **blas;     // per unique mesh bottom-level AS (cached-borrowed or newly built)
     uint32_t *blas_slot;       // mesh table slot per unique mesh (BLAS cache key)
     uint32_t *blas_vc;         // vertex count per unique mesh (cache validation)
     uint32_t *blas_ic;         // index count per unique mesh (cache validation)
+    uint32_t *blas_gen;        // mesh slot generation per unique mesh (cache validation)
     uint8_t *blas_is_new;      // 1 = built by this still (committed to the app cache on success)
     uint32_t blas_count;
     uint32_t blas_reused;
@@ -5945,6 +6279,9 @@ typedef struct VxPtStill {
     bool denoise;
 } VxPtStill;
 
+// Per-still GPU targets (acc/guides/denoise ping-pong/TLAS/scratch/instances/records) live in
+// VxApp->pt_tgt and are reused across same-resolution stills; VxPtStill only owns transient BLAS
+// references (borrowed cache entries are addref'd, newly built ones committed on success).
 static void pt_still_release(VxPtStill *pf) {
     if (!pf) return;
     if (pf->blas) {
@@ -5957,22 +6294,15 @@ static void pt_still_release(VxPtStill *pf) {
     free(pf->blas_slot); pf->blas_slot = NULL;
     free(pf->blas_vc); pf->blas_vc = NULL;
     free(pf->blas_ic); pf->blas_ic = NULL;
+    free(pf->blas_gen); pf->blas_gen = NULL;
     free(pf->blas_is_new); pf->blas_is_new = NULL;
     pf->blas_count = 0u;
-    COM_RELEASE(pf->acc);
-    COM_RELEASE(pf->guide0);
-    COM_RELEASE(pf->guide1);
-    COM_RELEASE(pf->dn_a);
-    COM_RELEASE(pf->dn_b);
-    COM_RELEASE(pf->instances);
-    COM_RELEASE(pf->records);
-    COM_RELEASE(pf->scratch);
-    COM_RELEASE(pf->tlas);
 }
 
 // Transfers newly built BLAS from a completed still into the app's per-mesh BLAS cache (keyed by
-// mesh slot + vertex/index counts; the whole cache is flushed whenever the unified geometry cache
-// is rebuilt on a mesh_revision bump). Called only after the still's GPU work has completed.
+// mesh slot + generation + vertex/index counts; incremental unified-cache updates only flush the
+// changed slots, layout rebuilds flush the whole cache). Called only after the still's GPU work
+// has completed.
 static void pt_blas_commit(VxApp *a, VxPtStill *pf) {
     if (!a || !pf || !pf->blas || !pf->blas_is_new) return;
     for (uint32_t u = 0u; u < pf->blas_count; u++) {
@@ -5986,6 +6316,7 @@ static void pt_blas_commit(VxApp *a, VxPtStill *pf) {
         a->pt_blas[slot] = pf->blas[u]; // cache takes ownership of the reference
         a->pt_blas_vc[slot] = pf->blas_vc[u];
         a->pt_blas_ic[slot] = pf->blas_ic[u];
+        a->pt_blas_gen[slot] = pf->blas_gen[u];
         pf->blas[u] = NULL; // pt_still_release must not release it
         pf->blas_is_new[u] = 0u;
     }
@@ -6055,6 +6386,89 @@ static ID3D12Resource *pt_create_as_buffer(VxApp *a, uint64_t bytes) {
     return r;
 }
 
+static bool pt_state_to(ID3D12GraphicsCommandList *cmd, ID3D12Resource *res, D3D12_RESOURCE_STATES *state,
+                        D3D12_RESOURCE_STATES to) {
+    if (!res) return false;
+    if (*state == to) return true;
+    barrier_transition(cmd, res, *state, to);
+    *state = to;
+    return true;
+}
+
+// Ensures the cached per-resolution targets (acc +, when denoise is on, guides/ping-pong) exist.
+// They are released and reallocated when the still resolution changes.
+static bool pt_targets_ensure_geom(VxApp *a, uint32_t w, uint32_t h, bool denoise) {
+    VxPtTargets *t = &a->pt_tgt;
+    if (t->w != w || t->h != h) {
+        pt_targets_release(a);
+        t->w = w;
+        t->h = h;
+    }
+    uint64_t buf_bytes = (uint64_t)w * (uint64_t)h * 16u;
+    if (!t->acc) {
+        t->acc = pt_create_uav_buffer(a, buf_bytes, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, "accumulation");
+        t->acc_state = D3D12_RESOURCE_STATE_COMMON;
+        if (!t->acc) return false;
+    }
+    if (denoise && !t->has_dn) {
+        t->guide0 = pt_create_uav_buffer(a, buf_bytes, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, "guide0");
+        t->guide1 = pt_create_uav_buffer(a, buf_bytes, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, "guide1");
+        t->dn_a = pt_create_uav_buffer(a, buf_bytes, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, "denoise A");
+        t->dn_b = pt_create_uav_buffer(a, buf_bytes, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, "denoise B");
+        t->guide0_state = D3D12_RESOURCE_STATE_COMMON;
+        t->guide1_state = D3D12_RESOURCE_STATE_COMMON;
+        t->dna_state = D3D12_RESOURCE_STATE_COMMON;
+        t->dnb_state = D3D12_RESOURCE_STATE_COMMON;
+        if (!t->guide0 || !t->guide1 || !t->dn_a || !t->dn_b) return false;
+        t->has_dn = true;
+    }
+    return true;
+}
+
+// Ensures the cached UPLOAD instance/record buffers (capacity-grown; released on mesh revision
+// change because they are sized for a specific TLAS scene).
+static bool pt_targets_ensure_inst(VxApp *a, uint64_t inst_bytes, uint64_t rec_bytes) {
+    VxPtTargets *t = &a->pt_tgt;
+    if (t->mesh_rev != a->mesh_revision) {
+        pt_targets_release_as(a);
+        t->mesh_rev = a->mesh_revision;
+    }
+    if (!t->instances || t->inst_cap < inst_bytes) {
+        COM_RELEASE(t->instances);
+        t->instances = create_buffer_resource(a->device, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ,
+                                              inst_bytes);
+        t->inst_cap = t->instances ? inst_bytes : 0u;
+        if (!t->instances) return false;
+    }
+    if (!t->records || t->rec_cap < rec_bytes) {
+        COM_RELEASE(t->records);
+        t->records = create_buffer_resource(a->device, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ,
+                                            rec_bytes);
+        t->rec_cap = t->records ? rec_bytes : 0u;
+        if (!t->records) return false;
+    }
+    return true;
+}
+
+// Ensures the cached TLAS + scratch buffers are large enough for this still's prebuild sizes.
+static bool pt_targets_ensure_as(VxApp *a, uint64_t tlas_bytes, uint64_t scratch_bytes) {
+    VxPtTargets *t = &a->pt_tgt;
+    if (!t->tlas || t->tlas_cap < tlas_bytes) {
+        COM_RELEASE(t->tlas);
+        t->tlas = pt_create_as_buffer(a, tlas_bytes);
+        t->tlas_cap = t->tlas ? tlas_bytes : 0u;
+        if (!t->tlas) return false;
+    }
+    if (!t->scratch || t->scratch_cap < scratch_bytes) {
+        COM_RELEASE(t->scratch);
+        uint64_t sz = scratch_bytes > 256u ? scratch_bytes : 256u;
+        t->scratch = create_buffer_resource(a->device, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, sz);
+        t->scratch_cap = t->scratch ? scratch_bytes : 0u;
+        if (!t->scratch) return false;
+    }
+    return true;
+}
+
 static void pt_cache_release(VxApp *a) {
     COM_RELEASE(a->pt_cache_vb);
     COM_RELEASE(a->pt_cache_ib);
@@ -6069,13 +6483,22 @@ static void pt_cache_release(VxApp *a) {
 static bool pt_cache_ensure(VxApp *a) {
     if (a->pt_cache_valid && a->pt_cache_rev == a->mesh_revision) return true;
     wait_gpu_idle(a);
-    pt_cache_release(a);
+    LARGE_INTEGER ts0;
+    QueryPerformanceCounter(&ts0);
+    uint32_t *nvoff = (uint32_t *)calloc(VX_MAX_MESHES, sizeof(uint32_t));
+    uint32_t *nioff = (uint32_t *)calloc(VX_MAX_MESHES, sizeof(uint32_t));
+    uint32_t *nvc = (uint32_t *)calloc(VX_MAX_MESHES, sizeof(uint32_t));
+    uint32_t *nic = (uint32_t *)calloc(VX_MAX_MESHES, sizeof(uint32_t));
+    if (!nvoff || !nioff || !nvc || !nic) {
+        free(nvoff); free(nioff); free(nvc); free(nic);
+        vx_set_error("pt: out of memory");
+        return false;
+    }
     uint64_t vbytes = 0u;
     uint64_t ibytes = 0u;
+    bool ok = true;
     for (uint32_t i = 0u; i < VX_MAX_MESHES; i++) {
         VxMesh *m = &a->meshes[i];
-        a->pt_cache_voff[i] = 0u;
-        a->pt_cache_ioff[i] = 0u;
         if (!m->alive || !m->vb || !m->ib || m->vertex_count == 0u || m->index_count == 0u) continue;
         uint64_t vo = align_up_u64(vbytes, 256u);
         uint64_t io = align_up_u64(ibytes, 256u);
@@ -6083,18 +6506,151 @@ static bool pt_cache_ensure(VxApp *a) {
         uint64_t ib = (uint64_t)m->index_count * sizeof(uint32_t);
         if (vo + vb > 0x7FFFFFFFull || io + ib > 0x7FFFFFFFull) {
             vx_set_error("pt: geometry cache exceeds 2 GiB");
-            return false;
+            ok = false;
+            break;
         }
-        a->pt_cache_voff[i] = (uint32_t)(vo / sizeof(VxWorldVertex));
-        a->pt_cache_ioff[i] = (uint32_t)(io / sizeof(uint32_t));
+        nvoff[i] = (uint32_t)(vo / sizeof(VxWorldVertex));
+        nioff[i] = (uint32_t)(io / sizeof(uint32_t));
+        nvc[i] = m->vertex_count;
+        nic[i] = m->index_count;
         vbytes = vo + vb;
         ibytes = io + ib;
     }
+    if (!ok) {
+        free(nvoff); free(nioff); free(nvc); free(nic);
+        return false;
+    }
     if (vbytes == 0u || ibytes == 0u) {
+        pt_cache_release(a);
+        for (uint32_t i = 0u; i < VX_MAX_MESHES; i++) {
+            a->pt_cache_voff[i] = 0u;
+            a->pt_cache_ioff[i] = 0u;
+        }
         a->pt_cache_rev = a->mesh_revision;
         a->pt_cache_valid = true;
+        free(nvoff); free(nioff); free(nvc); free(nic);
         return true;
     }
+
+    // Incremental path: if the per-slot layout (live set, counts, offsets) is unchanged, keep the
+    // unified buffers and all cached BLAS, copy only meshes whose slot generation changed via GPU
+    // CopyBufferRegion, and invalidate only those meshes' BLAS.
+    bool layout_same = a->pt_cache_valid && a->pt_cache_vb && a->pt_cache_ib;
+    if (layout_same) {
+        for (uint32_t i = 0u; i < VX_MAX_MESHES; i++) {
+            if (nvoff[i] != a->pt_cache_voff[i] || nioff[i] != a->pt_cache_ioff[i] ||
+                nvc[i] != a->pt_cache_vc[i] || nic[i] != a->pt_cache_ic[i]) {
+                layout_same = false;
+                break;
+            }
+        }
+    }
+    if (layout_same) {
+        uint32_t changed = 0u;
+        for (uint32_t i = 0u; i < VX_MAX_MESHES; i++) {
+            VxMesh *m = &a->meshes[i];
+            if (nvc[i] == 0u || !m->alive) continue;
+            if (m->gen != a->pt_cache_gen[i]) changed++;
+        }
+        if (changed > 0u) {
+            ID3D12Resource **vsrc = (ID3D12Resource **)calloc(VX_MAX_MESHES, sizeof(*vsrc));
+            ID3D12Resource **isrc = (ID3D12Resource **)calloc(VX_MAX_MESHES, sizeof(*isrc));
+            if (!vsrc || !isrc) {
+                free(vsrc); free(isrc);
+                free(nvoff); free(nioff); free(nvc); free(nic);
+                vx_set_error("pt: out of memory");
+                return false;
+            }
+            if (!upload_begin(a)) {
+                free(vsrc); free(isrc);
+                free(nvoff); free(nioff); free(nvc); free(nic);
+                pt_cache_release(a);
+                return false;
+            }
+            ID3D12GraphicsCommandList *cmd = a->upload_cmd;
+            barrier_transition(cmd, a->pt_cache_vb, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                               D3D12_RESOURCE_STATE_COPY_DEST);
+            barrier_transition(cmd, a->pt_cache_ib, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                               D3D12_RESOURCE_STATE_COPY_DEST);
+            uint32_t nvs = 0u;
+            uint32_t nis = 0u;
+            for (uint32_t i = 0u; i < VX_MAX_MESHES; i++) {
+                VxMesh *m = &a->meshes[i];
+                if (nvc[i] == 0u || !m->alive || m->gen == a->pt_cache_gen[i]) continue;
+                uint64_t vo = (uint64_t)a->pt_cache_voff[i] * sizeof(VxWorldVertex);
+                uint64_t io = (uint64_t)a->pt_cache_ioff[i] * sizeof(uint32_t);
+                bool vseen = false;
+                for (uint32_t k = 0u; k < nvs; k++) {
+                    if (vsrc[k] == m->vb) { vseen = true; break; }
+                }
+                if (!vseen) {
+                    barrier_transition(cmd, m->vb, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER,
+                                       D3D12_RESOURCE_STATE_COPY_SOURCE);
+                    vsrc[nvs++] = m->vb;
+                }
+                bool iseen = false;
+                for (uint32_t k = 0u; k < nis; k++) {
+                    if (isrc[k] == m->ib) { iseen = true; break; }
+                }
+                if (!iseen) {
+                    barrier_transition(cmd, m->ib, D3D12_RESOURCE_STATE_INDEX_BUFFER,
+                                       D3D12_RESOURCE_STATE_COPY_SOURCE);
+                    isrc[nis++] = m->ib;
+                }
+                ID3D12GraphicsCommandList_CopyBufferRegion(cmd, a->pt_cache_vb, vo, m->vb, m->vb_off,
+                                                            (UINT64)m->vertex_count * sizeof(VxWorldVertex));
+                ID3D12GraphicsCommandList_CopyBufferRegion(cmd, a->pt_cache_ib, io, m->ib, m->ib_off,
+                                                            (UINT64)m->index_count * sizeof(uint32_t));
+            }
+            for (uint32_t k = 0u; k < nvs; k++) {
+                barrier_transition(cmd, vsrc[k], D3D12_RESOURCE_STATE_COPY_SOURCE,
+                                   D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
+            }
+            for (uint32_t k = 0u; k < nis; k++) {
+                barrier_transition(cmd, isrc[k], D3D12_RESOURCE_STATE_COPY_SOURCE,
+                                   D3D12_RESOURCE_STATE_INDEX_BUFFER);
+            }
+            free(vsrc);
+            free(isrc);
+            barrier_transition(cmd, a->pt_cache_vb, D3D12_RESOURCE_STATE_COPY_DEST,
+                               D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            barrier_transition(cmd, a->pt_cache_ib, D3D12_RESOURCE_STATE_COPY_DEST,
+                               D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            bool up_ok = upload_end(a);
+            if (!up_ok) {
+                pt_cache_release(a);
+                free(nvoff); free(nioff); free(nvc); free(nic);
+                return false;
+            }
+            for (uint32_t i = 0u; i < VX_MAX_MESHES; i++) {
+                VxMesh *m = &a->meshes[i];
+                if (nvc[i] == 0u || !m->alive) continue;
+                if (m->gen != a->pt_cache_gen[i]) {
+                    if (a->pt_blas[i]) {
+                        IUnknown_Release((IUnknown *)a->pt_blas[i]);
+                        a->pt_blas[i] = NULL;
+                    }
+                    a->pt_blas_vc[i] = 0u;
+                    a->pt_blas_ic[i] = 0u;
+                    a->pt_blas_gen[i] = 0u;
+                    a->pt_cache_gen[i] = m->gen;
+                }
+            }
+        }
+        a->pt_cache_rev = a->mesh_revision;
+        LARGE_INTEGER ts1;
+        QueryPerformanceCounter(&ts1);
+        double ms = (a->qpc_freq.QuadPart > 0)
+                        ? (double)(ts1.QuadPart - ts0.QuadPart) * 1000.0 / (double)a->qpc_freq.QuadPart
+                        : 0.0;
+        vx_log("pt: geometry cache updated in-place: %u mesh(es) copied (%.1f MB vertex + %.1f MB index) in %.2f ms",
+               (unsigned)changed, (double)vbytes / 1048576.0, (double)ibytes / 1048576.0, ms);
+        free(nvoff); free(nioff); free(nvc); free(nic);
+        return true;
+    }
+
+    // Full rebuild when the mesh layout changed.
+    pt_cache_release(a);
     uint64_t valloc = align_up_u64(vbytes, 256u);
     uint64_t ialloc = align_up_u64(ibytes, 256u);
     a->pt_cache_vb = create_buffer_resource(a->device, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COPY_DEST, valloc);
@@ -6102,38 +6658,103 @@ static bool pt_cache_ensure(VxApp *a) {
     if (!a->pt_cache_vb || !a->pt_cache_ib) {
         vx_set_error("pt: geometry cache buffer allocation failed");
         pt_cache_release(a);
+        free(nvoff); free(nioff); free(nvc); free(nic);
+        return false;
+    }
+    for (uint32_t i = 0u; i < VX_MAX_MESHES; i++) {
+        a->pt_cache_voff[i] = nvoff[i];
+        a->pt_cache_ioff[i] = nioff[i];
+        a->pt_cache_vc[i] = nvc[i];
+        a->pt_cache_ic[i] = nic[i];
+        VxMesh *m = &a->meshes[i];
+        a->pt_cache_gen[i] = (nvc[i] > 0u && m->alive) ? m->gen : 0u;
+    }
+    // Source buffers can be shared upload arenas (many meshes reference the same resource), so
+    // transition each distinct source buffer to COPY_SOURCE once, copy each mesh's offset range
+    // into the unified cache, then restore each distinct buffer to its VB/IB state once.
+    ID3D12Resource **vsrc = (ID3D12Resource **)calloc(VX_MAX_MESHES, sizeof(*vsrc));
+    ID3D12Resource **isrc = (ID3D12Resource **)calloc(VX_MAX_MESHES, sizeof(*isrc));
+    if (!vsrc || !isrc) {
+        free(vsrc);
+        free(isrc);
+        vx_set_error("pt: out of memory");
+        pt_cache_release(a);
+        free(nvoff); free(nioff); free(nvc); free(nic);
         return false;
     }
     if (!upload_begin(a)) {
+        free(vsrc);
+        free(isrc);
         pt_cache_release(a);
+        free(nvoff); free(nioff); free(nvc); free(nic);
         return false;
     }
     ID3D12GraphicsCommandList *cmd = a->upload_cmd;
+    uint32_t nvs = 0u;
+    uint32_t nis = 0u;
     for (uint32_t i = 0u; i < VX_MAX_MESHES; i++) {
         VxMesh *m = &a->meshes[i];
-        if (!m->alive || !m->vb || !m->ib || m->vertex_count == 0u || m->index_count == 0u) continue;
+        if (nvc[i] == 0u || !m->alive) continue;
         uint64_t vo = (uint64_t)a->pt_cache_voff[i] * sizeof(VxWorldVertex);
         uint64_t io = (uint64_t)a->pt_cache_ioff[i] * sizeof(uint32_t);
-        barrier_transition(cmd, m->vb, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER, D3D12_RESOURCE_STATE_COPY_SOURCE);
-        barrier_transition(cmd, m->ib, D3D12_RESOURCE_STATE_INDEX_BUFFER, D3D12_RESOURCE_STATE_COPY_SOURCE);
-        ID3D12GraphicsCommandList_CopyBufferRegion(cmd, a->pt_cache_vb, vo, m->vb, 0u,
+        bool vseen = false;
+        for (uint32_t k = 0u; k < nvs; k++) {
+            if (vsrc[k] == m->vb) {
+                vseen = true;
+                break;
+            }
+        }
+        if (!vseen) {
+            barrier_transition(cmd, m->vb, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER,
+                               D3D12_RESOURCE_STATE_COPY_SOURCE);
+            vsrc[nvs++] = m->vb;
+        }
+        bool iseen = false;
+        for (uint32_t k = 0u; k < nis; k++) {
+            if (isrc[k] == m->ib) {
+                iseen = true;
+                break;
+            }
+        }
+        if (!iseen) {
+            barrier_transition(cmd, m->ib, D3D12_RESOURCE_STATE_INDEX_BUFFER,
+                               D3D12_RESOURCE_STATE_COPY_SOURCE);
+            isrc[nis++] = m->ib;
+        }
+        ID3D12GraphicsCommandList_CopyBufferRegion(cmd, a->pt_cache_vb, vo, m->vb, m->vb_off,
                                                     (UINT64)m->vertex_count * sizeof(VxWorldVertex));
-        ID3D12GraphicsCommandList_CopyBufferRegion(cmd, a->pt_cache_ib, io, m->ib, 0u,
+        ID3D12GraphicsCommandList_CopyBufferRegion(cmd, a->pt_cache_ib, io, m->ib, m->ib_off,
                                                     (UINT64)m->index_count * sizeof(uint32_t));
-        barrier_transition(cmd, m->vb, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
-        barrier_transition(cmd, m->ib, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_INDEX_BUFFER);
     }
+    for (uint32_t k = 0u; k < nvs; k++) {
+        barrier_transition(cmd, vsrc[k], D3D12_RESOURCE_STATE_COPY_SOURCE,
+                           D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
+    }
+    for (uint32_t k = 0u; k < nis; k++) {
+        barrier_transition(cmd, isrc[k], D3D12_RESOURCE_STATE_COPY_SOURCE,
+                           D3D12_RESOURCE_STATE_INDEX_BUFFER);
+    }
+    free(vsrc);
+    free(isrc);
     barrier_transition(cmd, a->pt_cache_vb, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     barrier_transition(cmd, a->pt_cache_ib, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     bool up_ok = upload_end(a);
     if (!up_ok) {
         pt_cache_release(a);
+        free(nvoff); free(nioff); free(nvc); free(nic);
         return false;
     }
     a->pt_cache_rev = a->mesh_revision;
     a->pt_cache_valid = true;
-    vx_log("pt: geometry cache built: %.1f MB vertex + %.1f MB index (%llu + %llu bytes)", (double)valloc / 1048576.0,
-           (double)ialloc / 1048576.0, (unsigned long long)vbytes, (unsigned long long)ibytes);
+    LARGE_INTEGER ts1;
+    QueryPerformanceCounter(&ts1);
+    double ms = (a->qpc_freq.QuadPart > 0)
+                    ? (double)(ts1.QuadPart - ts0.QuadPart) * 1000.0 / (double)a->qpc_freq.QuadPart
+                    : 0.0;
+    vx_log("pt: geometry cache built: %.1f MB vertex + %.1f MB index (%llu + %llu bytes) in %.2f ms",
+           (double)valloc / 1048576.0, (double)ialloc / 1048576.0, (unsigned long long)vbytes,
+           (unsigned long long)ibytes, ms);
+    free(nvoff); free(nioff); free(nvc); free(nic);
     return true;
 }
 
@@ -6173,6 +6794,23 @@ static bool pt_still_record(VxApp *a, uint64_t tex_id, uint32_t width, uint32_t 
         vx_set_error("pt: invalid or stale texture array id");
         return false;
     }
+    if (!pt_targets_ensure_geom(a, width, height, denoise)) {
+        vx_set_error("pt: render target allocation failed");
+        pt_targets_release(a);
+        return false;
+    }
+    VxPtTargets *tg = &a->pt_tgt;
+    // Batch samples per DispatchRays: up to 16, reduced at large resolutions so one dispatch
+    // stays well below the TDR budget (~16M sample-pixels per dispatch).
+    uint32_t batch = 16u;
+    uint64_t px_count = (uint64_t)width * (uint64_t)height;
+    if (px_count > 0u) {
+        uint64_t lim = (16ull * 1024ull * 1024ull + px_count - 1u) / px_count;
+        if (lim < 1ull) lim = 1ull;
+        if ((uint64_t)batch > lim) batch = (uint32_t)lim;
+    }
+    if (batch < 1u) batch = 1u;
+    uint32_t dispatch_count = (samples + batch - 1u) / batch;
     // BVH instances: all opaque draws + all translucent draws (water/glass/ice are traced as
     // approximated dielectrics in ClosestHit; shadow rays pass through them). InstanceID == index
     // into the mesh-record buffer in the same order.
@@ -6242,13 +6880,11 @@ static bool pt_still_record(VxApp *a, uint64_t tex_id, uint32_t width, uint32_t 
         }
     }
 
-    // --- Upload buffers: TLAS instances (64 B each) + hit-shader mesh records (64 B each) ---
+    // --- Upload buffers (cached in a->pt_tgt): TLAS instances + hit-shader mesh records ---
     uint64_t inst_bytes = (uint64_t)n * sizeof(D3D12_RAYTRACING_INSTANCE_DESC);
     uint64_t rec_bytes = (uint64_t)n * sizeof(VxPtMeshRecord);
     if (ok) {
-        pf->instances = create_buffer_resource(a->device, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, inst_bytes);
-        pf->records = create_buffer_resource(a->device, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, rec_bytes);
-        if (!pf->instances || !pf->records) {
+        if (!pt_targets_ensure_inst(a, inst_bytes, rec_bytes)) {
             vx_set_error("pt: instance/record upload buffer allocation failed");
             ok = false;
         }
@@ -6256,8 +6892,8 @@ static bool pt_still_record(VxApp *a, uint64_t tex_id, uint32_t width, uint32_t 
     if (ok) {
         D3D12_RAYTRACING_INSTANCE_DESC *inst = NULL;
         VxPtMeshRecord *recs = NULL;
-        if (FAILED(ID3D12Resource_Map(pf->instances, 0u, NULL, (void **)&inst)) || !inst ||
-            FAILED(ID3D12Resource_Map(pf->records, 0u, NULL, (void **)&recs)) || !recs) {
+        if (FAILED(ID3D12Resource_Map(tg->instances, 0u, NULL, (void **)&inst)) || !inst ||
+            FAILED(ID3D12Resource_Map(tg->records, 0u, NULL, (void **)&recs)) || !recs) {
             vx_set_error("pt: instance/record upload map failed");
             ok = false;
         } else {
@@ -6287,15 +6923,15 @@ static bool pt_still_record(VxApp *a, uint64_t tex_id, uint32_t width, uint32_t 
                 d->Flags = (uint8_t)D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE;
                 d->AccelerationStructure = 0u; // patched after BLAS resources exist
             }
-            ID3D12Resource_Unmap(pf->instances, 0u, NULL);
-            ID3D12Resource_Unmap(pf->records, 0u, NULL);
+            ID3D12Resource_Unmap(tg->instances, 0u, NULL);
+            ID3D12Resource_Unmap(tg->records, 0u, NULL);
         }
     }
 
     uint64_t vb_va = ID3D12Resource_GetGPUVirtualAddress(a->pt_cache_vb);
     uint64_t ib_va = ID3D12Resource_GetGPUVirtualAddress(a->pt_cache_ib);
-    uint64_t inst_va = ID3D12Resource_GetGPUVirtualAddress(pf->instances);
-    uint64_t rec_va = ID3D12Resource_GetGPUVirtualAddress(pf->records);
+    uint64_t inst_va = ID3D12Resource_GetGPUVirtualAddress(tg->instances);
+    uint64_t rec_va = ID3D12Resource_GetGPUVirtualAddress(tg->records);
 
     // --- BLAS prebuild info for each unique mesh ---
     uint64_t scratch_total = 0u;
@@ -6304,8 +6940,9 @@ static bool pt_still_record(VxApp *a, uint64_t tex_id, uint32_t width, uint32_t 
         pf->blas_slot = (uint32_t *)calloc(uniq_n, sizeof(uint32_t));
         pf->blas_vc = (uint32_t *)calloc(uniq_n, sizeof(uint32_t));
         pf->blas_ic = (uint32_t *)calloc(uniq_n, sizeof(uint32_t));
+        pf->blas_gen = (uint32_t *)calloc(uniq_n, sizeof(uint32_t));
         pf->blas_is_new = (uint8_t *)calloc(uniq_n, sizeof(uint8_t));
-        if (!pf->blas || !pf->blas_slot || !pf->blas_vc || !pf->blas_ic || !pf->blas_is_new) {
+        if (!pf->blas || !pf->blas_slot || !pf->blas_vc || !pf->blas_ic || !pf->blas_gen || !pf->blas_is_new) {
             vx_set_error("pt: out of memory");
             ok = false;
         } else {
@@ -6318,9 +6955,12 @@ static bool pt_still_record(VxApp *a, uint64_t tex_id, uint32_t width, uint32_t 
         pf->blas_slot[u] = slot;
         pf->blas_vc[u] = m->vertex_count;
         pf->blas_ic[u] = m->index_count;
-        // Reuse the per-mesh cached BLAS when the unified geometry cache is unchanged (same mesh
-        // slot + vertex/index counts; pt_cache_release flushed the cache on any revision bump).
-        if (a->pt_blas[slot] && a->pt_blas_vc[slot] == m->vertex_count && a->pt_blas_ic[slot] == m->index_count) {
+        pf->blas_gen[u] = (uint32_t)m->gen;
+        // Reuse the per-mesh cached BLAS when the unified geometry cache still holds this mesh
+        // at the same offsets (slot generation + vertex/index counts; incremental cache updates
+        // flush only changed slots, layout rebuilds flush everything).
+        if (a->pt_blas[slot] && a->pt_blas_vc[slot] == m->vertex_count && a->pt_blas_ic[slot] == m->index_count &&
+            a->pt_blas_gen[slot] == (uint32_t)m->gen) {
             pf->blas[u] = a->pt_blas[slot];
             IUnknown_AddRef((IUnknown *)pf->blas[u]);
             pf->blas_is_new[u] = 0u;
@@ -6330,7 +6970,8 @@ static bool pt_still_record(VxApp *a, uint64_t tex_id, uint32_t width, uint32_t 
         D3D12_RAYTRACING_GEOMETRY_DESC gd;
         memset(&gd, 0, sizeof(gd));
         gd.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;
-        gd.Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_NONE;
+        // Only meshes proven free of cutout/translucent vertices use OPAQUE (skips AnyHit).
+        gd.Flags = m->pt_opaque ? D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE : D3D12_RAYTRACING_GEOMETRY_FLAG_NONE;
         gd.Triangles.Transform3x4 = 0u;
         gd.Triangles.IndexFormat = DXGI_FORMAT_R32_UINT;
         gd.Triangles.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT;
@@ -6342,7 +6983,7 @@ static bool pt_still_record(VxApp *a, uint64_t tex_id, uint32_t width, uint32_t 
         D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS in;
         memset(&in, 0, sizeof(in));
         in.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
-        in.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_NONE;
+        in.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
         in.NumDescs = 1u;
         in.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
         in.pGeometryDescs = &gd;
@@ -6375,7 +7016,7 @@ static bool pt_still_record(VxApp *a, uint64_t tex_id, uint32_t width, uint32_t 
         D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS in;
         memset(&in, 0, sizeof(in));
         in.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
-        in.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_NONE;
+        in.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
         in.NumDescs = n;
         in.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
         in.InstanceDescs = inst_va;
@@ -6389,38 +7030,26 @@ static bool pt_still_record(VxApp *a, uint64_t tex_id, uint32_t width, uint32_t 
     }
     if (ok) {
         D3D12_RAYTRACING_INSTANCE_DESC *inst = NULL;
-        if (FAILED(ID3D12Resource_Map(pf->instances, 0u, NULL, (void **)&inst)) || !inst) {
+        if (FAILED(ID3D12Resource_Map(tg->instances, 0u, NULL, (void **)&inst)) || !inst) {
             vx_set_error("pt: instance patch map failed");
             ok = false;
         } else {
             for (uint32_t i = 0u; i < n; i++) {
                 inst[i].AccelerationStructure = ID3D12Resource_GetGPUVirtualAddress(pf->blas[draw_blas[i]]);
             }
-            ID3D12Resource_Unmap(pf->instances, 0u, NULL);
+            ID3D12Resource_Unmap(tg->instances, 0u, NULL);
         }
     }
     if (ok) {
         uint64_t aligned = align_up_u64(tinfo.ResultDataMaxSizeInBytes, D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT);
-        pf->tlas = pt_create_as_buffer(a, aligned);
-        pf->scratch = create_buffer_resource(a->device, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON,
-                                             scratch_total > 256u ? scratch_total : 256u);
-        uint64_t buf_bytes = (uint64_t)width * (uint64_t)height * 16u;
-        pf->acc = pt_create_uav_buffer(a, buf_bytes, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, "accumulation");
-        if (denoise) {
-            pf->guide0 = pt_create_uav_buffer(a, buf_bytes, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, "guide0");
-            pf->guide1 = pt_create_uav_buffer(a, buf_bytes, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, "guide1");
-            pf->dn_a = pt_create_uav_buffer(a, buf_bytes, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, "denoise A");
-            pf->dn_b = pt_create_uav_buffer(a, buf_bytes, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, "denoise B");
-            if (!pf->guide0 || !pf->guide1 || !pf->dn_a || !pf->dn_b) ok = false;
-        }
-        if (!pf->tlas || !pf->scratch || !pf->acc) {
-            if (!pf->scratch) vx_set_error("pt: scratch buffer allocation failed (%llu bytes)", (unsigned long long)scratch_total);
+        if (!pt_targets_ensure_as(a, aligned, scratch_total)) {
+            vx_set_error("pt: TLAS/scratch buffer allocation failed (%llu bytes)", (unsigned long long)scratch_total);
             ok = false;
         }
     }
 
     // --- Record BLAS builds (one scratch slice each) ---
-    uint64_t scratch_va = ok ? ID3D12Resource_GetGPUVirtualAddress(pf->scratch) : 0u;
+    uint64_t scratch_va = ok ? ID3D12Resource_GetGPUVirtualAddress(tg->scratch) : 0u;
     for (uint32_t u = 0u; ok && u < uniq_n; u++) {
         if (!pf->blas_is_new[u]) continue; // reused from the per-mesh BLAS cache
         uint32_t slot = uniq_slot[u];
@@ -6428,7 +7057,7 @@ static bool pt_still_record(VxApp *a, uint64_t tex_id, uint32_t width, uint32_t 
         D3D12_RAYTRACING_GEOMETRY_DESC gd;
         memset(&gd, 0, sizeof(gd));
         gd.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;
-        gd.Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_NONE;
+        gd.Flags = m->pt_opaque ? D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE : D3D12_RAYTRACING_GEOMETRY_FLAG_NONE;
         gd.Triangles.Transform3x4 = 0u;
         gd.Triangles.IndexFormat = DXGI_FORMAT_R32_UINT;
         gd.Triangles.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT;
@@ -6441,7 +7070,7 @@ static bool pt_still_record(VxApp *a, uint64_t tex_id, uint32_t width, uint32_t 
         memset(&bd, 0, sizeof(bd));
         bd.DestAccelerationStructureData = ID3D12Resource_GetGPUVirtualAddress(pf->blas[u]);
         bd.Inputs.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
-        bd.Inputs.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_NONE;
+        bd.Inputs.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
         bd.Inputs.NumDescs = 1u;
         bd.Inputs.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
         bd.Inputs.pGeometryDescs = &gd;
@@ -6454,9 +7083,9 @@ static bool pt_still_record(VxApp *a, uint64_t tex_id, uint32_t width, uint32_t 
         pt_global_uav_barrier(cmd);
         D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC td;
         memset(&td, 0, sizeof(td));
-        td.DestAccelerationStructureData = ID3D12Resource_GetGPUVirtualAddress(pf->tlas);
+        td.DestAccelerationStructureData = ID3D12Resource_GetGPUVirtualAddress(tg->tlas);
         td.Inputs.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
-        td.Inputs.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_NONE;
+        td.Inputs.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
         td.Inputs.NumDescs = n;
         td.Inputs.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
         td.Inputs.InstanceDescs = inst_va;
@@ -6529,8 +7158,12 @@ static bool pt_still_record(VxApp *a, uint64_t tex_id, uint32_t width, uint32_t 
         b.clouds[1] = clampf(params->cloud_thickness, 0.0f, 512.0f);
         b.clouds[2] = clampf(params->cloud_speed, -4.0f, 4.0f);
         b.clouds[3] = denoise ? 1.0f : 0.0f;
-        for (uint32_t s = 0u; s < samples; s++) {
-            b.pt[3] = (float)s;
+        for (uint32_t s = 0u; s < dispatch_count; s++) {
+            uint32_t base = s * batch;
+            uint32_t count = samples - base;
+            if (count > batch) count = batch;
+            b.pt[3] = (float)base;          // batch base sample index
+            b.sky_extra[3] = (float)count;  // samples per batch for this dispatch
             uint8_t *slot = a->pt_cb_mapped + (size_t)s * VX_PT_CB_BYTES;
             memcpy(slot, &b, sizeof(b)); // 352 B struct fully initialized; slot padding unread
         }
@@ -6560,14 +7193,20 @@ static bool pt_still_record(VxApp *a, uint64_t tex_id, uint32_t width, uint32_t 
         tsrv.Format = DXGI_FORMAT_UNKNOWN;
         tsrv.ViewDimension = D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE;
         tsrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-        tsrv.RaytracingAccelerationStructure.Location = ID3D12Resource_GetGPUVirtualAddress(pf->tlas);
+        tsrv.RaytracingAccelerationStructure.Location = ID3D12Resource_GetGPUVirtualAddress(tg->tlas);
         ID3D12Device_CreateShaderResourceView(a->device, NULL, &tsrv, h1);
 
         D3D12_GPU_DESCRIPTOR_HANDLE hg;
         ID3D12DescriptorHeap_GetGPUDescriptorHandleForHeapStart(a->pt_heap, &hg);
         ID3D12DescriptorHeap *heaps[1] = { a->pt_heap };
-        uint64_t acc_va = ID3D12Resource_GetGPUVirtualAddress(pf->acc);
+        uint64_t acc_va = ID3D12Resource_GetGPUVirtualAddress(tg->acc);
         uint64_t lights_va = ID3D12Resource_GetGPUVirtualAddress(a->pt_lights_cb);
+        // Cached targets may be in PIXEL/NON_PIXEL SRV states from the previous still.
+        pt_state_to(cmd, tg->acc, &tg->acc_state, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        if (denoise) {
+            pt_state_to(cmd, tg->guide0, &tg->guide0_state, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            pt_state_to(cmd, tg->guide1, &tg->guide1_state, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        }
         ID3D12GraphicsCommandList4_SetPipelineState1(cmd4, a->pt_state);
         ID3D12GraphicsCommandList_SetDescriptorHeaps(cmd, 1u, heaps);
         ID3D12GraphicsCommandList_SetComputeRootSignature(cmd, a->pt_global_rs);
@@ -6579,8 +7218,8 @@ static bool pt_still_record(VxApp *a, uint64_t tex_id, uint32_t width, uint32_t 
         ID3D12GraphicsCommandList_SetComputeRootUnorderedAccessView(cmd, 6u, acc_va);
         // Denoiser guide UAVs (u1/u2): bound to the acc buffer as a harmless dummy when the
         // denoiser is off (the shaders gate all guide writes on g_clouds.w > 0.5).
-        uint64_t g0_va = pf->guide0 ? ID3D12Resource_GetGPUVirtualAddress(pf->guide0) : acc_va;
-        uint64_t g1_va = pf->guide1 ? ID3D12Resource_GetGPUVirtualAddress(pf->guide1) : acc_va;
+        uint64_t g0_va = (denoise && tg->guide0) ? ID3D12Resource_GetGPUVirtualAddress(tg->guide0) : acc_va;
+        uint64_t g1_va = (denoise && tg->guide1) ? ID3D12Resource_GetGPUVirtualAddress(tg->guide1) : acc_va;
         ID3D12GraphicsCommandList_SetComputeRootUnorderedAccessView(cmd, 7u, g0_va);
         ID3D12GraphicsCommandList_SetComputeRootUnorderedAccessView(cmd, 8u, g1_va);
 
@@ -6602,14 +7241,14 @@ static bool pt_still_record(VxApp *a, uint64_t tex_id, uint32_t width, uint32_t 
         drd.Height = height;
         drd.Depth = 1u;
         uint64_t pt_cb_va = ID3D12Resource_GetGPUVirtualAddress(a->pt_cb);
-        for (uint32_t s = 0u; ok && s < samples; s++) {
+        for (uint32_t s = 0u; ok && s < dispatch_count; s++) {
             ID3D12GraphicsCommandList_SetComputeRootConstantBufferView(cmd, 0u, pt_cb_va + (uint64_t)s * VX_PT_CB_BYTES);
             ID3D12GraphicsCommandList4_DispatchRays(cmd4, &drd);
-            if (s + 1u < samples) {
+            if (s + 1u < dispatch_count) {
                 D3D12_RESOURCE_BARRIER ub;
                 memset(&ub, 0, sizeof(ub));
                 ub.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-                ub.UAV.pResource = pf->acc;
+                ub.UAV.pResource = tg->acc;
                 ID3D12GraphicsCommandList_ResourceBarrier(cmd, 1u, &ub);
             }
         }
@@ -6619,35 +7258,26 @@ static bool pt_still_record(VxApp *a, uint64_t tex_id, uint32_t width, uint32_t 
     // Pass 0 reads the accumulation buffer (scaled by 1/samples) and writes dn_a; passes 1..4
     // ping-pong dn_a <-> dn_b; the final filtered result lands in dn_a (NON_PIXEL -> PIXEL below).
     if (ok && denoise) {
-        uint64_t acc_va_d = ID3D12Resource_GetGPUVirtualAddress(pf->acc);
-        uint64_t g0_d = ID3D12Resource_GetGPUVirtualAddress(pf->guide0);
-        uint64_t g1_d = ID3D12Resource_GetGPUVirtualAddress(pf->guide1);
-        uint64_t dna_d = ID3D12Resource_GetGPUVirtualAddress(pf->dn_a);
-        uint64_t dnb_d = ID3D12Resource_GetGPUVirtualAddress(pf->dn_b);
-        {
-            D3D12_RESOURCE_BARRIER db[3];
-            uint32_t ndb = 0u;
-            ndb = barrier_push(db, ndb, pf->acc, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-                               D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-            ndb = barrier_push(db, ndb, pf->guide0, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-                               D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-            ndb = barrier_push(db, ndb, pf->guide1, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-                               D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-            if (ndb) ID3D12GraphicsCommandList_ResourceBarrier(cmd, ndb, db);
-        }
+        uint64_t acc_va_d = ID3D12Resource_GetGPUVirtualAddress(tg->acc);
+        uint64_t g0_d = ID3D12Resource_GetGPUVirtualAddress(tg->guide0);
+        uint64_t g1_d = ID3D12Resource_GetGPUVirtualAddress(tg->guide1);
+        uint64_t dna_d = ID3D12Resource_GetGPUVirtualAddress(tg->dn_a);
+        uint64_t dnb_d = ID3D12Resource_GetGPUVirtualAddress(tg->dn_b);
+        pt_state_to(cmd, tg->acc, &tg->acc_state, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        pt_state_to(cmd, tg->guide0, &tg->guide0_state, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        pt_state_to(cmd, tg->guide1, &tg->guide1_state, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         ID3D12GraphicsCommandList_SetComputeRootSignature(cmd, a->pt_denoise_rs);
         ID3D12GraphicsCommandList_SetPipelineState(cmd, a->pt_denoise_pso);
         uint32_t gx = (width + 7u) / 8u;
         uint32_t gy = (height + 7u) / 8u;
         for (uint32_t k = 0u; k < 5u; k++) {
             bool to_a = (k & 1u) == 0u;
-            ID3D12Resource *dst = to_a ? pf->dn_a : pf->dn_b;
+            ID3D12Resource *dst = to_a ? tg->dn_a : tg->dn_b;
+            D3D12_RESOURCE_STATES *dst_state = to_a ? &tg->dna_state : &tg->dnb_state;
             uint64_t dst_va = to_a ? dna_d : dnb_d;
             uint64_t src_va = (k == 0u) ? acc_va_d : (to_a ? dnb_d : dna_d);
-            D3D12_RESOURCE_STATES before = (k < 2u) ? D3D12_RESOURCE_STATE_COMMON
-                                                    : D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-            barrier_transition(cmd, dst, before, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-            // c0 = (scale, width, height, step px); c1 = (k_normal, k_depth, k_albedo, unused).
+            pt_state_to(cmd, dst, dst_state, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            // c0 = (scale, width, height, step px); c1 = (k_normal, k_depth, k_albedo, k_luma).
             float dc[8];
             dc[0] = (k == 0u) ? (1.0f / (float)samples) : 1.0f;
             dc[1] = (float)width;
@@ -6656,30 +7286,23 @@ static bool pt_still_record(VxApp *a, uint64_t tex_id, uint32_t width, uint32_t 
             dc[4] = 24.0f; // normal exponent
             dc[5] = 16.0f; // relative depth exponent
             dc[6] = 6.0f;  // albedo difference exponent
-            dc[7] = 0.0f;
+            dc[7] = 0.75f; // luminance edge-stopping exponent
             ID3D12GraphicsCommandList_SetComputeRoot32BitConstants(cmd, 0u, 8u, dc, 0u);
             ID3D12GraphicsCommandList_SetComputeRootShaderResourceView(cmd, 1u, src_va);
             ID3D12GraphicsCommandList_SetComputeRootShaderResourceView(cmd, 2u, g0_d);
             ID3D12GraphicsCommandList_SetComputeRootShaderResourceView(cmd, 3u, g1_d);
             ID3D12GraphicsCommandList_SetComputeRootUnorderedAccessView(cmd, 4u, dst_va);
             ID3D12GraphicsCommandList_Dispatch(cmd, gx, gy, 1u);
-            barrier_transition(cmd, dst, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-                               D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            pt_state_to(cmd, dst, dst_state, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
             pt_global_uav_barrier(cmd);
         }
-        barrier_transition(cmd, pf->dn_a, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-                           D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        pt_state_to(cmd, tg->dn_a, &tg->dna_state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     }
 
     // --- Resolve: accumulation (or denoised buffer) -> still HDR target (RGBA16F), then post ---
     if (ok) {
-        uint64_t acc_va = ID3D12Resource_GetGPUVirtualAddress(pf->acc);
-        if (denoise) {
-            barrier_transition(cmd, pf->acc, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-                               D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-        } else {
-            barrier_transition(cmd, pf->acc, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-        }
+        uint64_t acc_va = ID3D12Resource_GetGPUVirtualAddress(tg->acc);
+        pt_state_to(cmd, tg->acc, &tg->acc_state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
         barrier_transition(cmd, a->hdr_scene, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
         D3D12_CPU_DESCRIPTOR_HANDLE rtv = rtv_handle(a, VX_RTV_HDR_SLOT);
         ID3D12GraphicsCommandList_SetPipelineState(cmd, a->pt_resolve_pso);
@@ -6689,7 +7312,7 @@ static bool pt_still_record(VxApp *a, uint64_t tex_id, uint32_t width, uint32_t 
         float rc[4] = { 1.0f / (float)samples, (float)width, (float)height, denoise ? 1.0f : 0.0f };
         ID3D12GraphicsCommandList_SetGraphicsRoot32BitConstants(cmd, 0u, 4u, rc, 0u);
         ID3D12GraphicsCommandList_SetGraphicsRootShaderResourceView(cmd, 1u, acc_va);
-        uint64_t dn_va = denoise ? ID3D12Resource_GetGPUVirtualAddress(pf->dn_a) : acc_va;
+        uint64_t dn_va = denoise ? ID3D12Resource_GetGPUVirtualAddress(tg->dn_a) : acc_va;
         ID3D12GraphicsCommandList_SetGraphicsRootShaderResourceView(cmd, 2u, dn_va);
         ID3D12GraphicsCommandList_IASetPrimitiveTopology(cmd, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         ID3D12GraphicsCommandList_DrawInstanced(cmd, 3u, 1u, 0u, 0u);
@@ -6706,6 +7329,7 @@ static bool pt_still_record(VxApp *a, uint64_t tex_id, uint32_t width, uint32_t 
     COM_RELEASE(dev5);
     if (!ok) {
         pt_still_release(pf);
+        pt_targets_release(a);
         return false;
     }
     return true;

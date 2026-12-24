@@ -100,14 +100,26 @@ typedef struct VxPendingEvents {
     uint32_t count;
 } VxPendingEvents;
 
-// One uploaded mesh: DEFAULT-heap vertex/index buffers, permanently in the VB/IB states.
+// Shared suballocated GPU arena block (DEFAULT heap) used by batched uploads. Defined in
+// vx_gpu.c; meshes reference blocks via vb_owner/ib_owner with per-block refcounts.
+typedef struct VxUploadArena VxUploadArena;
+typedef struct VxStagingBlock VxStagingBlock;
+
+// One uploaded mesh: DEFAULT-heap vertex/index buffers (standalone) or 256-byte-aligned ranges
+// inside shared upload arenas (vb_owner/ib_owner non-NULL, refcounted per arena block). Buffers
+// are permanently in the VB/IB states; vb_off/ib_off are byte offsets within vb/ib.
 typedef struct VxMesh {
     ID3D12Resource *vb;
     ID3D12Resource *ib;
+    uint64_t vb_off;
+    uint64_t ib_off;
+    VxUploadArena *vb_owner;
+    VxUploadArena *ib_owner;
     uint32_t vertex_count;
     uint32_t index_count;
     uint16_t gen;
     bool alive;
+    bool pt_opaque;  // no vertex carries cutout/translucent flags: DXR BLAS may use OPAQUE flag
     float center[3]; // local-space center of the vertex AABB (translucent still sort)
 } VxMesh;
 
@@ -161,9 +173,10 @@ typedef struct VxSceneGpu {
                                //      z/w reserved
 } VxSceneGpu;                  // 720 bytes (fits the 768-byte CB slot)
 
-// Path-tracer per-sample constants (352 bytes, every field 16-byte aligned). Mirrors cbuffer
-// PtScene in gpu/shaders/pathtrace.hlsl byte-for-byte. A fresh sample_index slot is written for
-// each DispatchRays (pt_cb ring of VX_PT_CB_SLOTS x VX_PT_CB_BYTES mapped UPLOAD memory).
+// Path-tracer per-batch constants (352 bytes, every field 16-byte aligned). Mirrors cbuffer
+// PtScene in gpu/shaders/pathtrace.hlsl byte-for-byte. A fresh slot is written for each batch
+// DispatchRays (pt_cb ring of VX_PT_CB_SLOTS x VX_PT_CB_BYTES mapped UPLOAD memory):
+// pt[3] = batch base sample index, sky_extra[3] = samples per batch (1..16).
 typedef struct VxPtGpu {
     float inv_view_proj[16]; // 0    column-major inverse camera view-proj
     float camera_pos[4];     // 64   xyz = eye
@@ -177,13 +190,13 @@ typedef struct VxPtGpu {
     float mist_color[4];     // 192  rgb = mist colour, w = mist density
     float mist[4];           // 208  x = mist base Y, y = mist falloff, z = backdrop kind, w = ortho flag
     float moon[4];           // 224  xyz = moon dir, w = moon intensity
-    float sky_extra[4];      // 240  x = stars, y = time seconds, z = aspect, w reserved
+    float sky_extra[4];      // 240  x = stars, y = time seconds, z = aspect, w = samples per batch
     float backdrop_a[4];     // 256
     float backdrop_b[4];     // 272
     float extra[4];          // 288  x = emissive_gain, y = leaf_translucency, z = ambient_strength, w = water_level
-    float pt[4];             // 304  x = width, y = height, z = pt_bounces, w = sample_index
-    float pt2[4];            // 320  x = active light count, y = sun cone cos, z/w reserved
-    float clouds[4];         // 336  x = cloud_altitude, y = cloud_thickness, z = cloud_speed, w reserved
+    float pt[4];             // 304  x = width, y = height, z = pt_bounces, w = batch base sample index
+    float pt2[4];            // 320  x = active light count, y = sun cone cos, z = water_wave, w = cloud_cover
+    float clouds[4];         // 336  x = cloud_altitude, y = cloud_thickness, z = cloud_speed, w = pt_denoise flag
 } VxPtGpu;                   // 352 bytes
 
 // One per-instance record read by the hit shaders (structured buffer, 64 B). The unified
@@ -198,6 +211,34 @@ typedef struct VxPtMeshRecord {
     float r1[4];            // row 1
     float r2[4];            // row 2
 } VxPtMeshRecord;           // 64 bytes
+
+// Persistent DXR path-trace targets cached across same-size stills in VxApp (released on
+// resolution change, mesh revision change for the AS buffers, and app/pipeline release).
+// States are tracked explicitly so cached buffers can be reused in any still/denoise order.
+typedef struct VxPtTargets {
+    uint32_t w;
+    uint32_t h;
+    bool has_dn;                  // guide0/guide1/dn_a/dn_b allocated
+    uint64_t mesh_rev;            // mesh revision the AS buffers (tlas/scratch/instances/records) belong to
+    ID3D12Resource *acc;          // RGBA32F accumulation (W*H float4, UAV)
+    ID3D12Resource *guide0;       // RGBA32F denoiser guides: world normal xyz + hit distance (W*H)
+    ID3D12Resource *guide1;       // RGBA32F denoiser guides: linear albedo rgb + coverage (W*H)
+    ID3D12Resource *dn_a;         // RGBA32F denoise ping-pong A
+    ID3D12Resource *dn_b;         // RGBA32F denoise ping-pong B
+    D3D12_RESOURCE_STATES acc_state;
+    D3D12_RESOURCE_STATES guide0_state;
+    D3D12_RESOURCE_STATES guide1_state;
+    D3D12_RESOURCE_STATES dna_state;
+    D3D12_RESOURCE_STATES dnb_state;
+    ID3D12Resource *tlas;         // DEFAULT top-level acceleration structure
+    ID3D12Resource *scratch;      // DEFAULT scratch for BLAS + TLAS builds
+    ID3D12Resource *instances;    // UPLOAD TLAS instance descs
+    ID3D12Resource *records;      // UPLOAD one VxPtMeshRecord per draw
+    uint64_t tlas_cap;
+    uint64_t scratch_cap;
+    uint64_t inst_cap;
+    uint64_t rec_cap;
+} VxPtTargets;
 
 // One uploaded Texture2DArray: DEFAULT-heap sRGB texture with a full mip chain, SRV in slot
 // `srv_slot` of the app's shader-visible SRV heap.
@@ -376,6 +417,16 @@ typedef struct VxApp {
     ID3D12Resource **batch_temp_res;
     uint32_t batch_temp_count;
     uint32_t batch_temp_cap;
+    // Batched mesh upload arenas: persistent DEFAULT-heap vertex/index arena blocks (linked list
+    // of all live blocks, refcounted by meshes), per-batch current blocks, and per-batch UPLOAD
+    // staging blocks (mapped, released at upload_end).
+    VxUploadArena *upload_arenas;
+    VxUploadArena *batch_cur_vb_arena;
+    VxUploadArena *batch_cur_ib_arena;
+    VxStagingBlock *batch_staging;
+    uint32_t batch_staging_count;
+    uint32_t batch_staging_cap;
+    uint32_t batch_staging_cur;
     bool gpu_idle_since_submit;
 
     // --- DXR 1.1 path-traced stills (offscreen only; raster viewport untouched) ---
@@ -399,12 +450,19 @@ typedef struct VxApp {
     bool pt_cache_valid;
     uint32_t pt_cache_voff[VX_MAX_MESHES]; // per-slot vertex offset (VxWorldVertex units)
     uint32_t pt_cache_ioff[VX_MAX_MESHES]; // per-slot index offset (uint32 units)
-    // Per-mesh BLAS cache (a-trous-clean: reused across stills until mesh_revision bumps). Valid only
-    // while pt_cache_valid and built against the current unified vertex/index buffers; released by
-    // pt_cache_release on geometry changes, app destroy and pipeline release.
+    uint32_t pt_cache_vc[VX_MAX_MESHES];   // per-slot cached vertex count (layout signature; 0 = dead)
+    uint32_t pt_cache_ic[VX_MAX_MESHES];   // per-slot cached index count (layout signature; 0 = dead)
+    uint32_t pt_cache_gen[VX_MAX_MESHES];  // per-slot mesh generation copied into the unified cache
+    // Per-mesh BLAS cache (reused across stills while the mesh layout + slot generation match).
+    // Valid while pt_cache_valid and built against the current unified vertex/index buffers;
+    // released per changed slot on incremental cache updates, all at once on layout rebuilds,
+    // app destroy and pipeline release.
     ID3D12Resource *pt_blas[VX_MAX_MESHES];
     uint32_t pt_blas_vc[VX_MAX_MESHES];
     uint32_t pt_blas_ic[VX_MAX_MESHES];
+    uint32_t pt_blas_gen[VX_MAX_MESHES];
+    // Persistent per-still targets (acc/guides/ping-pong/TLAS/scratch/instances/records).
+    VxPtTargets pt_tgt;
     // A-trous denoiser (pt_denoise.hlsl compiled as cs_6_0): compute root signature (b0 root
     // constants + t0..t2 root SRVs + u0 root UAV) and compute PSO.
     ID3D12RootSignature *pt_denoise_rs;

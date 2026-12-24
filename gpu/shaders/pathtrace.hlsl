@@ -2,22 +2,35 @@
 // Compiled offline with `dxc -T lib_6_3` and consumed by a D3D12 raytracing state object
 // (exports: RayGen, Miss, ClosestHit, AnyHit; hit group "TriangleHitGroup" = AnyHit+ClosestHit).
 //
-// Transport: unidirectional path tracing with next-event estimation.
+// Transport: unidirectional iterative path tracing with next-event estimation.
+//   - RayGen owns the whole path loop (no recursive TraceRay in hit shaders): each bounce traces
+//     one ray with a 72-byte HitData payload, ClosestHit only fetches/decodes the hit and
+//     RayGen performs shading, shadow rays, throughput updates and the next-ray loop. MaxTrace
+//     recursion depth is 2 (RayGen -> hit or RayGen -> shadow any-hit), not 8.
+//   - sample batching: each DispatchRays runs `g_sky_extra.w` samples per pixel (base index in
+//     g_pt.w), accumulating the batch locally and writing g_acc once per batch.
 //   - primary ray from the still camera (perspective or orthographic via inv_view_proj)
 //   - sun: cone-sampled direction (soft penumbra) + shadow ray (cutout-aware AnyHit)
-//   - local point lights: up to 64 coloured lights from the app's pending light buffer, with a
-//     shortened shadow ray so the emissive block housing the light does not shadow itself
-//   - diffuse Lambert bounce with cosine-weighted hemisphere sampling up to g_pt.z bounces
-//   - textured albedo (sRGB Texture2DArray), sRGB vertex tint decode, AO bits, metal flag
-//     (reduced diffuse + GGX direct specular), emissive flag (HDR surface emission)
+//   - local point lights: up to 64 coloured lights; stochastic NEE picks 1-2 lights weighted by
+//     attenuation * intensity * NdotL (weight sum W, contribution weighted by W / picks) and
+//     traces shortened shadow rays so the emissive block housing a light does not shadow itself
+//   - diffuse Lambert direct NEE with 1/PI normalization (multiplied by PT_DIFFUSE_COMP = PI,
+//     the brightness calibration that keeps the old/raster look) and cosine-weighted indirect
+//     bounces (throughput *= albedo, since BRDF*cos/pdf = albedo) up to g_pt.z bounces
+//   - metal (flag 0x80) indirect bounce uses GGX importance sampling around N with Fresnel
+//     throughput; non-metal keeps the cosine-weighted diffuse bounce
+//   - textured albedo (sRGB Texture2DArray), sRGB vertex tint decode, AO bits, emissive flag,
+//     backlit leaf translucency, translucent water/glass dielectric approximation
 //   - miss: analytic sky (gradient / sun halo+disc / moon / stars / below-horizon haze) or the
-//     still backdrop overrides (StudioWhite / Solid / Gradient / Transparent)
-//   - one dispatch per sample; RayGen adds (or writes on sample 0) into the RGBA32F accumulation
-//     buffer u0; a raster resolve pass (pathtrace_resolve.hlsl) divides by the sample count into
-//     the still's linear HDR target and the existing post chain does bloom/tonemap/grade/overlay.
+//     still backdrop overrides (StudioWhite / Solid / Gradient / Transparent). Primary misses
+//     march the 14-step cloud slab and below-horizon mist ray; indirect (depth > 0) misses use
+//     the cheap analytic sky without the cloud slab.
+//   - accumulation: RayGen writes g_acc on batch base 0, adds on later batches; a raster resolve
+//     pass (pathtrace_resolve.hlsl) divides by the sample count into the still's linear HDR
+//     target and the existing post chain does bloom/tonemap/grade/overlay.
 //
 // Global root signature (see create_pt_pipeline in vx_gpu.c):
-//   b0 root CBV  : PtScene (352 B, per-sample slot)
+//   b0 root CBV  : PtScene (352 B, per-batch slot)
 //   b1 root CBV  : PtLights (2048 B, 64 x (pos.xyz, radius) / (color.rgb, intensity))
 //   t0 root SRV  : StructuredBuffer<PtVertex>   unified vertex buffer (32 B / vertex)
 //   t1 root SRV  : Buffer<uint>                 unified index buffer (local indices per mesh)
@@ -27,9 +40,15 @@
 //   u1 root UAV  : RWStructuredBuffer<float4> guide0 (W*H: world geometric normal xyz, hit distance)
 //   u2 root UAV  : RWStructuredBuffer<float4> guide1 (W*H: linear albedo rgb, coverage 0/1)
 //   s0 static sampler: trilinear wrap/clamp (same as the world PSO)
-// Guides are written on sample 0 only (g_clouds.w > 0.5 gates the denoiser); the à-trous
-// denoiser (pt_denoise.hlsl) consumes them before pathtrace_resolve.hlsl resolves the still.
+// Guides are written on absolute sample 0 only (g_clouds.w > 0.5 gates the denoiser); the
+// à-trous denoiser (pt_denoise.hlsl) consumes them before pathtrace_resolve.hlsl resolves.
+// g_pt.w = batch base sample index; g_sky_extra.w = samples per batch (1..16);
 // g_pt2.w = cloud cover; g_clouds = (altitude, thickness, speed, pt_denoise flag).
+//
+// Physical diffuse calibration: direct diffuse NEE uses albedo/PI * NdotL; PT_DIFFUSE_COMP = PI
+// cancels the 1/PI (matching the old PT and raster direct-sun units so overall brightness stays
+// within a few percent). Specular uses the GGX BRDF*NdotL factor once (ggx_spec already includes
+// NdotL).
 
 cbuffer PtScene : register(b0) {
     column_major float4x4 g_inv_view_proj; // 0    camera clip -> world (inverse view-proj)
@@ -44,11 +63,11 @@ cbuffer PtScene : register(b0) {
     float4 g_mist_color;   // 192 rgb = mist colour, w = mist density
     float4 g_mist;         // 208 x = mist base Y, y = mist falloff, z = backdrop kind (0..4), w = ortho (0/1)
     float4 g_moon;         // 224 xyz = unit vector toward the moon, w = moon intensity
-    float4 g_sky_extra;    // 240 x = stars, y = time seconds, z = aspect, w = reserved
+    float4 g_sky_extra;    // 240 x = stars, y = time seconds, z = aspect, w = samples per batch
     float4 g_backdrop_a;   // 256 rgb = backdrop colour A
     float4 g_backdrop_b;   // 272 rgb = backdrop colour B
     float4 g_extra;        // 288 x = emissive_gain, y = leaf_translucency, z = ambient_strength, w = water_level
-    float4 g_pt;           // 304 x = width, y = height, z = pt_bounces (1..4), w = sample_index
+    float4 g_pt;           // 304 x = width, y = height, z = pt_bounces (1..4), w = batch base sample index
     float4 g_pt2;          // 320 x = active light count (0..64), y = sun cone cos (max), z = water_wave, w = cloud_cover
     float4 g_clouds;       // 336 x = cloud_altitude, y = cloud_thickness, z = cloud_speed, w = pt_denoise flag
 };
@@ -75,16 +94,21 @@ struct PtMeshRecord {
     float4 r2;          // 48
 }; // 64 bytes
 
+// Hit data written by ClosestHit/Miss and consumed by RayGen's iterative loop (72 bytes; also
+// used as the shadow-ray payload with RAY_FLAG_SKIP_CLOSEST_HIT_SHADER). RayGen owns radiance,
+// throughput, rng and bounce depth as locals; only the hit/miss fields cross the TraceRay call.
 struct Payload {
-    float3 radiance;   // accumulated radiance along this path
-    float pad0;
-    float3 throughput; // path throughput (albedo products)
-    float pad1;
-    uint rng;          // per-path RNG state
-    uint depth;        // current bounce depth (0 = primary)
-    uint flags;        // bit0 primary hit, bit1 shadow ray, bit2 shadowed, bit3 primary miss
-    float primary_t;   // primary hit distance along the camera ray (fog)
-}; // 48 bytes
+    float3 pos;          // 0  hit world position
+    float3 normal;       // 12 hit world geometric normal, faceforwarded against the incoming ray
+    float3 albedo;       // 24 linear albedo (texture * tint)
+    float3 sky;          // 36 miss radiance (full sky on primary, cheap analytic sky on bounces)
+    float primary_t;     // 48 RayTCurrent() of the primary hit (fog/mist)
+    uint flags;          // 52 bit0 hit, bit1 shadow ray, bit2 shadow blocked, bit3 miss, bit4 write guides
+    uint mat_flags;      // 56 vertex material flags (AO/cutout/translucent/water/emissive/leaf/metal)
+    uint depth;          // 60 current bounce depth (0 = primary)
+    uint sample_index;   // 64 absolute sample index (sky/cloud jitter, guide gate)
+    uint pad;            // 68
+}; // 72 bytes
 
 StructuredBuffer<PtVertex> g_vertices : register(t0);
 StructuredBuffer<uint> g_indices : register(t1);
@@ -99,6 +123,9 @@ SamplerState g_samp : register(s0);
 static const float PT_PI = 3.14159265358979;
 static const float PT_INV_PI = 0.31830988618379;
 static const float PT_RAY_MAX = 10000.0;
+// Direct diffuse calibration: multiply Lambert direct NEE (albedo/PI) by PI so its brightness
+// matches the old PT and raster direct-sun units (mean-luminance calibrated, see README).
+static const float PT_DIFFUSE_COMP = 3.14159265358979;
 
 // ---------------------------------------------------------------------------
 // RNG + sampling helpers
@@ -391,7 +418,7 @@ float sky_cloud_alpha_guide(float3 dir, float3 origin) {
     return (1.0 - trans) * fade;
 }
 
-float3 sky_color(float3 dir, float3 origin, float jitter) {
+float3 sky_color(float3 dir, float3 origin, float jitter, bool cheap) {
     uint kind = (uint)(g_mist.z + 0.5);
     if (kind != 0u) {
         if (kind == 4u) return float3(0.0, 0.0, 0.0);
@@ -463,7 +490,7 @@ float3 sky_color(float3 dir, float3 origin, float jitter) {
     float cover = saturate(g_pt2.w);
     float cloud_base = g_clouds.x;
     float cloud_thick = g_clouds.y;
-    if (cover > 0.01 && cloud_thick > 1.0 && abs(up) > 0.0005) {
+    if (!cheap && cover > 0.01 && cloud_thick > 1.0 && abs(up) > 0.0005) {
         float cloud_top = cloud_base + cloud_thick;
         float inv_y = 1.0 / up;
         float t0 = (cloud_base - origin.y) * inv_y;
@@ -529,16 +556,33 @@ float3 sky_color(float3 dir, float3 origin, float jitter) {
             }
         }
     }
+    if (cheap && cover > 0.01 && cloud_thick > 1.0 && up > 0.0005) {
+        // Cheap analytic cloud-lit sky for indirect bounces (no 14-step march): restores the warm
+        // diffuse cloud radiance of the slab so indirect sky lighting matches the primary sky's
+        // energy/colour without the volumetric march.
+        float hfade = smoothstep(0.0, 0.075, up);
+        float moon_k_c = saturate(g_moon.w);
+        float day_gate_c = smoothstep(-0.04, 0.05, sun_dir.y);
+        float3 Lc = sun_col;
+        if (sun_dir.y < 0.03 && moon_k_c > 0.001) {
+            Lc = sun_col * 0.8 + float3(0.42, 0.52, 0.85) * (0.35 * moon_k_c);
+        }
+        float3 amb_sky_c = lerp(horizon, zenith, 0.70);
+        float3 ambient_c = amb_sky_c * 0.62 + g_ground_color.rgb * 0.09;
+        float3 cloud_lit = ambient_c * 0.80 + Lc * 0.42
+                         + sun_tint * (pow(sun_cos, 3.0) * 0.10 * day_gate_c);
+        float cloud_a_c = saturate(cover) * hfade * 0.75;
+        col = lerp(col, cloud_lit, cloud_a_c);
+    }
     return col;
 }
 
 // ---------------------------------------------------------------------------
-// Shadow rays (accept-first-hit + AnyHit for alpha cutouts)
+// Shadow rays (accept-first-hit + AnyHit for alpha cutouts/translucency)
 // ---------------------------------------------------------------------------
 
 bool trace_shadow(inout Payload p, float3 origin, float3 dir, float tmin, float tmax) {
-    uint saved = p.flags;
-    p.flags = (p.flags & 1u) | 2u;
+    p.flags = 2u; // bit1 shadow ray; AnyHit sets bit2 (4) when blocked
     RayDesc ray;
     ray.Origin = origin;
     ray.Direction = dir;
@@ -546,9 +590,7 @@ bool trace_shadow(inout Payload p, float3 origin, float3 dir, float tmin, float 
     ray.TMax = tmax;
     TraceRay(g_tlas, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_CLOSEST_HIT_SHADER,
              0xFF, 0, 0, 0, ray, p);
-    bool blocked = (p.flags & 4u) != 0u;
-    p.flags = saved;
-    return blocked;
+    return (p.flags & 4u) != 0u;
 }
 
 float3 ggx_spec(float3 N, float3 V, float3 L, float3 F0, float rough) {
@@ -568,300 +610,31 @@ float3 ggx_spec(float3 N, float3 V, float3 L, float3 F0, float rough) {
     return D * G * F / max(4.0 * ndv, 1e-3) * ndl;
 }
 
-// ---------------------------------------------------------------------------
-// Ray generation
-// ---------------------------------------------------------------------------
-
-[shader("raygeneration")]
-void RayGen() {
-    uint2 px = DispatchRaysIndex().xy;
-    uint w = (uint)g_pt.x;
-    uint h = (uint)g_pt.y;
-    uint sample_index = (uint)g_pt.w;
-    float jx = halton(sample_index + 1u, 2u) - 0.5;
-    float jy = halton(sample_index + 1u, 3u) - 0.5;
-    float2 ndc = float2(((float)px.x + 0.5 + jx) / (float)w * 2.0 - 1.0,
-                        1.0 - ((float)px.y + 0.5 + jy) / (float)h * 2.0);
-    float4 pn = mul(g_inv_view_proj, float4(ndc, 0.0, 1.0));
-    float4 pf = mul(g_inv_view_proj, float4(ndc, 1.0, 1.0));
-    pn.xyz = pn.xyz / max(abs(pn.w), 1e-6) * (pn.w < 0.0 ? -1.0 : 1.0);
-    pf.xyz = pf.xyz / max(abs(pf.w), 1e-6) * (pf.w < 0.0 ? -1.0 : 1.0);
-    bool ortho = g_mist.w > 0.5;
-    float3 origin = ortho ? pn.xyz : g_camera_pos.xyz;
-    float3 dir = normalize(ortho ? (pf.xyz - pn.xyz) : (pf.xyz - g_camera_pos.xyz));
-
-    Payload p;
-    p.radiance = float3(0.0, 0.0, 0.0);
-    p.pad0 = 0.0;
-    p.throughput = float3(1.0, 1.0, 1.0);
-    p.pad1 = 0.0;
-    p.rng = pcg_hash(px.x * 1973u + px.y * 9277u + sample_index * 26699u + 1u);
-    p.depth = 0u;
-    p.flags = 0u;
-    p.primary_t = 0.0;
-
-    RayDesc ray;
-    ray.Origin = origin;
-    ray.Direction = dir;
-    ray.TMin = 0.0;
-    ray.TMax = PT_RAY_MAX;
-    TraceRay(g_tlas, RAY_FLAG_NONE, 0xFF, 0, 0, 0, ray, p);
-
-    bool hit = (p.flags & 1u) != 0u;
-    float3 radiance = p.radiance;
-    if (hit) {
-        float fog_start = g_fog.w;
-        float fog_end = max(g_fog2.x, fog_start + 0.001);
-        float ft = saturate((p.primary_t - fog_start) / (fog_end - fog_start));
-        ft = ft * ft * (3.0 - 2.0 * ft);
-        radiance = lerp(radiance, g_fog.rgb, ft);
-        // Mist band / cloud sea on the primary hit (same formula as world.hlsl, after fog).
-        radiance = mist_at_hit(radiance, origin + dir * p.primary_t);
-    }
-    // Sanitize fireflies / NaN.
-    radiance = max(radiance, float3(0.0, 0.0, 0.0));
-    float maxc = max(max(radiance.r, radiance.g), radiance.b);
-    if (maxc > 256.0) radiance = radiance * (256.0 / maxc);
-    if (any(isnan(radiance)) || any(isinf(radiance))) radiance = float3(0.0, 0.0, 0.0);
-
-    float alpha = 1.0;
-    if (!hit) {
-        uint kind = (uint)(g_mist.z + 0.5);
-        alpha = (kind == 4u) ? 0.0 : 1.0;
-    }
-    uint acc_index = px.y * w + px.x;
-    // Denoiser guides: hits are written by ClosestHit (depth 0), misses by Miss (sample 0 only).
-    float4 val = float4(radiance, alpha);
-    if (sample_index == 0u) {
-        g_acc[acc_index] = val;
-    } else {
-        g_acc[acc_index] = g_acc[acc_index] + val;
-    }
+// GGX (Trowbridge-Reitz) half-vector importance sample around N.
+float3 sample_ggx_half(float3 N, float rough, inout uint rng) {
+    float a = max(rough * rough, 1e-3);
+    float a2 = a * a;
+    float u1 = rnd(rng);
+    float u2 = rnd(rng);
+    float cos_t = sqrt((1.0 - u1) / max(1.0 + (a2 - 1.0) * u1, 1e-6));
+    float sin_t = sqrt(max(0.0, 1.0 - cos_t * cos_t));
+    float phi = 2.0 * PT_PI * u2;
+    float3 t, b;
+    onb(N, t, b);
+    return normalize(t * (cos(phi) * sin_t) + b * (sin(phi) * sin_t) + N * cos_t);
 }
 
-// ---------------------------------------------------------------------------
-// Miss
-// ---------------------------------------------------------------------------
-
-[shader("miss")]
-void Miss(inout Payload payload) {
-    if ((payload.flags & 2u) == 0u) {
-        float3 dir = normalize(WorldRayDirection());
-        float3 origin = WorldRayOrigin();
-        uint2 px = DispatchRaysIndex().xy;
-        float si = g_pt.w;
-        // Per-sample jitter breaks cloud-slab step banding and mist march stepping (accumulation
-        // averages the samples).
-        float jitter = frac(sin(dot(px + float2(si * 7.31, si * 3.17), float2(12.9898, 78.233))) * 43758.5453);
-        float3 col = sky_color(dir, origin, jitter);
-        if (payload.depth == 0u && g_clouds.w > 0.5 && si < 0.5) {
-            // Miss denoiser guide: normal 0, far distance, cloud opacity as the albedo feature,
-            // coverage 0.
-            uint gi = px.y * (uint)g_pt.x + px.x;
-            float ca = sky_cloud_alpha_guide(dir, origin);
-            g_guide0[gi] = float4(0.0, 0.0, 0.0, 1.0e5);
-            g_guide1[gi] = float4(ca, ca, ca, 0.0);
-        }
-        if (payload.depth == 0u && dir.y < 0.03) {
-            // Primary miss below / at the horizon (sky void): integrate the height mist band so
-            // downward rays under the slab see the cloud sea and the horizon gets a soft band.
-            // Upward sky rays are left to the analytic sky + volumetric clouds (raster parity:
-            // the mist band never veils the open sky).
-            col = mist_ray_color(col, origin, dir, px, si);
-        }
-        payload.radiance += payload.throughput * col;
-    }
-}
-
-// ---------------------------------------------------------------------------
-// AnyHit: alpha cutout (flag 0x04) + shadow ray occlusion flag
-// ---------------------------------------------------------------------------
-
-[shader("anyhit")]
-void AnyHit(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) {
-    TriData d = fetch_tri(InstanceID(), PrimitiveIndex(), attr.barycentrics);
-    if ((d.flags & 4u) != 0u) {
-        float4 tex = g_albedo.SampleLevel(g_samp, float3(d.uv, (float)d.layer), 0);
-        if (tex.a < 0.5) {
-            IgnoreHit();
-            return;
-        }
-    }
-    if ((payload.flags & 2u) != 0u) {
-        // Water / glass / ice (translucent flag 0x08) let shadow rays pass (approximate
-        // transmission instead of opaque shadows; documented Phase 1 approximation).
-        if ((d.flags & 0x08u) != 0u) {
-            IgnoreHit();
-            return;
-        }
-        payload.flags |= 4u;
-    }
-}
-
-// ---------------------------------------------------------------------------
-// ClosestHit: emission + sun/local NEE + GGX specular + cosine-weighted bounce
-// ---------------------------------------------------------------------------
-
-[shader("closesthit")]
-void ClosestHit(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) {
-    TriData d = fetch_tri(InstanceID(), PrimitiveIndex(), attr.barycentrics);
-    float3 ray_dir = normalize(WorldRayDirection());
-    if (payload.depth == 0u) {
-        payload.flags |= 1u;
-        payload.primary_t = RayTCurrent();
-    }
-    float3 P = d.pos;
-    float3 Ng = d.ng;
-    if (dot(Ng, ray_dir) > 0.0) Ng = -Ng;
-    float3 N = Ng;
-    float3 V = -ray_dir;
-
-    float4 tex = g_albedo.SampleLevel(g_samp, float3(d.uv, (float)d.layer), 0);
-    float3 tint = decode_tint(d.tint);
-    float3 albedo = tex.rgb * tint;
-    // Denoiser guides at the primary hit (sample 0 only): geometric normal + hit distance,
-    // albedo + coverage.
-    if (payload.depth == 0u && g_clouds.w > 0.5 && g_pt.w < 0.5) {
-        uint2 gp = DispatchRaysIndex().xy;
-        uint gw = (uint)g_pt.x;
-        uint gi = gp.y * gw + gp.x;
-        g_guide0[gi] = float4(Ng, RayTCurrent());
-        g_guide1[gi] = float4(albedo, 1.0);
-    }
-    uint flags = d.flags;
-    float ao = lerp(0.55, 1.0, (float)(flags & 3u) / 3.0);
-    bool metal = (flags & 0x80u) != 0u;
-    bool emissive = (flags & 0x20u) != 0u;
-    float3 diffuse_albedo = albedo * ao * (metal ? 0.35 : 1.0);
-    float3 F0 = metal ? albedo : float3(0.04, 0.04, 0.04);
-    float rough = metal ? 0.30 : 0.55;
-
-    uint rng = payload.rng;
-    float3 tp = payload.throughput;
-    uint max_bounces = (uint)clamp(g_pt.z, 1.0, 4.0);
-
-    // --- Translucent water / glass / ice (flag 0x08; 0x10 = water): approximated dielectric ---
-    // Fresnel-weighted stochastic mirror reflection or straight-through tinted transmission, plus
-    // direct GGX sun/local-light glints. Shadow rays ignore translucents (AnyHit) so sunlight
-    // reaches riverbeds/interiors. Water top faces get a small animated ripple normal.
-    if ((flags & 0x08u) != 0u) {
-        bool is_water = (flags & 0x10u) != 0u;
-        if (is_water && Ng.y > 0.55) {
-            float2 wp = P.xz;
-            float tt = g_sky_extra.y;
-            float ww = clamp(g_pt2.z, 0.0, 3.0);
-            float gx = cos(wp.x * 1.3 + wp.y * 0.7 + tt * 1.4) * 0.5 + cos(wp.x * 2.1 - wp.y * 0.4 - tt * 1.7) * 0.25;
-            float gz = cos(wp.y * 1.1 + wp.x * 0.6 - tt * 1.2) * 0.5 + cos(wp.y * 2.3 + wp.x * 0.5 + tt * 1.5) * 0.25;
-            N = normalize(Ng + float3(gx, 0.0, gz) * (0.05 * ww));
-        }
-        float ndv = saturate(dot(N, V));
-        float f0 = is_water ? 0.02 : 0.04;
-        float F = f0 + (1.0 - f0) * pow(1.0 - ndv, 5.0);
-        float3 sun_dir_t = normalize(g_sun_dir.xyz);
-        float3 sun_col_t = g_sun_color.rgb;
-        if (max(max(sun_col_t.r, sun_col_t.g), sun_col_t.b) > 1e-4) {
-            float3 L = sample_cone(sun_dir_t, clamp(g_pt2.y, 0.99, 1.0), rng);
-            float ndl = saturate(dot(N, L));
-            if (ndl > 0.0) {
-                bool blocked = trace_shadow(payload, P + Ng * 0.02, L, 0.004, PT_RAY_MAX);
-                if (!blocked) {
-                    float rough_s = is_water ? 0.10 : 0.22;
-                    float3 spec = ggx_spec(N, V, L, float3(f0, f0, f0), rough_s) * 1.6;
-                    payload.radiance += tp * spec * sun_col_t * ndl;
-                }
-            }
-        }
-        uint lc_t = (uint)clamp(g_pt2.x + 0.5, 0.0, 64.0);
-        [loop] for (uint li2 = 0u; li2 < lc_t; li2++) {
-            float4 lp2 = g_lights[li2 * 2u];
-            float4 le2 = g_lights[li2 * 2u + 1u];
-            float3 to_l2 = lp2.xyz - P;
-            float d2_t = dot(to_l2, to_l2);
-            float r2_t = max(lp2.w * lp2.w, 1e-4);
-            float att2 = saturate(1.0 - d2_t / r2_t);
-            att2 *= att2;
-            if (att2 * le2.w <= 1e-5) continue;
-            float dist2 = sqrt(max(d2_t, 1e-6));
-            float3 L2 = to_l2 / dist2;
-            float ndl2 = saturate(dot(N, L2));
-            if (ndl2 <= 0.0) continue;
-            bool blk2 = trace_shadow(payload, P + Ng * 0.02, L2, 0.004, max(dist2 - 0.95, 0.02));
-            if (!blk2) {
-                float3 spec2 = ggx_spec(N, V, L2, float3(f0, f0, f0), is_water ? 0.10 : 0.22) * 2.2;
-                payload.radiance += tp * spec2 * le2.rgb * (le2.w * att2 * ndl2);
-            }
-        }
-        bool do_reflect = rnd(rng) < F;
-        payload.rng = rng;
-        if (payload.depth < max_bounces) {
-            float3 ndir;
-            float3 norigin;
-            float3 ntp;
-            if (do_reflect) {
-                ndir = normalize(reflect(ray_dir, N));
-                norigin = P + Ng * 0.02;
-                ntp = tp;
-            } else {
-                ndir = ray_dir;
-                norigin = P - Ng * 0.03;
-                if (is_water) {
-                    ntp = tp * (lerp(float3(0.66, 0.84, 0.94), albedo, 0.30) * 0.90);
-                } else {
-                    ntp = tp * (albedo * 0.80);
-                }
-            }
-            payload.throughput = ntp;
-            payload.depth += 1u;
-            RayDesc rr2;
-            rr2.Origin = norigin;
-            rr2.Direction = ndir;
-            rr2.TMin = 0.0;
-            rr2.TMax = PT_RAY_MAX;
-            TraceRay(g_tlas, RAY_FLAG_NONE, 0xFF, 0, 0, 0, rr2, payload);
-            return;
-        }
-        float3 envd = do_reflect ? normalize(reflect(ray_dir, N)) : ray_dir;
-        payload.radiance += tp * sky_color(envd, P, 0.5) * 0.5;
-        return;
-    }
-
-    if (emissive) {
-        float gain = max(g_extra.x, 0.0) * 3.0;
-        payload.radiance += tp * albedo * gain;
-    }
-
-    float3 geom_origin = P + Ng * 0.02;
-
-    // --- Sun NEE (cone-sampled soft shadow) ---
-    float3 sun_dir = normalize(g_sun_dir.xyz);
-    float3 sun_col = g_sun_color.rgb;
-    float sun_max = max(max(sun_col.r, sun_col.g), sun_col.b);
-    if (sun_max > 1e-4 && dot(N, sun_dir) > -0.1) {
-        float3 L = sample_cone(sun_dir, clamp(g_pt2.y, 0.99, 1.0), rng);
-        float ndl = saturate(dot(N, L));
-        if (ndl > 0.0) {
-            bool blocked = trace_shadow(payload, geom_origin, L, 0.004, PT_RAY_MAX);
-            if (!blocked) {
-                float3 spec = ggx_spec(N, V, L, F0, rough) * (metal ? 2.0 : 1.0);
-                payload.radiance += tp * (diffuse_albedo + spec) * sun_col * ndl;
-            }
-        }
-    }
-
-    // --- Backlit foliage translucency (same formula as world.hlsl, flag 0x40) ---
-    if ((flags & 0x40u) != 0u) {
-        float leaf_t = clamp(g_extra.y, 0.0, 2.0) * 2.4;
-        float back = saturate(dot(-N, sun_dir) * 0.8 + 0.2);
-        if (sun_max > 1e-4 && leaf_t * back > 1e-4) {
-            bool leaf_blocked = trace_shadow(payload, geom_origin, sun_dir, 0.004, PT_RAY_MAX);
-            float trans_shadow = leaf_blocked ? 0.5 : 1.0;
-            payload.radiance += tp * albedo * sun_col * (leaf_t * back * trans_shadow);
-        }
-        payload.radiance += tp * albedo * g_sky_horizon.rgb * (0.08 * (0.5 + 0.5 * back));
-    }
-
-    // --- Local point lights NEE (up to 64, shortened shadow ray ignores the light's own block) ---
-    uint light_count = (uint)clamp(g_pt2.x + 0.5, 0.0, 64.0);
+// Stochastic local point-light NEE (up to 64 coloured lights):
+//   weight w_i = att_i * intensity_i over lights with NdotL > 0; W = sum w_i.
+//   Pick 1 light with probability w_i / W, trace one shortened shadow ray, and weight the chosen
+//   contribution by W:
+//   E[(D*NdotL + S) * color * W] = sum_i (D*NdotL_i + S_i) * color_i * intensity_i * att_i.
+//   D = diffuse_term (albedo/PI * calibration), S = ggx_spec * spec_gain (already BRDF*NdotL).
+float3 sample_local_lights(inout Payload sp, float3 P, float3 geom_origin, float3 N, float3 V,
+                           float3 diffuse_term, float3 F0, float rough, float spec_gain,
+                           uint light_count, inout uint rng) {
+    if (light_count == 0u) return float3(0.0, 0.0, 0.0);
+    float W = 0.0;
     [loop] for (uint li = 0u; li < light_count; li++) {
         float4 lp = g_lights[li * 2u];
         float4 lc = g_lights[li * 2u + 1u];
@@ -870,32 +643,403 @@ void ClosestHit(inout Payload payload, in BuiltInTriangleIntersectionAttributes 
         float r2 = max(lp.w * lp.w, 1e-4);
         float att = saturate(1.0 - d2 / r2);
         att *= att;
-        if (att * lc.w <= 1e-5) continue;
+        float wi = att * lc.w;
+        if (wi <= 1e-5) continue;
         float dist = sqrt(max(d2, 1e-6));
         float3 L = to_l / dist;
-        float ndl = saturate(dot(N, L));
-        if (ndl <= 0.0) continue;
-        float tmax = max(dist - 0.95, 0.02);
-        bool blocked = trace_shadow(payload, geom_origin, L, 0.004, tmax);
-        if (!blocked) {
-            float3 spec = ggx_spec(N, V, L, F0, max(rough, 0.35)) * (metal ? 2.2 : 2.4);
-            payload.radiance += tp * (diffuse_albedo + spec) * lc.rgb * (lc.w * att * ndl);
+        if (dot(N, L) <= 0.0) continue;
+        W += wi;
+    }
+    if (W <= 1e-9) return float3(0.0, 0.0, 0.0);
+    uint nsamp = 1u;
+    float inv_n = 1.0 / (float)nsamp;
+    float3 sum = float3(0.0, 0.0, 0.0);
+    [loop] for (uint k = 0u; k < nsamp; k++) {
+        float u = rnd(rng) * W;
+        float accum = 0.0;
+        bool found = false;
+        float3 Lc = float3(0.0, 0.0, 0.0);
+        float distc = 0.0;
+        float3 colorc = float3(0.0, 0.0, 0.0);
+        [loop] for (uint li2 = 0u; li2 < light_count; li2++) {
+            float4 lp2 = g_lights[li2 * 2u];
+            float4 lc2 = g_lights[li2 * 2u + 1u];
+            float3 to_l2 = lp2.xyz - P;
+            float d2 = dot(to_l2, to_l2);
+            float r2 = max(lp2.w * lp2.w, 1e-4);
+            float att = saturate(1.0 - d2 / r2);
+            att *= att;
+            float wi = att * lc2.w;
+            if (wi <= 1e-5) continue;
+            float dist = sqrt(max(d2, 1e-6));
+            float3 L = to_l2 / dist;
+            if (dot(N, L) <= 0.0) continue;
+            accum += wi;
+            if (accum >= u) {
+                Lc = L;
+                distc = dist;
+                colorc = lc2.rgb;
+                found = true;
+                break;
+            }
         }
+        if (!found) continue;
+        bool blocked = trace_shadow(sp, geom_origin, Lc, 0.004, max(distc - 0.95, 0.02));
+        if (blocked) continue;
+        float ndl = saturate(dot(N, Lc));
+        float3 spec = ggx_spec(N, V, Lc, F0, rough) * spec_gain;
+        sum += (diffuse_term * ndl + spec) * colorc * (W * inv_n);
+    }
+    return sum;
+}
+
+// ---------------------------------------------------------------------------
+// Ray generation: iterative bounce loop + per-dispatch sample batching
+// ---------------------------------------------------------------------------
+
+[shader("raygeneration")]
+void RayGen() {
+    uint2 px = DispatchRaysIndex().xy;
+    uint w = (uint)g_pt.x;
+    uint h = (uint)g_pt.y;
+    uint base_sample = (uint)max(g_pt.w + 0.5, 0.0);
+    uint batch = (uint)clamp(g_sky_extra.w + 0.5, 1.0, 64.0);
+    uint max_bounces = (uint)clamp(g_pt.z, 1.0, 4.0);
+    bool ortho = g_mist.w > 0.5;
+    uint light_count = (uint)clamp(g_pt2.x + 0.5, 0.0, 64.0);
+    uint acc_index = px.y * w + px.x;
+    float3 acc_rgb = float3(0.0, 0.0, 0.0);
+    float acc_a = 0.0;
+
+    [loop] for (uint bs = 0u; bs < batch; bs++) {
+        uint sample_index = base_sample + bs;
+        float jx = halton(sample_index + 1u, 2u) - 0.5;
+        float jy = halton(sample_index + 1u, 3u) - 0.5;
+        float2 ndc = float2(((float)px.x + 0.5 + jx) / (float)w * 2.0 - 1.0,
+                            1.0 - ((float)px.y + 0.5 + jy) / (float)h * 2.0);
+        float4 pn = mul(g_inv_view_proj, float4(ndc, 0.0, 1.0));
+        float4 pf = mul(g_inv_view_proj, float4(ndc, 1.0, 1.0));
+        pn.xyz = pn.xyz / max(abs(pn.w), 1e-6) * (pn.w < 0.0 ? -1.0 : 1.0);
+        pf.xyz = pf.xyz / max(abs(pf.w), 1e-6) * (pf.w < 0.0 ? -1.0 : 1.0);
+        float3 cam_origin = ortho ? pn.xyz : g_camera_pos.xyz;
+        float3 cam_dir = normalize(ortho ? (pf.xyz - pn.xyz) : (pf.xyz - g_camera_pos.xyz));
+
+        uint rng = pcg_hash(px.x * 1973u + px.y * 9277u + sample_index * 26699u + 1u);
+        float3 throughput = float3(1.0, 1.0, 1.0);
+        float3 radiance = float3(0.0, 0.0, 0.0);
+        bool primary_hit = false;
+        float primary_t = 0.0;
+        bool write_guide = (sample_index == 0u) && (g_clouds.w > 0.5);
+        float3 cur_origin = cam_origin;
+        float3 cur_dir = cam_dir;
+        uint depth = 0u;
+
+        [loop] for (uint bounce = 0u; bounce < 16u; bounce++) {
+            Payload p;
+            p.pos = float3(0.0, 0.0, 0.0);
+            p.normal = float3(0.0, 0.0, 0.0);
+            p.albedo = float3(0.0, 0.0, 0.0);
+            p.sky = float3(0.0, 0.0, 0.0);
+            p.primary_t = 0.0;
+            p.flags = (depth == 0u && write_guide) ? 0x10u : 0u;
+            p.mat_flags = 0u;
+            p.depth = depth;
+            p.sample_index = sample_index;
+            p.pad = 0u;
+            RayDesc ray;
+            ray.Origin = cur_origin;
+            ray.Direction = cur_dir;
+            ray.TMin = 0.0;
+            ray.TMax = PT_RAY_MAX;
+            TraceRay(g_tlas, RAY_FLAG_NONE, 0xFF, 0, 0, 0, ray, p);
+            if ((p.flags & 1u) == 0u) {
+                // Miss: Miss shader already evaluated the sky/backdrop (full on primary, cheap
+                // analytic without the cloud slab on indirect bounces).
+                radiance += throughput * p.sky;
+                break;
+            }
+
+            float3 P = p.pos;
+            float3 Ng = p.normal;
+            float3 ray_dir = cur_dir;
+            float3 V = -ray_dir;
+            float3 albedo = p.albedo;
+            uint flags = p.mat_flags;
+            if (depth == 0u) {
+                primary_hit = true;
+                primary_t = p.primary_t;
+            }
+            float ao = lerp(0.55, 1.0, (float)(flags & 3u) / 3.0);
+            bool metal = (flags & 0x80u) != 0u;
+            bool emissive = (flags & 0x20u) != 0u;
+            float3 diffuse_albedo = albedo * ao * (metal ? 0.35 : 1.0);
+            float3 F0 = metal ? albedo : float3(0.04, 0.04, 0.04);
+            float rough = metal ? 0.30 : 0.55;
+            float3 geom_origin = P + Ng * 0.02;
+            float3 sun_dir = normalize(g_sun_dir.xyz);
+            float3 sun_col = g_sun_color.rgb;
+            float sun_max = max(max(sun_col.r, sun_col.g), sun_col.b);
+
+            // --- Translucent water / glass / ice (flag 0x08; 0x10 = water) ---
+            if ((flags & 0x08u) != 0u) {
+                bool is_water = (flags & 0x10u) != 0u;
+                float3 Nt = Ng;
+                if (is_water && Ng.y > 0.55) {
+                    float2 wp = P.xz;
+                    float tt = g_sky_extra.y;
+                    float ww = clamp(g_pt2.z, 0.0, 3.0);
+                    float gx = cos(wp.x * 1.3 + wp.y * 0.7 + tt * 1.4) * 0.5 + cos(wp.x * 2.1 - wp.y * 0.4 - tt * 1.7) * 0.25;
+                    float gz = cos(wp.y * 1.1 + wp.x * 0.6 - tt * 1.2) * 0.5 + cos(wp.y * 2.3 + wp.x * 0.5 + tt * 1.5) * 0.25;
+                    Nt = normalize(Ng + float3(gx, 0.0, gz) * (0.05 * ww));
+                }
+                float ndv = saturate(dot(Nt, V));
+                float f0 = is_water ? 0.02 : 0.04;
+                float F = f0 + (1.0 - f0) * pow(1.0 - ndv, 5.0);
+                float rough_s = is_water ? 0.10 : 0.22;
+                if (sun_max > 1e-4) {
+                    float3 L = sample_cone(sun_dir, clamp(g_pt2.y, 0.99, 1.0), rng);
+                    float ndl = saturate(dot(Nt, L));
+                    if (ndl > 0.0) {
+                        bool blocked = trace_shadow(p, geom_origin, L, 0.004, PT_RAY_MAX);
+                        if (!blocked) {
+                            float3 spec = ggx_spec(Nt, V, L, float3(f0, f0, f0), rough_s) * 1.6;
+                            radiance += throughput * spec * sun_col;
+                        }
+                    }
+                }
+                if (depth == 0u) {
+                    float3 ll_t = sample_local_lights(p, P, geom_origin, Nt, V, float3(0.0, 0.0, 0.0),
+                                                       float3(f0, f0, f0), rough_s, 2.2, light_count, rng);
+                    radiance += throughput * ll_t;
+                }
+                bool do_reflect = rnd(rng) < F;
+                if (depth < max_bounces) {
+                    float3 ndir;
+                    float3 norigin;
+                    float3 ntp;
+                    if (do_reflect) {
+                        ndir = normalize(reflect(ray_dir, Nt));
+                        norigin = P + Ng * 0.02;
+                        ntp = throughput;
+                    } else {
+                        ndir = ray_dir;
+                        norigin = P - Ng * 0.03;
+                        if (is_water) {
+                            ntp = throughput * (lerp(float3(0.66, 0.84, 0.94), albedo, 0.30) * 0.90);
+                        } else {
+                            ntp = throughput * (albedo * 0.80);
+                        }
+                    }
+                    throughput = ntp;
+                    cur_origin = norigin;
+                    cur_dir = ndir;
+                    depth += 1u;
+                    continue;
+                }
+                float3 envd = do_reflect ? normalize(reflect(ray_dir, Nt)) : ray_dir;
+                radiance += throughput * sky_color(envd, P, 0.5, true) * 0.5;
+                break;
+            }
+
+            if (emissive) {
+                float gain = max(g_extra.x, 0.0) * 3.0;
+                radiance += throughput * albedo * gain;
+            }
+
+            // Physical Lambert direct term: albedo/PI * calibration (calibration cancels 1/PI;
+            // cosine NdotL is applied below).
+            float3 diffuse_term = diffuse_albedo * (PT_INV_PI * PT_DIFFUSE_COMP);
+
+            // --- Sun NEE (cone-sampled soft shadow) ---
+            if (sun_max > 1e-4 && dot(Ng, sun_dir) > -0.1) {
+                float3 L = sample_cone(sun_dir, clamp(g_pt2.y, 0.99, 1.0), rng);
+                float ndl = saturate(dot(Ng, L));
+                if (ndl > 0.0) {
+                    bool blocked = trace_shadow(p, geom_origin, L, 0.004, PT_RAY_MAX);
+                    if (!blocked) {
+                        float3 spec = ggx_spec(Ng, V, L, F0, rough) * (metal ? 2.0 : 1.0);
+                        radiance += throughput * (diffuse_term * ndl + spec) * sun_col;
+                    }
+                }
+            }
+
+            // --- Backlit foliage translucency (same formula as world.hlsl, flag 0x40) ---
+            if ((flags & 0x40u) != 0u) {
+                float leaf_t = clamp(g_extra.y, 0.0, 2.0) * 2.4;
+                float back = saturate(dot(-Ng, sun_dir) * 0.8 + 0.2);
+                if (sun_max > 1e-4 && leaf_t * back > 1e-4) {
+                    bool leaf_blocked = trace_shadow(p, geom_origin, sun_dir, 0.004, PT_RAY_MAX);
+                    float trans_shadow = leaf_blocked ? 0.5 : 1.0;
+                    radiance += throughput * albedo * sun_col * (leaf_t * back * trans_shadow);
+                }
+                radiance += throughput * albedo * g_sky_horizon.rgb * (0.08 * (0.5 + 0.5 * back));
+            }
+
+            // --- Local point lights: stochastic NEE (one shadow ray at the primary hit) ---
+            if (depth == 0u) {
+                float3 ll = sample_local_lights(p, P, geom_origin, Ng, V, diffuse_term, F0,
+                                                max(rough, 0.35), metal ? 2.2 : 2.4, light_count, rng);
+                radiance += throughput * ll;
+            }
+
+            // --- Indirect bounce ---
+            if (depth < max_bounces) {
+                if (metal) {
+                    // Glossy metal: GGX half-vector importance sampling around N; PDF-aware
+                    // throughput = F * G * (V.H) / (N.V * N.H).
+                    float3 H = sample_ggx_half(Ng, rough, rng);
+                    float3 Ldir = normalize(reflect(-V, H));
+                    float ndl = dot(Ng, Ldir);
+                    float ndv = saturate(dot(Ng, V));
+                    float ndh = saturate(dot(Ng, H));
+                    float vdh = saturate(dot(V, H));
+                    if (ndl > 0.0 && ndv > 0.0 && ndh > 0.0) {
+                        float k = (rough + 1.0) * (rough + 1.0) * 0.125;
+                        float G = (ndl / (ndl * (1.0 - k) + k)) * (ndv / (ndv * (1.0 - k) + k));
+                        float3 F = F0 + (1.0 - F0) * pow(1.0 - vdh, 5.0);
+                        throughput *= F * (G * vdh / max(ndv * ndh, 1e-4));
+                        cur_origin = geom_origin;
+                        cur_dir = Ldir;
+                        depth += 1u;
+                        continue;
+                    }
+                }
+                float3 new_dir = cosine_hemisphere(Ng, rng);
+                throughput *= diffuse_albedo;
+                cur_origin = geom_origin;
+                cur_dir = new_dir;
+                depth += 1u;
+                continue;
+            }
+            break;
+        }
+
+        if (primary_hit) {
+            float fog_start = g_fog.w;
+            float fog_end = max(g_fog2.x, fog_start + 0.001);
+            float ft = saturate((primary_t - fog_start) / (fog_end - fog_start));
+            ft = ft * ft * (3.0 - 2.0 * ft);
+            radiance = lerp(radiance, g_fog.rgb, ft);
+            radiance = mist_at_hit(radiance, cam_origin + cam_dir * primary_t);
+        }
+        // Sanitize fireflies / NaN.
+        radiance = max(radiance, float3(0.0, 0.0, 0.0));
+        float maxc = max(max(radiance.r, radiance.g), radiance.b);
+        if (maxc > 256.0) radiance = radiance * (256.0 / maxc);
+        if (any(isnan(radiance)) || any(isinf(radiance))) radiance = float3(0.0, 0.0, 0.0);
+
+        float alpha = 1.0;
+        if (!primary_hit) {
+            uint kind = (uint)(g_mist.z + 0.5);
+            alpha = (kind == 4u) ? 0.0 : 1.0;
+        }
+        acc_rgb += radiance;
+        acc_a += alpha;
     }
 
-    // --- Indirect bounce (cosine-weighted hemisphere) ---
-    if (payload.depth < max_bounces) {
-        float3 new_dir = cosine_hemisphere(N, rng);
-        payload.throughput = tp * diffuse_albedo;
-        payload.depth += 1u;
-        payload.rng = rng;
-        RayDesc rr;
-        rr.Origin = geom_origin;
-        rr.Direction = new_dir;
-        rr.TMin = 0.0;
-        rr.TMax = PT_RAY_MAX;
-        TraceRay(g_tlas, RAY_FLAG_NONE, 0xFF, 0, 0, 0, rr, payload);
-        return;
+    float4 val = float4(acc_rgb, acc_a);
+    if (base_sample == 0u) {
+        g_acc[acc_index] = val;
+    } else {
+        g_acc[acc_index] = g_acc[acc_index] + val;
     }
-    payload.rng = rng;
+}
+
+// ---------------------------------------------------------------------------
+// Miss: sky/backdrop for the current ray (full on primary, cheap analytic on bounces)
+// ---------------------------------------------------------------------------
+
+[shader("miss")]
+void Miss(inout Payload payload) {
+    if ((payload.flags & 2u) != 0u) return; // shadow ray: unblocked
+    uint keep = payload.flags & 0x10u;
+    payload.flags = keep | 8u; // miss
+    float3 dir = normalize(WorldRayDirection());
+    float3 origin = WorldRayOrigin();
+    uint2 px = DispatchRaysIndex().xy;
+    float si = (float)payload.sample_index;
+    // Per-sample jitter breaks cloud-slab step banding and mist march stepping.
+    float jitter = frac(sin(dot(px + float2(si * 7.31, si * 3.17), float2(12.9898, 78.233))) * 43758.5453);
+    bool primary = (payload.depth == 0u);
+    float3 col = sky_color(dir, origin, jitter, !primary);
+    if (primary && (keep & 0x10u) != 0u && g_clouds.w > 0.5) {
+        // Miss denoiser guide: normal 0, far distance, cloud opacity as the albedo feature.
+        uint gi = px.y * (uint)g_pt.x + px.x;
+        float ca = sky_cloud_alpha_guide(dir, origin);
+        g_guide0[gi] = float4(0.0, 0.0, 0.0, 1.0e5);
+        g_guide1[gi] = float4(ca, ca, ca, 0.0);
+    }
+    if (primary && dir.y < 0.03) {
+        col = mist_ray_color(col, origin, dir, px, si);
+    }
+    payload.sky = col;
+}
+
+// ---------------------------------------------------------------------------
+// AnyHit: alpha cutout (flag 0x04) + shadow ray occlusion flag
+// ---------------------------------------------------------------------------
+
+[shader("anyhit")]
+void AnyHit(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) {
+    // Fast path: only vertex 0 carries the face material flags (same as fetch_tri). Opaque hits
+    // need neither barycentric normal decode nor matrix transforms; only cutout faces load the
+    // other two vertices and sample the alpha texture.
+    PtMeshRecord rec = g_recs[InstanceID()];
+    uint base = rec.index_offset + PrimitiveIndex() * 3u;
+    uint i0 = g_indices[base];
+    PtVertex v0 = g_vertices[rec.vertex_offset + i0];
+    uint dflags = decode_flags(v0.nflags);
+    if ((dflags & 4u) != 0u) {
+        uint i1 = g_indices[base + 1u];
+        uint i2 = g_indices[base + 2u];
+        PtVertex v1 = g_vertices[rec.vertex_offset + i1];
+        PtVertex v2 = g_vertices[rec.vertex_offset + i2];
+        float w1 = attr.barycentrics.x;
+        float w2 = attr.barycentrics.y;
+        float w0 = 1.0 - w1 - w2;
+        float2 uv = v0.uv * w0 + v1.uv * w1 + v2.uv * w2;
+        float4 tex = g_albedo.SampleLevel(g_samp, float3(uv, (float)v0.layer), 0);
+        if (tex.a < 0.5) {
+            IgnoreHit();
+            return;
+        }
+    }
+    if ((payload.flags & 2u) != 0u) {
+        // Water / glass / ice (translucent flag 0x08) let shadow rays pass.
+        if ((dflags & 0x08u) != 0u) {
+            IgnoreHit();
+            return;
+        }
+        payload.flags |= 4u;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// ClosestHit: fetch/record hit data only; RayGen shades the path iteratively.
+// ---------------------------------------------------------------------------
+
+[shader("closesthit")]
+void ClosestHit(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) {
+    TriData d = fetch_tri(InstanceID(), PrimitiveIndex(), attr.barycentrics);
+    float3 ray_dir = normalize(WorldRayDirection());
+    float3 Ng = d.ng;
+    if (dot(Ng, ray_dir) > 0.0) Ng = -Ng;
+    float4 tex = g_albedo.SampleLevel(g_samp, float3(d.uv, (float)d.layer), 0);
+    float3 albedo = tex.rgb * decode_tint(d.tint);
+    uint keep = payload.flags & 0x10u;
+    payload.pos = d.pos;
+    payload.normal = Ng;
+    payload.albedo = albedo;
+    payload.mat_flags = d.flags;
+    payload.flags = keep | 1u; // hit
+    if (payload.depth == 0u) payload.primary_t = RayTCurrent();
+    if (payload.depth == 0u && (keep & 0x10u) != 0u && g_clouds.w > 0.5) {
+        // Primary hit denoiser guides (absolute sample 0 only): geometric normal + hit distance,
+        // linear albedo + coverage.
+        uint2 gp = DispatchRaysIndex().xy;
+        uint gw = (uint)g_pt.x;
+        uint gi = gp.y * gw + gp.x;
+        g_guide0[gi] = float4(Ng, RayTCurrent());
+        g_guide1[gi] = float4(albedo, 1.0);
+    }
 }

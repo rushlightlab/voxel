@@ -80,6 +80,12 @@ read `assets/<ns>/blockstates/<path>.json`:
   string (comma-separated pairs are AND), a list (AND), a plain object (AND of key/value pairs),
   `{"AND": [...]}`, and `{"OR": [...]}` (entries may be objects or lists-of-conditions, the
   latter being AND). Missing `when` always applies.
+- **Variant / `apply` rotation:** model objects (variant values or multipart `apply`) accept
+  `"x"`, `"y"`, `"z"` (degrees, normalized to the nearest multiple of 90) and `"uvlock"`
+  (bool, default false). They are stored as `ModelRot { x, y, z, uvlock }` on
+  `ResolvedModel { model, rot }`; `resolve_model_entries[_cached]` returns these, while
+  `resolve_models[_cached]` / `resolve_model[_cached]` keep their original `ModelRef` API
+  (rotation omitted).
 - Unknown/extra state properties never error: exact variants miss and fall back as above;
   condition checks for missing properties evaluate false.
 - A missing (or unparseable) blockstate file returns `None` from `resolve_model` / `bake_state`
@@ -104,7 +110,7 @@ walks `parent` upward child → parent:
 - The nearest model in the chain that declares `elements` supplies them (child overrides parent;
   a parent's elements are inherited when the child has no `elements`).
 - Element cubes: `from`/`to` in 1/16-block JSON units, optional `rotation`
-  `{ origin, axis: x|y|z, angle }`, `faces` keyed by `down|up|north|south|west|east`.
+  `{ origin, axis: x|y|z, angle, rescale }`, `faces` keyed by `down|up|north|south|west|east`.
   Each face parses `texture` (required), optional `uv` `[u1,v1,u2,v2]` in 0..16 units, optional
   `cullface`, optional `tintindex` (default -1), and optional UV `rotation` (0/90/180/270; other
   values round to the nearest 90).
@@ -112,20 +118,26 @@ walks `parent` upward child → parent:
 `bake_state(pack, state) -> Option<BakedModel>` resolves blockstate → model(s) → quads: variants
 use the primary model; multipart unions every matching part; if matched model files are missing
 the block-named model `block/<path>` is tried as a last resort. A missing blockstate returns
-`None`.
+`None`. Each resolved model part is baked once and then rotated by its variant/apply `ModelRot`
+(see below).
 
 ### BakeCache
 
 `BakeCache` memoizes parsed blockstate JSON (`ns:path`), parsed raw model JSON (`ns:path`),
-baked `BakedModel` quads (`ns:path`) and baked state results (`BlockState.key()`), plus a
-per-model resolved `#var` texture-ref table used while baking. Share one cache across a whole
-registry bake so shared parent chains/models are parsed and baked once:
+baked `BakedModel` quads (`ns:path`), rotated models keyed by `(model ref, x, y, z, uvlock)` and
+baked state results (`BlockState.key()`), plus a per-model resolved `#var` texture-ref table used
+while baking. Share one cache across a whole registry bake so shared parent chains/models are
+parsed and baked once and repeated variant rotations (stairs/logs/furnaces/doors) reuse one
+rotated quad set:
 
 - `let cache = BakeCache.new()`
 - `bake_model_cached(pack, model_ref, mut cache) -> Option<BakedModel>`
+- `resolve_model_entries_cached(pack, state, mut cache) -> Vec<ResolvedModel>`
 - `resolve_models_cached(pack, state, mut cache) -> Vec<ModelRef>`
 - `resolve_model_cached(pack, state, mut cache) -> Option<ModelRef>`
 - `bake_state_cached(pack, state, mut cache) -> Option<BakedModel>`
+- `append_model_rotated_cached(pack, model_ref, rot, mut cache, mut quads) -> bool` — appends the
+  rotated (and uvlock-adjusted) quads for one resolved model part, memoized in the cache.
 - `bake_state_subset_fallback_cached(pack, state, mut cache) -> Option<BakedModel>` — legacy
   compatible variant-property subset fallback for blockstates whose variant keys omit extra
   world properties (called after an exact bake miss; uses parsed variants + cached model
@@ -133,7 +145,8 @@ registry bake so shared parent chains/models are parsed and baked once:
   descending-bitmask chosen model). Multipart blockstates are monotone under property dropping,
   so a failed exact bake implies all subsets fail; duplicate-key exotic states fall back to the
   literal loop.
-- `BakeCache.cached_{blockstate,raw_model,model,state}_count(cache)` for diagnostics/tests.
+- `BakeCache.cached_{blockstate,raw_model,model,rotated_model,state}_count(cache)` for
+  diagnostics/tests.
 
 Existing `bake_model` / `resolve_models` / `resolve_model` / `bake_state` signatures are
 unchanged and use a fresh cache internally. `resolve_texture_ref` uses fixed 16-slot scratch
@@ -190,7 +203,29 @@ the right-hand rule:
 - y: `x' = x c + z s`, `z' = -x s + z c`
 - z: `x' = x c - y s`, `y' = x s + y c`
 
-Positions rotate about `origin`; normals rotate without translation.
+Positions rotate about `origin`; normals rotate without translation. With `"rescale": true`,
+each local axis is first scaled about `origin` by vanilla's factor `1 / max(|x|,|y|,|z|)` of the
+axis unit vector transformed by the rotation matrix (`R * S`): for element angles in ±45° this is
+`1 / cos(angle)` on the two axes perpendicular to the rotation axis and `1` on the rotation axis
+(and for 90° multiples), so 22.5°/45° cross-plant elements keep their intended visible size
+instead of shrinking by `cos(angle)`.
+
+**Blockstate rotation (`ModelRot`):** applied to baked quads around the block center
+(0.5, 0.5, 0.5 in block units), exact integer quarter turns:
+1. `x` around `+X` right-handed (`x=90`: up → south; `x=180` flips up/down and north/south);
+2. `-y` around `+Y` right-handed (`y=90`: north → east, matching vanilla `BlockModelRotation`;
+   stairs/logs/furnaces/doors line up);
+3. `z` around `+Z` right-handed (extension; vanilla Java blockstates only use x/y — none in
+   1.20.4 use `z`).
+
+Vertex positions and normals rotate (`normal' = M * normal`, preserving tilted element-rotation
+normals); `face` and `cullface` ids rotate with the quad's direction so mesher culling and AO
+tables stay consistent; winding stays outward-CCW. When `uvlock` is true, the quad's UVs are
+additionally rotated around the texture center (0.5, 0.5) by 0/90/180/270° so textures stay
+aligned to world axes (vanilla `setupUvLock` / `ModelRotation.reverse(face)`; 90° clockwise is
+`(du,dv) -> (-dv,du)`). When false, UVs stay attached to vertices and rotate with the model.
+Vertical faces under a pure `y` rotation need no UV rotation; top/bottom faces rotate with the
+block so uvlock counter-rotates them, and `x=180` flips vertical faces 180°.
 
 **Texture helpers:** `texture_path("block/stone") == "textures/block/stone.png"`;
 `texture_asset_path("mymod:block/custom") == "assets/mymod/textures/block/custom.png"`.
@@ -297,8 +332,8 @@ modern bake falls back to the magenta checker.
   tries `carpet_<c>` then `wool_colored_<c>`. Missing legacy files make the block `missed`
   (e.g. 1.12-only concrete/glazed terracotta blocks on the 1.8.9 jar).
 - **Synthesized geometry:** full-geometry JSON models (no reliance on modern parent templates);
-  mcdata ignores blockstate variant `x`/`y`/`z` rotations, so orientations are baked into
-  separate models: stairs (4 facings x 2 halves; all `shape`/`waterlogged` variant keys map to
+  legacy orientations are baked into separate models instead of relying on blockstate variant
+  rotations: stairs (4 facings x 2 halves; all `shape`/`waterlogged` variant keys map to
   the straight geometry), slabs (`type=bottom|top|double`, with and without `waterlogged`),
   logs/columns (`axis=x|y|z`), facing cubes (furnace `facing` x `lit`, carved pumpkin /
   jack-o'-lantern `facing`), fence gates (`facing` x `in_wall` x `open` x `powered`), snow
@@ -322,8 +357,10 @@ modern bake falls back to the magenta checker.
   alias table, modern no-op + forced mode, synthesis + bake of cubes/grass/leaves/logs/water,
   stairs/slab/fence/cross/torch geometry and orientation, missing textures reported in
   `missed`, namespace/duplicate handling, and a real-1.8.9-jar synthesis test when the jar is
-  installed). `mcdata` now has 38 tests (including `BakeCache` equivalence and legacy-subset
-  fallback equivalence tests in `mcdata_tests.blood`).
+  installed). `mcdata` now has 43 tests (including `BakeCache` equivalence, legacy-subset
+  fallback equivalence tests, blockstate rotation / uvlock / multipart rotation / element
+  rescale tests, and a real-jar oak_log/furnace/stairs orientation test in
+  `mcdata_tests.blood`).
 
 ## Validation against a real client jar
 
@@ -341,8 +378,10 @@ have 35 tests in total. `mcdata_tests.blood` covers
 pack stacking, zip/folder/memory sources, registry interning, variant defaults/fallbacks,
 multipart AND/OR/string/list forms, parent chains and texture variable substitution,
 cube/cube_column models, default UVs for all six faces, explicit UV flips and UV rotation,
-element rotation positions/normals, cullface/tintindex, cycle/depth guards, terminal/missing
-parents, multipart union baking, texture helpers, and the optional real-jar sweep.
+element rotation positions/normals and 22.5°/45° rescale, blockstate variant/multipart
+`x`/`y`/`z` rotations, `uvlock` UV expectations, cullface/tintindex, cycle/depth guards,
+terminal/missing parents, multipart union baking, texture helpers, and the optional real-jar
+sweep.
 `tint_tests.blood` covers synthetic gradient colormaps (x/y mapping, truncation, clamping,
 defaults and unknown-biome fallback), biome JSON parsing and effects colors, water overrides and
 color packing, missing/corrupt colormap fallback, `list_assets`/`list_paths` over memory/zip/
@@ -350,10 +389,10 @@ folder sources, and real-jar tint checks (64 biomes, colormap colors, overrides)
 
 ## Known gaps / decisions
 
-- **Not applied:** blockstate variant `x` / `y` / `z` rotation and `uvlock` (`apply` rotations
-  are parsed only as far as taking the model ref); weighted variant weights (first entry always);
-  model `display`, `ambientocclusion`, `shade`; element `rescale` (accepted and ignored as the
-  task specified); parent `elements` are inherited only when the child omits `elements`.
+- **Not applied:** weighted variant weights (first entry always); model `display`,
+  `ambientocclusion`, `shade`; blockstate variant `x`/`y`/`z`/`uvlock` are applied at bake time
+  but `resolve_models` still returns only model refs; parent `elements` are inherited only when
+  the child omits `elements`.
 - **Blockstate variant matching** is exact on the canonical sorted property string, with fallback
   to `""` then `block/<name>`; it does not try subset matching for extra properties.
 - **Unresolved texture variables** stay as `#name` in `BakedQuad.texture`; callers should treat
