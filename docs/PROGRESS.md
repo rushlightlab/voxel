@@ -174,7 +174,51 @@ is left uncommitted:
       blocks vs natural terrain during `load_region`; per-chunk stats ranked with adaptive horizontal NMS
       + camera eye/ray clearance → top 5 candidates (`shots:` load log); Quick chip `Find a shot`/`Shot i/N ▾`
       cycles, `Ctrl+Shift+F`, Studio → World list + `Next shot`, `--shot N`, toast `"<Block> · N blocks"`.
-      Still open: world-mood look suggestion, candidate thumbnails, clip-region fit, player-placed tracking.
+      Still open: candidate thumbnails, clip-region fit, player-placed tracking.
+- [x] **22 look presets in Featured + Classics rows; world-mood look suggestion** (2026-12-23, M20):
+      `LOOK_IDS` 22 rigs in PLAN §6.4 order — Featured 12 (`golden_hour` default, `clean_daylight`,
+      `blue_hour`, `starry_night`, `snowfall`, `snow_spires`, `ocean_aerial`, `mirror_palace`,
+      `diorama_white`, `golden_aerial`, `pastel_dream`, `moonlit_hub`) then Classics 10
+      (`vanilla_morning`, `clear_noon`, `sunset_drama`, `artemis_night`, `aurora_night`, `dark_peaks`,
+      `winter_overcast`, `neon_night`, `neon_city`, `noir`); the 8 original rigs keep their tuned
+      values (golden_hour / diorama_white / pastel_dream / noir stills SHA-256 identical to
+      pre-M20); 14 new rigs fill all `LightRig` fields from the `scene.builtin_presets()` data +
+      tuning (snowfall heavy flakes/bokeh; ocean_aerial wave 1.4/refl 1.3; mirror_palace pink/teal
+      Gradient + mirror-calm water + golden_warm; golden_aerial tilt-shift 0.45; moonlit_hub night
+      stars/moon 1.6; vanilla_morning low morning; clear_noon crisp micro 0.7; sunset_drama god
+      rays 1.0 + flare 0.75 + leak; artemis_night indigo + halation/warm tint; aurora_night navy/
+      teal horizon glow + stars; dark_peaks cool overcast contrast 1.14; winter_overcast cool
+      whiteout + light snow; neon_night bloom 0.45/emissive 1.9/leak/star; neon_city dusk bloom
+      0.5/emissive 1.8). `look_cycle`/`look_id_at`/`look_title`/`look_index_of`/`look_category`/
+      `look_default_filter` (golden_warm for mirror_palace/golden_aerial/sunset_drama)/
+      `look_fallback_time` cover all 22; `--preset` accepts every id or label (case/space/hyphen
+      tolerant, bad → exit 2); `time_in_rig`/`apply_filter`/`apply_fx`/tweaks/recipes/settings
+      paths preserve the new fields. Studio → Look → Preset now has `Featured` (12, 2×6) and
+      `Classics` (10, 2×5) sections (`CID_B_PRESET0..+21` = 300..321, `StudioRows` cap 96 → 128).
+      World-mood suggestion: `scan_water_metal_rules_clip` also records the surface palette (top
+      non-air block per XZ column, snow/ice-family tops vs water-class tops; total non-air/snow
+      kept for reference since CardyCraft is 0.9% snow/ice of all non-air vs 82% of surface
+      columns) + total non-air/snow; `MoodStats`/pure `suggest_look` thresholds (empty →
+      golden_hour; snow/ice ≥ 8% → snow_spires; water ≥ 14% → ocean_aerial; emissive ≥ 12/chunk
+      or ≥ 2% → neon_night; else golden_hour), `mood_why`/`mood_suggest_line` load log
+      (`suggested look: snow_spires (snow 82% water 14% emissive 8/chunk)` on CardyCraft r5).
+      `QuickState.suggested_look`/`suggestion_active`/`suggestion_txt`/`look_picked`/
+      `suggest_enabled` + `SuggestionGate`/`offer_suggestion`/`apply_suggested_look`; Quick
+      canvas chip `Suggested: Snow Spires` with accent dot under the camera chip (click applies
+      look, clears chip, toast), Studio Look row "For this world: <Name>" + `Apply suggestion`
+      button while live; explicit `--preset`/`--recipe`, any look pick (session) or `--suggest
+      off` hides it (log still prints). 208 app tests (+3), check ok, lint 0, build ok, all 22
+      `--preset` ids exit 0, bad args exit 2, `--frames 60` / demos exit 0, debug layer 20 frames
+      `--preset neon_night` 0 errors; 20 s idle memory flat 416.1 MB Quick / 416.4 MB Studio Look
+      (spread ≤ 0.1 MB); scripted UI `target\m20-ui-test.ps1` (chip click → Snow Spires + chip
+      gone + F9 still, Studio grid capture, `--preset neon_night` hides chip, WM_CLOSE exit 0, no
+      leftover voxel). Captures `m20-presets-sheet.png` (4×4, 14 new + golden_hour/snow_spires
+      refs), `m20-preset-<id>.png` × 16 (1280×720), `m20-ui-suggest.png`,
+      `m20-ui-suggest-applied.png`, `m20-ui-presets.png`, `m20-ui-preset-explicit.png`. Still
+      open: no aurora ribbon, no moon phases/`moon_size` modelling, ocean_aerial look-only (no
+      wave geometry/planar mirror/ocean generator), suggestion has 4 outcomes + surface-only
+      recompute on load/reload (not remesh), gradient-backdrop looks show lower colour at low
+      orbit elevation, no preset thumbnails/user-editable presets.
 - [ ] **Overlay / watermark layers** in UI (title/byline/mark editing, size/opacity, logo path picker) driving
       the still layout.
 - [ ] **Settings persistence** (`%LOCALAPPDATA%\Voxel\settings.json`), Appearance System/Dark/Light default,

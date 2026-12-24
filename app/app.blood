@@ -240,8 +240,14 @@ priv fn usage() -> str {
     s.push("                snow_postcard, ocean_view, vertical_story (ids or labels); explicit\n")
     s.push("                --preset/--filter/--fx/--aspect/--template/--size flags override it\n")
     s.push("  --shot N      Find a shot: frame the orbit camera on candidate N (1-based, top 5)\n")
-    s.push("  --preset ID   initial Quick look (8 rigs): golden_hour, clean_daylight, blue_hour,\n")
-    s.push("                starry_night, diorama_white, snow_spires, pastel_dream, noir (or labels)\n")
+    s.push("  --preset ID   initial Quick look (22 rigs, ids or labels): Featured: golden_hour,\n")
+    s.push("                clean_daylight, blue_hour, starry_night, snowfall, snow_spires, ocean_aerial,\n")
+    s.push("                mirror_palace, diorama_white, golden_aerial, pastel_dream, moonlit_hub; Classics:\n")
+    s.push("                vanilla_morning, clear_noon, sunset_drama, artemis_night, aurora_night,\n")
+    s.push("                dark_peaks, winter_overcast, neon_night, neon_city, noir; an explicit --preset\n")
+    s.push("                also suppresses the world-mood look suggestion for the session\n")
+    s.push("  --suggest M   world-mood look suggestion display: on (default) or off (hides the\n")
+    s.push("                'Suggested: <look>' chip / Apply suggestion button; the load log still prints)\n")
     s.push("  --filter ID   camera filter override after the preset: natural, golden_warm, portrait_400,\n")
     s.push("                tungsten_800, vivid, mono_classic, noir, pastel_dream, pro_mist, vintage_90s\n")
     s.push("  --elev DEG    initial orbit camera elevation in degrees, -5..85 (default: 38)\n")
@@ -866,6 +872,26 @@ priv struct WorldScan {
     water_level: f32,
     water_blocks: u64,
     metal_blocks: u64,
+    /// Placed non-air blocks (any state that is not air) and the snow/ice block family
+    /// (names containing snow / ice / frozen), all depths.
+    non_air_blocks: u64,
+    snow_blocks: u64,
+    /// Surface palette for the world-mood look suggestion: one entry per XZ column with at least
+    /// one non-air block in the loaded region (the top-most non-air block of the column), split
+    /// into snow/ice-family tops and water-class tops. Whole-region non-air counts are dominated
+    /// by underground stone (CardyCraft: 0.9% snow of all non-air) so fractions over the surface
+    /// palette are what actually describe the biome mix (CardyCraft surface: ~70% snow/ice).
+    surface_blocks: u64,
+    surface_snow_blocks: u64,
+    surface_water_blocks: u64,
+}
+
+/// Snow / ice block family for the world-mood suggestion: names containing snow, ice or frozen
+/// (snow_block, snow, powder_snow, snowy_grass_block, ice, packed_ice, blue_ice, frosted_ice,
+/// frozen_ocean / frozen_river ...). Matches the Materials "Snow"/"Ice" families loosely.
+priv fn name_is_snow_ice(name: str) -> bool {
+    let low: str = std.text.lower(name)
+    std.text.contains(low, "snow") || std.text.contains(low, "ice") || std.text.contains(low, "frozen")
 }
 
 /// Scans every loaded section once: per-state flags from `mesh.name_is_water` /
@@ -899,9 +925,13 @@ priv fn scan_water_metal_rules_clip(
     let state_len: u64 = mcdata.BlockStateRegistry.len(registry)
     let kinds: Vec<u8> = Vec.filled(state_len, 0u8)
     let touched: Vec<bool> = Vec.filled(state_len, false)
+    let airs: Vec<bool> = Vec.filled(state_len, false)
+    let snows: Vec<bool> = Vec.filled(state_len, false)
     let names: Vec<str> = Vec.with_capacity<str>(state_len)
     let kv = kinds.slice_mut(0u64, state_len)
     let tv = touched.slice_mut(0u64, state_len)
+    let av = airs.slice_mut(0u64, state_len)
+    let snv = snows.slice_mut(0u64, state_len)
     let sid: u64 = 0u64
     while sid < state_len {
         match registry.get_view(sid.to_u32()) {
@@ -911,6 +941,10 @@ priv fn scan_water_metal_rules_clip(
                     kv[sid] = 1u8
                 } else if mesh.name_is_metal(st.name) {
                     kv[sid] = 2u8
+                }
+                av[sid] = mesh.name_is_air(st.name)
+                if name_is_snow_ice(st.name) {
+                    snv[sid] = true
                 }
                 if rules.len() > 0u64 && rule_kind_touched(rules, st.name) {
                     tv[sid] = true
@@ -922,10 +956,17 @@ priv fn scan_water_metal_rules_clip(
     }
     let kview = kinds.view_of()
     let tview = touched.view_of()
+    let aview = airs.view_of()
+    let sview = snows.view_of()
     let has_water: bool = false
     let water_level: f32 = -1000.0f32
     let water_blocks: u64 = 0u64
     let metal_blocks: u64 = 0u64
+    let non_air_blocks: u64 = 0u64
+    let snow_blocks: u64 = 0u64
+    let surface_blocks: u64 = 0u64
+    let surface_snow_blocks: u64 = 0u64
+    let surface_water_blocks: u64 = 0u64
     let ci: u64 = 0u64
     while ci < coords.len() {
         let (cx, cz) = coords.view_of()[ci]
@@ -933,6 +974,9 @@ priv fn scan_water_metal_rules_clip(
             .Some(chunk) => {
                 let wx0: i32 = cx * 16i32
                 let wz0: i32 = cz * 16i32
+                // Per-column top-most non-air block (surface palette) for this chunk.
+                let top_y: [i32; 256] = [-100000i32; 256]
+                let top_s: [u32; 256] = [0u32; 256]
                 for sec in chunk.sections {
                     let wy0: i32 = sec.y * 16i32
                     if clip_on && (wy0 + 15i32 < clip.bottom_y || wy0 > clip.top_y) { continue }
@@ -948,6 +992,15 @@ priv fn scan_water_metal_rules_clip(
                                         let lx: i32 = 0i32
                                         while lx < 16i32 {
                                             if !clip_on || clip_contains(clip, wx0 + lx, wy0 + ly, wz0 + lz) {
+                                                if !aview[uid] {
+                                                    non_air_blocks += 1u64
+                                                    let col: u64 = (lz * 16i32 + lx).to_u64()
+                                                    if wy0 + ly > top_y[col] {
+                                                        top_y[col] = wy0 + ly
+                                                        top_s[col] = uid.to_u32()
+                                                    }
+                                                }
+                                                if sview[uid] { snow_blocks += 1u64 }
                                                 let kd = material_kind_for(rules, nm, wx0 + lx, wy0 + ly, wz0 + lz, kview[uid])
                                                 if kd == 1u8 {
                                                     let top: f32 = (wy0 + ly + 1i32).to_f32()
@@ -973,6 +1026,15 @@ priv fn scan_water_metal_rules_clip(
                                         let lx: i32 = 0i32
                                         while lx < 16i32 {
                                             if clip_contains(clip, wx0 + lx, wy0 + ly, wz0 + lz) {
+                                                if !aview[uid] {
+                                                    non_air_blocks += 1u64
+                                                    let col: u64 = (lz * 16i32 + lx).to_u64()
+                                                    if wy0 + ly > top_y[col] {
+                                                        top_y[col] = wy0 + ly
+                                                        top_s[col] = uid.to_u32()
+                                                    }
+                                                }
+                                                if sview[uid] { snow_blocks += 1u64 }
                                                 if kd == 1u8 {
                                                     let top: f32 = (wy0 + ly + 1i32).to_f32()
                                                     if top > water_level { water_level = top }
@@ -990,6 +1052,19 @@ priv fn scan_water_metal_rules_clip(
                                 }
                             } else {
                                 let kd = kview[uid]
+                                if !aview[uid] {
+                                    non_air_blocks += 4096u64
+                                    let ty: i32 = wy0 + 15i32
+                                    let col: u64 = 0u64
+                                    while col < 256u64 {
+                                        if ty > top_y[col] {
+                                            top_y[col] = ty
+                                            top_s[col] = uid.to_u32()
+                                        }
+                                        col += 1u64
+                                    }
+                                }
+                                if sview[uid] { snow_blocks += 4096u64 }
                                 if kd == 1u8 {
                                     has_water = true
                                     let top: f32 = (wy0 + 16i32).to_f32()
@@ -1010,6 +1085,15 @@ priv fn scan_water_metal_rules_clip(
                                 let lx = (k & 15u64).to_i32()
                                 let lz = ((k >> 4u64) & 15u64).to_i32()
                                 if !clip_on || clip_contains(clip, wx0 + lx, wy0 + ly, wz0 + lz) {
+                                    if !aview[s] {
+                                        non_air_blocks += 1u64
+                                        let col: u64 = (lz * 16i32 + lx).to_u64()
+                                        if wy0 + ly > top_y[col] {
+                                            top_y[col] = wy0 + ly
+                                            top_s[col] = s.to_u32()
+                                        }
+                                    }
+                                    if sview[s] { snow_blocks += 1u64 }
                                     let kd: u8 = if tview[s] {
                                         material_kind_for(rules, names.view_of()[s], wx0 + lx, wy0 + ly, wz0 + lz, kview[s])
                                     } else {
@@ -1029,6 +1113,28 @@ priv fn scan_water_metal_rules_clip(
                         }
                     }
                 }
+                // Summarise the 256 column tops of this chunk into the surface palette.
+                let cidx: u64 = 0u64
+                while cidx < 256u64 {
+                    if top_y[cidx] > -9000i32 {
+                        surface_blocks += 1u64
+                        let s: u64 = top_s[cidx].to_u64()
+                        if s < state_len {
+                            if sview[s] { surface_snow_blocks += 1u64 }
+                            let lx_top: i32 = (cidx % 16u64).to_i32()
+                            let lz_top: i32 = (cidx / 16u64).to_i32()
+                            let kd_top: u8 = if tview[s] {
+                                material_kind_for(
+                                    rules, names.view_of()[s], wx0 + lx_top, top_y[cidx], wz0 + lz_top, kview[s],
+                                )
+                            } else {
+                                kview[s]
+                            }
+                            if kd_top == 1u8 { surface_water_blocks += 1u64 }
+                        }
+                    }
+                    cidx += 1u64
+                }
             },
             .None => {}
         }
@@ -1036,7 +1142,9 @@ priv fn scan_water_metal_rules_clip(
     }
     WorldScan {
         has_water: has_water, water_level: water_level, water_blocks: water_blocks,
-        metal_blocks: metal_blocks,
+        metal_blocks: metal_blocks, non_air_blocks: non_air_blocks, snow_blocks: snow_blocks,
+        surface_blocks: surface_blocks, surface_snow_blocks: surface_snow_blocks,
+        surface_water_blocks: surface_water_blocks,
     }
 }
 
@@ -1497,6 +1605,10 @@ priv fn save_still_bytes(path: str, bytes: Vec<u8>) -> Result<str, str> needs { 
 /// "Render batch" can restore the user's look/camera/frame after the 7 frames.
 priv struct BatchState {
     look_id: str,
+    suggested_look: str,
+    suggestion_active: bool,
+    suggestion_txt: str,
+    look_picked: bool,
     time_mode_custom: bool,
     time_hours: f32,
     preset_time_hours: f32,
@@ -1537,6 +1649,10 @@ priv struct BatchState {
 priv fn batch_capture(q: QuickState) -> BatchState {
     BatchState {
         look_id: q.look_id.clone(),
+        suggested_look: q.suggested_look.clone(),
+        suggestion_active: q.suggestion_active,
+        suggestion_txt: q.suggestion_txt.clone(),
+        look_picked: q.look_picked,
         time_mode_custom: q.time_mode_custom,
         time_hours: q.time_hours,
         preset_time_hours: q.preset_time_hours,
@@ -1577,6 +1693,10 @@ priv fn batch_capture(q: QuickState) -> BatchState {
 
 priv fn batch_restore(mut q: QuickState, s: view BatchState) {
     q.look_id = s.look_id.clone()
+    q.suggested_look = s.suggested_look.clone()
+    q.suggestion_active = s.suggestion_active
+    q.suggestion_txt = s.suggestion_txt.clone()
+    q.look_picked = s.look_picked
     q.time_mode_custom = s.time_mode_custom
     q.time_hours = s.time_hours
     q.preset_time_hours = s.preset_time_hours
@@ -1665,6 +1785,15 @@ priv struct RegionState {
     water_level_y: f32,
     water_blocks: u64,
     metal_blocks: u64,
+    /// World-mood suggestion inputs from the water/metal scan: total placed non-air blocks and
+    /// snow/ice-family blocks, plus the surface palette (one top-most non-air block per XZ
+    /// column, split into snow/ice and water tops) used for the suggestion fractions (emissive
+    /// comes from `lights_total`, chunks from `chunks_loaded`).
+    non_air_blocks: u64,
+    snow_blocks: u64,
+    surface_blocks: u64,
+    surface_snow_blocks: u64,
+    surface_water_blocks: u64,
     /// Find-a-shot candidates from the latest region scan (top 5, reused across reloads).
     shot_cands: Vec<ShotCandidate>,
     /// Applied material rules for the loaded region (normalized; connected positions resolved).
@@ -1724,6 +1853,11 @@ priv fn RegionState.new(pack: mcdata.Pack) -> RegionState needs { std.sys.Fs } {
         water_level_y: -1000.0f32,
         water_blocks: 0u64,
         metal_blocks: 0u64,
+        non_air_blocks: 0u64,
+        snow_blocks: 0u64,
+        surface_blocks: 0u64,
+        surface_snow_blocks: 0u64,
+        surface_water_blocks: 0u64,
         shot_cands: Vec.with_capacity<ShotCandidate>(5u64),
         rules: Vec.new<MaterialRule>(),
         mat_ov: mesh.MatOverrides.empty(),
@@ -1845,6 +1979,11 @@ priv fn reset_region_runtime(mut rs: RegionState, app: gpu.App) needs { gpu.Vx }
     rs.water_level_y = -1000.0f32
     rs.water_blocks = 0u64
     rs.metal_blocks = 0u64
+    rs.non_air_blocks = 0u64
+    rs.snow_blocks = 0u64
+    rs.surface_blocks = 0u64
+    rs.surface_snow_blocks = 0u64
+    rs.surface_water_blocks = 0u64
 }
 
 /// Re-bakes the mesh table + compiled material overrides + clip region for the already-decoded
@@ -1914,6 +2053,11 @@ priv fn build_region_resources(
     rs.water_level_y = water_scan.water_level
     rs.water_blocks = water_scan.water_blocks
     rs.metal_blocks = water_scan.metal_blocks
+    rs.non_air_blocks = water_scan.non_air_blocks
+    rs.snow_blocks = water_scan.snow_blocks
+    rs.surface_blocks = water_scan.surface_blocks
+    rs.surface_snow_blocks = water_scan.surface_snow_blocks
+    rs.surface_water_blocks = water_scan.surface_water_blocks
 
     if full {
         // Find-a-shot scan: interesting build-block clusters per chunk, ranked with NMS top 5
@@ -2080,6 +2224,24 @@ priv fn shots_line(cands: Vec<ShotCandidate>) -> str {
     s
 }
 
+/// World-mood stats for the loaded region (inputs to `suggest_look`): fractions use the surface
+/// palette (top-most non-air block per XZ column) so underground stone does not drown out the
+/// biome mix; emissive density uses the full region light scan.
+priv fn region_mood_stats(rs: RegionState) -> MoodStats {
+    MoodStats {
+        non_air: rs.surface_blocks,
+        snow_ice: rs.surface_snow_blocks,
+        water: rs.surface_water_blocks,
+        emissive: rs.lights_total,
+        chunks: rs.chunks_loaded,
+    }
+}
+
+/// World-mood suggestion log line for the loaded region: `suggested look: <id> (<why>)\n`.
+priv fn region_suggest_line(rs: RegionState) -> str {
+    mood_suggest_line(region_mood_stats(rs))
+}
+
 /// Concise one-line region load report printed on the initial load and every reload.
 priv fn region_line(rs: RegionState, cx: i32, cz: i32, total_ms: u64) -> str {
     "region: center chunk (${cx}, ${cz}), ${rs.chunks_loaded} chunks, ${rs.quads} quads, ${rs.trans_quads} trans quads, ${rs.water_blocks} water, ${rs.metal_blocks} metal, ${rs.lights_total} emissive, decode ${rs.decode_ms} ms, bake ${rs.bake_ms} ms, mesh ${rs.mesh_ms} ms, upload ${rs.upload_ms} ms (${total_ms} ms)\n"
@@ -2108,6 +2270,7 @@ priv fn studio_info_build(
     info.lights = "${rs.lights_total} candidates"
     info.metal = "${rs.metal_blocks} blocks"
     info.water = if rs.has_water { "level Y ${rs.water_level_y}" } else { "none" }
+    info.suggested = look_title(suggest_look(region_mood_stats(rs)))
     info.camera_pos = format_block_pos(focus)
     info.credits = brief_text(texts.credits, 38u64)
     info.mark = brief_text(texts.mark, 18u64)
@@ -2359,6 +2522,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     let has_aspect_arg: bool = false
     let preset_arg: str = ""
     let has_preset_arg: bool = false
+    let suggest_on: bool = true
     let filter_arg: str = ""
     let has_filter_arg: bool = false
     let elev_deg: f32 = 38.0f32
@@ -2578,9 +2742,20 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                     has_preset_arg = true
                 }
                 .None => {
-                    let _ = write_out("error: --preset expects golden_hour, clean_daylight, blue_hour, starry_night, diorama_white, snow_spires, pastel_dream or noir\n")
+                    let _ = write_out("error: --preset expects a look id or label: golden_hour, clean_daylight, blue_hour, starry_night, snowfall, snow_spires, ocean_aerial, mirror_palace, diorama_white, golden_aerial, pastel_dream, moonlit_hub, vanilla_morning, clear_noon, sunset_drama, artemis_night, aurora_night, dark_peaks, winter_overcast, neon_night, neon_city or noir\n")
                     return 2u8
                 }
+            }
+            ai += 1u64
+        } else if a == "--suggest" && ai + 1u64 < args.len() {
+            let sv: str = std.text.lower(args[ai + 1u64])
+            if sv == "on" || sv == "1" || sv == "true" || sv == "auto" {
+                suggest_on = true
+            } else if sv == "off" || sv == "0" || sv == "false" || sv == "none" {
+                suggest_on = false
+            } else {
+                let _ = write_out("error: --suggest expects 'on' or 'off'\n")
+                return 2u8
             }
             ai += 1u64
         } else if a == "--filter" && ai + 1u64 < args.len() {
@@ -3214,6 +3389,10 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             q.set_look(preset_arg, presets.view_of())
         }
     }
+    // The startup look selection above is not a user pick: let the first region load offer its
+    // world-mood look suggestion (an explicit --preset / --recipe still mutes it via has_* flags).
+    q.suggest_enabled = suggest_on
+    q.look_picked = false
     if has_filter_arg {
         q.filter_idx = filter_index_of(filter_arg)
     } else if !no_settings && !has_recipe_arg {
@@ -3490,6 +3669,8 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     let region_cx: i32 = 0i32
     let region_cz: i32 = 0i32
     let region_anchor_y: f32 = 0.0f32
+    // World-mood suggestion muting: an explicit --preset or --recipe counts as an explicit choice.
+    let suggest_muted: bool = has_preset_arg || has_recipe_arg
 
     // 3a. World mode: load chunks -> intern states -> bake models + textures -> mesh + upload.
     if world_mode {
@@ -3645,6 +3826,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         load_msg.push(water_line)
         load_msg.push("metal: ${rs.metal_blocks} blocks (${rs.state_metal} states)\n")
         load_msg.push(shots_line(rs.shot_cands))
+        load_msg.push(region_suggest_line(rs))
         let post_line: str = "post: golden hour, exposure 0.56, ACES"
         if st0.post { post_line.push(", HDR scene") } else { post_line.push(", HDR scene off") }
         if st0.bloom { post_line.push(", bloom 1/2+1/4") } else { post_line.push(", bloom off") }
@@ -3720,6 +3902,11 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         // Find a shot: store the ranked candidates in QuickState (chip label, Studio list) and
         // optionally frame candidate N (1-based) from `--shot N`.
         q.set_shots(rs.shot_cands.view_of())
+        // World-mood look suggestion: offer the suggested look for this region (chip + Studio row).
+        q.offer_suggestion(
+            suggest_look(region_mood_stats(rs)),
+            SuggestionGate { enabled: q.suggest_enabled, muted: suggest_muted },
+        )
         if has_shot_arg {
             let want: u64 = shot_arg.to_u64() - 1u64
             if shot_arg >= 1i64 && want < q.shot_n {
@@ -3984,7 +4171,12 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                             ]
                             let _ = write_out(region_line(rs, region_cx, region_cz, rl_ms))
                             let _ = write_out(shots_line(rs.shot_cands))
+                            let _ = write_out(region_suggest_line(rs))
                             q.set_shots(rs.shot_cands.view_of())
+                            q.offer_suggestion(
+                                suggest_look(region_mood_stats(rs)),
+                                SuggestionGate { enabled: q.suggest_enabled, muted: suggest_muted },
+                            )
                             studio_info_dirty = true
                         },
                         .Err(m) => {

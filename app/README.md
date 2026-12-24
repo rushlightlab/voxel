@@ -20,11 +20,11 @@ the render loop, and from M5 the **Quick mode** UI shell over the live world. `m
 | `ui.blood` | 2D primitives over `gpu.UiBatch` (rects, rounded rects via CPU triangle fans, circles, panels, outlines, text helpers) and the Voxel widgets: `chip`, `primary_button`, `plain_text_toggle`, `slider`, plus `Rect` + `hit(rect, x, y)`. |
 | `filters.blood` | Camera-filter table (10 film-style filters: `FilterSpec`, `filters()`, `filter_at`, static allocation-free `filter_label`/`filter_name`/`filter_id_at`, `next_filter`/`prev_filter`, `filter_index_of`, `resolve_filter_arg`) and the pure `apply_filter(rig, spec)` merge over a `LightRig` (multiplicative bloom/sat/contrast/exposure/tint/gamma, additive lift/vignette/warmth/halation/grain, mono max; FX fields pass through). |
 | `style.blood` | Stylised effect cards (M19, pure/tested): `style_kind_count` 9, `next_style_kind`/`prev_style_kind`, `style_kind_id`/`style_kind_title`/`style_kind_short` (None, Cel / Toon, Pixelate, Posterize, Halftone, Dither, CRT, RGB Split, Sketch), `resolve_style_kind` (ids + aliases), `style_default_amount` 0.8, `style_default_param` (pixelate 0.20, halftone 0.35, rgb_split 0.30, else 0.5), shader-mirroring param mapping helpers (`style_cel_bands`, `style_cel_edge_thr`, `style_pixelate_px`, `style_posterize_levels`, `style_halftone_cell`, `style_dither_levels`, `style_crt_curvature`, `style_rgb_split_px`, `style_sketch_cell`), `style_param_hint`/`style_param_detail` (Studio hint rows), outline colour cycle (`style_outline_count` 4, `style_outline_title`, `style_outline_rgb` display sRGB, `style_has_outline` only Cel/Sketch, `next`/`prev_style_outline`), `style_summary`, CLI `StyleArg` + `parse_style_arg` (`--style KIND[,AMOUNT[,PARAM]]`) and `parse_style_color_arg` (`--style-color R,G,B`, 0..1 floats or 0..255 bytes). |
-| `quick_mode.blood` | Quick mode state, layout, interaction and drawing, plus the shared QuickState used by Studio: light rigs (`time_rig`, `look_rig` with 8 preset rigs, static `look_id_at`, `time_in_rig`, `rig_to_params` incl. `emissive_gain`, `leaf_translucency`, `godray_intensity`, `godray_decay`, `micro_pbr`, water mood fields, cloud slab `cloud_altitude`/`cloud_thickness`/`cloud_cover`/`cloud_speed`, particle `particle_kind`/`particle_amount`/`particle_size`/`particle_speed`/`particle_bokeh` and finishing FX `lens_flare`/`leak`/`leak_phase`/`star_filter` fields), preset/filter/FX cycles, `FrameAspect` (6 presets: `Wide16x9`, `Square1x1`, `Portrait4x5`, `Landscape3x2`, `Tall9x16`, `Cinema239`; `next`/`prev`/`toggled`/`label`/`ratio`, `resolve_aspect_arg`, `aspect_is_full`, `frame_rect` center crop/pad guide), recipes (`RECIPE_LABELS`, `RECIPE_IDS`, `RecipeSpec`, `recipe_spec`, `resolve_recipe_arg`, `recipe_active`, `QuickState.apply_recipe`/`next_recipe_apply`), Find-a-shot state (`QuickState.set_shots`/`apply_shot`/`next_shot`, cached `shot_chip_txt`, `refresh_shot_chip`, fixed 5-slot candidate arrays), FX-layer helpers (`fx_layer_count`, `fx_layer_label`, `next_fx_layer`, `fx_layer_has_flare`/`_leak`/`_star`, `resolve_fx_arg`, `apply_fx` with the chip floors flare ≥0.75 / leak ≥0.6 / star ≥0.7), orbit camera helpers (`orbit_eye`, `orbit_drag`, `zoom_distance`), `QuickState` (looks/time/filter/fx_layer/aspect, recipe_idx/recipe_applied, shot candidates, camera mode + pivot + fly pose + `iso_size`/`fly_speed`, held keys, Home targets, `ui_hidden`, `render_requested` + toast, `current_rig` = base rig + Light time + Studio `LookTweaks` + filter + FX layer; Studio tab/scroll/collapse/drag/press state, appearance, `tweaks`, `fov_deg`, still size/template/out_dir overrides, `last_saved_path`/`last_saved_name`, settings revision, reload request, 64-slot format cache), `QuickState.set_camera_mode`/`cycle_camera`/`cycle_fx`/`home_jump`/`step_time`/`set_studio`/`request_render`/`toggle_aspect`, `QuickLayout.compute` (also returns `studio`/`rail`/`panel`/`panel_view`; top bar unchanged; camera chip moves right of the panel in Studio), `QuickState.on_event` (mouse, Studio panel routing, wheel-over-panel scroll, Ctrl+1/Ctrl+2 Quick/Studio, Tab/C, Ctrl+Shift+F next shot, Home, `[`/`]`, H), `QuickState.tick`, `draw_frame_guide` (all non-16:9 aspects)/`draw_topbar`/`draw_canvas_chips`/`draw_statusbar` (shared with `draw_studio`), `draw_quick`. |
+| `quick_mode.blood` | Quick mode state, layout, interaction and drawing, plus the shared QuickState used by Studio: light rigs (`time_rig`, `look_rig` with 22 preset rigs: `LOOK_IDS`/`LOOK_TITLES`/`LOOK_COUNT` 22, `LOOK_FEATURED_COUNT` 12, `look_cycle`, static `look_id_at`, `look_title`, `look_index_of`, `look_category`, `look_default_filter`, `next_look_id`, `time_in_rig`, `rig_to_params` incl. `emissive_gain`, `leaf_translucency`, `godray_intensity`, `godray_decay`, `micro_pbr`, water mood fields, cloud slab `cloud_altitude`/`cloud_thickness`/`cloud_cover`/`cloud_speed`, particle `particle_kind`/`particle_amount`/`particle_size`/`particle_speed`/`particle_bokeh` and finishing FX `lens_flare`/`leak`/`leak_phase`/`star_filter` fields), world-mood suggestion (`MoodStats`, `suggest_look`, `mood_why`, `mood_suggest_line`, `SuggestionGate`, `QuickState.offer_suggestion`/`apply_suggested_look`, cached `suggestion_txt`, suggested canvas chip + click), preset/filter/FX cycles, `FrameAspect` (6 presets: `Wide16x9`, `Square1x1`, `Portrait4x5`, `Landscape3x2`, `Tall9x16`, `Cinema239`; `next`/`prev`/`toggled`/`label`/`ratio`, `resolve_aspect_arg`, `aspect_is_full`, `frame_rect` center crop/pad guide), recipes (`RECIPE_LABELS`, `RECIPE_IDS`, `RecipeSpec`, `recipe_spec`, `resolve_recipe_arg`, `recipe_active`, `QuickState.apply_recipe`/`next_recipe_apply`), Find-a-shot state (`QuickState.set_shots`/`apply_shot`/`next_shot`, cached `shot_chip_txt`, `refresh_shot_chip`, fixed 5-slot candidate arrays), FX-layer helpers (`fx_layer_count`, `fx_layer_label`, `next_fx_layer`, `fx_layer_has_flare`/`_leak`/`_star`, `resolve_fx_arg`, `apply_fx` with the chip floors flare ≥0.75 / leak ≥0.6 / star ≥0.7), orbit camera helpers (`orbit_eye`, `orbit_drag`, `zoom_distance`), `QuickState` (looks/time/filter/fx_layer/aspect, recipe_idx/recipe_applied, shot candidates, camera mode + pivot + fly pose + `iso_size`/`fly_speed`, held keys, Home targets, `ui_hidden`, `render_requested` + toast, `current_rig` = base rig + Light time + Studio `LookTweaks` + filter + FX layer; Studio tab/scroll/collapse/drag/press state, appearance, `tweaks`, `fov_deg`, still size/template/out_dir overrides, `last_saved_path`/`last_saved_name`, settings revision, reload request, 64-slot format cache), `QuickState.set_camera_mode`/`cycle_camera`/`cycle_fx`/`home_jump`/`step_time`/`set_studio`/`request_render`/`toggle_aspect`, `QuickLayout.compute` (also returns `studio`/`rail`/`panel`/`panel_view`; top bar unchanged; camera chip moves right of the panel in Studio), `QuickState.on_event` (mouse, Studio panel routing, wheel-over-panel scroll, Ctrl+1/Ctrl+2 Quick/Studio, Tab/C, Ctrl+Shift+F next shot, Home, `[`/`]`, H), `QuickState.tick`, `draw_frame_guide` (all non-16:9 aspects)/`draw_topbar`/`draw_canvas_chips`/`draw_statusbar` (shared with `draw_studio`), `draw_quick`. |
 | `shots.blood` | Find-a-shot auto scout: `block_path`, `block_is_interesting` / `shot_block_weight` (0 natural/uninteresting, 1 interesting build block, 2 glassy/emissive bonus; concrete/glass/quartz/bricks/wood building blocks/lanterns/copper/prismarine/wool/terracotta/purpur/… vs natural terrain), `pretty_block_name`, `ShotCandidate` (`center`, `count`, `dominant`, `label`, chunk), `ShotStat`, `shot_suppress_radius` (24-block base, `2*sqrt(count)` for hubs), `select_shot_indices` (score ranking + horizontal NMS), `shot_distance` (`24+sqrt(count)` clamped 26..55), `shot_eye`, `scan_shots_into` (per-chunk count/score/center/dominant top-list accumulation, top 16 ranked, candidates whose orbit eye cell or first 40 % of the sight line is blocked are skipped, up to 5 kept; reusable output buffer). |
 | `still.blood` | Still composition/export: `StillTemplate` (clean / gallery / cinema, `next_template`, `template_name`, `template_title`), `still_template_for` (1:1 → Gallery, 2.39:1 → Cinema, others → Clean), `default_still_size` / `still_target_size` for all six aspects (16:9 3840×2160, 1:1 2048×2048, 4:5 2160×2700, 3:2 3240×2160, 9:16 2160×3840, 2.39:1 3840×1608) + `--size` parsing, pure `still_layout` (full-frame gallery card border inset 3 % per axis at any aspect, credits/logo inside the border, cinema 2.39:1 bars — no bars when the output is already ~2.39:1, letterbox for narrower aspects, pillarbox for wider; clean full-bleed; text scale from the 760 px live reference), `still_view_proj` (vertical-FOV-preserving reprojection for any W/H aspect; Fly/Iso stills use `camera_still_view_proj` with the active camera mode), output naming (`StillName`, `still_file_name_fmt`, `still_output_path_fmt`, `unique_output_path_fmt`, `batch_file_name` / `batch_output_path`, `sanitize_slug`, `path_dir`), formats (`StillFormat` Png/Jpg/Webp, `next_format` / `prev_format`, `format_name` / `format_ext` / `format_title`, `resolve_format_arg`, `format_for_path`), still option parsing/clamping (`parse_samples_arg` / `clamp_samples` 1..32, `parse_quality_arg` / `clamp_quality` 1..100 default 92, `batch_preview_size`), accumulation (`halton`, `sample_jitter` Halton(2,3) in [-0.5, 0.5) px, `jitter_view_proj` clip-space row0/row1 jitter, exact sRGB helpers `srgb_u8_to_linear` / `linear_to_srgb_u8` / `srgb_linear_lut`, `accumulate_sample` / `resolve_accumulated` linear-light averaging with coverage alpha), `LogoImage` + `load_logo` (pkg/image decode + Lanczos cap), `build_still_overlay` (overlay-only UI batches: guide/border/credits/mark + logo image quads, multi-copy soft shadow so credits read on white backdrops), `render_still_encoded` (single-sample direct GPU RGBA8 path, or N jittered `App.still_render` calls accumulated in linear light → PNG / JPG / WebP encode; transparent matte sets `BACKDROP_TRANSPARENT` and keeps alpha, JPG flattens over white). |
 | `timeline.blood` | Camera paths & timeline + animation export (M18, pure/tested): `PathEase` (Linear / Smooth), `CameraKey` (`time_s`, `eye`, `target`, `fov_deg`), `CameraPose`, `CameraPath` (keys sorted by time, `duration_s` 2..120 s default 12, easing), `ease_param` (smoothstep), `catmull_rom`/`catmull_rom3`, `sample_path`/`sample_keys` (1 key constant, 2 keys eased lerp, 3+ keys uniform Catmull-Rom with clamped endpoints, fov lerp, time clamp), `path_view_proj`/`path_still_view_proj`, `capture_key` (Orbit/Fly/Iso), `QuickState` path helpers on the `path: CameraPath` field (`path_duration`, `path_time`, `path_camera_on`, `path_pose_if_active`, `effective_focus_dist`, `path_upsert_key`, `path_add_key_here`, `path_remove_last`, `path_clear`, `path_set_duration`, `path_scrub`, `path_play_toggle`, `path_preview_toggle`, `path_tick`, cached `path_chip_txt`/`path_keys_txt`), CLI parser `parse_path_keys_arg`, `scale_path_keys_to_duration`, animation plan (`anim_frame_count`, `anim_frame_time`, `anim_frame_base`/`anim_frame_name`/`anim_frame_path`, `anim_input_pattern`, `anim_output_paths`, `ffmpeg_encode_args`, `anim_fps_step`), `find_ffmpeg`/`run_process_argv`. |
-| `app_tests.blood` | Pure-logic tests (tokens, hit testing, time→sun arc, time/preset rigs incl. HDR post/cloud/moon/star values, 8 preset rigs / backdrop / mist / DOF / tilt-shift expectations, 10-filter table + `apply_filter` merge + `--filter` parsing, `SceneParams` mapping, clock formatting, slider mapping, aspect + frame-guide geometry, orbit drag / zoom clamps, recipe/filter cycles, `QuickState` transitions incl. filter reset + custom time keeping rig defaults; still target sizes + `--size`/template parsing, gallery/clean/cinema layout geometry, output naming + paths, 1:1 vertical-FOV projection, render request + toast; M9: camera mode cycle/hints/`--camera` parsing, orbit/iso pan math + distance scaling + Y clamp, iso zoom and fly speed steps, Fly look/pitch clamp/move vector/boost/slow, orbit↔fly view-direction preservation, iso ortho projection finite/centered/aspect-aware + still view-proj per mode, Home spawn/player alternation, re-center threshold inside/outside + chunk guard, `[`/`]` time step wrap + Custom chip, held-key bitset helpers; finishing FX: rig `lens_flare`/`leak`/`leak_phase`/`star_filter` values per look, `rig_to_params`/`time_in_rig`/`apply_filter`/`apply_world_params` passthrough, FX layer labels/cycle/`--fx` parsing, chip floor merge + preset reset + still params, `+ Effect` / `FX: …` QuickState cycle). |
+| `app_tests.blood` | Pure-logic tests (tokens, hit testing, time→sun arc, time/preset rigs incl. HDR post/cloud/moon/star values, 22 preset rigs / backdrop / mist / DOF / tilt-shift / water / particle / FX expectations, world-mood suggestion thresholds + QuickState/Studio grid, 10-filter table + `apply_filter` merge + `--filter` parsing, `SceneParams` mapping, clock formatting, slider mapping, aspect + frame-guide geometry, orbit drag / zoom clamps, recipe/filter cycles, `QuickState` transitions incl. filter reset + custom time keeping rig defaults; still target sizes + `--size`/template parsing, gallery/clean/cinema layout geometry, output naming + paths, 1:1 vertical-FOV projection, render request + toast; M9: camera mode cycle/hints/`--camera` parsing, orbit/iso pan math + distance scaling + Y clamp, iso zoom and fly speed steps, Fly look/pitch clamp/move vector/boost/slow, orbit↔fly view-direction preservation, iso ortho projection finite/centered/aspect-aware + still view-proj per mode, Home spawn/player alternation, re-center threshold inside/outside + chunk guard, `[`/`]` time step wrap + Custom chip, held-key bitset helpers; finishing FX: rig `lens_flare`/`leak`/`leak_phase`/`star_filter` values per look, `rig_to_params`/`time_in_rig`/`apply_filter`/`apply_world_params` passthrough, FX layer labels/cycle/`--fx` parsing, chip floor merge + preset reset + still params, `+ Effect` / `FX: …` QuickState cycle). |
 
 ## Flags
 
@@ -37,7 +37,7 @@ voxel [--world <folder>] [--jar <path>] [--radius N] [--demo mesh|gradient]
       [--fly X Y Z] [--time H] [--lights on|off] [--fxaa on|off]
       [--particles on|off|snow|dust|embers] [--weather none|snow|dust|embers]
       [--fx off|flare|leak|star|all] [--style KIND[,AMOUNT[,PARAM]]] [--style-color R,G,B]
-      [--studio] [--no-settings]
+      [--suggest on|off] [--studio] [--no-settings]
       [--render <out.png>] [--size WxH] [--template clean|gallery|cinema]
       [--credits "TITLE | BY AUTHOR"] [--logo <path.png>] [--mark "text"] [--out <dir>]
       [--samples N] [--format png|jpg|webp] [--quality Q] [--transparent]
@@ -132,10 +132,18 @@ voxel [--world <folder>] [--jar <path>] [--radius N] [--demo mesh|gradient]
   recipe facet afterwards (`--preset` also resets the recipe's filter/FX/tweaks via `set_look`).
 - `--shot N` — Find a shot: after the startup region load, frame the orbit camera on candidate
   N (1-based, top 5). Exits 2 if the loaded region has fewer candidates. Requires `--world`.
-- `--preset ID` — initial look (8 rigs): `golden_hour` (default), `clean_daylight`, `blue_hour`,
-  `starry_night`, `diorama_white`, `snow_spires`, `pastel_dream`, `noir` (ids or labels,
-  case-insensitive). Selecting a preset resets the filter to its default (`natural`) and the
-  FX layer to off (`+ Effect`, i.e. the preset's own baseline FX values).
+- `--preset ID` - initial look (22 rigs, see "Expanded look presets (M20)"; ids or labels,
+  case/space/hyphen-insensitive): Featured `golden_hour` (default), `clean_daylight`, `blue_hour`,
+  `starry_night`, `snowfall`, `snow_spires`, `ocean_aerial`, `mirror_palace`, `diorama_white`,
+  `golden_aerial`, `pastel_dream`, `moonlit_hub`; Classics `vanilla_morning`, `clear_noon`,
+  `sunset_drama`, `artemis_night`, `aurora_night`, `dark_peaks`, `winter_overcast`,
+  `neon_night`, `neon_city`, `noir`. Selecting a preset resets the camera filter to its default
+  (`natural`, or `golden_warm` for `mirror_palace` / `golden_aerial` / `sunset_drama`) and the
+  FX layer to off (`+ Effect`, i.e. the preset's own baseline FX values). An explicit `--preset`
+  also suppresses the world-mood look suggestion for the session.
+- `--suggest on|off` - world-mood look suggestion display (default `on`): `off` hides the Quick
+  "Suggested: <look>" chip and the Studio "Apply suggestion" button (`--preset` / `--recipe` also
+  mute it); the `suggested look: ...` load-log line still prints. Bad values exit 2.
 - `--filter ID` — camera filter override applied after the preset: `natural`, `golden_warm`,
   `portrait_400`, `tungsten_800`, `vivid`, `mono_classic`, `noir`, `pastel_dream`, `pro_mist`,
   `vintage_90s` (ids or labels, case-insensitive). Applies live and to stills.
@@ -357,7 +365,8 @@ Layout follows `docs/ui-drafts.md` "Draft 1 — Quick mode", scaled to the live 
   moonlit night) and updates the world live every frame. The look chip label becomes
   `Custom ▾` while a dragged time is active; clicking the look chip returns to preset lighting
   and moves the slider/readout to that preset's `time_hours` from `scene.builtin_presets()`.
-- **Look chip** — cycles the 8 preset rigs and maps each to a `SceneParams` rig:
+- **Look chip** - cycles the 22 preset rigs (the 8 original rigs below are unchanged; the 14
+  new looks are documented in "Expanded look presets (M20)") and maps each to a `SceneParams` rig:
   - **Golden Hour** (default): existing `gpu.golden_hour_sun_dir()` values, clouds altitude
     120 / thickness 55 / cover 0.40 / speed 0.55, dust particles `2 / 0.28 / 1.0 / 0.7 / 0.2`,
     bloom 0.22 @ threshold 1.0, saturation 1.05, contrast 1.04, warmth 0.03, vignette 0.08.
@@ -2186,3 +2195,211 @@ The still `still saved:` log line is unchanged (no extra style line).
 - The pass works in encoded sRGB after ACES/bloom, so it does not feed bloom or interact with
   exposure; accumulation stills apply the card per jittered sub-frame before linear averaging
   (sub-pixel jitter slightly perturbs Sobel/dither/halftone patterns).
+
+## Expanded look presets (M20)
+
+22 built-in look rigs (12 Featured modern defaults + 10 Classics, 2016-2018) in the PLAN §6.4
+order, plus a world-mood look suggestion computed from the loaded region.
+
+### The 22 presets (`LOOK_IDS`, picker/cycle order)
+
+| # | id | Name | Category | Time | Look |
+|---|---|---|---|---|---|
+| 0 | `golden_hour` | Golden Hour | Featured | 17:20 (17.333) | Default: warm low sun, physical sky, AgX-style grade, restrained bloom, PBR water (unchanged). |
+| 1 | `clean_daylight` | Clean Daylight | Featured | 12:00 | Soft clear noon, neutral grade, gentle dust, no gimmicks (unchanged). |
+| 2 | `blue_hour` | Blue Hour | Featured | 18:42 (18.7) | Just after sunset: deep cool blue sky, first warm windows, slight moon/stars (unchanged rig). |
+| 3 | `starry_night` | Starry Night | Featured | 23:00 | Clear moonlit night, dense stars, mirror-calm water, glowing windows (unchanged). |
+| 4 | `snowfall` | Snowfall | Featured | 10:30 (10.5) | Heavy falling snow (snow particles 0.95, size 1.3, bokeh 0.85), overcast soft cool sun, cool shadows, cloud deck 0.90, mist 0.40, gentle bloom 0.14, natural filter. |
+| 5 | `snow_spires` | Snow Spires | Featured | 16:45 (16.75) | Cold overcast daylight, dense cloud slab, falling snow bokeh, low mist, warm emissives (unchanged). |
+| 6 | `ocean_aerial` | Ocean Aerial | Featured | 13:30 (13.5) | Bright high-sun day, open-ocean water_wave 1.40 + reflection 1.30 + high caustics/foam, clouds 0.55, high blue horizon sky, low dust, natural-vivid grade. Look only: no wave geometry or ocean generator (Turquoise water in CardyCraft is minimal). |
+| 7 | `mirror_palace` | Mirror Palace | Featured | 17:48 (17.8) | High-key pink/teal Gradient backdrop (pink top, teal lower), low warm sun, mirror-calm water (wave 0.12, reflection 1.50), warm emissive_gain 1.30, bloom 0.28, soft flare, `golden_warm` default filter, lifted gamma. |
+| 8 | `diorama_white` | Diorama White | Featured | 11:30 (11.5) | Studio-white product shot, mist cloud sea, tilt-shift 0.35, all FX off (unchanged). |
+| 9 | `golden_aerial` | Golden Aerial | Featured | 17:30 (17.5) | Warm 3200 K low sun, golden haze (fog start/end 0.55/1.35), tilt-shift 0.45 miniature blur, saturation 1.05, dust 0.30, bloom 0.22, flare 0.45, `golden_warm` default filter. Top-down framing is up to the user/recipe. |
+| 10 | `pastel_dream` | Pastel Dream | Featured | 15:00 | High-key pastel gradient, lifted low-contrast grade, macro DOF + tilt, petals/sparkles (unchanged). |
+| 11 | `moonlit_hub` | Moonlit Hub | Featured | 23:30 (23.5) | Clear night Sky (stars 0.95, moon 1.60), deep indigo/teal horizon, emissive_gain 1.50, bloom 0.34, star filter 0.50, dust 0.25, flare 0.15, mirror-ish water (wave 0.25 / refl 1.30). |
+| 12 | `vanilla_morning` | Vanilla Morning | Classics | 08:00 | Fresh morning, low warm sun (~14°), pastel-blue sky, light haze (fog 0.75-1.90), natural colours, no FX, no particles, no mist. |
+| 13 | `clear_noon` | Clear Noon | Classics | 12:00 | High crisp sun (~62°), deep blue sky, strong white sun, saturation 1.14 / contrast 1.10, no FX, no particles, micro-PBR 0.70. |
+| 14 | `sunset_drama` | Sunset Drama | Classics | 18:09 (18.15) | Low orange-red 2600 K sun, violet-to-orange Gradient sky, high contrast 1.12, god rays 1.0, flare 0.75, leak 0.15 (phase 0.70), `golden_warm` default filter. |
+| 15 | `artemis_night` | Artemis Night | Classics | 22:30 (22.5) | Indigo starry Sky (stars 0.85), cool ambient vs warm windows (emissive_gain 1.60), bloom 0.36, halation 0.35, warm tint [1.08, 0.98, 0.90], dust 0.30, star filter 0.35. |
+| 16 | `aurora_night` | Aurora Night | Classics | 00:30 (0.5) | Deep navy Sky with a glowing teal-green horizon band (sky_horizon [0.06, 0.34, 0.28]), stars 0.90, moon 0.55, bloom 0.40, emissive_gain 1.55, calm water (wave 0.15 / refl 1.35), drifting sparkles; no animated aurora ribbon. |
+| 17 | `dark_peaks` | Dark Peaks | Classics | 15:00 | Moody cool daylight: low-ish sun (24°), dark overcast cloud deck 0.90, stronger cold fog (0.45-1.35), cool tint [0.94, 0.98, 1.06], contrast 1.14, saturation 0.92, vignette 0.22, dust 0.25, Gradient grey-blue backdrop. |
+| 18 | `winter_overcast` | Winter Overcast | Classics | 12:30 (12.5) | Bright cool whiteout: soft white sun, cloud deck 0.92, mist 0.36, cool tint [0.96, 0.99, 1.05], exposure 0.66, bloom 0.10, very light snow (kind 1, amount 0.15), pale grey Gradient backdrop. |
+| 19 | `neon_night` | Neon Night | Classics | 00:40 (0.667) | Dark starry Sky (stars 0.75), purple/teal horizon, emissive_gain 1.90, bloom 0.45, star filter 0.55, magenta/cyan leak 0.25 (phase 0.62), halation 0.40, saturation 1.12, contrast 1.10, dust 0.20. |
+| 20 | `neon_city` | Neon City | Classics | 19:00 | Dusk afterglow Sky (deep blue-violet zenith, violet-orange horizon, stars 0.30, moon 0.45), emissive_gain 1.80, bloom 0.50, flare 0.40, leak 0.30 (phase 0.48), saturation 1.15, contrast 1.08, dust 0.35, star filter 0.30. |
+| 21 | `noir` | Noir | Classics | 21:00 | Mono high contrast, low rim sun, bloom + halation, vignette, grain, subtle DOF (unchanged). |
+
+The 8 original rigs (0-3, 5, 8, 10, 21) keep their tuned values byte-for-byte: rendering
+`golden_hour`, `diorama_white`, `pastel_dream` and `noir` with `--clock 2.0` is SHA-256 identical
+to the pre-M20 executable. Each new rig fills the full `LightRig` (sun/sky/ground/fog colours,
+exposure/ambient/shadow, bloom, grade, tint/halation/lift/gamma/mono, cloud slab, particles,
+mist, backdrop kind/colours, water wave/reflection/caustics/foam, micro-PBR, emissive gain, leaf
+translucency, god rays, DOF/tilt-shift, lens flare/leak/phase/star filter, default filter id).
+`time_rig`/`time_in_rig` still keep the new backdrop/mist/water/clouds/particles/FX/tweaks and
+drive sun/sky/moon/stars/exposure; `apply_filter` and `apply_fx` preserve them. `look_category`
+returns "Featured" (indices 0-11) or "Classics" (12-21). `--preset` accepts all 22 ids or
+display labels (case/space/hyphen tolerant); unknown values exit 2. Default remains
+`golden_hour`. Warm showcase presets (`mirror_palace`, `golden_aerial`, `sunset_drama`) default
+to the `golden_warm` camera filter, all other looks default to `natural` (their grade is baked
+into the rig). `light_time_hours`/`look_time_hours` read `scene.builtin_presets()` (all 22
+present) with fallbacks for every id.
+
+### Studio + Quick UI
+
+- **Quick look chip:** cycles the 22-preset `look_cycle()` order (Featured 12 then Classics 10);
+  label width is measured per frame so "Winter Overcast"/"Mirror Palace" never clip.
+- **Studio -> Look -> Preset:** two labelled sections replace the old 2x4 grid: `Featured`
+  ("12 modern looks", 2 columns x 6 rows) and `Classics` ("10 classic looks", 2 columns x 5
+  rows) with the active look highlighted (accent hairline + medium text + text1). Preset button
+  ids are `CID_B_PRESET0..CID_B_PRESET0+21` = 300..321 (moved out of the old 60..67 range so it
+  no longer collides with FX/theme/size ids); arg = cycle index. `StudioRows` capacity raised
+  96 -> 128 (Look tab worst case with Advanced open is ~68 rows, with 22 presets + labels).
+  Top of the Preset section: info row "For this world" -> suggested look name (`Snow Spires`,
+  from `StudioInfo.suggested`) and an `Apply suggestion` button (`CID_B_APPLY_SUGGEST` 322)
+  shown only while a suggestion is live.
+
+### World-mood suggestion (PLAN §1.2)
+
+During the existing water/metal scan (`scan_water_metal_rules_clip`) the region scan now also
+tracks the **surface palette**: for each XZ column its top-most non-air block, counted as
+surface blocks and split into snow/ice-family tops (state names containing `snow`, `ice` or
+`frozen`: snow/snow_block/powder_snow/snowy_grass_block, ice/packed_ice/blue_ice/frosted_ice,
+frozen_ocean/frozen_river) and water-class tops (water scan class, material rules included).
+It also stores total non-air and total snow/ice block counts for reference. Whole-region
+non-air blocks are dominated by underground stone: CardyCraft has 34,855 snow/ice of 3,692,774
+non-air blocks (0.9%), while 82% of its surface columns are snow/ice - so the fractions are
+computed over the surface palette, which actually describes the biome mix. Emissive count is
+`lights_total` from the emissive scan (all emissive blocks, material rules included) and
+chunks is `chunks_loaded`.
+
+`MoodStats { non_air, snow_ice, water, emissive, chunks }` -> pure `suggest_look(stats)`:
+
+| Condition (checked in order) | Suggested look |
+|---|---|
+| `non_air == 0` (empty region) | `golden_hour` |
+| `snow_ice >= 8%` of surface blocks | `snow_spires` |
+| `water >= 14%` of surface blocks | `ocean_aerial` |
+| `emissive >= 12 per chunk` OR `emissive >= 2%` of surface blocks | `neon_night` |
+| otherwise | `golden_hour` |
+
+Load log: `suggested look: <id> (<why>)`, e.g. CardyCraft radius 5:
+`suggested look: snow_spires (snow 82% water 14% emissive 8/chunk)` (why string = rounded
+snow%, water% and rounded emissive blocks/chunk, `mood_why`).
+
+UX:
+- After the initial region load and after every streaming/reload `load_region`, the app calls
+  `q.offer_suggestion(id, SuggestionGate { enabled, muted })`. `enabled` = `--suggest` on
+  (default), `muted` = explicit `--preset` or `--recipe`. `q.look_picked` is reset after the
+  startup look selection, so settings-loaded looks do not mute the first offer; selecting any
+  look/preset/recipe (or clicking the chip) calls `set_look`, which clears the suggestion and
+  sets `look_picked` for the session (later reloads store the id but do not re-show the chip).
+- Quick mode: a quiet chip with an accent dot and accent hairline, `Suggested: Snow Spires`,
+  sits top-left under the camera HUD chip (below the path HUD chip when the camera path has
+  keys); `QuickLayout.suggest_chip` is zero-width when inactive. Clicking it applies the look
+  (`apply_suggested_look` -> `set_look` + toast `Look: Snow Spires`), which also moves the
+  Light slider to the suggested time and resets the camera filter/FX.
+- Studio -> Look: "For this world: Snow Spires" info row + `Apply suggestion` button.
+- `--suggest off` (or `--preset` / `--recipe`) hides the chip and Studio button; the load log
+  line still prints. `--suggest bad` exits 2.
+- Material-rule or clip remeshes recompute the scan stats but do not re-offer a suggestion until
+  the next region load/reload.
+
+### Verification (M20)
+
+- **Tests:** 208 app tests green (+3 new: world-mood thresholds/reasons, QuickState offer/apply/
+  gate + Studio rows/22-button grid, new rigs preserved through time_in_rig/filter/FX/params;
+  existing cycle/range tests updated for 22 looks), `blood check gpu app` ok, `blood lint gpu app`
+  0 findings, build ok.
+- **CLI:** all 22 `--preset` ids (plus label `"Mirror Palace"`) exit 0 at radius 0; bad
+  `--preset` / `--suggest maybe` exit 2; `--suggest off` exit 0. World `--frames 60` radius 4 exit 0
+  (90.9 fps); `--demo mesh` / `--demo gradient` exit 0; `VX_D3D12_DEBUG=1 --frames 20 --preset
+  neon_night` exit 0 with 0 error/validation lines; existing-look renders byte-identical to
+  `voxel-pre-m19.exe` (golden_hour, diorama_white, pastel_dream, noir, `--clock 2.0` 1280x720).
+- **Scripted UI** (`target\m20-ui-test.ps1`, `PostMessage`, CardyCraft, `--no-settings --radius 5`,
+  window at (80,60), 1280x760 outer / 1264x721 client): Quick mode shows `Suggested: Snow Spires`
+  -> click chip at (80,110) -> look chip `Snow Spires ▾`, Light 16:45, chip gone, snow particles,
+  toast `Look: Snow Spires`; F9 still saved
+  `target\m20-out\voxel-christmas-island-snow-spires-20261223-210521.png` (3840x2160); Studio
+  Look tab screenshot with 12 Featured + 10 Classics buttons + For this world + Apply suggestion;
+  `--preset neon_night` run shows no suggestion chip; all three runs `WM_CLOSE` exit 0, no
+  leftover `voxel` processes.
+- **Memory (20 s idle, 2 s samples, private bytes, CardyCraft radius 4):**
+  `target\m20-mem-test.ps1` - Quick mode with live suggestion chip 416.1 -> 416.1 MB (spread
+  0.0 MB); Studio Look tab with suggestion + 22-preset grid 416.5 -> 416.4 MB (spread 0.1 MB);
+  both exit 0, no leftover processes.
+
+### Captures (`captures\`)
+
+Stills: 1280x720 `--render --size 1280x720 --radius 5 --no-settings --headless --clock 2.0
+--elev 18` on CardyCraft (default azimuth 41.25) for all 14 new looks plus `golden_hour` and
+`snow_spires` references (`captures\m20-preset-<id>.png` with underscore ids). Hero stills also
+exist under the hyphenated names requested by the slice: `m20-preset-neon-night.png`,
+`m20-preset-mirror-palace.png`, `m20-preset-sunset-drama.png`, `m20-preset-artemis-night.png`,
+`m20-preset-golden-aerial.png`, `m20-preset-winter-overcast.png` (identical copies of the
+underscore files; `m20-preset-snowfall.png` already matches). Best picks for design/screens
+later: neon-night, mirror-palace, sunset-drama, artemis-night, golden-aerial, snowfall.
+
+- `m20-presets-sheet.png` - 4x4 contact sheet (1600x1004, labelled): Snowfall, Ocean Aerial,
+  Mirror Palace, Golden Aerial / Moonlit Hub, Vanilla Morning, Clear Noon, Sunset Drama /
+  Artemis Night, Aurora Night, Dark Peaks, Winter Overcast / Neon Night, Neon City, Golden Hour
+  (ref), Snow Spires (ref).
+- `m20-preset-snowfall.png` - heavy snow bokeh flakes, overcast whiteout, mist band, cool blue
+  shadows (distinct from Winter Overcast by the dense falling snow).
+- `m20-preset-ocean_aerial.png` - crisp bright day, deep blue sky, stronger shadows, low dust
+  (look-only: no open ocean in CardyCraft).
+- `m20-preset-mirror_palace.png` - high-key rose/peach palace look with warm sun, `golden_warm`
+  filter, soft mist; the pink-top/teal-bottom Gradient backdrop lives in the rig (not visible at
+  this low looking-down orbit framing where fog/snow fill the top band).
+- `m20-preset-golden_aerial.png` - warm golden haze, low golden sun, miniature tilt-shift.
+- `m20-preset-moonlit_hub.png` - deep blue night, lit compound, stars, soft star glints.
+- `m20-preset-vanilla_morning.png` - fresh morning, low warm sun, blue shadows, crisp light.
+- `m20-preset-clear_noon.png` - bright high-sun noon, crisp deep-blue shadows, no FX.
+- `m20-preset-sunset_drama.png` - orange/pink sunset sky, god rays, lens flare + light leak.
+- `m20-preset-artemis_night.png` - indigo/violet starry night, glowing warm windows, halation.
+- `m20-preset-aurora_night.png` - navy-to-teal aurora-night glow, stars, calm water, sparkles
+  (no animated aurora ribbon).
+- `m20-preset-dark_peaks.png` - cool overcast moody daylight, dark trees, cold fog, vignette.
+- `m20-preset-winter_overcast.png` - bright cool whiteout, soft light, very light snow, mist.
+- `m20-preset-neon_night.png` - dark starry neon night: cyan star-filter sparkles, deep
+  blue/purple glow, magenta leak on the right edge.
+- `m20-preset-neon_city.png` - violet/pink dusk with orange horizon glow, boosted signs, bloom.
+- `m20-preset-golden_hour.png`, `m20-preset-snow_spires.png` - same-framing reference stills.
+- `m20-ui-suggest.png` - live Quick mode over CardyCraft: `Suggested: Snow Spires` chip with
+  accent dot under the camera HUD chip (Golden Hour still active).
+- `m20-ui-suggest-applied.png` - after clicking the chip: look chip `Snow Spires ▾`, Light 16:45,
+  suggestion chip gone, snowfall live, toast `Look: Snow Spires`.
+- `m20-ui-presets.png` - live Studio Look tab: `For this world / Snow Spires`, `Apply
+  suggestion` button, `Featured / 12 modern looks` 2x6 grid, `Classics / 10 classic looks` 2x5
+  grid, `Golden Hour` highlighted active; Recipes section below.
+- `m20-ui-preset-explicit.png` - `--preset neon_night` over CardyCraft: Neon Night active, no
+  suggestion chip (explicit preset mutes it).
+
+### Known gaps (M20)
+
+- **No animated aurora ribbon**: `aurora_night` is a deep navy Sky with a teal-green horizon
+  glow, stars and sparkles; there is no procedural aurora curtain/ribbon shader and no
+  time-varying sky pulse.
+- **Moon phases / moon size not modelled**: `LightRig` carries `moon_dir`/`moon_intensity` and
+  stars only; `scene.LookPreset.moon_size` is not represented in the renderer (moon is a fixed
+  pale disc + glow scaled by `moon_intensity`), so `moonlit_hub`'s 2.0x harvest moon is a
+  stronger glow + sky grade, not a larger disc, and there are no moon phases.
+- **`ocean_aerial` is look-only**: it tunes `water_wave` (1.4), `water_reflection` (1.3),
+  caustics/foam and sky/grade; there is no wave geometry, planar mirror pass or ocean/water
+  generator, so CardyCraft (mostly snow with small water areas) shows the look as a crisp bright
+  day rather than open ocean. `mirror_palace`'s mirror-calm water uses the same planar-like
+  reflections (no real planar mirror pass).
+- **Suggestion scope**: only four outcomes (golden_hour / snow_spires / ocean_aerial /
+  neon_night) from surface palette + emissive density; no biome names, no minimum-world-size
+  guard beyond `non_air == 0`, no mirror/aurora/skies suggestions. Computed on initial load and
+  streaming reloads, not re-offered after material/clip remesh, and muted for the session once
+  any look is picked. `--suggest off` hides UI only (log still prints).
+- **Backdrop gradients at low orbit elevation**: Gradient backdrop mixes by world ray elevation
+  (bottom colour dominates when the orbit camera looks down), so `mirror_palace` and
+  `sunset_drama` show their lower gradient colour + fog/snow in the default framing; the top
+  colour only appears when the sky above the horizon is in frame (`--elev 8-12`), and Gradient
+  backdrops replace the procedural sky (no clouds/sun disc/moon/stars in those rigs).
+- **Snowfall / Winter Overcast particles** are the existing screen-space camera-volume flakes
+  (no accumulation, wind drift, or world snow cover); `snowfall` is heavy flake density + size +
+  bokeh, `winter_overcast` is light density.
+- Preset thumbnails / hover previews in the Studio grid are not implemented (text buttons
+  only); no user-editable preset definitions yet (the 22 are compiled-in rigs mirroring
+  `scene.builtin_presets()`); recipes keep their 7 fixed look ids (existing looks only).

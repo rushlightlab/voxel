@@ -220,28 +220,74 @@ test "time_rig covers the full slider range monotonically in elevation" {
     assert max_ex > 1.0f32
 }
 
-test "look cycling, labels, time lookup and --preset resolution" {
-    assert next_look_id("golden_hour") == "clean_daylight"
-    assert next_look_id("clean_daylight") == "blue_hour"
-    assert next_look_id("blue_hour") == "starry_night"
-    assert next_look_id("starry_night") == "diorama_white"
-    assert next_look_id("diorama_white") == "snow_spires"
-    assert next_look_id("snow_spires") == "pastel_dream"
-    assert next_look_id("pastel_dream") == "noir"
+test "22 look presets: cycle order, categories, labels, time lookup and --preset resolution" {
+    // Featured 12 first in PLAN order, then Classics 10 in PLAN order.
+    let cycle = look_cycle()
+    assert cycle.len() == 22u64 && LOOK_COUNT == 22u64 && LOOK_FEATURED_COUNT == 12u64
+    let featured: [str; 12] = [
+        "golden_hour", "clean_daylight", "blue_hour", "starry_night", "snowfall", "snow_spires",
+        "ocean_aerial", "mirror_palace", "diorama_white", "golden_aerial", "pastel_dream", "moonlit_hub",
+    ]
+    let classics: [str; 10] = [
+        "vanilla_morning", "clear_noon", "sunset_drama", "artemis_night", "aurora_night", "dark_peaks",
+        "winter_overcast", "neon_night", "neon_city", "noir",
+    ]
+    let titles: [str; 22] = [
+        "Golden Hour", "Clean Daylight", "Blue Hour", "Starry Night", "Snowfall", "Snow Spires",
+        "Ocean Aerial", "Mirror Palace", "Diorama White", "Golden Aerial", "Pastel Dream", "Moonlit Hub",
+        "Vanilla Morning", "Clear Noon", "Sunset Drama", "Artemis Night", "Aurora Night", "Dark Peaks",
+        "Winter Overcast", "Neon Night", "Neon City", "Noir",
+    ]
+    let ids: [str; 22] = [
+        "golden_hour", "clean_daylight", "blue_hour", "starry_night", "snowfall", "snow_spires",
+        "ocean_aerial", "mirror_palace", "diorama_white", "golden_aerial", "pastel_dream", "moonlit_hub",
+        "vanilla_morning", "clear_noon", "sunset_drama", "artemis_night", "aurora_night", "dark_peaks",
+        "winter_overcast", "neon_night", "neon_city", "noir",
+    ]
+    // Unique ids, exact order, next_look_id walks the whole cycle and wraps.
+    let i: u64 = 0u64
+    while i < 22u64 {
+        assert cycle.view_of()[i] == ids[i]
+        assert look_id_at(i) == ids[i]
+        assert look_title(cycle.view_of()[i]) == titles[i]
+        assert next_look_id(cycle.view_of()[i]) == cycle.view_of()[(i + 1u64) % 22u64]
+        let j: u64 = i + 1u64
+        while j < 22u64 {
+            assert cycle.view_of()[i] != cycle.view_of()[j]
+            assert titles[i] != titles[j]
+            j += 1u64
+        }
+        i += 1u64
+    }
+    assert look_id_at(22u64) == "golden_hour" && look_id_at(43u64) == "noir"
     assert next_look_id("noir") == "golden_hour"
     assert next_look_id("unknown") == "golden_hour"
-    assert look_title("golden_hour") == "Golden Hour"
-    assert look_title("clean_daylight") == "Clean Daylight"
-    assert look_title("blue_hour") == "Blue Hour"
-    assert look_title("starry_night") == "Starry Night"
-    assert look_title("diorama_white") == "Diorama White"
-    assert look_title("snow_spires") == "Snow Spires"
-    assert look_title("pastel_dream") == "Pastel Dream"
-    assert look_title("noir") == "Noir"
     assert look_title("other") == "Golden Hour"
-    let cycle = look_cycle()
-    assert cycle.len() == 8u64
+    // Featured vs Classics category split.
+    let fi: u64 = 0u64
+    while fi < 12u64 {
+        assert look_category(featured[fi]) == "Featured"
+        assert look_index_of(featured[fi]) == fi.to_i64()
+        fi += 1u64
+    }
+    let ci: u64 = 0u64
+    while ci < 10u64 {
+        assert look_category(classics[ci]) == "Classics"
+        assert look_index_of(classics[ci]) == (12u64 + ci).to_i64()
+        ci += 1u64
+    }
+    assert look_category("unknown") == "Featured" && look_index_of("unknown") == -1i64
 
+    // --preset resolves every id and display label (case/space/hyphen tolerant), plus aliases.
+    i = 0u64
+    while i < 22u64 {
+        let cid: str = cycle.view_of()[i].clone()
+        let tid: str = titles[i].clone()
+        assert resolve_look_arg(cid) == .Some(cid.clone())
+        assert resolve_look_arg(tid) == .Some(cid.clone())
+        assert resolve_look_arg(std.text.lower(tid)) == .Some(cid.clone())
+        i += 1u64
+    }
     assert resolve_look_arg("golden_hour") == .Some("golden_hour")
     assert resolve_look_arg("Clean Daylight") == .Some("clean_daylight")
     assert resolve_look_arg("BLUE HOUR") == .Some("blue_hour")
@@ -251,18 +297,51 @@ test "look cycling, labels, time lookup and --preset resolution" {
     assert resolve_look_arg("Pastel Dream") == .Some("pastel_dream")
     assert resolve_look_arg("NOIR") == .Some("noir")
     assert resolve_look_arg("noon") == .Some("clean_daylight")
+    assert resolve_look_arg("xyz").is_none()
+    assert resolve_look_arg("ocean") == .Some("ocean_aerial")
+    assert resolve_look_arg("mirror") == .Some("mirror_palace")
+    assert resolve_look_arg("moonlit") == .Some("moonlit_hub")
+    assert resolve_look_arg("aurora") == .Some("aurora_night")
+    assert resolve_look_arg("winter") == .Some("winter_overcast")
+    assert resolve_look_arg("dark peaks") == .Some("dark_peaks")
+    assert resolve_look_arg("neon") == .Some("neon_night")
+    assert resolve_look_arg("neon city") == .Some("neon_city")
+    assert resolve_look_arg("sunset") == .Some("sunset_drama")
+    assert resolve_look_arg("vanilla") == .Some("vanilla_morning")
+    assert resolve_look_arg("falling snow") == .Some("snowfall")
+    assert resolve_look_arg("aerial") == .Some("golden_aerial")
     assert resolve_look_arg("nonsense").is_none()
 
-    // Times come from the scene package's built-in presets when present.
+    // Times come from the scene package's built-in presets when present; fallbacks cover all 22.
     let presets = scene.builtin_presets()
+    assert presets.len() == 22u64
     assert near(look_time_hours(presets.view_of(), "golden_hour"), 17.333f32)
     assert near(look_time_hours(presets.view_of(), "clean_daylight"), 12.0f32)
     let blue_t = look_time_hours(presets.view_of(), "blue_hour")
     let starry_t = look_time_hours(presets.view_of(), "starry_night")
     assert blue_t > 17.0f32 && blue_t < 21.0f32
     assert starry_t > 20.0f32 && starry_t <= 24.0f32
+    assert near(look_time_hours(presets.view_of(), "snowfall"), 10.5f32)
+    assert near(look_time_hours(presets.view_of(), "mirror_palace"), 17.8f32)
+    assert near(look_time_hours(presets.view_of(), "moonlit_hub"), 23.5f32)
+    assert near(look_time_hours(presets.view_of(), "neon_night"), 0.667f32)
+    assert near(look_time_hours(presets.view_of(), "neon_city"), 19.0f32)
     assert near(look_time_hours(presets.view_of(), "does_not_exist"), 17.333f32)
     assert near(look_fallback_time("blue_hour"), 19.2f32)
+    let empty: [scene.LookPreset] = []
+    i = 0u64
+    while i < 22u64 {
+        let id: str = cycle.view_of()[i].clone()
+        let t = look_fallback_time(id)
+        assert t >= 0.0f32 && t <= 24.0f32
+        // Fallback table agrees with the scene presets for every built-in look (blue_hour keeps
+        // its historical 19.2 fallback while the scene preset says 18.7).
+        assert near(look_time_hours(empty, id), t)
+        if id != "blue_hour" {
+            assert near(look_time_hours(presets.view_of(), id), t)
+        }
+        i += 1u64
+    }
 }
 
 test "look_rig presets map onto SceneParams" {
@@ -388,9 +467,9 @@ test "look rigs carry distinct HDR post, cloud, moon and star settings" {
         assert r.warmth >= -0.1f32 && r.warmth <= 0.1f32
         assert r.vignette >= 0.0f32 && r.vignette <= 0.4f32
         assert r.cloud_cover >= 0.0f32 && r.cloud_cover <= 1.0f32
-        assert r.cloud_speed >= 0.0f32 && r.cloud_speed <= 2.0f32
-        assert r.moon_intensity >= 0.0f32 && r.moon_intensity <= 1.5f32
-        assert r.stars >= 0.0f32 && r.stars <= 1.5f32
+        assert r.cloud_speed >= 0.0f32 && r.cloud_speed <= 1.0f32
+        assert r.moon_intensity >= 0.0f32 && r.moon_intensity <= 2.0f32
+        assert r.stars >= 0.0f32 && r.stars <= 1.0f32
     }
 }
 
@@ -598,7 +677,7 @@ test "quick state: defaults, look cycling, slider and rig switching" {
     // Default rig is the Golden Hour preset rig.
     assert q.current_rig().exposure == look_rig("golden_hour").exposure
 
-    // Cycling the look chip moves chip, time readout and rig together.
+    // Cycling the look chip walks all 22 presets (Featured 12 then Classics 10) and wraps.
     q.next_look(presets.view_of())
     assert q.look_id == "clean_daylight"
     assert look_chip_label(q) == "Clean Daylight ▾"
@@ -606,19 +685,15 @@ test "quick state: defaults, look cycling, slider and rig switching" {
     assert q.time_text() == "12:00"
     assert !q.time_mode_custom
     assert q.current_rig().exposure == look_rig("clean_daylight").exposure
-    q.next_look(presets.view_of())
-    assert q.look_id == "blue_hour"
-    q.next_look(presets.view_of())
-    assert q.look_id == "starry_night"
-    q.next_look(presets.view_of())
-    assert q.look_id == "diorama_white"
-    q.next_look(presets.view_of())
-    assert q.look_id == "snow_spires"
-    q.next_look(presets.view_of())
-    assert q.look_id == "pastel_dream"
-    q.next_look(presets.view_of())
-    assert q.look_id == "noir"
-    q.next_look(presets.view_of())
+    let all_ids = look_cycle()
+    let step: u64 = 1u64
+    while step < all_ids.len() {
+        assert q.look_id == all_ids.view_of()[step]
+        assert look_chip_label(q) == "${look_title(q.look_id)} ▾"
+        assert near(q.time_hours, look_time_hours(presets.view_of(), q.look_id))
+        q.next_look(presets.view_of())
+        step += 1u64
+    }
     assert q.look_id == "golden_hour"
 
     // set_look resets custom time mode.
@@ -1089,14 +1164,20 @@ test "apply_filter merges filter specs on top of rig params" {
     assert dio.tilt_shift == look_rig("diorama_white").tilt_shift
 }
 
-test "8 preset rigs carry expected backdrop, mist, DOF, tilt-shift and filter defaults" {
+test "22 preset rigs carry expected backdrop, mist, DOF, tilt-shift and filter defaults" {
     let ids = look_cycle()
-    assert ids.len() == 8u64
+    assert ids.len() == 22u64
     for id in ids {
         let r = look_rig(id)
-        // Every preset has a default filter id that resolves to a real filter.
-        assert look_default_filter(id) == "natural"
-        assert filter_index_of(look_default_filter(id)) == 0u64
+        // Every preset has a default filter id that resolves to a real filter; the three warm
+        // showcase looks use Golden Warm, every other look bakes its grade into the rig (Natural).
+        let fid: str = look_default_filter(id)
+        assert resolve_filter_arg(fid).is_some()
+        if id == "mirror_palace" || id == "golden_aerial" || id == "sunset_drama" {
+            assert fid == "golden_warm" && filter_index_of(fid) == 1u64
+        } else {
+            assert fid == "natural" && filter_index_of(fid) == 0u64
+        }
         // Shared sanity ranges for the new post/DOF/mist fields.
         assert r.mono >= 0.0f32 && r.mono <= 1.0f32
         assert r.lift >= 0.0f32 && r.lift <= 0.5f32
@@ -1109,13 +1190,29 @@ test "8 preset rigs carry expected backdrop, mist, DOF, tilt-shift and filter de
         assert r.mist_density >= 0.0f32 && r.mist_density <= 1.2f32
         assert r.mist_falloff >= 0.01f32 && r.mist_falloff <= 512.0f32
     }
-    // The four sky looks: Sky backdrop, mist off, DOF + tilt-shift off.
+    // The four original sky looks: Sky backdrop, mist off, DOF + tilt-shift off.
     let sky_ids: [str; 4] = ["golden_hour", "clean_daylight", "blue_hour", "starry_night"]
     for id in sky_ids {
         let r = look_rig(id)
         assert r.backdrop_kind == 0u32
         assert r.mist_density == 0.0f32
         assert r.dof_enabled == 0.0f32 && r.tilt_shift == 0.0f32
+    }
+    // New night looks keep the Sky backdrop so the moon/stars stay visible; the gradient looks
+    // (mirror_palace, sunset_drama, dark_peaks, winter_overcast) replace the sky with a backdrop.
+    let sky_new: [str; 7] = ["snowfall", "ocean_aerial", "moonlit_hub", "artemis_night", "aurora_night", "neon_night", "neon_city"]
+    let si: u64 = 0u64
+    while si < 7u64 {
+        assert look_rig(sky_new[si]).backdrop_kind == 0u32
+        si += 1u64
+    }
+    let grad_new: [str; 4] = ["mirror_palace", "sunset_drama", "dark_peaks", "winter_overcast"]
+    let gi: u64 = 0u64
+    while gi < 4u64 {
+        let g = look_rig(grad_new[gi])
+        assert g.backdrop_kind == 3u32
+        assert g.backdrop_a[0u64] >= 0.0f32 && g.backdrop_b[0u64] <= 2.0f32
+        gi += 1u64
     }
     // Diorama White: StudioWhite backdrop, mist cloud sea around the base, tilt-shift, no DOF.
     let dio = look_rig("diorama_white")
@@ -1418,13 +1515,22 @@ test "look rigs: water wave/reflection/caustics/foam, micro-PBR and FXAA per pre
         let r = look_rig(id)
         assert r.fxaa == 1.0f32
         assert r.micro_pbr >= 0.3f32 && r.micro_pbr <= 0.8f32
-        assert r.water_wave >= 0.2f32 && r.water_wave <= 1.0f32
-        assert r.water_reflection >= 0.9f32 && r.water_reflection <= 1.3f32
+        assert r.water_wave >= 0.05f32 && r.water_wave <= 1.5f32
+        assert r.water_reflection >= 0.9f32 && r.water_reflection <= 1.6f32
         assert r.caustics >= 0.1f32 && r.caustics <= 1.0f32
         assert r.foam >= 0.2f32 && r.foam <= 0.6f32
-        // Less wave energy in the calm/night looks than in clean daylight.
-        assert r.water_wave <= clean.water_wave
+        // Less wave energy in the calm/night looks than in clean daylight; Ocean Aerial is the
+        // one deliberately open-ocean mood above it (water_wave 1.4, reflection 1.3).
+        if id == "ocean_aerial" {
+            assert r.water_wave > clean.water_wave && r.water_reflection > clean.water_reflection
+        } else {
+            assert r.water_wave <= clean.water_wave
+        }
     }
+    assert look_rig("mirror_palace").water_wave == 0.12f32
+    assert look_rig("mirror_palace").water_reflection == 1.50f32
+    assert look_rig("ocean_aerial").water_wave == 1.40f32
+    assert look_rig("ocean_aerial").water_reflection == 1.30f32
     assert starry.water_reflection > golden.water_reflection
     assert starry.water_wave < golden.water_wave
     assert clean.caustics > starry.caustics
@@ -1478,10 +1584,12 @@ test "scan_water_metal: water level, water/metal block counts" {
     let water_id = registry.intern("minecraft:water", Vec.new<mcdata.Property>())
     let gold_id = registry.intern("minecraft:gold_block", Vec.new<mcdata.Property>())
     let copper_id = registry.intern("minecraft:copper_block", Vec.new<mcdata.Property>())
+    let snow_id = registry.intern("minecraft:snow_block", Vec.new<mcdata.Property>())
     let cells0: Vec<u32> = Vec.filled(4096u64, air_id)
     let c0 = cells0.slice_mut(0u64, 4096u64)
     c0[0u64] = water_id // local (0,0,0): world y 0, top 1
     c0[5u64] = gold_id
+    c0[10u64] = snow_id
     let sec0 = mesh.SectionData {
         y: 0i32, uniform: false, uniform_state: air_id, cells: cells0,
         biome_palette: Vec.new<str>(), biome_uniform: true, biome_cells: Vec.new<u16>(),
@@ -1503,6 +1611,12 @@ test "scan_water_metal: water level, water/metal block counts" {
     assert near(s.water_level, 51.0f32)
     assert s.water_blocks == 2u64
     assert s.metal_blocks == 2u64
+    // World-mood inputs: 2 water + 2 metal + 1 snow = 5 non-air blocks, 1 snow/ice block.
+    assert s.non_air_blocks == 5u64 && s.snow_blocks == 1u64
+    // Surface palette: 4 columns have blocks; columns (0,0) and (3,0) top out at water, (5,0)
+    // at gold and (10,0) at copper (world y 48 above the y 0 snow block) -> 4 surface blocks,
+    // 0 snow/ice tops, 2 water tops.
+    assert s.surface_blocks == 4u64 && s.surface_snow_blocks == 0u64 && s.surface_water_blocks == 2u64
 
     // Uniform water section: its top (5*16 + 16 = 96) wins and all 4096 cells count.
     let secu = mesh.SectionData {
@@ -1514,11 +1628,32 @@ test "scan_water_metal: water level, water/metal block counts" {
     let s2 = scan_water_metal(set2, coords, registry)
     assert s2.has_water && near(s2.water_level, 96.0f32) && s2.water_blocks == 4096u64
     assert s2.metal_blocks == 0u64
+    assert s2.non_air_blocks == 4096u64 && s2.snow_blocks == 0u64
+    assert s2.surface_blocks == 256u64 && s2.surface_water_blocks == 256u64 && s2.surface_snow_blocks == 0u64
+
+    // Uniform ice section counts as snow/ice family but not water; uniform air counts nothing.
+    let ice_id = registry.intern("minecraft:packed_ice", Vec.new<mcdata.Property>())
+    let sec_ice = mesh.SectionData {
+        y: 1i32, uniform: true, uniform_state: ice_id, cells: Vec.new<u32>(),
+        biome_palette: Vec.new<str>(), biome_uniform: true, biome_cells: Vec.new<u16>(),
+    }
+    let sec_air = mesh.SectionData {
+        y: 2i32, uniform: true, uniform_state: air_id, cells: Vec.new<u32>(),
+        biome_palette: Vec.new<str>(), biome_uniform: true, biome_cells: Vec.new<u16>(),
+    }
+    let set_ice = mesh.ChunkSet.new()
+    set_ice.insert(mesh.ChunkData { cx: 0i32, cz: 0i32, sections: [sec_ice, sec_air] })
+    let s_ice = scan_water_metal(set_ice, coords, registry)
+    assert !s_ice.has_water && s_ice.water_blocks == 0u64
+    assert s_ice.non_air_blocks == 4096u64 && s_ice.snow_blocks == 4096u64
+    assert s_ice.surface_blocks == 256u64 && s_ice.surface_snow_blocks == 256u64
+    assert s_ice.surface_water_blocks == 0u64
 
     // No chunks: no water, sentinel level, zero counts.
     let s3 = scan_water_metal(mesh.ChunkSet.new(), coords, registry)
     assert !s3.has_water && s3.water_level < -900.0f32
     assert s3.water_blocks == 0u64 && s3.metal_blocks == 0u64
+    assert s3.non_air_blocks == 0u64 && s3.snow_blocks == 0u64
 }
 
 test "parse_time_arg: decimal hours and HH:MM with range checks" {
@@ -1943,12 +2078,78 @@ test "atmosphere rigs: cloud slab altitude/thickness/cover/speed + particle pres
         if id == "diorama_white" {
             assert r.particle_kind == 0u32 && r.particle_amount == 0.0f32
             assert r.cloud_thickness == 0.0f32
-        } else if id == "snow_spires" {
+        } else if id == "snow_spires" || id == "snowfall" {
             assert r.particle_kind == 1u32 && r.particle_bokeh > 0.5f32
+            if id == "snowfall" { assert r.particle_amount >= 0.9f32 }
+        } else if id == "winter_overcast" {
+            assert r.particle_kind == 1u32 && r.particle_amount > 0.0f32 && r.particle_amount <= 0.2f32
+        } else if id == "mirror_palace" || id == "vanilla_morning" || id == "clear_noon" || id == "sunset_drama" {
+            assert r.particle_kind == 0u32 && r.particle_amount == 0.0f32
         } else {
             assert r.particle_kind == 2u32
         }
     }
+    // New snowfall rig: heavy flakes with big bokeh, overcast deck, mist band.
+    let fall = look_rig("snowfall")
+    assert near(fall.particle_amount, 0.95f32) && near(fall.particle_bokeh, 0.85f32)
+    assert fall.particle_size >= 1.2f32 && near(fall.cloud_cover, 0.90f32)
+    assert fall.mist_density > 0.3f32 && fall.warmth < 0.0f32
+    // Ocean Aerial: bright day, open-ocean waves, high horizon, low dust.
+    let ocean = look_rig("ocean_aerial")
+    assert near(ocean.water_wave, 1.40f32) && near(ocean.water_reflection, 1.30f32)
+    assert near(ocean.cloud_cover, 0.55f32) && ocean.particle_amount <= 0.1f32
+    // Mirror Palace: gradient sky, mirror-calm water, warm emissive, golden_warm filter.
+    let mirror = look_rig("mirror_palace")
+    assert mirror.backdrop_kind == 3u32 && near(mirror.water_wave, 0.12f32)
+    assert near(mirror.water_reflection, 1.50f32) && mirror.emissive_gain >= 1.3f32
+    assert near(mirror.bloom_intensity, 0.28f32)
+    // Golden Aerial: warm low sun + tilt-shift miniature.
+    let gaerial = look_rig("golden_aerial")
+    assert near(gaerial.tilt_shift, 0.45f32) && gaerial.warmth > 0.0f32
+    assert near(gaerial.saturation, 1.05f32) && gaerial.particle_amount >= 0.3f32
+    // Moonlit Hub: night sky with stars, big moon, boosted signs, star filter.
+    let moonhub = look_rig("moonlit_hub")
+    assert moonhub.stars >= 0.95f32 && moonhub.moon_intensity >= 1.5f32
+    assert moonhub.emissive_gain >= 1.5f32 && near(moonhub.bloom_intensity, 0.34f32)
+    assert near(moonhub.star_filter, 0.50f32) && moonhub.lens_flare == 0.15f32
+    // Vanilla Morning / Clear Noon: clean daylight looks with no FX.
+    let vm = look_rig("vanilla_morning")
+    assert vm.sun_dir[1u64] > 0.2f32 && vm.sun_dir[1u64] < 0.3f32
+    assert vm.lens_flare == 0.0f32 && vm.leak == 0.0f32 && vm.star_filter == 0.0f32
+    let cn = look_rig("clear_noon")
+    assert cn.sun_dir[1u64] > 0.8f32 && cn.micro_pbr >= 0.7f32
+    assert cn.lens_flare == 0.0f32 && cn.leak == 0.0f32 && cn.star_filter == 0.0f32
+    // Sunset Drama: gradient sky, high contrast, strong god rays + flare + leak.
+    let sd = look_rig("sunset_drama")
+    assert sd.backdrop_kind == 3u32 && near(sd.contrast, 1.12f32)
+    assert near(sd.godray_intensity, 1.0f32) && near(sd.lens_flare, 0.75f32)
+    assert near(sd.leak, 0.15f32)
+    // Artemis Night: indigo night, boosted warm emissives, halation, warm tint.
+    let an = look_rig("artemis_night")
+    assert an.stars >= 0.85f32 && an.emissive_gain >= 1.6f32
+    assert near(an.bloom_intensity, 0.36f32) && near(an.halation, 0.35f32)
+    assert an.tint_rgb[0u64] > an.tint_rgb[2u64]
+    // Aurora Night: navy sky + teal-green horizon glow, stars, calm water (no animated ribbon).
+    let au = look_rig("aurora_night")
+    assert au.backdrop_kind == 0u32 && au.stars >= 0.9f32
+    assert au.sky_horizon[1u64] > au.sky_horizon[0u64] && au.sky_horizon[1u64] > au.sky_horizon[2u64]
+    // Dark Peaks: overcast cool moody daylight, high contrast, cold tint, strong vignette.
+    let dp = look_rig("dark_peaks")
+    assert dp.cloud_cover >= 0.9f32 && dp.contrast >= 1.14f32 && dp.saturation < 1.0f32
+    assert dp.tint_rgb[2u64] > dp.tint_rgb[0u64] && dp.vignette >= 0.22f32
+    // Winter Overcast: bright cool whiteout, heavy cloud, mist, light flakes.
+    let wo = look_rig("winter_overcast")
+    assert wo.cloud_cover >= 0.9f32 && wo.mist_density >= 0.3f32
+    assert near(wo.exposure, 0.66f32) && wo.particle_kind == 1u32 && wo.particle_amount <= 0.2f32
+    assert wo.tint_rgb[2u64] > wo.tint_rgb[0u64]
+    // Neon Night / Neon City: boosted emissives, big bloom, leak, stars.
+    let nn = look_rig("neon_night")
+    assert nn.stars >= 0.7f32 && nn.emissive_gain >= 1.9f32 && near(nn.bloom_intensity, 0.45f32)
+    assert near(nn.leak, 0.25f32) && near(nn.star_filter, 0.55f32) && near(nn.halation, 0.40f32)
+    let nc = look_rig("neon_city")
+    assert nc.moon_intensity > 0.0f32 && nc.stars >= 0.3f32 && nc.emissive_gain >= 1.8f32
+    assert near(nc.bloom_intensity, 0.50f32) && near(nc.lens_flare, 0.40f32)
+    assert near(nc.leak, 0.30f32) && near(nc.saturation, 1.15f32)
 }
 
 test "rig_to_params copies atmosphere fields; time_in_rig and apply_filter preserve them" {
@@ -2591,14 +2792,24 @@ test "studio slider mapping: value from x, set, reset, camera + Light sliders" {
 test "studio controls: preset/fx/size/theme/template/particle/dof/home buttons" {
     let presets = scene.builtin_presets()
     let q = QuickState.new()
-    // Look preset buttons (8 rigs, 2-col grid ids 60..67, arg = index).
-    studio_control_click(mut q, CID_B_PRESET0 + 7u32, 7u32, false, presets.view_of())
+    // Look preset buttons (22 rigs: Featured ids 300..311, Classics 312..321, arg = index).
+    assert CID_B_PRESET0 == 300u32
+    studio_control_click(mut q, CID_B_PRESET0 + 21u32, 21u32, false, presets.view_of())
     assert q.look_id == "noir" && !tweaks_any(q.tweaks)
-    assert studio_button_active(q, CID_B_PRESET0 + 7u32, 7u32)
+    assert studio_button_active(q, CID_B_PRESET0 + 21u32, 21u32)
     assert !studio_button_active(q, CID_B_PRESET0, 0u32)
-    assert studio_button_label(CID_B_PRESET0 + 4u32, 4u32) == "Diorama White"
+    assert studio_button_label(CID_B_PRESET0 + 7u32, 7u32) == "Mirror Palace"
+    assert studio_button_label(CID_B_PRESET0 + 21u32, 21u32) == "Noir"
+    assert studio_button_label(CID_B_PRESET0 + 11u32, 11u32) == "Moonlit Hub"
+    assert studio_button_label(CID_B_PRESET0 + 12u32, 12u32) == "Vanilla Morning"
+    studio_control_click(mut q, CID_B_PRESET0 + 19u32, 19u32, false, presets.view_of())
+    assert q.look_id == "neon_night" && studio_button_active(q, CID_B_PRESET0 + 19u32, 19u32)
+    assert q.filter_idx == 0u64
+    studio_control_click(mut q, CID_B_PRESET0 + 7u32, 7u32, false, presets.view_of())
+    assert q.look_id == "mirror_palace" && q.filter_idx == 1u64 // golden_warm default filter
     // Look preset order helper is static (no allocation) and matches the cycle.
-    assert look_id_at(0u64) == "golden_hour" && look_id_at(7u64) == "noir" && look_id_at(8u64) == "golden_hour"
+    assert look_id_at(0u64) == "golden_hour" && look_id_at(7u64) == "mirror_palace"
+    assert look_id_at(21u64) == "noir" && look_id_at(22u64) == "golden_hour"
 
     // Still size presets: clicking sets the still_w/h override and highlights the match.
     let qs = QuickState.new()
@@ -6103,4 +6314,230 @@ test "style state: studio controls, rows, filter pass-through, recipes, settings
     q.style_amount = 0.7f32
     q.style_param = 0.4f32
     assert q.to_settings().style_kind == 6u32
+}
+
+// ---------------------------------------------------------------------------
+// M20: 22 look presets + world-mood look suggestion
+// ---------------------------------------------------------------------------
+
+test "world-mood suggestion: thresholds, reasons and gate" {
+    let empty = MoodStats { non_air: 0u64, snow_ice: 0u64, water: 0u64, emissive: 0u64, chunks: 0u64 }
+    assert suggest_look(empty) == "golden_hour"
+    // Snow/ice fraction >= 8% -> snow_spires.
+    let snow = MoodStats { non_air: 1000u64, snow_ice: 80u64, water: 10u64, emissive: 0u64, chunks: 4u64 }
+    assert suggest_look(snow) == "snow_spires"
+    let snow_below = MoodStats { non_air: 1000u64, snow_ice: 79u64, water: 10u64, emissive: 0u64, chunks: 4u64 }
+    assert suggest_look(snow_below) == "golden_hour"
+    // Snow wins over water/emissive.
+    let snow_wet = MoodStats { non_air: 1000u64, snow_ice: 90u64, water: 500u64, emissive: 400u64, chunks: 4u64 }
+    assert suggest_look(snow_wet) == "snow_spires"
+    // Water fraction >= 14% -> ocean_aerial.
+    let ocean = MoodStats { non_air: 1000u64, snow_ice: 10u64, water: 140u64, emissive: 0u64, chunks: 4u64 }
+    assert suggest_look(ocean) == "ocean_aerial"
+    let ocean_below = MoodStats { non_air: 1000u64, snow_ice: 10u64, water: 139u64, emissive: 0u64, chunks: 4u64 }
+    assert suggest_look(ocean_below) == "golden_hour"
+    // Emissive per chunk >= 12 -> neon_night.
+    let lit = MoodStats { non_air: 5000u64, snow_ice: 0u64, water: 0u64, emissive: 48u64, chunks: 4u64 }
+    assert suggest_look(lit) == "neon_night"
+    let lit_below = MoodStats { non_air: 5000u64, snow_ice: 0u64, water: 0u64, emissive: 47u64, chunks: 4u64 }
+    assert suggest_look(lit_below) == "golden_hour"
+    // Emissive fraction >= 2% -> neon_night even with few chunks.
+    let dense = MoodStats { non_air: 1000u64, snow_ice: 0u64, water: 0u64, emissive: 20u64, chunks: 100u64 }
+    assert suggest_look(dense) == "neon_night"
+    let sparse = MoodStats { non_air: 1000u64, snow_ice: 0u64, water: 0u64, emissive: 19u64, chunks: 100u64 }
+    assert suggest_look(sparse) == "golden_hour"
+    // Normal terrain -> golden_hour default.
+    let normal = MoodStats { non_air: 100000u64, snow_ice: 500u64, water: 2000u64, emissive: 100u64, chunks: 121u64 }
+    assert suggest_look(normal) == "golden_hour"
+    // Reason string keeps the load-log shape "snow 42% water 9% emissive 3/chunk".
+    let why_src = MoodStats { non_air: 1000u64, snow_ice: 420u64, water: 90u64, emissive: 12u64, chunks: 4u64 }
+    assert mood_why(why_src) == "snow 42% water 9% emissive 3/chunk"
+    assert mood_suggest_line(snow) == "suggested look: snow_spires (snow 8% water 1% emissive 0/chunk)\n"
+    assert mood_suggest_line(empty) == "suggested look: golden_hour (snow 0% water 0% emissive 0/chunk)\n"
+}
+
+test "world-mood suggestion: QuickState offer/apply/gate, Studio rows and 22-preset grid" {
+    let presets = scene.builtin_presets()
+    let q = QuickState.new()
+    assert q.suggested_look == "" && !q.suggestion_active && q.suggestion_txt == ""
+    assert q.suggest_enabled && !q.look_picked
+    let gate_on = SuggestionGate { enabled: true, muted: false }
+    q.offer_suggestion("snow_spires", gate_on)
+    assert q.suggested_look == "snow_spires" && q.suggestion_active
+    assert q.suggestion_txt == "Suggested: Snow Spires"
+    // Muted (explicit --preset / --recipe): id is still stored, display stays hidden.
+    let qm = QuickState.new()
+    qm.offer_suggestion("neon_night", SuggestionGate { enabled: true, muted: true })
+    assert qm.suggested_look == "neon_night" && !qm.suggestion_active && qm.suggestion_txt == ""
+    // --suggest off: never displayed.
+    let qoff = QuickState.new()
+    qoff.offer_suggestion("ocean_aerial", SuggestionGate { enabled: false, muted: false })
+    assert qoff.suggested_look == "ocean_aerial" && !qoff.suggestion_active && qoff.suggestion_txt == ""
+    // Clicking the chip applies the suggestion (look/time/filter), clears it and toasts.
+    let q2 = QuickState.new()
+    q2.offer_suggestion("mirror_palace", gate_on)
+    q2.apply_suggested_look(presets.view_of())
+    assert q2.look_id == "mirror_palace" && q2.look_picked
+    assert !q2.suggestion_active && q2.suggested_look == "" && q2.suggestion_txt == ""
+    assert q2.filter_idx == 1u64 && near(q2.time_hours, 17.8f32)
+    assert q2.toast_visible() && q2.toast_text == "Look: Mirror Palace"
+    // Selecting any look/preset clears a live suggestion; later reloads do not re-show it.
+    let q3 = QuickState.new()
+    q3.offer_suggestion("snow_spires", gate_on)
+    q3.next_look(presets.view_of())
+    assert !q3.suggestion_active && q3.suggested_look == "" && q3.look_picked
+    q3.offer_suggestion("snow_spires", gate_on)
+    assert q3.suggested_look == "snow_spires" && !q3.suggestion_active && q3.suggestion_txt == ""
+    q3.apply_suggested_look(presets.view_of()) // inactive: no-op
+    assert q3.look_id == "clean_daylight"
+
+    // Studio → Look → Preset: 22 buttons in 12 Featured + 10 Classics, "For this world" row,
+    // Apply suggestion button only while a suggestion is live.
+    let qs = QuickState.new()
+    qs.studio_tab = 1u64
+    let panel = Rect.new(48.0f32, 48.0f32, 320.0f32, 644.0f32)
+    let view = Rect.new(48.0f32, 88.0f32, 320.0f32, 605.0f32)
+    let rows0 = studio_build_rows(qs, panel, view)
+    let n_presets: u64 = 0u64
+    let n_featured: u64 = 0u64
+    let n_classics: u64 = 0u64
+    let has_apply: bool = false
+    let has_for_world: bool = false
+    let has_feat: bool = false
+    let has_class: bool = false
+    let ri: u64 = 0u64
+    while ri < rows0.n {
+        let r = rows0.items[ri]
+        if r.kind == RK_BUTTON && r.id >= CID_B_PRESET0 && r.id < CID_B_PRESET0 + 22u32 {
+            n_presets += 1u64
+            assert r.arg == (r.id - CID_B_PRESET0)
+            if r.arg < 12u32 { n_featured += 1u64 } else { n_classics += 1u64 }
+            assert r.rect.w > 100.0f32 && r.rect.h == 26.0f32
+        }
+        if r.kind == RK_BUTTON && r.id == CID_B_APPLY_SUGGEST { has_apply = true }
+        if r.kind == RK_INFO && r.id == I_SUGGEST_LOOK { has_for_world = true }
+        if r.kind == RK_INFO && r.id == I_PRESET_FEATURED { has_feat = true }
+        if r.kind == RK_INFO && r.id == I_PRESET_CLASSICS { has_class = true }
+        ri += 1u64
+    }
+    assert n_presets == 22u64 && n_featured == 12u64 && n_classics == 10u64
+    assert !has_apply && has_for_world && has_feat && has_class
+    assert studio_button_label(CID_B_PRESET0 + 4u32, 4u32) == "Snowfall"
+    assert studio_button_label(CID_B_PRESET0 + 7u32, 7u32) == "Mirror Palace"
+    assert studio_button_label(CID_B_PRESET0 + 11u32, 11u32) == "Moonlit Hub"
+    assert studio_button_label(CID_B_PRESET0 + 12u32, 12u32) == "Vanilla Morning"
+    assert studio_button_label(CID_B_PRESET0 + 20u32, 20u32) == "Neon City"
+    assert studio_button_label(CID_B_APPLY_SUGGEST, 0u32) == "Apply suggestion"
+    assert !studio_button_active(qs, CID_B_PRESET0 + 21u32, 21u32)
+    studio_control_click(mut qs, CID_B_PRESET0 + 19u32, 19u32, false, presets.view_of())
+    assert qs.look_id == "neon_night" && studio_button_active(qs, CID_B_PRESET0 + 19u32, 19u32)
+    // Fresh state (no look picked this session): a live suggestion adds the Apply suggestion row.
+    let qs2 = QuickState.new()
+    qs2.studio_tab = 1u64
+    qs2.offer_suggestion("snow_spires", gate_on)
+    let rows1 = studio_build_rows(qs2, panel, view)
+    let has_apply1: bool = false
+    let ri1: u64 = 0u64
+    while ri1 < rows1.n {
+        let r = rows1.items[ri1]
+        if r.kind == RK_BUTTON && r.id == CID_B_APPLY_SUGGEST && r.arg == 0u32 { has_apply1 = true }
+        ri1 += 1u64
+    }
+    assert has_apply1
+    let info = StudioInfo.new()
+    info.suggested = "Snow Spires"
+    assert studio_info_label(I_SUGGEST_LOOK) == "For this world"
+    assert studio_info_value(qs2, info, I_SUGGEST_LOOK) == "Snow Spires"
+    assert studio_info_value(qs2, StudioInfo.new(), I_SUGGEST_LOOK) == "—"
+    assert studio_info_label(I_PRESET_FEATURED) == "Featured" && studio_info_label(I_PRESET_CLASSICS) == "Classics"
+    studio_control_click(mut qs2, CID_B_APPLY_SUGGEST, 0u32, false, presets.view_of())
+    assert qs2.look_id == "snow_spires" && !qs2.suggestion_active && qs2.suggested_look == ""
+    assert qs2.filter_idx == 0u64 // natural default filter for Snow Spires
+    // After the user picked a look, offering again stores the id but shows neither chip nor button.
+    qs.offer_suggestion("snow_spires", gate_on)
+    let rows2 = studio_build_rows(qs, panel, view)
+    let has_apply2: bool = false
+    let ri2: u64 = 0u64
+    while ri2 < rows2.n {
+        let r = rows2.items[ri2]
+        if r.kind == RK_BUTTON && r.id == CID_B_APPLY_SUGGEST { has_apply2 = true }
+        ri2 += 1u64
+    }
+    assert !has_apply2 && !qs.suggestion_active
+}
+
+test "new look rigs keep backdrop/mist/water/particle/FX fields through time_in_rig, filter and FX" {
+    let ids: [str; 14] = [
+        "snowfall", "ocean_aerial", "mirror_palace", "golden_aerial", "moonlit_hub", "vanilla_morning",
+        "clear_noon", "sunset_drama", "artemis_night", "aurora_night", "dark_peaks", "winter_overcast",
+        "neon_night", "neon_city",
+    ]
+    let i: u64 = 0u64
+    while i < 14u64 {
+        let base = look_rig(ids[i])
+        // Every new rig holds its identity fields when the Light slider drives the time of day.
+        let timed = time_in_rig(base, 21.0f32)
+        assert timed.backdrop_kind == base.backdrop_kind
+        assert timed.backdrop_a == base.backdrop_a && timed.backdrop_b == base.backdrop_b
+        assert timed.mist_density == base.mist_density && timed.mist_color == base.mist_color
+        assert timed.particle_kind == base.particle_kind && timed.particle_amount == base.particle_amount
+        assert timed.particle_bokeh == base.particle_bokeh
+        assert timed.cloud_cover == base.cloud_cover && timed.cloud_altitude == base.cloud_altitude
+        assert timed.water_wave == base.water_wave && timed.water_reflection == base.water_reflection
+        assert timed.emissive_gain == base.emissive_gain && timed.tilt_shift == base.tilt_shift
+        assert timed.lens_flare == base.lens_flare && timed.leak == base.leak
+        assert timed.leak_phase == base.leak_phase && timed.star_filter == base.star_filter
+        assert timed.tint_rgb == base.tint_rgb && timed.halation == base.halation
+        assert timed.filter_id == base.filter_id
+        assert timed.exposure == time_rig(21.0f32).exposure
+        assert timed.stars == time_rig(21.0f32).stars && timed.moon_intensity == time_rig(21.0f32).moon_intensity
+        // Camera filters only touch the grade; look identity fields pass through untouched.
+        let filt = apply_filter(base, filter_at(filter_index_of("vivid")))
+        assert filt.backdrop_kind == base.backdrop_kind && filt.backdrop_a == base.backdrop_a
+        assert filt.mist_density == base.mist_density && filt.particle_kind == base.particle_kind
+        assert filt.particle_amount == base.particle_amount && filt.particle_bokeh == base.particle_bokeh
+        assert filt.water_wave == base.water_wave && filt.water_reflection == base.water_reflection
+        assert filt.emissive_gain == base.emissive_gain && filt.tilt_shift == base.tilt_shift
+        assert filt.lens_flare == base.lens_flare && filt.leak == base.leak && filt.leak_phase == base.leak_phase
+        assert filt.star_filter == base.star_filter && filt.tint_rgb == base.tint_rgb
+        assert filt.stars == base.stars && filt.moon_intensity == base.moon_intensity
+        // FX layer override floors flare/leak/star without touching the rest of the rig.
+        let fx = apply_fx(base, 4u64)
+        assert fx.lens_flare >= 0.75f32 && fx.leak >= 0.6f32 && fx.star_filter >= 0.7f32
+        assert fx.backdrop_kind == base.backdrop_kind && fx.water_wave == base.water_wave
+        assert fx.emissive_gain == base.emissive_gain && fx.tilt_shift == base.tilt_shift
+        assert fx.leak_phase == base.leak_phase && fx.particle_kind == base.particle_kind
+        // rig_to_params carries the new rig fields into SceneParams.
+        let idm = [0.0f32; 16]
+        idm[0u64] = 1.0f32
+        let eye: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
+        let p = rig_to_params(base, idm, eye, idm, 64.0f32, 0.0f32, 64.0f32, 40.0f32)
+        assert p.backdrop_kind == base.backdrop_kind && p.backdrop_a[0u64] == base.backdrop_a[0u64]
+        assert p.mist_density == base.mist_density
+        assert p.particle_kind == base.particle_kind.to_f32()
+        assert p.particle_amount == base.particle_amount && p.particle_bokeh == base.particle_bokeh
+        assert p.water_wave == base.water_wave && p.water_reflection == base.water_reflection
+        assert p.emissive_gain == base.emissive_gain && p.tilt_shift == base.tilt_shift
+        assert p.lens_flare == base.lens_flare && p.leak == base.leak && p.leak_phase == base.leak_phase
+        assert p.star_filter == base.star_filter && p.tint_rgb[0u64] == base.tint_rgb[0u64]
+        assert p.stars == base.stars && p.moon_intensity == base.moon_intensity
+        i += 1u64
+    }
+    // set_look on a new preset resets filter/FX/time like the original 8, and the warm showcase
+    // presets pick the Golden Warm filter while keeping their baked rig defaults.
+    let presets = scene.builtin_presets()
+    let q = QuickState.new()
+    q.cycle_filter()
+    q.cycle_filter()
+    q.fx_layer = 3u64
+    q.set_look("golden_aerial", presets.view_of())
+    assert q.look_id == "golden_aerial" && q.filter_idx == 1u64 && q.fx_layer == 0u64
+    assert near(q.time_hours, 17.5f32) && !q.time_mode_custom
+    let cur = q.current_rig()
+    assert cur.tilt_shift == 0.45f32 && cur.backdrop_kind == 0u32
+    assert cur.warmth > look_rig("golden_aerial").warmth // golden_warm filter adds warmth on top
+    q.set_look("snowfall", presets.view_of())
+    assert q.filter_idx == 0u64 && near(q.time_hours, 10.5f32)
+    assert q.current_rig().particle_kind == 1u32 && q.current_rig().particle_amount >= 0.9f32
+    assert q.current_rig().mist_density == look_rig("snowfall").mist_density
 }

@@ -173,7 +173,10 @@ pub const CID_G_MAT_EMISSIVE: u32 = 52u32;
 pub const CID_G_CLIP: u32 = 206u32;
 pub const CID_G_PATH_PREVIEW: u32 = 208u32;
 // Buttons. Preset / FX / size buttons encode the index in both id + arg.
-pub const CID_B_PRESET0: u32 = 60u32; // +0..7
+// Look presets: 22 buttons at ids 300..321 (arg = 0..21 cycle index: 12 Featured then 10 Classics);
+// the range moved here so it no longer collides with the FX/theme/size button ids.
+pub const CID_B_PRESET0: u32 = 300u32; // +0..21
+pub const CID_B_APPLY_SUGGEST: u32 = 322u32;
 pub const CID_B_RESET_TWEAKS: u32 = 68u32;
 pub const CID_B_MODE_ORBIT: u32 = 70u32;
 pub const CID_B_MODE_FLY: u32 = 71u32;
@@ -250,6 +253,9 @@ pub const I_ANIM_DIR: u32 = 37u32;
 pub const I_ANIM_LAST: u32 = 38u32;
 pub const I_STYLE_HINT: u32 = 39u32;
 pub const I_STYLE_SUMMARY: u32 = 40u32;
+pub const I_SUGGEST_LOOK: u32 = 41u32;
+pub const I_PRESET_FEATURED: u32 = 42u32;
+pub const I_PRESET_CLASSICS: u32 = 43u32;
 // Rig-info row ids (Finishing → Active effects; RK_RIGINFO).
 pub const R_STYLE: u32 = 10u32;
 pub const R_FILTER: u32 = 1u32;
@@ -1338,7 +1344,8 @@ pub fn studio_cycle_step(mut q: QuickState, id: u32, prev: bool) {
 }
 
 pub fn studio_button_label(id: u32, arg: u32) -> str {
-    if id >= CID_B_PRESET0 && id < CID_B_PRESET0 + 8u32 { return look_title(look_id_at(arg.to_u64())) }
+    if id >= CID_B_PRESET0 && id < CID_B_PRESET0 + LOOK_COUNT.to_u32() { return look_title(look_id_at(arg.to_u64())) }
+    if id == CID_B_APPLY_SUGGEST { return "Apply suggestion" }
     if id >= CID_B_RECIPE0 && id < CID_B_RECIPE0 + 7u32 { return recipe_label(arg.to_u64()) }
     if id >= CID_B_SHOT0 && id < CID_B_SHOT0 + 5u32 { return "Shot ${arg + 1u32}" }
     if id >= CID_B_FX0 && id < CID_B_FX0 + 5u32 { return fx_layer_short(arg.to_u64()) }
@@ -1380,7 +1387,7 @@ pub fn studio_button_label(id: u32, arg: u32) -> str {
 }
 
 pub fn studio_button_active(q: QuickState, id: u32, arg: u32) -> bool {
-    if id >= CID_B_PRESET0 && id < CID_B_PRESET0 + 8u32 { return q.look_id == look_id_at(arg.to_u64()) }
+    if id >= CID_B_PRESET0 && id < CID_B_PRESET0 + LOOK_COUNT.to_u32() { return q.look_id == look_id_at(arg.to_u64()) }
     if id >= CID_B_RECIPE0 && id < CID_B_RECIPE0 + 7u32 { return recipe_active(q, arg.to_u64()) }
     if id >= CID_B_SHOT0 && id < CID_B_SHOT0 + 5u32 { return q.shot_applied && q.shot_idx == arg.to_u64() }
     if id >= CID_B_FX0 && id < CID_B_FX0 + 5u32 { return q.fx_layer == arg.to_u64() }
@@ -1411,8 +1418,12 @@ pub fn studio_control_click(
         q.request_render()
         return
     }
-    if id >= CID_B_PRESET0 && id < CID_B_PRESET0 + 8u32 {
+    if id >= CID_B_PRESET0 && id < CID_B_PRESET0 + LOOK_COUNT.to_u32() {
         q.set_look(look_id_at(arg.to_u64()), presets)
+        return
+    }
+    if id == CID_B_APPLY_SUGGEST {
+        q.apply_suggested_look(presets)
         return
     }
     if id >= CID_B_RECIPE0 && id < CID_B_RECIPE0 + 7u32 {
@@ -1601,6 +1612,8 @@ pub struct StudioInfo {
     pub lights: str,
     pub metal: str,
     pub water: str,
+    /// World-mood suggested look title ("Snow Spires") for the loaded region.
+    pub suggested: str,
     pub camera_pos: str,
     pub credits: str,
     pub mark: str,
@@ -1637,6 +1650,7 @@ pub fn StudioInfo.new() -> StudioInfo {
         lights: "",
         metal: "",
         water: "",
+        suggested: "",
         camera_pos: "",
         credits: "",
         mark: "",
@@ -1701,6 +1715,9 @@ pub fn studio_info_label(id: u32) -> str {
     if id == I_LIGHTS { return "Light candidates" }
     if id == I_METAL { return "Metal blocks" }
     if id == I_WATER { return "Water level" }
+    if id == I_SUGGEST_LOOK { return "For this world" }
+    if id == I_PRESET_FEATURED { return "Featured" }
+    if id == I_PRESET_CLASSICS { return "Classics" }
     if id == I_CAMERA_POS { return "Camera position" }
     if id == I_CREDITS { return "Credits" }
     if id == I_MARK { return "Mark" }
@@ -1743,6 +1760,9 @@ pub fn studio_info_value(q: QuickState, info: StudioInfo, id: u32) -> str {
     if id == I_LIGHTS { return non_empty(info.lights) }
     if id == I_METAL { return non_empty(info.metal) }
     if id == I_WATER { return non_empty(info.water) }
+    if id == I_SUGGEST_LOOK { return non_empty(info.suggested) }
+    if id == I_PRESET_FEATURED { return "12 modern looks" }
+    if id == I_PRESET_CLASSICS { return "10 classic looks" }
     if id == I_CAMERA_POS { return non_empty(info.camera_pos) }
     if id == I_CREDITS { return non_empty(info.credits) }
     if id == I_MARK { return non_empty(info.mark) }
@@ -1799,14 +1819,14 @@ pub struct StudioRow {
     pub vis: bool,
 }
 
-pub const STUDIO_MAX_ROWS: u64 = 96u64;
+pub const STUDIO_MAX_ROWS: u64 = 128u64;
 
 /// Fixed-size (stack) row list for the active tab: no heap allocation per frame.
 pub struct StudioRows {
     pub n: u64,
     pub content_h: f32,
     pub max_scroll: f32,
-    pub items: [StudioRow; 96u64],
+    pub items: [StudioRow; 128u64],
 }
 
 priv struct RowBuilder {
@@ -1932,7 +1952,7 @@ pub fn studio_build_rows(q: QuickState, panel: Rect, view: Rect) -> StudioRows {
         kind: 0u32, id: 0u32, arg: 0u32, rect: Rect.new(0.0f32, 0.0f32, 0.0f32, 0.0f32), vis: false,
     }
     let rb = RowBuilder {
-        rows: StudioRows { n: 0u64, content_h: 0.0f32, max_scroll: 0.0f32, items: [zero_row; 96u64] },
+        rows: StudioRows { n: 0u64, content_h: 0.0f32, max_scroll: 0.0f32, items: [zero_row; 128u64] },
         x: panel.x + STUDIO_PAD,
         w: panel.w - 2.0f32 * STUDIO_PAD,
         y: 8.0f32,
@@ -1987,7 +2007,23 @@ pub fn studio_build_rows(q: QuickState, panel: Rect, view: Rect) -> StudioRows {
         // ---- Look --------------------------------------------------------
         rb_section(mut rb, SEC_LOOK_PRESET)
         if section_open(q, SEC_LOOK_PRESET) {
-            rb_grid(mut rb, RK_BUTTON, CID_B_PRESET0, 0u32, 8u64, 2u64, 26.0f32, 6.0f32)
+            // World-mood suggestion: "For this world: <Name>" + Apply suggestion (while live).
+            rb_row(mut rb, RK_INFO, I_SUGGEST_LOOK, 0u32, STUDIO_INFO_H)
+            if q.suggestion_active {
+                rb_row(mut rb, RK_BUTTON, CID_B_APPLY_SUGGEST, 0u32, STUDIO_BTN_H + 2.0f32)
+            }
+            rb.y += 6.0f32
+            // 22 looks in two rows: Featured (12, 2x6 grid) and Classics (10, 2x5 grid).
+            rb_row(mut rb, RK_INFO, I_PRESET_FEATURED, 0u32, STUDIO_INFO_H)
+            rb.y += 2.0f32
+            rb_grid(mut rb, RK_BUTTON, CID_B_PRESET0, 0u32, LOOK_FEATURED_COUNT, 2u64, 26.0f32, 6.0f32)
+            rb.y += 10.0f32
+            rb_row(mut rb, RK_INFO, I_PRESET_CLASSICS, 0u32, STUDIO_INFO_H)
+            rb.y += 2.0f32
+            rb_grid(
+                mut rb, RK_BUTTON, CID_B_PRESET0 + LOOK_FEATURED_COUNT.to_u32(), LOOK_FEATURED_COUNT.to_u32(),
+                LOOK_COUNT - LOOK_FEATURED_COUNT, 2u64, 26.0f32, 6.0f32,
+            )
             rb.y += 10.0f32
         }
         rb_section(mut rb, SEC_LOOK_RECIPES)
