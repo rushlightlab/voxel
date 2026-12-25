@@ -29,7 +29,7 @@ pub const STUDIO_PRIMARY_H: f32 = 36.0f32;
 pub const STUDIO_SCROLL_STEP: f32 = 42.0f32;
 /// Slider row track geometry: label left, track in the middle, right-aligned value.
 pub const STUDIO_TRACK_X: f32 = 108.0f32;
-pub const STUDIO_TRACK_R: f32 = 50.0f32;
+pub const STUDIO_TRACK_R: f32 = 66.0f32;
 /// Panel tab count (World..Settings) and their labels / rail marker letters.
 pub const STUDIO_TAB_COUNT: u64 = 8u64;
 pub const STUDIO_TAB_LABELS: [str; 8] = ["World", "Look", "Camera", "Finishing", "Overlay", "Render", "Settings", "Materials"];
@@ -157,6 +157,9 @@ pub const CID_T_PATH_PLAYHEAD: u32 = 211u32;
 // World streaming / view distance radius in chunks (1..8, default 4; Camera tab, live region
 // reload when released, persisted in settings.json). Also `--radius` CLI override on start.
 pub const CID_T_VIEW_RADIUS: u32 = 212u32;
+// Fog distance multiplier (Look tab -> Essentials; LookTweaks override scaling fog_start_k /
+// fog_end_k; 0.25..4.0, default 1.0 = rig fog distances unchanged). Higher = clearer far builds.
+pub const CID_T_FOG_DIST: u32 = 213u32;
 // Stylised effect-card sliders (Finishing tab -> Effect card): strength 0..1 and param 0..1.
 // IDs 242/243 map to free fmt-cache slots 50/51 (id % 64).
 pub const CID_T_STYLE_AMOUNT: u32 = 242u32;
@@ -440,6 +443,8 @@ pub struct LookTweaks {
     pub particle_amount: f32 = 0.0f32,
     pub has_mist_density: bool = false,
     pub mist_density: f32 = 0.0f32,
+    pub has_fog_distance: bool = false,
+    pub fog_distance: f32 = 1.0f32,
     pub has_godray: bool = false,
     pub godray: f32 = 0.0f32,
     pub has_emissive: bool = false,
@@ -489,6 +494,7 @@ pub fn LookTweaks.new() -> LookTweaks {
         has_particle_kind: false, particle_kind: 0u32,
         has_particle_amount: false, particle_amount: 0.0f32,
         has_mist_density: false, mist_density: 0.0f32,
+        has_fog_distance: false, fog_distance: 1.0f32,
         has_godray: false, godray: 0.0f32,
         has_emissive: false, emissive_gain: 1.0f32,
         has_leaf: false, leaf: 0.0f32,
@@ -524,6 +530,7 @@ pub fn tweak_count(t: LookTweaks) -> u64 {
     if t.has_particle_kind { n += 1u64 }
     if t.has_particle_amount { n += 1u64 }
     if t.has_mist_density { n += 1u64 }
+    if t.has_fog_distance { n += 1u64 }
     if t.has_godray { n += 1u64 }
     if t.has_emissive { n += 1u64 }
     if t.has_leaf { n += 1u64 }
@@ -578,6 +585,11 @@ pub fn apply_tweaks(rig: LightRig, t: LookTweaks) -> LightRig {
     }
     if t.has_particle_amount { out.particle_amount = clamp_f(t.particle_amount, 0.0f32, 1.0f32) }
     if t.has_mist_density { out.mist_density = clamp_f(t.mist_density, 0.0f32, 1.2f32) }
+    if t.has_fog_distance {
+        let ff: f32 = clamp_f(t.fog_distance, 0.25f32, 4.0f32)
+        out.fog_start_k = rig.fog_start_k * ff
+        out.fog_end_k = rig.fog_end_k * ff
+    }
     if t.has_godray { out.godray_intensity = clamp_f(t.godray, 0.0f32, 1.0f32) }
     if t.has_emissive { out.emissive_gain = clamp_f(t.emissive_gain, 0.4f32, 1.8f32) }
     if t.has_leaf { out.leaf_translucency = clamp_f(t.leaf, 0.0f32, 1.2f32) }
@@ -860,6 +872,7 @@ pub fn studio_slider_label(id: u32) -> str {
     if id == CID_T_CLOUD_ALT { return "Cloud altitude" }
     if id == CID_T_CLOUD_THICK { return "Cloud thickness" }
     if id == CID_T_MIST { return "Mist density" }
+    if id == CID_T_FOG_DIST { return "Fog distance" }
     if id == CID_T_EMISSIVE { return "Emissive gain" }
     if id == CID_T_LEAF { return "Leaf translucency" }
     if id == CID_T_WATER_REFL { return "Water reflection" }
@@ -1017,6 +1030,7 @@ pub fn studio_slider_min(id: u32) -> f32 {
     if id == CID_T_CLOUD_ALT { return 80.0f32 }
     if id == CID_T_CLOUD_THICK { return 20.0f32 }
     if id == CID_T_MIST { return 0.0f32 }
+    if id == CID_T_FOG_DIST { return 0.25f32 }
     if id == CID_T_EMISSIVE { return 0.4f32 }
     if id == CID_T_LEAF { return 0.0f32 }
     if id == CID_T_WATER_REFL { return 0.0f32 }
@@ -1085,6 +1099,7 @@ pub fn studio_slider_max(id: u32) -> f32 {
     if id == CID_T_CLOUD_ALT { return 200.0f32 }
     if id == CID_T_CLOUD_THICK { return 120.0f32 }
     if id == CID_T_MIST { return 1.2f32 }
+    if id == CID_T_FOG_DIST { return 4.0f32 }
     if id == CID_T_EMISSIVE { return 1.8f32 }
     if id == CID_T_LEAF { return 1.2f32 }
     if id == CID_T_WATER_REFL { return 1.5f32 }
@@ -1151,7 +1166,7 @@ pub fn studio_slider_dec(id: u32) -> u8 {
 }
 
 pub fn studio_slider_suffix(id: u32) -> str {
-    if id == CID_T_EXPOSURE { return "×" }
+    if id == CID_T_EXPOSURE || id == CID_T_FOG_DIST { return "×" }
     if id == CID_T_FOV || id == CID_T_ELEV || id == CID_T_AZIMUTH || id == CID_T_FLY_YAW || id == CID_T_FLY_PITCH {
         return "°"
     }
@@ -1238,6 +1253,7 @@ pub fn studio_slider_value(q: QuickState, id: u32) -> f32 {
     if id == CID_T_CLOUD_ALT { return if t.has_cloud_altitude { t.cloud_altitude } else { clamp_f(base.cloud_altitude, 80.0f32, 200.0f32) } }
     if id == CID_T_CLOUD_THICK { return if t.has_cloud_thickness { t.cloud_thickness } else { clamp_f(base.cloud_thickness, 20.0f32, 120.0f32) } }
     if id == CID_T_MIST { return if t.has_mist_density { t.mist_density } else { clamp_f(base.mist_density, 0.0f32, 1.2f32) } }
+    if id == CID_T_FOG_DIST { return if t.has_fog_distance { t.fog_distance } else { 1.0f32 } }
     if id == CID_T_EMISSIVE { return if t.has_emissive { t.emissive_gain } else { clamp_f(base.emissive_gain, 0.4f32, 1.8f32) } }
     if id == CID_T_LEAF { return if t.has_leaf { t.leaf } else { clamp_f(base.leaf_translucency, 0.0f32, 1.2f32) } }
     if id == CID_T_WATER_REFL { return if t.has_water_reflection { t.water_reflection } else { clamp_f(base.water_reflection, 0.0f32, 1.5f32) } }
@@ -1382,6 +1398,7 @@ pub fn studio_slider_set(mut q: QuickState, id: u32, v: f32) {
     else if id == CID_T_CLOUD_ALT { t.has_cloud_altitude = true; t.cloud_altitude = val }
     else if id == CID_T_CLOUD_THICK { t.has_cloud_thickness = true; t.cloud_thickness = val }
     else if id == CID_T_MIST { t.has_mist_density = true; t.mist_density = val }
+    else if id == CID_T_FOG_DIST { t.has_fog_distance = true; t.fog_distance = val }
     else if id == CID_T_EMISSIVE { t.has_emissive = true; t.emissive_gain = val }
     else if id == CID_T_LEAF { t.has_leaf = true; t.leaf = val }
     else if id == CID_T_WATER_REFL { t.has_water_reflection = true; t.water_reflection = val }
@@ -1495,6 +1512,7 @@ pub fn studio_slider_reset(mut q: QuickState, id: u32) {
     else if id == CID_T_CLOUD_ALT { t.has_cloud_altitude = false }
     else if id == CID_T_CLOUD_THICK { t.has_cloud_thickness = false }
     else if id == CID_T_MIST { t.has_mist_density = false }
+    else if id == CID_T_FOG_DIST { t.has_fog_distance = false }
     else if id == CID_T_EMISSIVE { t.has_emissive = false }
     else if id == CID_T_LEAF { t.has_leaf = false }
     else if id == CID_T_WATER_REFL { t.has_water_reflection = false }
@@ -2818,6 +2836,7 @@ priv fn build_look_rows(q: QuickState, mut rb: RowBuilder) {
         rb_row(mut rb, RK_CYCLE, CID_C_FILTER, 0u32, STUDIO_ROW_H)
         rb_row(mut rb, RK_SLIDER, CID_T_EXPOSURE, 0u32, STUDIO_ROW_H)
         rb_row(mut rb, RK_SLIDER, CID_T_BLOOM, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_SLIDER, CID_T_FOG_DIST, 0u32, STUDIO_ROW_H)
         rb_row(mut rb, RK_SLIDER, CID_T_CLOUD_COVER, 0u32, STUDIO_ROW_H)
         rb_row(mut rb, RK_CYCLE, CID_C_PARTICLES, 0u32, STUDIO_ROW_H)
         rb_row(mut rb, RK_SLIDER, CID_T_PARTICLE_AMOUNT, 0u32, STUDIO_ROW_H)

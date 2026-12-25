@@ -128,7 +128,7 @@ pub const CAM_FAR: f32 = 500.0f32
 /// World streaming / view distance radius in chunks (Studio Camera "View distance", `--radius`,
 /// settings.json): the loaded region is a (2*radius+1)^2 chunk square around the camera focus.
 pub const RADIUS_MIN: u32 = 1u32
-pub const RADIUS_MAX: u32 = 8u32
+pub const RADIUS_MAX: u32 = 16u32
 pub const RADIUS_DEFAULT: u32 = 4u32
 
 /// Clamps a persisted/setting radius into `RADIUS_MIN..RADIUS_MAX` (invalid -> default 4).

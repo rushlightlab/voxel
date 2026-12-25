@@ -238,7 +238,7 @@ priv fn usage() -> str {
     s.push("  --legacy-assets M  legacy (1.8-1.12.2) jar asset synthesis: auto (default: synthesize\n")
     s.push("                when the pack has no blockstates and only textures/blocks), on (force\n")
     s.push("                whenever legacy textures exist) or off (disable; legacy blocks fall back)\n")
-    s.push("  --radius N    chunk radius around the pivot in world mode (0..8; default: settings\n")
+    s.push("  --radius N    chunk radius around the pivot in world mode (0..16; default: settings\n")
     s.push("                radius, else 4; also Studio -> Camera -> View distance, persisted)\n")
     s.push("  --demo NAME   mesh (textured voxel scene) or gradient (first-light shader); without\n")
     s.push("                --world/--demo and with no usable last_world the app opens on the home screen\n")
@@ -4084,11 +4084,11 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             ai += 1u64
         } else if a == "--radius" && ai + 1u64 < args.len() {
             let v = parse_i64(args[ai + 1u64]) ?? -1i64
-            if v >= 0i64 && v <= 8i64 {
+            if v >= 0i64 && v <= 16i64 {
                 radius = v
                 has_radius_arg = true
             } else {
-                let _ = write_out("error: --radius expects an integer in 0..8\n")
+                let _ = write_out("error: --radius expects an integer in 0..16\n")
                 return 2u8
             }
             ai += 1u64

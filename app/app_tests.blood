@@ -2774,18 +2774,32 @@ test "studio slider mapping: value from x, set, reset, camera + Light sliders" {
     assert studio_slider_suffix(CID_T_VIEW_RADIUS) == " chunks"
     assert studio_slider_label(CID_T_ORBIT_DIST) == "Distance"
     assert studio_slider_suffix(CID_T_ORBIT_DIST) == " b"
-    assert near(studio_slider_min(CID_T_VIEW_RADIUS), 1.0f32) && near(studio_slider_max(CID_T_VIEW_RADIUS), 8.0f32)
+    assert near(studio_slider_min(CID_T_VIEW_RADIUS), 1.0f32) && near(studio_slider_max(CID_T_VIEW_RADIUS), 16.0f32)
     assert near(studio_slider_min(CID_T_ORBIT_DIST), 12.0f32) && near(studio_slider_max(CID_T_ORBIT_DIST), 120.0f32)
     assert near(studio_slider_value(q, CID_T_VIEW_RADIUS), 4.0f32)
     studio_slider_set(mut q, CID_T_VIEW_RADIUS, 7.6f32)
     assert q.radius == 8u32 && near(studio_slider_value(q, CID_T_VIEW_RADIUS), 8.0f32)
     assert q.to_settings().radius == 8u32
+    studio_slider_set(mut q, CID_T_VIEW_RADIUS, 15.6f32)
+    assert q.radius == 16u32 && near(studio_slider_value(q, CID_T_VIEW_RADIUS), 16.0f32)
     q.settings_rev = 0u64
     studio_slider_reset(mut q, CID_T_VIEW_RADIUS)
     assert q.radius == 4u32 && q.settings_rev == 1u64
     studio_slider_set(mut q, CID_T_VIEW_RADIUS, 0.2f32)
     assert q.radius == 1u32
     studio_slider_reset(mut q, CID_T_VIEW_RADIUS)
+    // Fog distance multiplier tweak (Look -> Essentials): scales rig fog start/end distances.
+    assert studio_slider_label(CID_T_FOG_DIST) == "Fog distance" && studio_slider_suffix(CID_T_FOG_DIST) == "×"
+    let rfg = look_rig("golden_hour")
+    let qfg = QuickState.new()
+    assert near(studio_slider_value(qfg, CID_T_FOG_DIST), 1.0f32)
+    studio_slider_set(mut qfg, CID_T_FOG_DIST, 2.5f32)
+    let rfg2 = apply_tweaks(rfg, qfg.tweaks)
+    assert near(rfg2.fog_start_k, rfg.fog_start_k * 2.5f32) && near(rfg2.fog_end_k, rfg.fog_end_k * 2.5f32)
+    studio_slider_set(mut qfg, CID_T_FOG_DIST, 99.0f32)
+    assert near(qfg.tweaks.fog_distance, 4.0f32)
+    studio_slider_reset(mut qfg, CID_T_FOG_DIST)
+    assert !qfg.tweaks.has_fog_distance && near(studio_slider_value(qfg, CID_T_FOG_DIST), 1.0f32)
     studio_slider_set(mut q, CID_T_ORBIT_DIST, 73.0f32)
     assert near(q.distance, 73.0f32) && near(studio_slider_value(q, CID_T_ORBIT_DIST), 73.0f32)
     studio_slider_set(mut q, CID_T_ORBIT_DIST, 5.0f32)
@@ -2980,13 +2994,14 @@ test "settings json: round-trip, defaults, corrupt and partial input" {
     assert AppSettings {}.radius == 4u32
     assert decode_app_settings("{\"radius\":7}").radius == 7u32
     assert decode_app_settings("{\"radius\":1}").radius == 1u32
+    assert decode_app_settings("{\"radius\":16}").radius == 16u32
     assert decode_app_settings("{\"radius\":0}").radius == 4u32
     assert decode_app_settings("{\"radius\":99}").radius == 4u32
     let qr = QuickState.new()
     qr.radius = 6u32
     assert qr.to_settings().radius == 6u32
     assert decode_app_settings(encode_app_settings(qr.to_settings())).radius == 6u32
-    assert normalize_radius(0u32) == 4u32 && normalize_radius(9u32) == 4u32 && normalize_radius(8u32) == 8u32
+    assert normalize_radius(0u32) == 4u32 && normalize_radius(17u32) == 4u32 && normalize_radius(16u32) == 16u32
 
     // Corrupt / empty / unknown-key documents fall back to the defaults.
     let d = decode_app_settings("not json at all {{{")

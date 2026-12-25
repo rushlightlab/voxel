@@ -50,7 +50,7 @@ paths) carry `@cold` to reduce hot-loop I-cache pressure.
 material/clip failure, 5 still/anim/video failure.
 
 ```
---world DIR|FILE.mcworld --jar PATH --legacy-assets auto|on|off --radius N (0..8; default settings radius, else 4) --demo mesh|gradient
+--world DIR|FILE.mcworld --jar PATH --legacy-assets auto|on|off --radius N (0..16; default settings radius, else 4) --demo mesh|gradient
 --adapter N --w N (1280) --h N (720) --frames N --tearing --theme system|dark|light
 --studio --home --no-settings --headless --clock S --help
 --preset ID --suggest on|off --filter ID --recipe ID --shot N --elev DEG (-5..85, 38)
@@ -132,7 +132,7 @@ camera/shadow frustums, still camera frustums and translucent sort order are cac
 by region revision + eye (+ pivot Y / lights state), so lights and translucent sorting skip
 unchanged frames. Streaming reloads the square `radius` when horizontal distance to the center
 exceeds `radius*16 - 24` (floor 8) and the chunk changes; changing the persisted radius (Studio
-Camera -> View distance, 1..8 chunks default 4; or `--radius`) reloads around the focus chunk at
+Camera -> View distance, 1..16 chunks default 4; or `--radius`) reloads around the focus chunk at
 the new radius (deferred until the slider drag ends); rule/clip changes remesh without
 re-decode, and a remesh whose bake fingerprint (`extra_material_textures` order) is unchanged
 keeps the baked mesh table + GPU texture array (clip-only or class/tint/light rule edits only
@@ -168,7 +168,7 @@ Studio Camera -> Distance slider), elev -5..85°, pan pivot Y
 clamp ±60, near 0.1/far 500, FOV 25..80 (45); Fly: pitch ±89°, speed 2..120 (20; Shift x4, Ctrl
 x0.25; wheel over viewport or Fly speed slider); Iso: ortho height 60 (20..200, wheel or Iso size
 slider), eye 320 back, near 1/far 900 (shading/fog use orbit eye). View distance / streaming
-radius 1..8 chunks (default 4) lives in Studio Camera -> View distance and settings.json.
+radius 1..16 chunks (default 4) lives in Studio Camera -> View distance and settings.json.
 Mode switches keep view; Home cycles spawn/player; path keys capture orbit eye/pivot, Fly eye+24,
 or iso eye. Live loop does no per-frame arena/heap allocation (hoisted buffers, cached strings,
 `vx_text_*_n`, reused region buffers, dirty-flag uploads).
@@ -217,6 +217,8 @@ Clean, az 65 elev 9 dist 40, reflection 1.45; 6 `vertical_story` pastel_dream, 9
 
 **Find a shot.** Built-block clusters (NMS `24 + 2*sqrt(count)`, clearance) -> up to 5 candidates;
 apply frames Orbit az 41.25°, elev 30°, dist `clamp(26, 55)` by count.
+
+**Fog distance tweak.** Look -> Essentials `Fog distance` slider (0.25..4.0x, default 1.0) overrides `fog_start_k`/`fog_end_k` for the active rig (LookTweaks), pushing haze back (2–3x) so distant builds stay crisp or pulling it in for atmospheric depth; `Mist density` (Look -> Advanced) controls the low ground-mist band separately.
 
 **Cards.** Built-ins None, Cel/Toon, Pixelate, Posterize, Halftone, Dither, CRT, RGB Split,
 Sketch; strength 0..1 (0.8), param 0..1 (per-card default), 4 outline presets or session
@@ -288,7 +290,7 @@ Details: [gpu/README.md](../gpu/README.md).
 | `%LOCALAPPDATA%\Voxel\luts\` | `.cube` LUTs (`--lut-dir`). |
 | `%USERPROFILE%\Pictures\Voxel\` | Default output (`--out` / settings `out_dir`). |
 
-**Settings fields.** `theme`, `studio_on`, `radius` (view distance 1..8 chunks, default 4), `look`,
+**Settings fields.** `theme`, `studio_on`, `radius` (view distance 1..16 chunks, default 4), `look`,
 `filter`, `fx_layer`, `aspect`, `template`, `still_w/h`, `out_dir`, `samples`, `format`,
 `quality`, `transparent`, `renderer`, `pt_samples`, `pt_bounces`, `pt_denoise`, clip (`clip_*`:
 off, cylinder, r 26, 28x22, -14/+34), style (`style_kind` 0, `style_amount` 0.8, `style_param`
