@@ -173,7 +173,8 @@ Gradient-only: `frame_begin -> draw -> frame_end`; no shadow pass forces `shadow
 `vx_frame_end` auto-closes open passes; empty frames clear the overlay.
 
 - **Shadow:** depth-only VS (`CULL_NONE`), 2048² map cleared 1.0, `b0` light view-proj (ortho,
-  half-extent `radius*16*1.25`, eye 260 toward sun, near 1/far 520), `b1` model.
+  half-extent `radius*16*1.25`, eye 260 toward sun, near 1/far 520), `b1` model. `vx_shadow_reuse`
+  reuses the cached map while `mesh_revision` + light view-proj match (skip pass).
 - **Sky:** root CBV `b0`, depth off; backdrop overrides (StudioWhite `(2.05,2.05,2.10)`, Solid,
   Gradient, Transparent `(0,0,0,0)`) or gradient + haze + sun + moon + hash stars + 20-step cloud
   slab (cover/thickness/wind, 3-tap sun transmittance; off when cover <= 0.01 or thickness <= 1).
@@ -206,6 +207,16 @@ Gradient-only: `frame_begin -> draw -> frame_end`; no shadow pass forces `shadow
     `g_extra`), `g_src` (graded LDR sRGB + coverage alpha), `g_samp`; return display-encoded.
   - **LUT/FX:** `vx_set_lut` = `N x N*N` RGBA8 strip (N 2..64, `.cube` order), `vx_clear_lut`;
     `vx_set_fx_emitters` sanitized CPU list (max 16, 1..1024 each, total <= 4096), `vx_fx_draw`.
+- **Shadow reuse / mesh memory:** `vx_shadow_reuse(handle, light_view_proj16)` returns true when
+  `mesh_revision` and the light view-proj still match the cached map (map left in PSR state), so
+  the caller skips the whole shadow pass on static-sun/orbit/UI frames. Canonical world quad
+  indices `(0,1,2),(0,2,3)` share one static UPLOAD `world_quad_ib` (`VX_SHARED_QUAD_MAX_VERTS` =
+  1M verts): the mesher rotates AO-flipped quads' vertices instead of swapping indices, and
+  `vx_mesh_upload` skips per-mesh IB staging/arena storage when indices are canonical (any
+  arbitrary non-canonical mesh keeps per-mesh IB). `VX_MAX_MESHES = 8192`; when the last live
+  mesh is destroyed the DXR geometry cache and per-still PT targets are released (VRAM not kept
+  across world switches), and acceleration-structure scratch is created with
+  `ALLOW_UNORDERED_ACCESS`.
 - **Scheduling/UI:** scene pass clears + sky; first blend copies scene + flips depth;
   `vx_scene_end` restores depth + runs post; overlay pass PRESENT -> RT (clears only gradient/UI
   frames). `VxUiVertex` 20 B (`x,y,u,v,rgba`), quads TL,TR,BR,BL, index `0,1,2,0,2,3`, paint

@@ -118,7 +118,9 @@ WorldVSOut world_vs(WorldVSIn i) {
     o.normal = normalize(mul((float3x3)g_model, i.normal.xyz));
     o.uv = i.uv;
     o.layer = i.layer;
-    o.tint = i.tint * g_tint;
+    // Decode the sRGB vertex tint once per vertex (linear interpolation between equal quad
+    // corner tints is exact) instead of running pow(2.4) per pixel.
+    o.tint = float4(srgb_to_linear(saturate(i.tint.rgb)) * g_tint.rgb, i.tint.a * g_tint.a);
     o.world_pos = world.xyz;
     o.flags = i.flags;
     return o;
@@ -151,9 +153,8 @@ float4 world_ps(WorldVSOut i) : SV_Target {
     if ((flags & FLAG_CUTOUT) != 0u) {
         clip(tex.a - 0.5);
     }
-    // Vertex tint RGB is sRGB-encoded (biome colormap bytes / white); decode to a linear
-    // multiplier so the product with the linear albedo matches sRGB-space color multiplication.
-    float3 vtint = srgb_to_linear(saturate(i.tint.rgb));
+    // Vertex tint RGB was decoded to linear in world_vs (equal across each quad's corners).
+    float3 vtint = saturate(i.tint.rgb);
     float3 albedo = tex.rgb * vtint;
     float3 ng = normalize(i.normal);
     float3 n = ng;
@@ -161,7 +162,12 @@ float4 world_ps(WorldVSOut i) : SV_Target {
     // --- Derived relief normal from neighbor albedo luminance (micro-PBR). Texel step comes
     // from the texture-array dimensions so 16x16 vanilla and HD packs both work. Foliage and
     // translucent fallback geometry keep their geometric normal.
-    float micro = clamp(g_water.x, 0.0, 2.0);
+    float cam_dist = length(i.world_pos - g_camera_pos.xyz);
+    // Micro-PBR costs 4 extra anisotropic samples + tangent frame per pixel; beyond 64 blocks
+    // the derived relief is sub-pixel on vanilla 16px textures, so fade it out to zero by 96
+    // blocks (after which micro_on skips the samples entirely; the 32-block ramp avoids a seam).
+    float micro_far = saturate((96.0 - cam_dist) / 32.0);
+    float micro = clamp(g_water.x, 0.0, 2.0) * micro_far;
     float metal = (flags & FLAG_METAL) != 0u ? 1.0 : 0.0;
     bool micro_on = micro > 0.001 && (flags & (FLAG_LEAF | FLAG_TRANSLUCENT)) == 0u;
     float hU = 0.0;
@@ -311,7 +317,7 @@ float4 world_ps(WorldVSOut i) : SV_Target {
 
     // Distance fog toward the linear (pre-tonemap) haze color so distant terrain melts into the
     // sky shader's below-horizon color (both stay linear HDR until the post pass).
-    float dist = length(i.world_pos - g_camera_pos.xyz);
+    float dist = cam_dist;
     float fog_t = saturate((dist - g_fog.w) / max(g_params.w - g_fog.w, 0.001));
     fog_t = fog_t * fog_t * (3.0 - 2.0 * fog_t);
     color = lerp(color, g_fog.rgb, fog_t);

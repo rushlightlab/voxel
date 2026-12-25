@@ -242,6 +242,7 @@ pub extern service Vx {
     fn shadow_begin(handle: u64, @ptr light_view_proj: [f32]) -> bool = "vx_shadow_begin"
     fn shadow_draw_mesh(handle: u64, mesh_id: u64, @ptr model: [f32]) -> bool = "vx_shadow_draw_mesh"
     fn shadow_end(handle: u64) -> bool = "vx_shadow_end"
+    fn shadow_reuse(handle: u64, @ptr light_view_proj: [f32]) -> bool = "vx_shadow_reuse"
     fn draw_mesh(handle: u64, mesh_id: u64, @ptr model: [f32]) -> bool = "vx_draw_mesh"
     fn draw_mesh_blend(handle: u64, mesh_id: u64, @ptr model: [f32]) -> bool = "vx_draw_mesh_blend"
     fn scene_end(handle: u64) -> bool = "vx_scene_end"

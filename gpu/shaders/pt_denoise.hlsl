@@ -67,6 +67,12 @@ void pt_denoise_cs(uint3 tid : SV_DispatchThreadID) {
     float3 inv_alb0 = rcp(max(a0, float3(DN_ALBEDO_MIN, DN_ALBEDO_MIN, DN_ALBEDO_MIN)));
     float3 center_dem = dem0 ? (center.rgb * inv_alb0) : center.rgb;
     float l0 = dn_luma(center.rgb);
+    // Sky/miss pixels on the wide passes (step > 4) keep their raw radiance untouched (the loop
+    // below zeroes every non-centre weight for them), so copy straight through and skip 25 taps.
+    if (n0sq <= 0.25 && step > 4) {
+        g_dst[idx] = float4(max(center.rgb, float3(0.0, 0.0, 0.0)), saturate(center.a));
+        return;
+    }
 
     float3 acc = float3(0.0, 0.0, 0.0);
     float wsum = 0.0;

@@ -13,7 +13,7 @@ pub struct SectionData {
     pub y: i32,
     pub uniform: bool,
     pub uniform_state: u32,
-    pub cells: Vec<u32>,
+    pub cells: Vec<u16>,
     pub biome_palette: Vec<str>,
     pub biome_uniform: bool,
     pub biome_cells: Vec<u16>,
@@ -406,19 +406,19 @@ pub fn intern_section(mut registry: mcdata.BlockStateRegistry, raw: view anvil.R
     }
     if raw.uniform {
         return SectionData {
-            y: raw.y, uniform: true, uniform_state: first_id, cells: Vec.new<u32>(),
+            y: raw.y, uniform: true, uniform_state: first_id, cells: Vec.new<u16>(),
             biome_palette: biome_palette, biome_uniform: raw.biome_uniform,
             biome_cells: biome_cells,
         }
     }
-    let cells: Vec<u32> = Vec.with_capacity<u32>(raw.cells.len())
+    // 16-bit global state ids halve per-section RAM (8 KiB instead of 16 KiB per non-uniform
+    // section) and double cache density during meshing/scans/minimap; vanilla state count is
+    // ~26k (< 65535), ids above the range collapse to state 0 (air).
+    let cells: Vec<u16> = Vec.with_capacity<u16>(raw.cells.len())
     for c in raw.cells {
         let ci = c.to_u64()
-        if ci < palette_ids.len() {
-            cells.push(palette_ids.view_of()[ci])
-        } else {
-            cells.push(first_id)
-        }
+        let id: u32 = if ci < palette_ids.len() { palette_ids.view_of()[ci] } else { first_id }
+        cells.push(if id <= 65535u32 { id.to_u16() } else { 0u16 })
     }
     SectionData {
         y: raw.y, uniform: false, uniform_state: first_id, cells: cells,
@@ -525,7 +525,7 @@ pub fn ChunkData.state_at_local(chunk: view ChunkData, lx: i32, y: i32, lz: i32)
             if idx >= s.cells.len() {
                 return .None
             }
-            return .Some(s.cells.view_of()[idx])
+            return .Some(s.cells.view_of()[idx].to_u32())
         }
     }
     .None
@@ -1019,7 +1019,7 @@ pub fn count_nonempty_sections(set: ChunkSet, table: MeshTable) -> u64 {
                         let nonempty = false
                         let ci: u64 = 0u64
                         while ci < s.cells.len() {
-                            if !table.state_is_air(s.cells.view_of()[ci]) {
+                            if !table.state_is_air(s.cells.view_of()[ci].to_u32()) {
                                 nonempty = true
                                 break
                             }
@@ -1498,8 +1498,36 @@ priv fn greedy_emit_quad(
     let base: u32 = vertices.len().to_u32()
     let ao_v: [u8; 4] = [gpu.VERTEX_AO_MAX, gpu.VERTEX_AO_MAX, gpu.VERTEX_AO_MAX, gpu.VERTEX_AO_MAX]
     let rep_row = rep_wy - y_min
-    let vi: u64 = 0u64
-    while vi < 4u64 {
+    // Pass 1: per-corner AO levels from the original quad orientation.
+    let yi: u64 = 0u64
+    while yi < 4u64 {
+        let lpx = p[yi * 3u64]
+        let lpy = p[yi * 3u64 + 1u64]
+        let lpz = p[yi * 3u64 + 2u64]
+        let ao: u8 = 0u8
+        if nonuniform {
+            ao = if dir_code != 255u8 {
+                greedy_ao_level(
+                    ogrid, y_rows, rep_lx, rep_lz, rep_row, y_min, chunk_wx0, chunk_wz0,
+                    world, info_table, entry_count, dir_code, lpx, lpy, lpz,
+                )
+            } else {
+                gpu.VERTEX_AO_MAX
+            }
+        } else {
+            ao = (ka & 0xFFu64).to_u8()
+        }
+        ao_v[yi] = ao
+        yi += 1u64
+    }
+    // AO diagonal flip: rotate the four vertices by one instead of changing the index pattern,
+    // so every quad keeps the canonical triangles (0,1,2),(0,2,3) and the renderer can share one
+    // static quad index buffer across all chunks.
+    let flip: bool = (ao_v[0u64].to_u32() + ao_v[2u64].to_u32())
+        < (ao_v[1u64].to_u32() + ao_v[3u64].to_u32())
+    let k: u64 = 0u64
+    while k < 4u64 {
+        let vi: u64 = if flip { (k + 1u64) & 3u64 } else { k }
         let lpx = p[vi * 3u64]
         let lpy = p[vi * 3u64 + 1u64]
         let lpz = p[vi * 3u64 + 2u64]
@@ -1530,44 +1558,19 @@ priv fn greedy_emit_quad(
             uv_u = base_u + du_u * (a * wf) + dv_u * (b * hf)
             uv_v = base_v + du_v * (a * wf) + dv_v * (b * hf)
         }
-        let ao: u8 = 0u8
-        if nonuniform {
-            ao = if dir_code != 255u8 {
-                greedy_ao_level(
-                    ogrid, y_rows, rep_lx, rep_lz, rep_row, y_min, chunk_wx0, chunk_wz0,
-                    world, info_table, entry_count, dir_code, lpx, lpy, lpz,
-                )
-            } else {
-                gpu.VERTEX_AO_MAX
-            }
-        } else {
-            ao = (ka & 0xFFu64).to_u8()
-        }
-        ao_v[vi] = ao
         vertices.push(gpu.WorldVertex {
             pos: [posx, posy, posz], normal: ni,
-            flags: base_flags | (ao & gpu.VERTEX_AO_MASK),
+            flags: base_flags | (ao_v[vi] & gpu.VERTEX_AO_MASK),
             uv: [uv_u, uv_v], layer: layer, tint: kb,
         })
-        vi += 1u64
+        k += 1u64
     }
-    let flip: bool = (ao_v[0u64].to_u32() + ao_v[2u64].to_u32())
-        < (ao_v[1u64].to_u32() + ao_v[3u64].to_u32())
-    if flip {
-        indices.push(base)
-        indices.push(base + 1u32)
-        indices.push(base + 3u32)
-        indices.push(base + 1u32)
-        indices.push(base + 2u32)
-        indices.push(base + 3u32)
-    } else {
-        indices.push(base)
-        indices.push(base + 1u32)
-        indices.push(base + 2u32)
-        indices.push(base)
-        indices.push(base + 2u32)
-        indices.push(base + 3u32)
-    }
+    indices.push(base)
+    indices.push(base + 1u32)
+    indices.push(base + 2u32)
+    indices.push(base)
+    indices.push(base + 2u32)
+    indices.push(base + 3u32)
 }
 
 /// Runs the greedy rectangle decomposition over one face-direction slice plane (`rows` rows of
@@ -1786,11 +1789,11 @@ priv fn greedy_emit_chunk(
                 }
             }
         } else {
-            let cells: [u32] = sec.cells.view_of()
+            let cells: [u16] = sec.cells.view_of()
             let clen = sec.cells.len()
             let i: u64 = 0u64
             while i < clen && i < 4096u64 {
-                let sid = cells[i]
+                let sid = cells[i].to_u32()
                 let su = sid.to_u64()
                 if su < entry_count && su < info_table.len() {
                     let inf = info_table[su]
@@ -2107,7 +2110,7 @@ priv fn mesh_chunk_impl(
             let ci: u64 = 0u64
             let every_op: bool = cn == 4096u64
             while ci < cn {
-                let sid: u32 = if sec.uniform { sec.uniform_state } else { sec.cells.view_of()[ci] }
+                let sid: u32 = if sec.uniform { sec.uniform_state } else { sec.cells.view_of()[ci].to_u32() }
                 let su = sid.to_u64()
                 let info: u32 = if su < entry_count { info_table[su] } else { 0u32 }
                 // Effective cell info: clipped-out cells are air (0); otherwise override-aware
@@ -2191,7 +2194,7 @@ priv fn mesh_chunk_impl(
                 tint_w.push(tint.water_color(bname))
             }
         }
-        let sec_cells: [u32] = sec.cells.view_of()
+        let sec_cells: [u16] = sec.cells.view_of()
         let tint_g_v: [u32] = tint_g.view_of()
         let tint_f_v: [u32] = tint_f.view_of()
         let tint_w_v: [u32] = tint_w.view_of()
@@ -2201,7 +2204,7 @@ priv fn mesh_chunk_impl(
             let sid: u32 = if sec.uniform {
                 sec.uniform_state
             } else {
-                sec_cells[k]
+                sec_cells[k].to_u32()
             }
             let su = sid.to_u64()
             if su >= entry_count {
@@ -2419,11 +2422,11 @@ priv fn mesh_chunk_impl(
                             gpu.VERTEX_AO_MAX, gpu.VERTEX_AO_MAX,
                             gpu.VERTEX_AO_MAX, gpu.VERTEX_AO_MAX,
                         ]
-                        let vi: u64 = 0u64
-                        while vi < 4u64 {
-                            let lpx = p[vi * 3u64]
-                            let lpy = p[vi * 3u64 + 1u64]
-                            let lpz = p[vi * 3u64 + 2u64]
+                        let yi: u64 = 0u64
+                        while yi < 4u64 {
+                            let lpx = p[yi * 3u64]
+                            let lpy = p[yi * 3u64 + 1u64]
+                            let lpz = p[yi * 3u64 + 2u64]
                             let ao: u8 = if dir_code != 255u8 {
                                 ao_level(
                                     sec, chunk, world, grid_slice, uniform_info, info_table,
@@ -2433,35 +2436,34 @@ priv fn mesh_chunk_impl(
                             } else {
                                 gpu.VERTEX_AO_MAX
                             }
-                            ao_v[vi] = ao
+                            ao_v[yi] = ao
+                            yi += 1u64
+                        }
+                        // AO diagonal flip: rotate the four vertices by one instead of swapping
+                        // indices so every quad keeps canonical triangles (0,1,2),(0,2,3) and
+                        // can share one static quad index buffer across all chunks.
+                        let flip: bool = (ao_v[0u64].to_u32() + ao_v[2u64].to_u32())
+                            < (ao_v[1u64].to_u32() + ao_v[3u64].to_u32())
+                        let k: u64 = 0u64
+                        while k < 4u64 {
+                            let vi: u64 = if flip { (k + 1u64) & 3u64 } else { k }
+                            let lpx = p[vi * 3u64]
+                            let lpy = p[vi * 3u64 + 1u64]
+                            let lpz = p[vi * 3u64 + 2u64]
                             vertices.push(gpu.WorldVertex {
                                 pos: [ox + lpx, oy + lpy, oz + lpz], normal: ni,
-                                flags: base_flags | (ao & gpu.VERTEX_AO_MASK),
+                                flags: base_flags | (ao_v[vi] & gpu.VERTEX_AO_MASK),
                                 uv: [uv[vi * 2u64], uv[vi * 2u64 + 1u64]],
                                 layer: layer, tint: tint_val,
                             })
-                            vi += 1u64
+                            k += 1u64
                         }
-                        // AO diagonal flip: choose the 1-3 diagonal when it connects the darker
-                        // pair so per-vertex AO interpolates without anisotropic artifacts.
-                        // Vertex order/winding/normals stay identical; only triangle indices move.
-                        let flip: bool = (ao_v[0u64].to_u32() + ao_v[2u64].to_u32())
-                            < (ao_v[1u64].to_u32() + ao_v[3u64].to_u32())
-                        if flip {
-                            indices.push(base)
-                            indices.push(base + 1u32)
-                            indices.push(base + 3u32)
-                            indices.push(base + 1u32)
-                            indices.push(base + 2u32)
-                            indices.push(base + 3u32)
-                        } else {
-                            indices.push(base)
-                            indices.push(base + 1u32)
-                            indices.push(base + 2u32)
-                            indices.push(base)
-                            indices.push(base + 2u32)
-                            indices.push(base + 3u32)
-                        }
+                        indices.push(base)
+                        indices.push(base + 1u32)
+                        indices.push(base + 2u32)
+                        indices.push(base)
+                        indices.push(base + 2u32)
+                        indices.push(base + 3u32)
                         quad_count += 1u64
                         if !op_has {
                             op_min_f = qmin_y

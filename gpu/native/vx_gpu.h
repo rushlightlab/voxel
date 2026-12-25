@@ -399,8 +399,12 @@ typedef struct VxFxEmitter {
 #define VX_FX_MAX_PER_EMITTER 1024u
 
 // Mesh table / texture-array table limits (per app).
-#define VX_MAX_MESHES 4096u
+#define VX_MAX_MESHES 8192u
 #define VX_MAX_TEXARRAYS 64u
+// Largest vertex count that uses the shared static canonical quad index buffer (0,1,2,0,2,3
+// per quad). 1M vertices = 262k quads = 1.5M indices = 6 MB, created once at init and shared
+// by every canonical world mesh instead of per-mesh index buffers.
+#define VX_SHARED_QUAD_MAX_VERTS (1u << 20)
 
 // 2D UI vertex (20 bytes, align 4), consumed by the UI PSO input layout:
 //   offset  0: x, y   f32x2            POSITION  R32G32_FLOAT (pixels, origin top-left, +y down)
@@ -484,6 +488,11 @@ bool vx_shadow_draw_mesh(uint64_t handle, uint64_t mesh_id, const float *model16
 /// Ends the shadow pass: transitions the shadow map to PIXEL_SHADER_RESOURCE so the world PSO
 /// can sample it in the main pass. Mark the frame's shadow map valid for vx_scene_begin.
 bool vx_shadow_end(uint64_t handle);
+
+/// Reuses the cached shadow map (from an earlier frame / still) when the caster geometry
+/// (mesh_revision) and `light_view_proj16` are unchanged. Returns true when the caller may skip
+/// vx_shadow_begin/draw_mesh/shadow_end for this frame (the scene shader still samples the map).
+bool vx_shadow_reuse(uint64_t handle, const float *light_view_proj16);
 
 /// Begins a textured 3D scene: starts the render pass if needed (color + depth clear), draws
 /// the sky fullscreen triangle first (depth off, behind the world), then binds the world PSO,

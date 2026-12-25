@@ -131,7 +131,11 @@ Per-chunk draw entries prebuild model matrix + conservative AABB (chunk origin 1
 `MeshBuffers.min_y..max_y` / `trans_min_y..trans_max_y` block Y) at load/remesh; the live
 camera/shadow frustums, still camera frustums and translucent sort order are cached/invalidated
 by region revision + eye (+ pivot Y / lights state), so lights and translucent sorting skip
-unchanged frames. The loaded region is the (2r+1) x (2r+1) chunk square around the camera focus
+unchanged frames. Region meshing/uploads run in 64-chunk waves (`par_map` slice -> upload batch
+-> drop wave `MeshBuffers`), capping transient CPU/staging memory instead of materializing all
+chunks at once (radius 16 peak WS ~2.1 GB -> ~0.54 GB); section cells are `u16` (8 KiB instead of
+16 KiB per non-uniform section), texture baking is parallel (`bake_registry_with_textures_par`),
+and the live sun shadow map is reused while `(mesh_revision, light_vp)` is unchanged. The loaded region is the (2r+1) x (2r+1) chunk square around the camera focus
 chunk (Fly position, else Orbit/Iso pivot; startup pivot = spawn/player or `--center` /
 `--center-chunk`), NOT fixed at 0,0. Streaming re-centers on the focus chunk whenever the active
 view footprint would reach the loaded edge: `camera_view_margin` projects the Iso ortho frame
@@ -163,8 +167,9 @@ identically. The load report adds `world format: Bedrock (...)`, `bedrock index:
 `bedrock region: ...` lines; legacy-terrain chunks are reported as not supported. Studio World
 tab shows `name · Bedrock <version>` plus the shared region stats.
 
-**Minimap (Studio → World).** `app/minimap.blood` builds a square top-down map of the loaded
-region whenever `rs.draw_rev` changes (initial load, streaming reload, clip/material remesh):
+**Minimap (Studio → World).** `app/minimap.blood` builds a square top-down map lazily: only while the Studio World tab is
+visible and the decoded chunk set changed (`rs.region_rev`, bumped on region load/reload — NOT on
+clip/material remeshes, which do not change block data):
 bounds = `chunk_coords` min/max chunks × 16 blocks, edge = `min(span, 320)` px (r4 144 px,
 r8 272 px, r16 320 px, `step` = blocks/px), so north (-Z) is at the top and west (-X) at the
 left. Each pixel samples world XZ at its centre, looks up the chunk (`ChunkSet.chunk_view`) and
@@ -176,9 +181,12 @@ then each block state averages its layers and applies the grass/foliage/water ti
 baked quad has `tintindex >= 0` (`minimap_effective_tint`), palette-tinted states without
 texture layers fall back to a name hash colour; a ±22 % left/up height-difference hillshade adds
 relief. `layer_colors`/`state_colors` live in `RegionState` and survive remeshes that reuse the
-bake. The app loop rebuilds the map and uploads it with `App.set_ui_image` between frames (never
-inside a frame or upload batch), logging `minimap: WxH px (step blocks/px), build N ms, upload
-M ms`. Studio → World shows a **Minimap** section at the top (open by default, 264 px square
+bake. The app loop rebuilds the map (chunk lookup cached across each pixel row, `state_colors`
+air check, nested-loop hillshade) and uploads it with `App.set_ui_image` between frames (never
+inside a frame or upload batch), then drops the CPU RGBA mirror (the overlay only needs the GPU
+texture + w/h), logging `minimap: WxH px (step blocks/px), build N ms, upload M ms`. The second
+overlay batch (markers/frame/hint/coords) is skipped entirely on non-World Studio tabs, and
+`draw_studio` returns the minimap map rect so the overlay never rebuilds the row list. Studio → World shows a **Minimap** section at the top (open by default, 264 px square
 image + hint "Click or drag to move camera" + camera mode + cached camera/focus coords). Drawing
 is three-pass for correct layering: main `UiBatch` (panel/rows) → `App.ui_draw` →
 `App.ui_image_draw` (the live map, drawn immediately) → small reusable overlay `UiBatch` with

@@ -121,6 +121,7 @@ typedef struct VxMesh {
     uint64_t ib_off;
     VxUploadArena *vb_owner;
     VxUploadArena *ib_owner;
+    bool ib_shared;  // ib points at a->world_quad_ib (never released per mesh)
     uint32_t vertex_count;
     uint32_t index_count;
     uint16_t gen;
@@ -383,6 +384,11 @@ typedef struct VxApp {
     ID3D12PipelineState *shadow_pso;
     bool has_shadow;
     bool shadow_in_psr; // map currently in PIXEL_SHADER_RESOURCE (else DEPTH_WRITE)
+    // Static shadow-map cache: valid while mesh_revision and the light view-proj are unchanged.
+    bool shadow_cache_valid;
+    uint64_t shadow_cache_rev;
+    float shadow_cache_vp[16];
+    float shadow_pending_vp[16];
 
     // --- Per-frame scene constants: mapped UPLOAD buffer, VX_SCENE_CB_SLOTS x 512 B ---
     ID3D12Resource *scene_cb;
@@ -417,6 +423,7 @@ typedef struct VxApp {
     uint8_t *ui_vb_mapped;
     uint32_t ui_vb_used[VX_SWAPCHAIN_BUFFERS]; // vertices uploaded into each ring slot this frame
     ID3D12Resource *ui_ib;           // mapped UPLOAD index buffer: quad pattern 0,1,2,0,2,3
+    ID3D12Resource *world_quad_ib;   // shared static canonical world-quad index buffer (VX_SHARED_QUAD_MAX_VERTS/4 quads)
     VxText *text;
 
     // --- Shader-visible CBV/SRV/UAV heap: slot 0 shadow map, slots 1..64 texture arrays, 65 UI ---
@@ -483,6 +490,7 @@ typedef struct VxApp {
     ID3D12PipelineState *pt_denoise_pso;
 
     // --- Resource tables ---
+    uint32_t live_mesh_count; // live VxMesh entries; reaching 0 releases PT caches/targets
     VxMesh meshes[VX_MAX_MESHES];
     VxTexArray texarrays[VX_MAX_TEXARRAYS];
 

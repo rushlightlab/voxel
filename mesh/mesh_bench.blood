@@ -128,7 +128,7 @@ priv fn bm_heights() -> Vec<u32> {
 }
 
 priv fn bm_section(y: i32, heights: [u32], water_level: i32, leaves: bool) -> SectionData {
-    let cells: Vec<u32> = Vec.with_capacity<u32>(4096u64)
+    let cells: Vec<u16> = Vec.with_capacity<u16>(4096u64)
     let ly: u32 = 0u32
     while ly < 16u32 {
         let lz: u32 = 0u32
@@ -148,7 +148,7 @@ priv fn bm_section(y: i32, heights: [u32], water_level: i32, leaves: bool) -> Se
                 } else {
                     0u32
                 }
-                cells.push(sid)
+                cells.push(sid.to_u16())
                 lx += 1u32
             }
             lz += 1u32

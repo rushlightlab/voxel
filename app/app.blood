@@ -2002,6 +2002,9 @@ priv struct RegionState {
     trans_draws: Vec<ChunkDraw>,
     /// Monotonic build revision (region load/remesh): invalidates light sort and translucent sort.
     draw_rev: u64,
+    /// Monotonic block-data revision (bumped only when the decoded chunk set is loaded, not on
+    /// clip/material remeshes) so the minimap rebuilds only when its input actually changed.
+    region_rev: u64,
     /// Fingerprint of the bake-affecting inputs (extra material textures); when unchanged a
     /// remesh reuses the baked table + GPU texture array instead of re-baking/re-uploading.
     bake_fp: u64,
@@ -2091,6 +2094,7 @@ priv fn RegionState.new(pack: mcdata.Pack) -> RegionState needs { std.sys.Fs } {
         opaque_draws: Vec.new<ChunkDraw>(),
         trans_draws: Vec.new<ChunkDraw>(),
         draw_rev: 0u64,
+        region_rev: 0u64,
         bake_fp: 0u64,
         bake_valid: false,
         chunks_loaded: 0u64,
@@ -2360,6 +2364,7 @@ priv fn finish_region_load(
     rules_in: [MaterialRule], clip: ClipRegion,
 ) -> Result<(), str> needs { std.sys.Fs, std.sys.Clock, std.mem.Arena, std.tasks.Tasks, gpu.Vx } {
     rs.rules = resolve_material_rules(rules_in, rs.set, rs.registry)
+    rs.region_rev += 1u64
     build_region_resources(mut rs, app, pack, tint_lookup, pivot, true, clip, false)
 }
 
@@ -2607,7 +2612,7 @@ priv fn build_region_resources(
     if !reuse_bake {
         let t_bake = std.sys.Clock.now()
         let extra = extra_material_textures(rs.rules.view_of())
-        rs.table = mesh.bake_registry_with_textures(pack, rs.registry, extra.view_of())
+        rs.table = mesh.bake_registry_with_textures_par(pack, rs.registry, extra.view_of())
         rs.bake_ms = (std.sys.Clock.now() - t_bake) / 1_000_000u64
         rs.layers = rs.table.textures.layer_count()
         // Minimap colours: per-layer texture averages + per-state tinted colours, computed now
@@ -2667,107 +2672,144 @@ priv fn build_region_resources(
     let table_ov: view mesh.MeshTable = rs.table
     rs.mat_ov = compile_material_overrides(rs.rules.view_of(), table_ov)
 
-    // Parallel chunk meshing: ChunkSet/MeshTable/TintLookup are read-only during meshing.
-    let t_mesh = std.sys.Clock.now()
+    // Parallel chunk meshing + upload in waves: caps transient CPU MeshBuffers and GPU staging to
+    // one 64-chunk wave instead of materializing all 1089 chunk meshes + staging buffers at once
+    // at radius 16 (was ~2 GB of peak working set / commit during upload).
+    let need_tex: bool = !reuse_bake
     let set_view: view mesh.ChunkSet = rs.set
     let table_view: view mesh.MeshTable = rs.table
     let tint_view: view mesh.TintLookup = tint_lookup
     let ov_view: view mesh.MatOverrides = rs.mat_ov
     let mesh_clip: mesh.MeshClip = clip_to_mesh(clip)
-    let chunk_meshes = std.tasks.par_map(
-        rs.chunk_coords.view_of(),
-        |pair: (i32, i32)| -> mesh.MeshBuffers {
-            let (cx, cz) = pair
-            mesh.mesh_chunk_at_clip(set_view, cx, cz, table_view, tint_view, mesh_clip, ov_view)
-        },
-    )
-    rs.mesh_ms = (std.sys.Clock.now() - t_mesh) / 1_000_000u64
-
-    // One batched upload for the texture array (when re-baked) + every non-empty chunk mesh.
-    let need_tex: bool = !reuse_bake
-    let any_mesh: bool = try_scan_meshes(chunk_meshes.view_of())
-    let t_up = std.sys.Clock.now()
-    if need_tex || any_mesh {
+    if need_tex {
+        let t_tx0 = std.sys.Clock.now()
         if !app.upload_begin() {
             let detail: str = gpu.last_error()
             return .Err("upload batch begin failed: ${detail}")
         }
-        if need_tex {
-            match app.texarray_create(mesh.TEX_SIZE, mesh.TEX_SIZE, rs.layers, rs.table.textures.rgba.view_of()) {
-                .Ok(t) => { rs.tex_id = t },
-                .Err(e) => {
-                    let _ = app.upload_end()
-                    let detail: str = match e { .CreateFailed(m) => m, .UploadFailed(m) => m, .StillFailed(m) => m, .LightFailed(m) => m, .StyleFailed(m) => m, .FxFailed(m) => m }
-                    return .Err("texture array upload failed: ${detail}")
-                },
-            }
-        }
-        let mi: u64 = 0u64
-        while mi < chunk_meshes.len() {
-            let (cx, cz) = rs.chunk_coords.view_of()[mi]
-            let mb = chunk_meshes.view_of()[mi]
-            let origin: [f32; 3] = [(cx * 16i32).to_f32(), 0.0f32, (cz * 16i32).to_f32()]
-            let model: [f32; 16] = mat4_translate(origin[0u64], origin[1u64], origin[2u64])
-            let has_opaque: bool = mb.vertices.len() > 0u64 && mb.indices.len() > 0u64
-            let has_trans: bool = mb.translucent_vertices.len() > 0u64
-                && mb.translucent_indices.len() > 0u64
-            if has_opaque || has_trans {
-                rs.chunks_meshed += 1u64
-            }
-            if has_opaque {
-                match app.mesh_upload(mb.vertices.view_of(), mb.indices.view_of()) {
-                    .Ok(id) => {
-                        let (mn, mx) = chunk_aabb_from_y(origin, mb.min_y, mb.max_y)
-                        rs.opaque_draws.push(ChunkDraw {
-                            mesh: id, origin: origin, model: model, min: mn, max: mx,
-                        })
-                        rs.quads += mb.quads
-                        rs.verts += mb.vertices.len()
-                        rs.indices += mb.indices.len()
-                    },
-                    .Err(e) => {
-                        let _ = app.upload_end()
-                        let detail: str = match e { .CreateFailed(m) => m, .UploadFailed(m) => m, .StillFailed(m) => m, .LightFailed(m) => m, .StyleFailed(m) => m, .FxFailed(m) => m }
-                        cleanup_draws(app, rs.opaque_draws, rs.trans_draws, rs.tex_id, need_tex)
-                        rs.opaque_draws.clear()
-                        rs.trans_draws.clear()
-                        if need_tex { rs.tex_id = gpu.TexArrayId { raw: 0u64 } }
-                        return .Err("chunk mesh upload failed: ${detail}")
-                    },
-                }
-            }
-            if has_trans {
-                match app.mesh_upload(mb.translucent_vertices.view_of(), mb.translucent_indices.view_of()) {
-                    .Ok(id) => {
-                        let (mn, mx) = chunk_aabb_from_y(origin, mb.trans_min_y, mb.trans_max_y)
-                        rs.trans_draws.push(ChunkDraw {
-                            mesh: id, origin: origin, model: model, min: mn, max: mx,
-                        })
-                        rs.trans_quads += mb.translucent_quads
-                        rs.trans_verts += mb.translucent_vertices.len()
-                    },
-                    .Err(e) => {
-                        let _ = app.upload_end()
-                        let detail: str = match e { .CreateFailed(m) => m, .UploadFailed(m) => m, .StillFailed(m) => m, .LightFailed(m) => m, .StyleFailed(m) => m, .FxFailed(m) => m }
-                        cleanup_draws(app, rs.opaque_draws, rs.trans_draws, rs.tex_id, need_tex)
-                        rs.opaque_draws.clear()
-                        rs.trans_draws.clear()
-                        if need_tex { rs.tex_id = gpu.TexArrayId { raw: 0u64 } }
-                        return .Err("chunk translucent mesh upload failed: ${detail}")
-                    },
-                }
-            }
-            mi += 1u64
+        match app.texarray_create(mesh.TEX_SIZE, mesh.TEX_SIZE, rs.layers, rs.table.textures.rgba.view_of()) {
+            .Ok(t) => { rs.tex_id = t },
+            .Err(e) => {
+                let _ = app.upload_end()
+                let detail: str = match e { .CreateFailed(m) => m, .UploadFailed(m) => m, .StillFailed(m) => m, .LightFailed(m) => m, .StyleFailed(m) => m, .FxFailed(m) => m }
+                return .Err("texture array upload failed: ${detail}")
+            },
         }
         if !app.upload_end() {
             let detail: str = gpu.last_error()
-            cleanup_draws(app, rs.opaque_draws, rs.trans_draws, rs.tex_id, need_tex)
+            cleanup_draws(app, rs.opaque_draws, rs.trans_draws, rs.tex_id, true)
             rs.opaque_draws.clear()
             rs.trans_draws.clear()
-            if need_tex { rs.tex_id = gpu.TexArrayId { raw: 0u64 } }
+            rs.tex_id = gpu.TexArrayId { raw: 0u64 }
             return .Err("upload batch end failed: ${detail}")
         }
-        rs.upload_ms += (std.sys.Clock.now() - t_up) / 1_000_000u64
+        rs.upload_ms += (std.sys.Clock.now() - t_tx0) / 1_000_000u64
+    }
+    let wave_n: u64 = 64u64
+    let total_chunks: u64 = rs.chunk_coords.len()
+    let wstart: u64 = 0u64
+    while wstart < total_chunks {
+        let wend: u64 = if wstart + wave_n < total_chunks { wstart + wave_n } else { total_chunks }
+        let wave_coords = rs.chunk_coords.view_of()[wstart..wend]
+        let t_mesh = std.sys.Clock.now()
+        let chunk_meshes = std.tasks.par_map(
+            wave_coords,
+            |pair: (i32, i32)| -> mesh.MeshBuffers {
+                let (cx, cz) = pair
+                mesh.mesh_chunk_at_clip(set_view, cx, cz, table_view, tint_view, mesh_clip, ov_view)
+            },
+        )
+        rs.mesh_ms += (std.sys.Clock.now() - t_mesh) / 1_000_000u64
+        if try_scan_meshes(chunk_meshes.view_of()) {
+            let t_up = std.sys.Clock.now()
+            if !app.upload_begin() {
+                let detail: str = gpu.last_error()
+                cleanup_draws(app, rs.opaque_draws, rs.trans_draws, rs.tex_id, need_tex)
+                rs.opaque_draws.clear()
+                rs.trans_draws.clear()
+                if need_tex {
+                    rs.tex_id = gpu.TexArrayId { raw: 0u64 }
+                    rs.bake_valid = false
+                }
+                return .Err("upload batch begin failed: ${detail}")
+            }
+            let mi: u64 = 0u64
+            while mi < chunk_meshes.len() {
+                let (cx, cz) = wave_coords[mi]
+                let mb = chunk_meshes.view_of()[mi]
+                let origin: [f32; 3] = [(cx * 16i32).to_f32(), 0.0f32, (cz * 16i32).to_f32()]
+                let model: [f32; 16] = mat4_translate(origin[0u64], origin[1u64], origin[2u64])
+                let has_opaque: bool = mb.vertices.len() > 0u64 && mb.indices.len() > 0u64
+                let has_trans: bool = mb.translucent_vertices.len() > 0u64
+                    && mb.translucent_indices.len() > 0u64
+                if has_opaque || has_trans {
+                    rs.chunks_meshed += 1u64
+                }
+                if has_opaque {
+                    match app.mesh_upload(mb.vertices.view_of(), mb.indices.view_of()) {
+                        .Ok(id) => {
+                            let (mn, mx) = chunk_aabb_from_y(origin, mb.min_y, mb.max_y)
+                            rs.opaque_draws.push(ChunkDraw {
+                                mesh: id, origin: origin, model: model, min: mn, max: mx,
+                            })
+                            rs.quads += mb.quads
+                            rs.verts += mb.vertices.len()
+                            rs.indices += mb.indices.len()
+                        },
+                        .Err(e) => {
+                            let _ = app.upload_end()
+                            let detail: str = match e { .CreateFailed(m) => m, .UploadFailed(m) => m, .StillFailed(m) => m, .LightFailed(m) => m, .StyleFailed(m) => m, .FxFailed(m) => m }
+                            cleanup_draws(app, rs.opaque_draws, rs.trans_draws, rs.tex_id, need_tex)
+                            rs.opaque_draws.clear()
+                            rs.trans_draws.clear()
+                            if need_tex {
+                                rs.tex_id = gpu.TexArrayId { raw: 0u64 }
+                                rs.bake_valid = false
+                            }
+                            return .Err("chunk mesh upload failed: ${detail}")
+                        },
+                    }
+                }
+                if has_trans {
+                    match app.mesh_upload(mb.translucent_vertices.view_of(), mb.translucent_indices.view_of()) {
+                        .Ok(id) => {
+                            let (mn, mx) = chunk_aabb_from_y(origin, mb.trans_min_y, mb.trans_max_y)
+                            rs.trans_draws.push(ChunkDraw {
+                                mesh: id, origin: origin, model: model, min: mn, max: mx,
+                            })
+                            rs.trans_quads += mb.translucent_quads
+                            rs.trans_verts += mb.translucent_vertices.len()
+                        },
+                        .Err(e) => {
+                            let _ = app.upload_end()
+                            let detail: str = match e { .CreateFailed(m) => m, .UploadFailed(m) => m, .StillFailed(m) => m, .LightFailed(m) => m, .StyleFailed(m) => m, .FxFailed(m) => m }
+                            cleanup_draws(app, rs.opaque_draws, rs.trans_draws, rs.tex_id, need_tex)
+                            rs.opaque_draws.clear()
+                            rs.trans_draws.clear()
+                            if need_tex {
+                                rs.tex_id = gpu.TexArrayId { raw: 0u64 }
+                                rs.bake_valid = false
+                            }
+                            return .Err("chunk translucent mesh upload failed: ${detail}")
+                        },
+                    }
+                }
+                mi += 1u64
+            }
+            if !app.upload_end() {
+                let detail: str = gpu.last_error()
+                cleanup_draws(app, rs.opaque_draws, rs.trans_draws, rs.tex_id, need_tex)
+                rs.opaque_draws.clear()
+                rs.trans_draws.clear()
+                if need_tex {
+                    rs.tex_id = gpu.TexArrayId { raw: 0u64 }
+                    rs.bake_valid = false
+                }
+                return .Err("upload batch end failed: ${detail}")
+            }
+            rs.upload_ms += (std.sys.Clock.now() - t_up) / 1_000_000u64
+        }
+        wstart = wend
     }
     if need_tex {
         // CPU texture bytes are no longer needed once the texture array lives on the GPU
@@ -6792,11 +6834,13 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             }
             if !running { break }
         }
-        // Minimap: rebuild the top-down region map whenever the region changed
-        // (initial load, streaming reload, clip/material remesh all bump `rs.draw_rev`) and
-        // upload it as the live UI image between frames (never inside a frame or an open upload
-        // batch - both are closed here). The map itself is drawn later in the Studio World tab.
-        if world_mode && rs.draw_rev != map_rev {
+        // Minimap: lazy rebuild of the top-down region map only while the Studio World tab is
+        // visible and the decoded chunk set changed (`rs.region_rev`, not clip/material remesh
+        // revisions). Upload it as the live UI image between frames (never inside a frame or an
+        // open upload batch), then release the CPU RGBA mirror (400 KiB at 320x320): the overlay
+        // uses the GPU texture + w/h, not bytes in RAM.
+        let minimap_visible: bool = q.studio && (q.studio_tab % STUDIO_TAB_COUNT) == 0u64
+        if world_mode && minimap_visible && rs.region_rev != map_rev {
             let t_mm0 = std.sys.Clock.now()
             let mm: Minimap = minimap_build(
                 rs.set, rs.table, rs.chunk_coords.view_of(), rs.state_colors.view_of(),
@@ -6810,7 +6854,12 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 mm_upload_ms = (std.sys.Clock.now() - t_mu0) / 1_000_000u64
             }
             q.minimap = mm
-            map_rev = rs.draw_rev
+            if mm_ok {
+                q.minimap.pixels = Vec.new<u8>()
+            } else if q.minimap.valid {
+                q.minimap.valid = false
+            }
+            map_rev = rs.region_rev
             if q.minimap.valid {
                 let mm_line: str = "minimap: ${q.minimap.w}x${q.minimap.h} px (${q.minimap.step} blocks/px), build ${mm_build_ms} ms, upload ${mm_upload_ms} ms\n"
                 let _ = write_out(mm_line)
@@ -6855,37 +6904,41 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
 
             let draw_ok: bool = true
             let cam_f: Frustum = frustum_from_vp(view_proj)
-            let shadow_f: Frustum = frustum_from_vp(light_vp)
             // Pass 1: depth-only shadow map (all chunk meshes cast; skip chunks outside the ortho
-            // shadow frustum).
+            // shadow frustum). Skip the entire pass when the cached map is still valid (static
+            // sun / orbit / pan / UI frames): the map only depends on casters + light_vp.
             if has_shadows {
-                if !app.shadow_begin(light_vp) {
-                    fail_msg = gpu.last_error()
-                    exit_code = 3u8
-                    break
-                }
-                let si: u64 = 0u64
-                while si < rs.opaque_draws.len() {
-                    let d = rs.opaque_draws.view_of()[si]
-                    if !frustum_intersects_aabb(shadow_f, d.min[0u64], d.min[1u64], d.min[2u64], d.max[0u64], d.max[1u64], d.max[2u64]) {
-                        si += 1u64
-                        continue
-                    }
-                    if !app.shadow_draw_mesh(d.mesh, d.model) {
+                let shadow_reused: bool = app.shadow_reuse(light_vp)
+                if !shadow_reused {
+                    let shadow_f: Frustum = frustum_from_vp(light_vp)
+                    if !app.shadow_begin(light_vp) {
                         fail_msg = gpu.last_error()
                         exit_code = 3u8
-                        draw_ok = false
                         break
                     }
-                    si += 1u64
-                }
-                if !draw_ok { break }
-                // Translucent meshes (water/glass/ice) are not shadow casters: water must not
-                // shadow its own surface and glass should not cast solid-quad shadows.
-                if !app.shadow_end() {
-                    fail_msg = gpu.last_error()
-                    exit_code = 3u8
-                    break
+                    let si: u64 = 0u64
+                    while si < rs.opaque_draws.len() {
+                        let d = rs.opaque_draws.view_of()[si]
+                        if !frustum_intersects_aabb(shadow_f, d.min[0u64], d.min[1u64], d.min[2u64], d.max[0u64], d.max[1u64], d.max[2u64]) {
+                            si += 1u64
+                            continue
+                        }
+                        if !app.shadow_draw_mesh(d.mesh, d.model) {
+                            fail_msg = gpu.last_error()
+                            exit_code = 3u8
+                            draw_ok = false
+                            break
+                        }
+                        si += 1u64
+                    }
+                    if !draw_ok { break }
+                    // Translucent meshes (water/glass/ice) are not shadow casters: water must not
+                    // shadow its own surface and glass should not cast solid-quad shadows.
+                    if !app.shadow_end() {
+                        fail_msg = gpu.last_error()
+                        exit_code = 3u8
+                        break
+                    }
                 }
             }
             // Emissive local lights: pick the nearest 64 candidates to the current camera and
@@ -7025,11 +7078,14 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 ui_batch.clear()
                 let theme: Theme = theme_for(resolve_theme_name(q.appearance, q.system_light))
                 if q.studio {
-                    draw_studio(app, theme, mut ui_batch, mut q, lo, status_left, "Auto quality: High", studio_info)
+                    let mm_rect: Rect = draw_studio(app, theme, mut ui_batch, mut q, lo, status_left, "Auto quality: High", studio_info)
                     let _ = app.ui_draw(ui_batch)
                     // Minimap overlay pass: live map image (ui_image_draw) between the main UI
-                    // batch and the small markers/frame/hint/coords batch.
-                    draw_studio_minimap_overlay(app, theme, mut ui_overlay_batch, mut q, lo)
+                    // batch and the small markers/frame/hint/coords batch. draw_studio returns the
+                    // minimap row's map rect (zero on other tabs), so no second row build is needed.
+                    if mm_rect.w > 0.0f32 {
+                        draw_studio_minimap_overlay(app, theme, mut ui_overlay_batch, mut q, mm_rect)
+                    }
                 } else {
                     draw_quick(app, theme, mut ui_batch, q, lo, status_left, "Auto quality: High")
                     let _ = app.ui_draw(ui_batch)

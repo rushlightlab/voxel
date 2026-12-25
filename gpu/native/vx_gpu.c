@@ -175,6 +175,10 @@ static bool overlay_make_dummy(VxApp *a);
 static bool ui_image_make_dummy(VxApp *a);
 static void barrier_transition(ID3D12GraphicsCommandList *cmd, ID3D12Resource *res, D3D12_RESOURCE_STATES before,
                                D3D12_RESOURCE_STATES after);
+static void pt_cache_release(VxApp *a);
+static void pt_targets_release(VxApp *a);
+static bool upload_begin(VxApp *a);
+static bool upload_end(VxApp *a);
 
 #define COM_RELEASE(p)                                                                                                 \
     do {                                                                                                               \
@@ -1630,18 +1634,33 @@ static bool create_ui_resources(VxApp *a) {
     }
     a->ui_vb_mapped = (uint8_t *)mapped;
 
-    // Shared quad index pattern 0,1,2, 0,2,3 repeated up to VX_MAX_UI_VERTICES / 4 quads.
+    // Shared quad index pattern 0,1,2, 0,2,3 repeated up to VX_MAX_UI_VERTICES / 4 quads,
+    // plus the shared canonical world-quad index buffer (VX_SHARED_QUAD_MAX_VERTS / 4 quads).
+    // Both live in DEFAULT GPU VRAM (uploaded once at init via temporary staging buffers) so
+    // GPU index fetches never traverse PCIe/system RAM.
     size_t quad_cap = (size_t)VX_MAX_UI_VERTICES / 4u;
     size_t ib_bytes = quad_cap * 6u * sizeof(uint32_t);
-    a->ui_ib = create_buffer_resource(a->device, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ,
+    size_t wquad_cap = (size_t)VX_SHARED_QUAD_MAX_VERTS / 4u;
+    size_t wib_bytes = wquad_cap * 6u * sizeof(uint32_t);
+    ID3D12Resource *ui_ib_up = create_buffer_resource(a->device, D3D12_HEAP_TYPE_UPLOAD,
+                                                      D3D12_RESOURCE_STATE_GENERIC_READ, (uint64_t)ib_bytes);
+    ID3D12Resource *wib_up = create_buffer_resource(a->device, D3D12_HEAP_TYPE_UPLOAD,
+                                                    D3D12_RESOURCE_STATE_GENERIC_READ, (uint64_t)wib_bytes);
+    a->ui_ib = create_buffer_resource(a->device, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON,
                                       (uint64_t)ib_bytes);
-    if (!a->ui_ib) {
-        vx_set_error("UI index buffer allocation failed");
+    a->world_quad_ib = create_buffer_resource(a->device, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON,
+                                              (uint64_t)wib_bytes);
+    if (!ui_ib_up || !wib_up || !a->ui_ib || !a->world_quad_ib) {
+        COM_RELEASE(ui_ib_up);
+        COM_RELEASE(wib_up);
+        vx_set_error("static index buffer allocation failed");
         goto fail;
     }
     mapped = NULL;
-    if (FAILED(ID3D12Resource_Map(a->ui_ib, 0u, NULL, &mapped)) || !mapped) {
-        vx_set_error("UI index buffer map failed");
+    if (FAILED(ID3D12Resource_Map(ui_ib_up, 0u, NULL, &mapped)) || !mapped) {
+        COM_RELEASE(ui_ib_up);
+        COM_RELEASE(wib_up);
+        vx_set_error("UI index buffer staging map failed");
         goto fail;
     }
     uint32_t *idx = (uint32_t *)mapped;
@@ -1654,7 +1673,54 @@ static bool create_ui_resources(VxApp *a) {
         idx[q * 6u + 4u] = base + 2u;
         idx[q * 6u + 5u] = base + 3u;
     }
-    ID3D12Resource_Unmap(a->ui_ib, 0u, NULL);
+    ID3D12Resource_Unmap(ui_ib_up, 0u, NULL);
+
+    mapped = NULL;
+    if (FAILED(ID3D12Resource_Map(wib_up, 0u, NULL, &mapped)) || !mapped) {
+        COM_RELEASE(ui_ib_up);
+        COM_RELEASE(wib_up);
+        vx_set_error("shared world quad index buffer staging map failed");
+        goto fail;
+    }
+    idx = (uint32_t *)mapped;
+    for (size_t q = 0u; q < wquad_cap; q++) {
+        uint32_t base = (uint32_t)(q * 4u);
+        idx[q * 6u + 0u] = base;
+        idx[q * 6u + 1u] = base + 1u;
+        idx[q * 6u + 2u] = base + 2u;
+        idx[q * 6u + 3u] = base;
+        idx[q * 6u + 4u] = base + 2u;
+        idx[q * 6u + 5u] = base + 3u;
+    }
+    ID3D12Resource_Unmap(wib_up, 0u, NULL);
+
+    if (!upload_begin(a)) {
+        COM_RELEASE(ui_ib_up);
+        COM_RELEASE(wib_up);
+        goto fail;
+    }
+    ID3D12GraphicsCommandList_CopyBufferRegion(a->upload_cmd, a->ui_ib, 0u, ui_ib_up, 0u, (UINT64)ib_bytes);
+    ID3D12GraphicsCommandList_CopyBufferRegion(a->upload_cmd, a->world_quad_ib, 0u, wib_up, 0u, (UINT64)wib_bytes);
+    D3D12_RESOURCE_BARRIER ib_bars[2];
+    memset(ib_bars, 0, sizeof(ib_bars));
+    ib_bars[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    ib_bars[0].Transition.pResource = a->ui_ib;
+    ib_bars[0].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    ib_bars[0].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+    ib_bars[0].Transition.StateAfter = D3D12_RESOURCE_STATE_INDEX_BUFFER;
+    ib_bars[1].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    ib_bars[1].Transition.pResource = a->world_quad_ib;
+    ib_bars[1].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    ib_bars[1].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+    ib_bars[1].Transition.StateAfter = D3D12_RESOURCE_STATE_INDEX_BUFFER;
+    ID3D12GraphicsCommandList_ResourceBarrier(a->upload_cmd, 2u, ib_bars);
+    bool ib_ok = upload_end(a);
+    COM_RELEASE(ui_ib_up);
+    COM_RELEASE(wib_up);
+    if (!ib_ok) {
+        vx_set_error("static index buffer upload failed");
+        goto fail;
+    }
 
     a->text = vx_text_create(a->ui_atlas_cpu);
     if (!a->text) {
@@ -1668,6 +1734,7 @@ fail:
         vx_text_destroy(a->text);
         a->text = NULL;
     }
+    COM_RELEASE(a->world_quad_ib);
     COM_RELEASE(a->ui_ib);
     if (a->ui_vb && a->ui_vb_mapped) {
         ID3D12Resource_Unmap(a->ui_vb, 0u, NULL);
@@ -2735,7 +2802,7 @@ static bool init_gpu(VxApp *a, int32_t adapter_index, uint32_t flags) {
 
     IDXGISwapChain2 *sc2 = NULL;
     if (SUCCEEDED(IDXGISwapChain3_QueryInterface(a->swapchain, &IID_IDXGISwapChain2, (void **)&sc2)) && sc2) {
-        (void)IDXGISwapChain2_SetMaximumFrameLatency(sc2, 1u);
+        (void)IDXGISwapChain2_SetMaximumFrameLatency(sc2, 2u);
         a->frame_waitable = IDXGISwapChain2_GetFrameLatencyWaitableObject(sc2);
         COM_RELEASE(sc2);
     }
@@ -3498,7 +3565,7 @@ static ID3D12Resource *create_buffer_resource(ID3D12Device *dev, D3D12_HEAP_TYPE
 static uint64_t mesh_commit_entry(VxApp *a, uint32_t slot, ID3D12Resource *vb, uint64_t vb_off,
                                   VxUploadArena *vb_owner, ID3D12Resource *ib, uint64_t ib_off,
                                   VxUploadArena *ib_owner, uint32_t vertex_count, uint32_t index_count,
-                                  const float center[3], bool pt_opaque) {
+                                  const float center[3], bool pt_opaque, bool ib_shared) {
     VxMesh *m = &a->meshes[slot];
     m->gen = (uint16_t)((m->gen + 1u) & 0xFFFFu);
     if (m->gen == 0u) m->gen = 1u;
@@ -3508,6 +3575,7 @@ static uint64_t mesh_commit_entry(VxApp *a, uint32_t slot, ID3D12Resource *vb, u
     m->ib_off = ib_off;
     m->vb_owner = vb_owner;
     m->ib_owner = ib_owner;
+    m->ib_shared = ib_shared;
     m->vertex_count = vertex_count;
     m->index_count = index_count;
     m->pt_opaque = pt_opaque;
@@ -3515,6 +3583,7 @@ static uint64_t mesh_commit_entry(VxApp *a, uint32_t slot, ID3D12Resource *vb, u
     m->center[1] = center[1];
     m->center[2] = center[2];
     m->alive = true;
+    a->live_mesh_count++;
     a->mesh_revision++; // invalidates the DXR path-trace unified geometry cache
     return res_id_make(slot, m->gen);
 }
@@ -3553,6 +3622,19 @@ uint64_t vx_mesh_upload(uint64_t handle, const VxWorldVertex *vertices, size_t v
         vx_set_error("vx_mesh_upload: mesh table full (max %u live meshes)", VX_MAX_MESHES);
         return 0u;
     }
+
+    // Canonical quad indices (0,1,2,0,2,3 per vertex quad) can share the static world quad IB.
+    bool canonical = vertex_count <= (size_t)VX_SHARED_QUAD_MAX_VERTS && (vertex_count % 4u) == 0u
+                     && index_count == (vertex_count / 4u) * 6u && a->world_quad_ib != NULL;
+    if (canonical) {
+        for (size_t q = 0u; canonical && q < vertex_count / 4u; q++) {
+            uint32_t b = (uint32_t)(q * 4u);
+            canonical = indices[q * 6u + 0u] == b && indices[q * 6u + 1u] == b + 1u
+                        && indices[q * 6u + 2u] == b + 2u && indices[q * 6u + 3u] == b
+                        && indices[q * 6u + 4u] == b + 2u && indices[q * 6u + 5u] == b + 3u;
+        }
+    }
+    bool use_shared = canonical;
 
     uint64_t vb_bytes = (uint64_t)vertex_count * sizeof(VxWorldVertex);
     uint64_t ib_bytes = (uint64_t)index_count * sizeof(uint32_t);
@@ -3594,6 +3676,19 @@ uint64_t vx_mesh_upload(uint64_t handle, const VxWorldVertex *vertices, size_t v
         uint8_t *sib_ptr = NULL;
         uint64_t svb_off = 0u;
         uint64_t sib_off = 0u;
+        if (use_shared) {
+            // Canonical quads: upload only the vertex stream; all chunks share world_quad_ib.
+            if (!batch_staging_reserve(a, vb_alloc, &svb, &svb_ptr, &svb_off)) return 0u;
+            VxUploadArena *va = NULL;
+            uint64_t voff = 0u;
+            if (!arena_reserve(a, &a->batch_cur_vb_arena, false, vb_alloc, &va, &voff)) return 0u;
+            wc_memcpy(svb_ptr, vertices, (size_t)vb_bytes);
+            ID3D12GraphicsCommandList_CopyBufferRegion(a->upload_cmd, va->res, voff, svb, svb_off, vb_bytes);
+            va->need_transition = true;
+            va->refs++;
+            return mesh_commit_entry(a, slot, va->res, voff, va, a->world_quad_ib, 0u, NULL,
+                                     (uint32_t)vertex_count, (uint32_t)index_count, center, pt_opaque, true);
+        }
         if (!batch_staging_reserve(a, vb_alloc, &svb, &svb_ptr, &svb_off) ||
             !batch_staging_reserve(a, ib_alloc, &sib, &sib_ptr, &sib_off)) {
             return 0u;
@@ -3626,7 +3721,7 @@ uint64_t vx_mesh_upload(uint64_t handle, const VxWorldVertex *vertices, size_t v
         va->refs++;
         ia->refs++;
         return mesh_commit_entry(a, slot, va->res, voff, va, ia->res, ioff, ia,
-                                 (uint32_t)vertex_count, (uint32_t)index_count, center, pt_opaque);
+                                 (uint32_t)vertex_count, (uint32_t)index_count, center, pt_opaque, false);
     }
 
     // Non-batched path: standalone per-mesh DEFAULT buffers + dedicated UPLOAD staging, executed
@@ -3707,7 +3802,7 @@ uint64_t vx_mesh_upload(uint64_t handle, const VxWorldVertex *vertices, size_t v
         return 0u;
     }
     return mesh_commit_entry(a, slot, vb, 0u, NULL, ib, 0u, NULL, (uint32_t)vertex_count,
-                             (uint32_t)index_count, center, pt_opaque);
+                             (uint32_t)index_count, center, pt_opaque, false);
 }
 
 bool vx_mesh_destroy(uint64_t handle, uint64_t mesh_id) {
@@ -3729,7 +3824,9 @@ bool vx_mesh_destroy(uint64_t handle, uint64_t mesh_id) {
     } else {
         COM_RELEASE(m->vb);
     }
-    if (m->ib_owner) {
+    if (m->ib_shared) {
+        m->ib = NULL; // world_quad_ib is shared and released with the app
+    } else if (m->ib_owner) {
         arena_drop_ref(a, m->ib_owner);
     } else {
         COM_RELEASE(m->ib);
@@ -3740,11 +3837,19 @@ bool vx_mesh_destroy(uint64_t handle, uint64_t mesh_id) {
     m->ib_off = 0u;
     m->vb_owner = NULL;
     m->ib_owner = NULL;
+    m->ib_shared = false;
     m->vertex_count = 0u;
     m->index_count = 0u;
     m->pt_opaque = true;
     m->alive = false;
+    if (a->live_mesh_count > 0u) a->live_mesh_count--;
     a->mesh_revision++; // invalidates the DXR path-trace unified geometry cache
+    // World unload / remesh / region switch destroys every mesh: release the large DXR caches and
+    // per-still targets so VRAM (e.g. 5x RGBA32F 4K PT targets) is not retained between worlds.
+    if (a->live_mesh_count == 0u) {
+        pt_cache_release(a);
+        pt_targets_release(a);
+    }
     return true;
 }
 
@@ -4632,7 +4737,7 @@ static void release_app(VxApp *a) {
         } else {
             COM_RELEASE(m->vb);
         }
-        if (m->ib_owner) {
+        if (m->ib_shared || m->ib_owner) {
             m->ib = NULL;
         } else {
             COM_RELEASE(m->ib);
@@ -4641,6 +4746,7 @@ static void release_app(VxApp *a) {
         m->ib_off = 0u;
         m->vb_owner = NULL;
         m->ib_owner = NULL;
+        m->ib_shared = false;
         m->alive = false;
     }
     {
@@ -4741,6 +4847,7 @@ static void release_app(VxApp *a) {
     }
     COM_RELEASE(a->ui_vb);
     COM_RELEASE(a->ui_ib);
+    COM_RELEASE(a->world_quad_ib);
     COM_RELEASE(a->ui_pso);
     COM_RELEASE(a->ui_root_sig);
     COM_RELEASE(a->ui_image_pso);
@@ -5442,6 +5549,7 @@ bool vx_shadow_begin(uint64_t handle, const float *light_view_proj16) {
 
     ID3D12GraphicsCommandList *cmd = a->cmd;
     a->world_bound_mode = 0u; // shadow PSO/root signature
+    a->shadow_cache_valid = false;
     if (a->shadow_in_psr) {
         barrier_transition(cmd, a->shadow_map, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
                            D3D12_RESOURCE_STATE_DEPTH_WRITE);
@@ -5470,7 +5578,29 @@ bool vx_shadow_begin(uint64_t handle, const float *light_view_proj16) {
     ID3D12GraphicsCommandList_SetGraphicsRootSignature(cmd, a->shadow_root_sig);
     ID3D12GraphicsCommandList_SetGraphicsRoot32BitConstants(cmd, 0u, VX_SHADOW_LIGHT_DWORDS, light_view_proj16, 0u);
     ID3D12GraphicsCommandList_IASetPrimitiveTopology(cmd, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    memcpy(a->shadow_pending_vp, light_view_proj16, 16u * sizeof(float));
     a->shadow_active = true;
+    return true;
+}
+
+// Reuses the shadow map rendered by an earlier frame when the caster geometry (mesh_revision)
+// and the light view-projection are unchanged. The map is left in PIXEL_SHADER_RESOURCE state
+// by vx_shadow_end, so the world shader can sample it immediately and the whole 1089-chunk
+// shadow rasterization pass is skipped (static sun / orbit / pan / UI frames).
+bool vx_shadow_reuse(uint64_t handle, const float *light_view_proj16) {
+    g_last_error[0] = '\0';
+    VxApp *a = app_from_handle(handle);
+    if (!a || !a->in_frame || !a->cmd) {
+        vx_set_error("vx_shadow_reuse: no frame is open");
+        return false;
+    }
+    if (!a->has_shadow || !a->shadow_map || !light_view_proj16) return false;
+    if (a->frame_pass_started || a->scene_pass_started || a->overlay_pass_started) return false;
+    if (a->shadow_active) return false;
+    if (!a->shadow_cache_valid || a->shadow_cache_rev != a->mesh_revision) return false;
+    if (!a->shadow_in_psr) return false;
+    if (memcmp(a->shadow_cache_vp, light_view_proj16, 16u * sizeof(float)) != 0) return false;
+    a->frame_shadow_valid = true;
     return true;
 }
 
@@ -5529,6 +5659,9 @@ bool vx_shadow_end(uint64_t handle) {
                            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
         a->shadow_in_psr = true;
     }
+    memcpy(a->shadow_cache_vp, a->shadow_pending_vp, 16u * sizeof(float));
+    a->shadow_cache_rev = a->mesh_revision;
+    a->shadow_cache_valid = true;
     a->frame_shadow_valid = true;
     return true;
 }
@@ -6798,7 +6931,8 @@ static bool pt_targets_ensure_as(VxApp *a, uint64_t tlas_bytes, uint64_t scratch
     if (!t->scratch || t->scratch_cap < scratch_bytes) {
         COM_RELEASE(t->scratch);
         uint64_t sz = scratch_bytes > 256u ? scratch_bytes : 256u;
-        t->scratch = create_buffer_resource(a->device, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, sz);
+        // D3D12 requires acceleration-structure scratch buffers to carry ALLOW_UNORDERED_ACCESS.
+        t->scratch = pt_create_uav_buffer(a, sz, D3D12_RESOURCE_STATE_COMMON, "BLAS/TLAS scratch");
         t->scratch_cap = t->scratch ? scratch_bytes : 0u;
         if (!t->scratch) return false;
     }
@@ -7985,6 +8119,8 @@ uint64_t vx_still_render(uint64_t handle, uint64_t tex_id, uint32_t width, uint3
                         if (!vx_shadow_draw_mesh(handle, opaque[i].mesh_id, opaque[i].model)) ok = false;
                     }
                     if (ok && !vx_shadow_end(handle)) ok = false;
+                    // Stills may render a custom/culled draw subset; never reuse their map in live frames.
+                    a->shadow_cache_valid = false;
                 }
                 // 2. HDR scene: opaque meshes then Early-Z sky (drawn by ensure_sky_drawn after
                 //    the opaque list, before any translucent/copy/post step).

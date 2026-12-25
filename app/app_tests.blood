@@ -1413,11 +1413,11 @@ test "collect_emissive_candidates: block centers, spec scaling and type counts" 
     let torch_id = registry.intern("minecraft:torch", Vec.new<mcdata.Property>())
     let lantern_id = registry.intern("minecraft:lantern", Vec.new<mcdata.Property>())
     let stone_id = registry.intern("minecraft:stone", Vec.new<mcdata.Property>())
-    let cells: Vec<u32> = Vec.filled(4096u64, air_id)
+    let cells: Vec<u16> = Vec.filled(4096u64, air_id.to_u16())
     let cv = cells.slice_mut(0u64, 4096u64)
-    cv[0u64] = torch_id // (0, 0, 0)
-    cv[258u64] = lantern_id // (2, 1, 0)
-    cv[5u64] = stone_id
+    cv[0u64] = torch_id.to_u16() // (0, 0, 0)
+    cv[258u64] = lantern_id.to_u16() // (2, 1, 0)
+    cv[5u64] = stone_id.to_u16()
     let sec = mesh.SectionData {
         y: 0i32, uniform: false, uniform_state: air_id, cells: cells,
         biome_palette: Vec.new<str>(), biome_uniform: true, biome_cells: Vec.new<u16>(),
@@ -1577,19 +1577,19 @@ test "scan_water_metal: water level, water/metal block counts" {
     let gold_id = registry.intern("minecraft:gold_block", Vec.new<mcdata.Property>())
     let copper_id = registry.intern("minecraft:copper_block", Vec.new<mcdata.Property>())
     let snow_id = registry.intern("minecraft:snow_block", Vec.new<mcdata.Property>())
-    let cells0: Vec<u32> = Vec.filled(4096u64, air_id)
+    let cells0: Vec<u16> = Vec.filled(4096u64, air_id.to_u16())
     let c0 = cells0.slice_mut(0u64, 4096u64)
-    c0[0u64] = water_id // local (0,0,0): world y 0, top 1
-    c0[5u64] = gold_id
-    c0[10u64] = snow_id
+    c0[0u64] = water_id.to_u16() // local (0,0,0): world y 0, top 1
+    c0[5u64] = gold_id.to_u16()
+    c0[10u64] = snow_id.to_u16()
     let sec0 = mesh.SectionData {
         y: 0i32, uniform: false, uniform_state: air_id, cells: cells0,
         biome_palette: Vec.new<str>(), biome_uniform: true, biome_cells: Vec.new<u16>(),
     }
-    let cells3: Vec<u32> = Vec.filled(4096u64, air_id)
+    let cells3: Vec<u16> = Vec.filled(4096u64, air_id.to_u16())
     let c3 = cells3.slice_mut(0u64, 4096u64)
-    c3[2u64 * 256u64 + 3u64] = water_id // local y=2: world y = 48 + 2 = 50, top 51
-    c3[10u64] = copper_id
+    c3[2u64 * 256u64 + 3u64] = water_id.to_u16() // local y=2: world y = 48 + 2 = 50, top 51
+    c3[10u64] = copper_id.to_u16()
     let sec3 = mesh.SectionData {
         y: 3i32, uniform: false, uniform_state: air_id, cells: cells3,
         biome_palette: Vec.new<str>(), biome_uniform: true, biome_cells: Vec.new<u16>(),
@@ -1612,7 +1612,7 @@ test "scan_water_metal: water level, water/metal block counts" {
 
     // Uniform water section: its top (5*16 + 16 = 96) wins and all 4096 cells count.
     let secu = mesh.SectionData {
-        y: 5i32, uniform: true, uniform_state: water_id, cells: Vec.new<u32>(),
+        y: 5i32, uniform: true, uniform_state: water_id, cells: Vec.new<u16>(),
         biome_palette: Vec.new<str>(), biome_uniform: true, biome_cells: Vec.new<u16>(),
     }
     let set2 = mesh.ChunkSet.new()
@@ -1626,11 +1626,11 @@ test "scan_water_metal: water level, water/metal block counts" {
     // Uniform ice section counts as snow/ice family but not water; uniform air counts nothing.
     let ice_id = registry.intern("minecraft:packed_ice", Vec.new<mcdata.Property>())
     let sec_ice = mesh.SectionData {
-        y: 1i32, uniform: true, uniform_state: ice_id, cells: Vec.new<u32>(),
+        y: 1i32, uniform: true, uniform_state: ice_id, cells: Vec.new<u16>(),
         biome_palette: Vec.new<str>(), biome_uniform: true, biome_cells: Vec.new<u16>(),
     }
     let sec_air = mesh.SectionData {
-        y: 2i32, uniform: true, uniform_state: air_id, cells: Vec.new<u32>(),
+        y: 2i32, uniform: true, uniform_state: air_id, cells: Vec.new<u16>(),
         biome_palette: Vec.new<str>(), biome_uniform: true, biome_cells: Vec.new<u16>(),
     }
     let set_ice = mesh.ChunkSet.new()
@@ -4231,10 +4231,10 @@ priv fn mat_parse_ok(s: str) -> MaterialRule {
 priv fn mat_synthetic_set(mut registry: mcdata.BlockStateRegistry, placements: [(u64, u32)]) -> mesh.ChunkSet {
     // One chunk (0,0), section y=0, cells indexed y*256 + z*16 + x.
     let air_id = registry.intern("minecraft:air", Vec.new<mcdata.Property>())
-    let cells: Vec<u32> = Vec.filled(4096u64, air_id)
+    let cells: Vec<u16> = Vec.filled(4096u64, air_id.to_u16())
     let cv = cells.slice_mut(0u64, 4096u64)
     for p in placements {
-        cv[p.0] = p.1
+        cv[p.0] = p.1.to_u16()
     }
     let sec = mesh.SectionData {
         y: 0i32, uniform: false, uniform_state: air_id, cells: cells,
@@ -4812,7 +4812,7 @@ test "scan_state_counts: placed blocks per state sorted by count with preformatt
     assert empty.len() == 0u64
     // Uniform section: 4096 blocks of the state.
     let secu = mesh.SectionData {
-        y: 0i32, uniform: true, uniform_state: glass_id, cells: Vec.new<u32>(),
+        y: 0i32, uniform: true, uniform_state: glass_id, cells: Vec.new<u16>(),
         biome_palette: Vec.new<str>(), biome_uniform: true, biome_cells: Vec.new<u16>(),
     }
     let setu = mesh.ChunkSet.new()
@@ -4865,9 +4865,9 @@ test "camera_pick_ray and raycast_blocks: DDA hits the first solid block along t
     let air_id = registry.intern("minecraft:air", Vec.new<mcdata.Property>())
     let secm = mesh.SectionData {
         y: 0i32, uniform: false, uniform_state: air_id, cells: {
-            let c: Vec<u32> = Vec.filled(4096u64, air_id)
+            let c: Vec<u16> = Vec.filled(4096u64, air_id.to_u16())
             let cv = c.slice_mut(0u64, 4096u64)
-            cv[1u64 * 256u64 + 15u64 * 16u64 + 15u64] = stone_id
+            cv[1u64 * 256u64 + 15u64 * 16u64 + 15u64] = stone_id.to_u16()
             c
         },
         biome_palette: Vec.new<str>(), biome_uniform: true, biome_cells: Vec.new<u16>(),
@@ -4913,9 +4913,9 @@ test "camera_pick_ray and raycast_blocks: DDA hits the first solid block along t
     let reg2 = mcdata.BlockStateRegistry.new()
     let air2 = reg2.intern("minecraft:air", Vec.new<mcdata.Property>())
     let stone2 = reg2.intern("minecraft:stone", Vec.new<mcdata.Property>())
-    let cells: Vec<u32> = Vec.filled(4096u64, air2)
+    let cells: Vec<u16> = Vec.filled(4096u64, air2.to_u16())
     let cv = cells.slice_mut(0u64, 4096u64)
-    cv[15u64 * 256u64] = stone2 // (0, 15, 0) = world (0, 63, 0)
+    cv[15u64 * 256u64] = stone2.to_u16() // (0, 15, 0) = world (0, 63, 0)
     let sec = mesh.SectionData {
         y: 3i32, uniform: false, uniform_state: air2, cells: cells,
         biome_palette: Vec.new<str>(), biome_uniform: true, biome_cells: Vec.new<u16>(),
@@ -5114,11 +5114,11 @@ test "apply_material_pick: single, connected and box captures through the pick r
     // Stones in section y=3 (world y 48..63): glass at local (0,15,0) = world (0,63,0) and
     // (0,15,1) = world (0,63,1) (a 2-block connected cluster); stone at local (5,15,0).
     let air_id = registry.intern("minecraft:air", Vec.new<mcdata.Property>())
-    let cells: Vec<u32> = Vec.filled(4096u64, air_id)
+    let cells: Vec<u16> = Vec.filled(4096u64, air_id.to_u16())
     let cv = cells.slice_mut(0u64, 4096u64)
-    cv[15u64 * 256u64] = glass_id
-    cv[15u64 * 256u64 + 16u64] = glass_id
-    cv[15u64 * 256u64 + 5u64] = stone_id
+    cv[15u64 * 256u64] = glass_id.to_u16()
+    cv[15u64 * 256u64 + 16u64] = glass_id.to_u16()
+    cv[15u64 * 256u64 + 5u64] = stone_id.to_u16()
     let sec = mesh.SectionData {
         y: 3i32, uniform: false, uniform_state: air_id, cells: cells,
         biome_palette: Vec.new<str>(), biome_uniform: true, biome_cells: Vec.new<u16>(),
@@ -5637,12 +5637,12 @@ test "clip scans: emissive, water/metal, state counts and Find-a-shot ignore cli
     let wc_id = reg2.intern("minecraft:white_concrete", Vec.new<mcdata.Property>())
     let air2 = reg2.intern("minecraft:air", Vec.new<mcdata.Property>())
     // Chunk (0,0): concrete at world (1,0,1); chunk (1,0): concrete at world (26,0,4).
-    let cells0: Vec<u32> = Vec.filled(4096u64, air2)
+    let cells0: Vec<u16> = Vec.filled(4096u64, air2.to_u16())
     let c0v = cells0.slice_mut(0u64, 4096u64)
-    c0v[1u64 * 16u64 + 1u64] = wc_id
-    let cells1: Vec<u32> = Vec.filled(4096u64, air2)
+    c0v[1u64 * 16u64 + 1u64] = wc_id.to_u16()
+    let cells1: Vec<u16> = Vec.filled(4096u64, air2.to_u16())
     let c1v = cells1.slice_mut(0u64, 4096u64)
-    c1v[4u64 * 16u64 + 10u64] = wc_id
+    c1v[4u64 * 16u64 + 10u64] = wc_id.to_u16()
     let sec0 = mesh.SectionData {
         y: 0i32, uniform: false, uniform_state: air2, cells: cells0,
         biome_palette: Vec.new<str>(), biome_uniform: true, biome_cells: Vec.new<u16>(),
@@ -7818,7 +7818,7 @@ test "m25 fx pick placement, settings persistence and normalization" {
     let registry = mcdata.BlockStateRegistry.new()
     let stone_id = registry.intern("minecraft:stone", Vec.new<mcdata.Property>())
     let air_id = registry.intern("minecraft:air", Vec.new<mcdata.Property>())
-    let cells: Vec<u32> = Vec.filled(4096u64, stone_id)
+    let cells: Vec<u16> = Vec.filled(4096u64, stone_id.to_u16())
     let sec = mesh.SectionData {
         y: 0i32, uniform: false, uniform_state: air_id, cells: cells,
         biome_palette: Vec.new<str>(), biome_uniform: true, biome_cells: Vec.new<u16>(),
@@ -9339,12 +9339,12 @@ test "minimap_build: top-block scan, heights, empty pixels, mapping round trip, 
     let table = test_mm_table(entries)
     // Section y=0: stone at local (3, 0, 4). Section y=1: grass at local (5, 3, 6). Section y=2:
     // uniform air above everything (must be skipped).
-    let base_cells: Vec<u32> = Vec.filled(4096u64, 0u32)
+    let base_cells: Vec<u16> = Vec.filled(4096u64, 0u16)
     let bv = base_cells.slice_mut(0u64, 4096u64)
-    bv[0u64 * 256u64 + 4u64 * 16u64 + 3u64] = 1u32
-    let top_cells: Vec<u32> = Vec.filled(4096u64, 0u32)
+    bv[0u64 * 256u64 + 4u64 * 16u64 + 3u64] = 1u16
+    let top_cells: Vec<u16> = Vec.filled(4096u64, 0u16)
     let tv = top_cells.slice_mut(0u64, 4096u64)
-    tv[3u64 * 256u64 + 6u64 * 16u64 + 5u64] = 2u32
+    tv[3u64 * 256u64 + 6u64 * 16u64 + 5u64] = 2u16
     let s0 = mesh.SectionData {
         y: 0i32, uniform: false, uniform_state: 0u32, cells: base_cells,
         biome_palette: Vec.new<str>(), biome_uniform: true, biome_cells: Vec.new<u16>(),
@@ -9354,7 +9354,7 @@ test "minimap_build: top-block scan, heights, empty pixels, mapping round trip, 
         biome_palette: Vec.new<str>(), biome_uniform: true, biome_cells: Vec.new<u16>(),
     }
     let s2 = mesh.SectionData {
-        y: 2i32, uniform: true, uniform_state: 0u32, cells: Vec.new<u32>(),
+        y: 2i32, uniform: true, uniform_state: 0u32, cells: Vec.new<u16>(),
         biome_palette: Vec.new<str>(), biome_uniform: true, biome_cells: Vec.new<u16>(),
     }
     let set = mesh.ChunkSet.new()

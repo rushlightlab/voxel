@@ -237,12 +237,14 @@ pub fn minimap_state_colors(table: mesh.MeshTable, layer_colors: [u32]) -> Vec<u
 
 /// Highest non-air block state in one chunk column (`lx`, `lz` in 0..16): scans the chunk's
 /// sections top-down (they are sorted by ascending `y`) and returns `(world_y, state_id)`.
+/// `state_colors[st] == 0` marks air (the baked colour table, one dense u32 read instead of the
+/// large `StateMesh` struct).
 pub fn minimap_column_top(
-    chunk: view mesh.ChunkData, entries: [mesh.StateMesh], lx: i32, lz: i32,
+    chunk: view mesh.ChunkData, state_colors: [u32], lx: i32, lz: i32,
 ) -> Option<(i32, u32)> {
     let secs: [mesh.SectionData] = chunk.sections.view_of()
     let n: u64 = secs.len()
-    let n_entries: u64 = entries.len()
+    let n_colors: u64 = state_colors.len()
     let ix: u64 = lx.to_u64()
     let iz: u64 = lz.to_u64()
     let ci: u64 = n
@@ -251,19 +253,19 @@ pub fn minimap_column_top(
         let sec: view mesh.SectionData = secs[ci]
         if sec.uniform {
             let st: u32 = sec.uniform_state
-            if st.to_u64() >= n_entries { continue }
-            if entries[st.to_u64()].is_air { continue }
+            if st.to_u64() >= n_colors { continue }
+            if state_colors[st.to_u64()] == 0u32 { continue }
             let top_y: i32 = sec.y * 16i32 + 15i32
             return .Some((top_y, st))
         }
-        let cells: [u32] = sec.cells.view_of()
+        let cells: [u16] = sec.cells.view_of()
         if cells.len() < 4096u64 { continue }
         let ly: i32 = 15i32
         while ly >= 0i32 {
             let idx: u64 = ly.to_u64() * 256u64 + iz * 16u64 + ix
-            let st: u32 = cells[idx]
-            if st.to_u64() < n_entries {
-                if !entries[st.to_u64()].is_air {
+            let st: u32 = cells[idx].to_u32()
+            if st.to_u64() < n_colors {
+                if state_colors[st.to_u64()] != 0u32 {
                     return .Some((sec.y * 16i32 + ly, st))
                 }
             }
@@ -308,7 +310,6 @@ pub fn minimap_build(
     let total: u64 = px.to_u64() * px.to_u64()
     let pixels: Vec<u8> = Vec.with_capacity<u8>(total * 4u64)
     let heights: Vec<f32> = Vec.with_capacity<f32>(total)
-    let entries = table.entries.view_of()
     let n_colors: u64 = state_colors.len()
     let pv: u32 = 0u32
     while pv < px {
@@ -316,18 +317,28 @@ pub fn minimap_build(
         let bz: i32 = minimap_floor_i32(wz)
         let cz: i32 = minimap_div16(bz)
         let lz: i32 = bz - cz * 16i32
+        // Consecutive pixels share a chunk for ~10 samples at radius 16 (step 1.65), so cache
+        // the last chunk view across the row instead of a HashMap lookup per pixel.
+        let cached_ch: Option<view mesh.ChunkData> = Option.None
+        let cached_cx: i32 = 0i32
+        let have_cache: bool = false
         let pu: u32 = 0u32
         while pu < px {
             let wx: f32 = origin_x + (pu.to_f32() + 0.5f32) * step
             let bx: i32 = minimap_floor_i32(wx)
             let cx: i32 = minimap_div16(bx)
             let lx: i32 = bx - cx * 16i32
+            if !have_cache || cx != cached_cx {
+                cached_ch = set.chunk_view(cx, cz)
+                cached_cx = cx
+                have_cache = true
+            }
             let found: bool = false
             let top_y: i32 = 0i32
             let st: u32 = 0u32
-            match set.chunk_view(cx, cz) {
+            match cached_ch {
                 .Some(ch) => {
-                    match minimap_column_top(ch, entries, lx, lz) {
+                    match minimap_column_top(ch, state_colors, lx, lz) {
                         .Some(hit) => {
                             top_y = hit.0
                             st = hit.1
@@ -382,31 +393,35 @@ priv fn minimap_shade(mut mm: Minimap) {
     let total: u64 = w * h
     let px = mm.pixels.slice_mut(0u64, total * 4u64)
     let hs: [f32] = mm.heights.view_of()
-    let i: u64 = 0u64
-    while i < total {
-        let ciu: u64 = i * 4u64
-        let x: i32 = (i % w).to_i32()
-        let y: i32 = (i / w).to_i32()
-        let hv: f32 = hs[i]
-        if hv > MINIMAP_NO_HEIGHT * 0.5f32 {
-            let acc: f32 = 0.0f32
-            if x > 0i32 {
-                let hl: f32 = hs[i - 1u64]
-                if hl > MINIMAP_NO_HEIGHT * 0.5f32 { acc = acc + (hv - hl) * 0.6f32 }
+    let y: u64 = 0u64
+    while y < h {
+        let row: u64 = y * w
+        let x: u64 = 0u64
+        while x < w {
+            let i: u64 = row + x
+            let ciu: u64 = i * 4u64
+            let hv: f32 = hs[i]
+            if hv > MINIMAP_NO_HEIGHT * 0.5f32 {
+                let acc: f32 = 0.0f32
+                if x > 0u64 {
+                    let hl: f32 = hs[i - 1u64]
+                    if hl > MINIMAP_NO_HEIGHT * 0.5f32 { acc = acc + (hv - hl) * 0.6f32 }
+                }
+                if y > 0u64 {
+                    let hu: f32 = hs[i - w]
+                    if hu > MINIMAP_NO_HEIGHT * 0.5f32 { acc = acc + (hv - hu) * 0.4f32 }
+                }
+                let f0: f32 = 1.0f32 + acc * 0.045f32
+                let f: f32 = if f0 < 0.78f32 { 0.78f32 } else if f0 > 1.22f32 { 1.22f32 } else { f0 }
+                if f != 1.0f32 {
+                    px[ciu] = minimap_clamp_byte(px[ciu].to_f32() * f).to_u8()
+                    px[ciu + 1u64] = minimap_clamp_byte(px[ciu + 1u64].to_f32() * f).to_u8()
+                    px[ciu + 2u64] = minimap_clamp_byte(px[ciu + 2u64].to_f32() * f).to_u8()
+                }
             }
-            if y > 0i32 {
-                let hu: f32 = hs[i - w]
-                if hu > MINIMAP_NO_HEIGHT * 0.5f32 { acc = acc + (hv - hu) * 0.4f32 }
-            }
-            let f0: f32 = 1.0f32 + acc * 0.045f32
-            let f: f32 = if f0 < 0.78f32 { 0.78f32 } else if f0 > 1.22f32 { 1.22f32 } else { f0 }
-            if f != 1.0f32 {
-                px[ciu] = minimap_clamp_byte(px[ciu].to_f32() * f).to_u8()
-                px[ciu + 1u64] = minimap_clamp_byte(px[ciu + 1u64].to_f32() * f).to_u8()
-                px[ciu + 2u64] = minimap_clamp_byte(px[ciu + 2u64].to_f32() * f).to_u8()
-            }
+            x += 1u64
         }
-        i += 1u64
+        y += 1u64
     }
 }
 

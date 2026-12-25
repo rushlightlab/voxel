@@ -1,0 +1,17 @@
+name                                        median ns/iter  p95 ns/iter  peak RSS
+---------------------------------------------------------------------------------
+anvil.bench_anvil_flatten_legacy                    849863       873875   3.9 MiB
+app.bench_filter_at                                  23371        24239   3.8 MiB
+app.bench_frustum_cull                               535.7        542.3   3.8 MiB
+app.bench_light_select_into                          27875        33327   3.8 MiB
+app.bench_push_candidate_capped                      40905        75917   3.8 MiB
+bedrock.bench_bedrock_key_parse                     1135.6       1140.9   3.8 MiB
+bedrock.bench_bedrock_le_nbt_parse                   981.7       1215.2   3.8 MiB
+bedrock.bench_bedrock_snappy_decode                 5586.4       6298.8   3.8 MiB
+bedrock.bench_bedrock_subchunk_decode               5121.8       5693.8   3.9 MiB
+mcdata.bench_mcdata_property_key                    126156       210869   3.9 MiB
+mcdata.bench_mcdata_registry_intern_lookup          317269       383869   4.3 MiB
+mesh.bench_mesh_greedy_terrain                      729638       790975   4.7 MiB
+mesh.bench_mesh_mixed_cutout                        963088       991200   5.5 MiB
+nbt.bench_nbt_parse                                 1535.4       2171.3   3.8 MiB
+bench: 14 benchmarks (-O3)

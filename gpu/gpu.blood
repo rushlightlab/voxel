@@ -1412,6 +1412,14 @@ pub fn App.shadow_end(a: App) -> bool needs { Vx } {
     Vx.shadow_end(a.handle)
 }
 
+/// Reuses the cached shadow map when neither the caster geometry nor the light view-projection
+/// changed since it was rendered. Returns true when the caller can skip the whole shadow pass
+/// for this frame (the scene shader still samples the existing map). Call between `frame_begin`
+/// and `begin_scene`, before a shadow_begin.
+pub fn App.shadow_reuse(a: App, light_view_proj: [f32; 16]) -> bool needs { Vx } {
+    Vx.shadow_reuse(a.handle, light_view_proj[0u64..16u64])
+}
+
 /// Begins the textured 3D scene: starts the main render pass if needed, draws the sky fullscreen
 /// triangle behind the world (depth off), then binds the world PSO, depth buffer, the texture
 /// array + shadow-map SRVs, the per-frame scene constants (`params`, built from a
