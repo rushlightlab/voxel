@@ -1017,8 +1017,8 @@ pub fn scan_state_counts_clip(
         let name: str = key.clone()
         let cnt: u64 = by_name.lookup(name.clone()) ?? 0u64
         let short = mesh.mat_path(name)
-        let full = "${short} · ${cnt}"
-        let label = brief_text(full, 32u64)
+        let full = "${short} · ${format_count_sep(cnt)}"
+        let label = brief_text(full, 40u64)
         out.push(MatStateCount { name: name, short: short, count: cnt, label: label })
     }
     out.sort_by(|a: MatStateCount, b: MatStateCount| -> Ordering {
@@ -1407,20 +1407,64 @@ pub fn mat_state_index(q: QuickState, name: str) -> i64 {
     -1i64
 }
 
+/// Inserts thousands separators into a block count ("14195911" -> "14,195,911").
+pub fn format_count_sep(n: u64) -> str {
+    let s: str = "${n}"
+    if n < 1000u64 { return s }
+    let bytes: [u8] = s
+    let b = std.text.Builder.new()
+    let i: u64 = 0u64
+    while i < bytes.len {
+        let rem: u64 = (bytes.len - i) % 3u64
+        if i > 0u64 && rem == 0u64 { b.push_byte(44u8) }
+        b.push_byte(bytes[i])
+        i += 1u64
+    }
+    b.finish()
+}
+
+/// True when block state `short`/`name` matches the Materials-tab search filter.
+pub fn mat_filter_hit(q: QuickState, short: str, name: str) -> bool {
+    let needle: str = std.text.lower(q.mat_filter_text)
+    if needle.len() == 0u64 { return true }
+    std.text.contains(std.text.lower(short), needle)
+        || std.text.contains(std.text.lower(name), needle)
+}
+
+/// Called when the Materials-tab search text changes: caches the display copy and match count,
+/// resets paging, and refreshes the cached page label.
+pub fn QuickState.refresh_mat_filter(mut q: QuickState) {
+    q.mat_filter_disp = brief_text(q.mat_filter_text, 48u64)
+    q.mat_page = 0u64
+    refresh_material_view(mut q)
+}
+
 /// Rebuilds the preformatted Materials-tab strings (state label, page label, scope summary,
 /// rule summaries, texture index of the edited rule). Called on load / selection / edits only —
 /// never per frame.
 pub fn refresh_material_view(mut q: QuickState) {
     let n_states = q.mat_states.len()
+    let shown: u64 = 0u64
+    let si: u64 = 0u64
+    while si < n_states {
+        let st = q.mat_states.view_of()[si]
+        if mat_filter_hit(q, st.short, st.name) { shown += 1u64 }
+        si += 1u64
+    }
+    q.mat_filter_n = shown
     if q.mat_state_idx >= n_states { q.mat_state_idx = 0u64 }
-    let pages: u64 = if n_states == 0u64 { 1u64 } else { (n_states + MAT_STATES_PER_PAGE - 1u64) / MAT_STATES_PER_PAGE }
+    let pages: u64 = if shown == 0u64 { 1u64 } else { (shown + MAT_STATES_PER_PAGE - 1u64) / MAT_STATES_PER_PAGE }
     if q.mat_page >= pages { q.mat_page = pages - 1u64 }
     if n_states > 0u64 {
         q.mat_state_label = q.mat_states.view_of()[q.mat_state_idx].short.clone()
     } else {
         q.mat_state_label = "—"
     }
-    q.mat_page_label = "${q.mat_page + 1u64}/${pages} · ${n_states} states"
+    if q.mat_filter_text.len() > 0u64 {
+        q.mat_page_label = "${q.mat_page + 1u64}/${pages} · ${shown} of ${n_states} states"
+    } else {
+        q.mat_page_label = "${q.mat_page + 1u64}/${pages} · ${n_states} states"
+    }
     // Active rule (or the default scope for the next rule).
     let active = mat_active_rule(q)
     let has_rule: bool = match active { .Some(_) => true, .None => false }
@@ -1705,7 +1749,7 @@ pub fn mat_pick_hint(mode: u32) -> str {
     if mode == MAT_PICK_CONNECTED { return "Connected: click a block to flood-fill its type (Esc cancels)" }
     if mode == MAT_PICK_BOX_A { return "Box: click corner A in the viewport (Esc cancels)" }
     if mode == MAT_PICK_BOX_B { return "Box: click corner B in the viewport (Esc cancels)" }
-    "—"
+    "Pick a scope above, then click a block in the scene"
 }
 
 /// Deletes rule `idx`, keeping the editor selection consistent.

@@ -7,8 +7,40 @@
 #include <shobjidl.h>
 #include <winreg.h>
 
+#include "voxel_icon.inc"
+
 static INIT_ONCE g_win_once = INIT_ONCE_STATIC_INIT;
 static bool g_class_ready = false;
+static HICON g_icon_big = NULL;
+static HICON g_icon_small = NULL;
+
+// Builds a Win32 HICON from the compiled-in design/icon/voxel.ico (PNG-compressed entries).
+// CreateIconFromResourceEx supports PNG payloads on Vista+; no external resource file needed
+// because Blood's Ffi linker does not accept .res inputs.
+static HICON vx_app_icon(int want_px) {
+    const unsigned char *p = g_voxel_icon_ico;
+    if (p[0] != 0u || p[1] != 0u || p[2] != 1u || p[3] != 0u) return NULL;
+    unsigned int count = (unsigned int)p[4] | ((unsigned int)p[5] << 8u);
+    int best = -1;
+    int best_diff = 1 << 30;
+    for (unsigned int i = 0; i < count; ++i) {
+        const unsigned char *e = p + 6u + i * 16u;
+        int px = e[0] == 0u ? 256 : (int)e[0];
+        int diff = px - want_px;
+        if (diff < 0) diff = -diff;
+        if (diff < best_diff) {
+            best_diff = diff;
+            best = (int)i;
+        }
+    }
+    if (best < 0) return NULL;
+    const unsigned char *e = p + 6u + (unsigned int)best * 16u;
+    uint32_t size = (uint32_t)e[8] | ((uint32_t)e[9] << 8u) | ((uint32_t)e[10] << 16u) | ((uint32_t)e[11] << 24u);
+    uint32_t off = (uint32_t)e[12] | ((uint32_t)e[13] << 8u) | ((uint32_t)e[14] << 16u) | ((uint32_t)e[15] << 24u);
+    if ((uint64_t)off + (uint64_t)size > (uint64_t)sizeof(g_voxel_icon_ico) || size < 8u) return NULL;
+    return (HICON)CreateIconFromResourceEx(
+        (PBYTE)(p + off), size, TRUE, 0x00030000u, want_px, want_px, LR_DEFAULTCOLOR);
+}
 
 typedef BOOL(WINAPI *PFN_AdjustWindowRectExForDpi)(LPRECT, DWORD, BOOL, DWORD, UINT);
 typedef BOOL(WINAPI *PFN_SetProcessDpiAwarenessContext)(DPI_AWARENESS_CONTEXT);
@@ -56,6 +88,10 @@ static BOOL CALLBACK vx_win_init_cb(PINIT_ONCE once, PVOID param, PVOID *ctx) {
     wc.lpfnWndProc = vx_wndproc;
     wc.hInstance = GetModuleHandleW(NULL);
     wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
+    g_icon_big = vx_app_icon(48);
+    g_icon_small = vx_app_icon(16);
+    wc.hIcon = g_icon_big;
+    wc.hIconSm = g_icon_small;
     wc.hbrBackground = NULL; // avoid a white GDI flash before the first D3D12 frame
     wc.lpszClassName = L"VoxelWindowClass";
     ATOM a = RegisterClassExW(&wc);
@@ -361,6 +397,9 @@ bool vx_win32_create_window(VxApp *a, const char *title_utf8, uint32_t w, uint32
         return false;
     }
     a->hwnd = hwnd;
+    // Explicit WM_SETICON covers title bar, Alt+Tab and taskbar at all DPI scales.
+    if (g_icon_big) (void)SendMessageW(hwnd, WM_SETICON, (WPARAM)ICON_BIG, (LPARAM)g_icon_big);
+    if (g_icon_small) (void)SendMessageW(hwnd, WM_SETICON, (WPARAM)ICON_SMALL, (LPARAM)g_icon_small);
     (void)DragAcceptFiles(hwnd, TRUE);
 
     RECT cr;

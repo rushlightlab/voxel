@@ -2949,6 +2949,18 @@ pub struct QuickState {
     pub keys: [u64; 4],
     /// True while the UI/overlays are hidden (`H`): the loop draws the world only.
     pub ui_hidden: bool,
+    /// True after the first camera interaction: the camera HUD chip dims until hovered.
+    pub hint_dim: bool,
+    /// True while the `?` shortcuts popover is open.
+    pub help_open: bool,
+    /// Seconds since the last pointer movement (Quick dock dims gently when idle).
+    pub dock_idle: f32,
+    /// Countdown for the two-step "Reset all settings" confirmation (> 0 = armed).
+    pub reset_confirm: f32,
+    /// Pending native folder/file open request (sentinel: "data", "settings", "shaders", "luts").
+    pub open_path_requested: str,
+    /// True while the Studio inspector panel is collapsed (rail only; full-width canvas).
+    pub studio_panel_collapsed: bool,
     /// Home focus targets (spawn / player world positions) and the last-used target index.
     pub home_spawn: [f32; 3],
     pub home_player: [f32; 3],
@@ -3185,6 +3197,11 @@ pub struct QuickState {
     pub mat_rule_summaries: Vec<str>,
     pub mat_scope_summary: str,
     pub mat_page_label: str,
+    /// Materials block-state search filter (editable via the inline filter field).
+    pub mat_filter_text: str,
+    pub mat_filter_disp: str,
+    /// Number of block states matching `mat_filter_text` (cached on filter edits).
+    pub mat_filter_n: u64,
     pub mat_state_label: str,
     pub mat_rules_label: str,
     pub mat_next_id: u64,
@@ -3279,6 +3296,12 @@ pub fn QuickState.new() -> QuickState {
         radius: RADIUS_DEFAULT,
         keys: [0u64; 4],
         ui_hidden: false,
+        hint_dim: false,
+        help_open: false,
+        dock_idle: 0.0f32,
+        reset_confirm: 0.0f32,
+        open_path_requested: "",
+        studio_panel_collapsed: false,
         home_spawn: [0.0f32, 0.0f32, 0.0f32],
         home_player: [0.0f32, 0.0f32, 0.0f32],
         has_player: false,
@@ -3428,6 +3451,9 @@ pub fn QuickState.new() -> QuickState {
         mat_rule_summaries: Vec.new<str>(),
         mat_scope_summary: "",
         mat_page_label: "",
+        mat_filter_text: "",
+        mat_filter_disp: "",
+        mat_filter_n: 0u64,
         mat_state_label: "",
         mat_rules_label: "",
         mat_next_id: 1u64,
@@ -3800,6 +3826,8 @@ pub struct QuickLayout {
     pub look_chip: Rect,
     pub quick_toggle: Rect,
     pub studio_toggle: Rect,
+    pub help_btn: Rect,
+    pub help_popover: Rect,
     pub render_btn: Rect,
     pub canvas: Rect,
     pub orbit_chip: Rect,
@@ -3825,6 +3853,10 @@ pub struct QuickLayout {
     pub rail: Rect,
     pub panel: Rect,
     pub panel_view: Rect,
+    /// Rail collapse button + panel header section-jump buttons (Studio only).
+    pub rail_collapse_btn: Rect,
+    pub panel_header_prev: Rect,
+    pub panel_header_next: Rect,
 }
 
 /// Computes the full Quick-mode layout for a client area of `w` x `h` pixels. Chip widths are
@@ -3848,11 +3880,14 @@ pub fn QuickLayout.compute(app: gpu.App, q: QuickState, w: f32, h: f32) -> Quick
     let look_chip = Rect.new(world_chip.x + world_chip.w + 8.0f32, 10.0f32, look_w, CHIP_H)
 
     // --- Top bar, right group ---
-    let render_w: f32 = 96.0f32
+    let (render_txt_w, _) = app.text_size("Render still", BUTTON_TEXT_PX, gpu.TEXT_SEMIBOLD)
+    let render_w: f32 = if render_txt_w + 28.0f32 > 96.0f32 { render_txt_w + 28.0f32 } else { 96.0f32 }
     let render_btn = Rect.new(w - 16.0f32 - render_w, 8.0f32, render_w, 32.0f32)
     let toggle_w: f32 = 54.0f32
     let studio_toggle = Rect.new(render_btn.x - 18.0f32 - toggle_w, 0.0f32, toggle_w, TOPBAR_H)
     let quick_toggle = Rect.new(studio_toggle.x - toggle_w - 2.0f32, 0.0f32, toggle_w, TOPBAR_H)
+    let help_btn = Rect.new(quick_toggle.x - 14.0f32 - 24.0f32, 12.0f32, 24.0f32, 24.0f32)
+    let help_popover = Rect.new(help_btn.x - 328.0f32, TOPBAR_H + 8.0f32, 340.0f32, 352.0f32)
 
     // --- Canvas chips ---
     let orbit_label: str = camera_chip_label(q.camera_mode, q.fly_speed)
@@ -3861,10 +3896,17 @@ pub fn QuickLayout.compute(app: gpu.App, q: QuickState, w: f32, h: f32) -> Quick
     // Studio shell rects: rail (48) + panel (320) occupy the left edge of the canvas; the
     // camera HUD chip moves right of the panel in Studio mode so it never sits under the panel.
     let rail = Rect.new(0.0f32, TOPBAR_H, STUDIO_RAIL_W, canvas_h)
-    let panel = Rect.new(STUDIO_RAIL_W, TOPBAR_H, STUDIO_PANEL_W, canvas_h)
+    let panel_w: f32 = if q.studio_panel_collapsed { 0.0f32 } else { STUDIO_PANEL_W }
+    let panel = Rect.new(STUDIO_RAIL_W, TOPBAR_H, panel_w, canvas_h)
     let view_h: f32 = if canvas_h - STUDIO_HEADER_H > 0.0f32 { canvas_h - STUDIO_HEADER_H } else { 0.0f32 }
     let panel_view = Rect.new(panel.x, panel.y + STUDIO_HEADER_H, panel.w, view_h)
-    let orbit_x: f32 = if q.studio { panel.right() + 12.0f32 } else { 16.0f32 }
+    let rail_collapse_btn = Rect.new(8.0f32, rail.y + 8.0f32 + STUDIO_TAB_COUNT.to_f32() * 48.0f32 + 8.0f32, 32.0f32, 28.0f32)
+    let hdr_y: f32 = panel.y + (STUDIO_HEADER_H - 22.0f32) * 0.5f32
+    let panel_header_prev = Rect.new(panel.right() - 52.0f32, hdr_y, 22.0f32, 22.0f32)
+    let panel_header_next = Rect.new(panel.right() - 26.0f32, hdr_y, 22.0f32, 22.0f32)
+    let orbit_x: f32 = if q.studio {
+        (if q.studio_panel_collapsed { rail.right() } else { panel.right() }) + 12.0f32
+    } else { 16.0f32 }
     let orbit_chip = Rect.new(orbit_x, TOPBAR_H + 12.0f32, orbit_w, CHIP_H)
     let shot_label: str = q.shot_chip_txt
     let shot_w: f32 = chip_width(app, shot_label)
@@ -3878,7 +3920,7 @@ pub fn QuickLayout.compute(app: gpu.App, q: QuickState, w: f32, h: f32) -> Quick
     // --- Bottom dock, measured content row ---
     let recipe_lbl: str = recipe_label(q.recipe_idx)
     let recipe_w: f32 = chip_width(app, recipe_lbl)
-    let light_lbl: str = "Light"
+    let light_lbl: str = "Time of day"
     let (light_lbl_w, _) = app.text_size(light_lbl, LABEL_TEXT_PX, gpu.TEXT_REGULAR)
     let time_lbl: str = q.time_text()
     let (time_w0, _) = app.text_size("00:00", LABEL_TEXT_PX, gpu.TEXT_MEDIUM)
@@ -3931,6 +3973,8 @@ pub fn QuickLayout.compute(app: gpu.App, q: QuickState, w: f32, h: f32) -> Quick
         look_chip: look_chip,
         quick_toggle: quick_toggle,
         studio_toggle: studio_toggle,
+        help_btn: help_btn,
+        help_popover: help_popover,
         render_btn: render_btn,
         canvas: canvas,
         orbit_chip: orbit_chip,
@@ -3952,6 +3996,9 @@ pub fn QuickLayout.compute(app: gpu.App, q: QuickState, w: f32, h: f32) -> Quick
         rail: rail,
         panel: panel,
         panel_view: panel_view,
+        rail_collapse_btn: rail_collapse_btn,
+        panel_header_prev: panel_header_prev,
+        panel_header_next: panel_header_next,
     }
 }
 
@@ -3968,6 +4015,7 @@ pub struct LayoutKey {
     pub camera_mode: CameraMode,
     pub fly_speed: f32,
     pub studio: bool,
+    pub panel_collapsed: bool,
     pub shot_chip_txt: str,
     pub suggestion_active: bool,
     pub suggestion_txt: str,
@@ -3983,7 +4031,8 @@ pub fn layout_key_of(q: QuickState, w: f32, h: f32) -> LayoutKey {
     LayoutKey {
         w: w, h: h, world_label: q.world_label.clone(), look_custom: q.time_mode_custom,
         look_id: q.look_id.clone(), time_hours: q.time_hours, camera_mode: q.camera_mode,
-        fly_speed: q.fly_speed, studio: q.studio, shot_chip_txt: q.shot_chip_txt.clone(),
+        fly_speed: q.fly_speed, studio: q.studio, panel_collapsed: q.studio_panel_collapsed,
+        shot_chip_txt: q.shot_chip_txt.clone(),
         suggestion_active: q.suggestion_active, suggestion_txt: q.suggestion_txt.clone(),
         path_keys: q.path.keys.len(), recipe_idx: q.recipe_idx,
         filter_idx: q.filter_idx, aspect: q.aspect, fx_layer: q.fx_layer,
@@ -3997,6 +4046,7 @@ pub fn layout_key_matches(q: QuickState, key: LayoutKey, w: f32, h: f32) -> bool
         && q.time_mode_custom == key.look_custom && q.look_id == key.look_id
         && q.time_hours == key.time_hours && q.camera_mode == key.camera_mode
         && q.fly_speed == key.fly_speed && q.studio == key.studio
+        && q.studio_panel_collapsed == key.panel_collapsed
         && q.shot_chip_txt == key.shot_chip_txt && q.suggestion_active == key.suggestion_active
         && q.suggestion_txt == key.suggestion_txt && q.path.keys.len() == key.path_keys
         && q.recipe_idx == key.recipe_idx && q.filter_idx == key.filter_idx
@@ -4062,6 +4112,7 @@ pub fn QuickState.request_render(mut q: QuickState) {
 pub fn QuickState.set_studio(mut q: QuickState, on: bool) {
     if q.studio != on {
         q.studio = on
+        q.dock_idle = 0.0f32
         q.studio_drag_id = 0u32
         q.dragging_slider = false
         q.settings_rev += 1u64
@@ -4098,10 +4149,14 @@ pub fn QuickState.on_event(
                     } else if q.text_focus == TEXT_FIELD_SHOT_NAME {
                         q.shot_name_text = text_drop_last_cp(q.shot_name_text)
                         shot_refresh_cache(mut q)
+                    } else if q.text_focus == TEXT_FIELD_MAT_FILTER {
+                        q.mat_filter_text = text_drop_last_cp(q.mat_filter_text)
+                        q.refresh_mat_filter()
                     }
                 }
             } else if vk == gpu.KEY_ESCAPE {
                 // Esc clears interaction state: held keys, drags, mouse capture, Materials pick.
+                q.help_open = false
                 keys_clear(mut q.keys)
                 q.dragging_slider = false
                 q.clip_drag_end()
@@ -4130,6 +4185,10 @@ pub fn QuickState.on_event(
                 } else if ctrl && vk == KEY_1 {
                     // Ctrl+1 -> Quick.
                     q.set_studio(false)
+                } else if !ctrl && vk >= 49i32 && vk <= 49i32 + STUDIO_TAB_COUNT.to_i32() - 1i32 {
+                    // 1..8 -> Studio tab (World .. Materials); also switches into Studio.
+                    q.set_studio(true)
+                    q.set_studio_tab((vk - 49i32).to_u64())
                 } else if ctrl && vk == KEY_C {
                     // Ctrl+C copies the last PNG still to the clipboard (drained by the app loop).
                     q.copy_requested = true
@@ -4190,6 +4249,13 @@ pub fn QuickState.on_event(
                         shot_refresh_cache(mut q)
                     }
                 }
+            } else if q.text_focus == TEXT_FIELD_MAT_FILTER {
+                let next: str = text_append_cp(q.mat_filter_text, cp)
+                let capped: str = utf8_truncate(next, 48u64)
+                if capped != q.mat_filter_text {
+                    q.mat_filter_text = capped
+                    q.refresh_mat_filter()
+                }
             }
         }
         gpu.Event.KeyUp { vk } => {
@@ -4199,6 +4265,10 @@ pub fn QuickState.on_event(
             q.mouse_x = x.to_f32()
             q.mouse_y = y.to_f32()
             q.has_mouse = true
+            q.dock_idle = 0.0f32
+            if q.orbit_drag {
+                q.hint_dim = true
+            }
             if q.dragging_slider {
                 q.set_time_from_slider(q.mouse_x, lo.slider)
             }
@@ -4211,6 +4281,7 @@ pub fn QuickState.on_event(
             q.mouse_y = y.to_f32()
             q.has_mouse = true
             if button == gpu.MOUSE_RIGHT || button == gpu.MOUSE_MIDDLE {
+                q.hint_dim = true
                 // In Studio a right/middle drag over the rail/panel must not orbit the camera:
                 // only the viewport area starts RMB look/orbit/pan.
                 let over_shell: bool = !q.ui_hidden && q.studio
@@ -4228,8 +4299,19 @@ pub fn QuickState.on_event(
                     q.text_focus = TEXT_FIELD_NONE
                 }
                 if q.ui_hidden {
+                    q.help_open = false
                     // UI is hidden: no invisible hit targets.
-                } else if hit(lo.quick_toggle, q.mouse_x, q.mouse_y) {
+                } else if hit(lo.help_btn, q.mouse_x, q.mouse_y) {
+                    q.help_open = !q.help_open
+                } else if hit(lo.help_popover, q.mouse_x, q.mouse_y) {
+                    // Popover is informational; clicks inside keep it open.
+                } else {
+                    q.help_open = false
+                    if q.studio && hit(lo.panel_header_prev, q.mouse_x, q.mouse_y) {
+                        studio_jump_section(mut q, lo, -1i64)
+                    } else if q.studio && hit(lo.panel_header_next, q.mouse_x, q.mouse_y) {
+                        studio_jump_section(mut q, lo, 1i64)
+                    } else if hit(lo.quick_toggle, q.mouse_x, q.mouse_y) {
                     q.set_studio(false)
                 } else if hit(lo.studio_toggle, q.mouse_x, q.mouse_y) {
                     q.set_studio(true)
@@ -4244,6 +4326,7 @@ pub fn QuickState.on_event(
                     q.next_shot()
                 } else if hit(lo.orbit_chip, q.mouse_x, q.mouse_y) {
                     // Camera hint chip doubles as the camera-mode switch (Orbit/Fly/Iso).
+                    q.hint_dim = true
                     q.cycle_camera()
                 } else if q.suggestion_active && hit(lo.suggest_chip, q.mouse_x, q.mouse_y) {
                     q.apply_suggested_look()
@@ -4276,6 +4359,7 @@ pub fn QuickState.on_event(
                     q.fx_pick_pending = true
                     q.fx_pick_mx = q.mouse_x
                     q.fx_pick_my = q.mouse_y
+                }
                 }
             }
         }
@@ -4311,6 +4395,7 @@ pub fn QuickState.on_event(
                 scrolled = studio_on_wheel(mut q, lo, delta)
             }
             if !scrolled {
+                q.hint_dim = true
                 if q.camera_mode is .Fly {
                     q.fly_speed = fly_speed_step(q.fly_speed, delta)
                 } else if q.camera_mode is .Iso {
@@ -4405,6 +4490,11 @@ pub fn QuickState.tick(mut q: QuickState, app: gpu.App, dt: f32) needs { std.mem
         q.toast_secs -= dt
         if q.toast_secs < 0.0f32 { q.toast_secs = 0.0f32 }
     }
+    q.dock_idle = q.dock_idle + dt
+    if q.reset_confirm > 0.0f32 {
+        q.reset_confirm -= dt
+        if q.reset_confirm < 0.0f32 { q.reset_confirm = 0.0f32 }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -4479,10 +4569,91 @@ pub fn draw_topbar(
     let look_lbl: str = look_chip_label(q)
     chip(app, th, mut b, lo.look_chip.x, lo.look_chip.y, lo.look_chip.w, lo.look_chip.h, look_lbl, ChipState { hovered: hovered(q, lo.look_chip), active: true })
 
-    // Quick / Studio plain text switch, Render primary button.
+    // Quick / Studio plain text switch, ? shortcuts popover, Render still primary button.
     plain_text_toggle(app, th, mut b, lo.quick_toggle.x, lo.quick_toggle.y, lo.quick_toggle.w, lo.quick_toggle.h, "Quick", ToggleState { hovered: hovered(q, lo.quick_toggle), active: !q.studio })
     plain_text_toggle(app, th, mut b, lo.studio_toggle.x, lo.studio_toggle.y, lo.studio_toggle.w, lo.studio_toggle.h, "Studio", ToggleState { hovered: hovered(q, lo.studio_toggle), active: q.studio })
-    primary_button(app, th, mut b, lo.render_btn.x, lo.render_btn.y, lo.render_btn.w, lo.render_btn.h, "Render", PressState { hovered: hovered(q, lo.render_btn), pressed: q.render_flash > 0.0f32 })
+    let hov: bool = hovered(q, lo.help_btn)
+    let fill: u32 = if q.help_open || hov { th.selected } else { th.surface2 }
+    let border: u32 = if q.help_open { th.selection_border } else { th.hairline }
+    ui_panel(mut b, lo.help_btn.x, lo.help_btn.y, lo.help_btn.w, lo.help_btn.h, 6.0f32, fill, border)
+    ui_text_centered(app, mut b, lo.help_btn.x, lo.help_btn.y, lo.help_btn.w, lo.help_btn.h, "?", 13.0f32, gpu.TEXT_SEMIBOLD, if q.help_open || hov { th.text1 } else { th.text2 })
+    primary_button(app, th, mut b, lo.render_btn.x, lo.render_btn.y, lo.render_btn.w, lo.render_btn.h, "Render still", PressState { hovered: hovered(q, lo.render_btn), pressed: q.render_flash > 0.0f32 })
+}
+
+/// Small physical-keycap badge for the shortcuts popover. `w` is measured from the real font so
+/// labels never clip; the 1 px bottom lip gives a quiet pressed-key cue without a heavy shadow.
+priv fn draw_keycap(
+    app: gpu.App, th: Theme, mut b: gpu.UiBatch, x: f32, cy: f32, label: str,
+) -> f32 needs { std.mem.Arena, gpu.Vx } {
+    let (tw, _) = app.text_size(label, 10.0f32, gpu.TEXT_MEDIUM)
+    let w: f32 = tw + 12.0f32
+    let h: f32 = 18.0f32
+    let y: f32 = cy - h * 0.5f32
+    ui_round_rect(mut b, x, y + 1.0f32, w, h, 4.0f32, th.track)
+    ui_panel(mut b, x, y, w, h - 1.0f32, 4.0f32, th.surface2, th.hairline_strong)
+    ui_text_centered(app, mut b, x, y, w, h - 1.0f32, label, 10.0f32, gpu.TEXT_MEDIUM, th.text1)
+    w
+}
+
+/// One shortcut row: up to two keycaps in a fixed 128 px column, description right of them.
+priv fn draw_shortcut_row(
+    app: gpu.App, th: Theme, mut b: gpu.UiBatch, x: f32, desc_x: f32, cy: f32,
+    k0: str, k1: str, desc: str,
+) needs { std.mem.Arena, gpu.Vx } {
+    let w0: f32 = draw_keycap(app, th, mut b, x, cy, k0)
+    if k1.len() > 0u64 {
+        let _ = draw_keycap(app, th, mut b, x + w0 + 4.0f32, cy, k1)
+    }
+    ui_text_left_mid(app, mut b, desc_x, cy, desc, 11.0f32, gpu.TEXT_REGULAR, th.text2)
+}
+
+/// Group label with a subtle hairline rule, giving the cheat sheet scannable sections.
+priv fn draw_shortcut_group(
+    app: gpu.App, th: Theme, mut b: gpu.UiBatch, x: f32, cy: f32, w: f32, label: str,
+) needs { std.mem.Arena, gpu.Vx } {
+    ui_text_left_mid(app, mut b, x, cy, label, 9.5f32, gpu.TEXT_SEMIBOLD, th.text3)
+    ui_hline(mut b, x, cy + 9.0f32, w, th.hairline)
+}
+
+/// Grouped keyboard-shortcuts cheat sheet opened by the `?` top-bar button. Keycaps live in a
+/// measured column so descriptions always align, regardless of font metrics.
+pub fn draw_help_popover(
+    app: gpu.App, th: Theme, mut b: gpu.UiBatch, q: QuickState, lo: QuickLayout,
+) needs { std.mem.Arena, gpu.Vx } {
+    if !q.help_open { return }
+    let r: Rect = lo.help_popover
+    // Dark outer edge keeps the card legible over bright snow; selection border ties it to `?`.
+    ui_round_rect(mut b, r.x - 1.0f32, r.y - 1.0f32, r.w + 2.0f32, r.h + 2.0f32, 11.0f32, rgba(0u8, 0u8, 0u8, 55u8))
+    ui_panel(mut b, r.x, r.y, r.w, r.h, 10.0f32, th.surface1, th.selection_border)
+
+    let x: f32 = r.x + 14.0f32
+    let desc_x: f32 = r.x + 150.0f32
+    let iw: f32 = r.w - 28.0f32
+    let accent: u32 = if th.light { th.accent_ink } else { th.accent }
+    ui_round_rect(mut b, x, r.y + 11.0f32, 20.0f32, 20.0f32, 5.0f32, accent)
+    ui_text_centered(app, mut b, x, r.y + 11.0f32, 20.0f32, 20.0f32, "?", 11.0f32, gpu.TEXT_SEMIBOLD, th.on_accent)
+    ui_text_left_mid(app, mut b, x + 28.0f32, r.y + 21.0f32, "Keyboard shortcuts", 13.0f32, gpu.TEXT_SEMIBOLD, th.text1)
+    ui_hline(mut b, x, r.y + 38.0f32, iw, th.hairline_strong)
+
+    draw_shortcut_group(app, th, mut b, x, r.y + 52.0f32, iw, "VIEW")
+    draw_shortcut_row(app, th, mut b, x, desc_x, r.y + 70.0f32, "H", "", "Hide UI / clean preview")
+    draw_shortcut_row(app, th, mut b, x, desc_x, r.y + 91.0f32, "Tab", "C", "Cycle Orbit, Fly, Iso")
+    draw_shortcut_row(app, th, mut b, x, desc_x, r.y + 112.0f32, "RMB", "Shift+RMB", "Orbit / pan camera")
+
+    draw_shortcut_group(app, th, mut b, x, r.y + 135.0f32, iw, "LIGHT & PANELS")
+    draw_shortcut_row(app, th, mut b, x, desc_x, r.y + 153.0f32, "[", "]", "Earlier / later light")
+    draw_shortcut_row(app, th, mut b, x, desc_x, r.y + 174.0f32, "1-8", "", "Jump to Studio tab")
+
+    draw_shortcut_group(app, th, mut b, x, r.y + 197.0f32, iw, "CAMERA PATH")
+    draw_shortcut_row(app, th, mut b, x, desc_x, r.y + 215.0f32, "K", "Shift+K", "Add / remove key")
+    draw_shortcut_row(app, th, mut b, x, desc_x, r.y + 236.0f32, "L", "", "Play / pause path")
+
+    draw_shortcut_group(app, th, mut b, x, r.y + 259.0f32, iw, "CAPTURE")
+    draw_shortcut_row(app, th, mut b, x, desc_x, r.y + 277.0f32, "F9", "", "Render still")
+    draw_shortcut_row(app, th, mut b, x, desc_x, r.y + 298.0f32, "Ctrl+Shift+F", "", "Next Find-a-shot")
+    draw_shortcut_row(app, th, mut b, x, desc_x, r.y + 319.0f32, "Ctrl+1", "Ctrl+2", "Quick / Studio")
+
+    ui_text_right_mid(app, mut b, r.right() - 14.0f32, r.y + r.h - 9.0f32, "Press ? or Esc to close", 9.5f32, gpu.TEXT_REGULAR, th.text3)
 }
 
 /// Two quiet canvas chips: camera mode + hint (top-left; right of the Studio panel in Studio
@@ -4492,7 +4663,13 @@ pub fn draw_topbar(
 pub fn draw_canvas_chips(
     app: gpu.App, th: Theme, mut b: gpu.UiBatch, q: QuickState, lo: QuickLayout,
 ) needs { std.mem.Arena, gpu.Vx } {
-    draw_canvas_chip(app, th, mut b, lo.orbit_chip, camera_chip_label(q.camera_mode, q.fly_speed), hovered(q, lo.orbit_chip), false)
+    let orbit_hov: bool = hovered(q, lo.orbit_chip)
+    // The camera hint hides completely after the first interaction; hovering its hit area
+    // brings it back at full contrast. Never render a half-transparent "ghost" bar.
+    if !q.hint_dim || orbit_hov {
+        draw_canvas_chip(app, th, mut b, lo.orbit_chip, camera_chip_label(q.camera_mode, q.fly_speed), orbit_hov, false)
+    }
+    // Find-a-shot stays crisp: it is an action control, not a passive hint.
     draw_canvas_chip(app, th, mut b, lo.shot_chip, q.shot_chip_txt, hovered(q, lo.shot_chip), q.shot_applied)
     if q.suggestion_active && lo.suggest_chip.w > 0.0f32 {
         draw_suggest_chip(app, th, mut b, lo.suggest_chip, q.suggestion_txt, hovered(q, lo.suggest_chip))
@@ -4505,6 +4682,8 @@ pub fn draw_canvas_chips(
 priv fn draw_suggest_chip(
     app: gpu.App, th: Theme, mut b: gpu.UiBatch, r: Rect, label: str, hover: bool,
 ) needs { std.mem.Arena, gpu.Vx } {
+    // Subtle dark outer hairline keeps chips legible over bright snow and pale sky.
+    ui_round_rect(mut b, r.x - 1.0f32, r.y - 1.0f32, r.w + 2.0f32, r.h + 2.0f32, CHIP_RADIUS + 1.0f32, rgba(0u8, 0u8, 0u8, 45u8))
     let base: u32 = if hover { th.selected } else { th.surface2 }
     let fill: u32 = with_alpha(base, 0.92f32)
     let accent: u32 = if th.light { th.accent_ink } else { th.accent }
@@ -4604,15 +4783,20 @@ pub fn draw_quick(
     // --- 2. Top bar ---
     draw_topbar(app, th, mut b, q, lo)
 
-    // --- 3. Canvas chips ---
+    // --- 3. Canvas chips + optional shortcuts popover ---
     draw_canvas_chips(app, th, mut b, q, lo)
+    draw_help_popover(app, th, mut b, q, lo)
 
     // --- 4. Bottom dock: flat surface1, hairline, radius 14, no shadow ---
+    // Auto-hides after 6 s of pointer inactivity so the artwork stays unobstructed; any pointer
+    // movement or hovering the dock brings it straight back (hit targets stay live).
+    let dock_show: bool = !q.studio && (q.dock_idle <= 6.0f32 || hovered(q, lo.dock) || q.dragging_slider || q.help_open)
+    if dock_show {
     ui_panel(mut b, lo.dock.x, lo.dock.y, lo.dock.w, lo.dock.h, PANEL_RADIUS, th.surface1, th.hairline)
     chip(app, th, mut b, lo.recipe_chip.x, lo.recipe_chip.y, lo.recipe_chip.w, lo.recipe_chip.h, recipe_label(q.recipe_idx), ChipState { hovered: hovered(q, lo.recipe_chip), active: q.recipe_applied })
 
-    // Light label + slider + time readout.
-    ui_text_left_mid(app, mut b, lo.light_label_x, lo.slider_cy, "Light", LABEL_TEXT_PX, gpu.TEXT_REGULAR, th.text2)
+    // Time-of-day label + slider + time readout (distinct from the top-bar look preset).
+    ui_text_left_mid(app, mut b, lo.light_label_x, lo.slider_cy, "Time of day", LABEL_TEXT_PX, gpu.TEXT_REGULAR, th.text2)
     let slider_hot: bool = q.dragging_slider || hovered(q, lo.slider)
     slider(th, mut b, lo.slider.x, lo.slider_cy, lo.slider.w, q.slider_t(), slider_hot)
     let time_str: str = q.time_text()
@@ -4625,6 +4809,7 @@ pub fn draw_quick(
     let fx_lbl: str = fx_layer_label(q.fx_layer)
     chip(app, th, mut b, lo.effect_chip.x, lo.effect_chip.y, lo.effect_chip.w, lo.effect_chip.h, fx_lbl, ChipState { hovered: hovered(q, lo.effect_chip), active: q.fx_layer != 0u64 })
     chip(app, th, mut b, lo.logo_chip.x, lo.logo_chip.y, lo.logo_chip.w, lo.logo_chip.h, "Logo", ChipState { hovered: hovered(q, lo.logo_chip), active: q.logo.w > 0u32 })
+    }
 
     // --- 5. Status bar ---
     draw_statusbar(app, th, mut b, q, lo, status_left, status_right)
@@ -4635,10 +4820,11 @@ pub fn draw_quick(
 priv fn draw_canvas_chip(
     app: gpu.App, th: Theme, mut b: gpu.UiBatch, r: Rect, label: str, hover: bool, active: bool,
 ) needs { std.mem.Arena, gpu.Vx } {
+    let scrim: u32 = with_alpha(rgb(0u32), 0.18f32)
+    ui_round_rect(mut b, r.x - 1.0f32, r.y - 1.0f32, r.w + 2.0f32, r.h + 2.0f32, CHIP_RADIUS + 1.0f32, scrim)
     let base: u32 = if hover { th.hover } else { th.surface2 }
     let fill: u32 = with_alpha(base, 0.90f32)
-    let accent: u32 = if th.light { th.accent_ink } else { th.accent }
-    let border: u32 = if active { with_alpha(accent, 1.0f32) } else { with_alpha(th.hairline, 1.0f32) }
+    let border: u32 = if active { th.selection_border } else { with_alpha(th.hairline, 1.0f32) }
     ui_panel(mut b, r.x, r.y, r.w, r.h, CHIP_RADIUS, fill, border)
     let fg: u32 = if hover || active { th.text1 } else { th.text2 }
     ui_text_centered(app, mut b, r.x, r.y, r.w, r.h, label, CHIP_TEXT_PX, gpu.TEXT_REGULAR, fg)

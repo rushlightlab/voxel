@@ -33,7 +33,7 @@ pub const STUDIO_TRACK_R: f32 = 66.0f32;
 /// Panel tab count (World..Settings) and their labels / rail marker letters.
 pub const STUDIO_TAB_COUNT: u64 = 8u64;
 pub const STUDIO_TAB_LABELS: [str; 8] = ["World", "Look", "Camera", "Finishing", "Overlay", "Render", "Settings", "Materials"];
-pub const STUDIO_TAB_MARKS: [str; 8] = ["W", "L", "C", "F", "O", "R", "S", "M"];
+pub const STUDIO_TAB_MARKS: [str; 8] = ["Wo", "Lo", "Ca", "Fi", "Ov", "Re", "Se", "Ma"];
 pub const STUDIO_TAB_TITLES: [str; 8] = ["World", "Look", "Camera", "Finishing", "Overlay", "Render", "Settings", "Materials"];
 
 // Row kinds.
@@ -59,6 +59,18 @@ pub const RK_SHOTROW: u32 = 16u32;
 /// Studio → World minimap row (`CID_MINIMAP`): square map image + hint/coords; click/drag moves
 /// the camera (the row's map rect is stored in `q.studio_drag_track` while dragging).
 pub const RK_MINIMAP: u32 = 17u32;
+/// Signature mood color per `LOOK_IDS` index, drawn as a 4 px swatch strip on look preset buttons.
+pub const LOOK_SWATCHES: [u32; 22] = [
+    0xE8A352u32, 0x8CC8F0u32, 0x4E6FA8u32, 0x1E2A54u32, 0xD8EAF5u32, 0x9FD6E8u32,
+    0x3FA6A6u32, 0xB8C8D4u32, 0xEAEAE6u32, 0xD4A44Au32, 0xE3A9C6u32, 0x8E8CC8u32,
+    0xE8D8AEu32, 0x5AB4EAu32, 0xD96842u32, 0x4A3A76u32, 0x49B58Au32, 0x4A5460u32,
+    0x8DA6BCu32, 0xD44FA8u32, 0x38C6D8u32, 0x6E6E6Eu32,
+];
+
+/// Look tab highlighted world-mood suggestion card (click applies the suggested look).
+pub const RK_SUGGEST: u32 = 18u32;
+/// Look tab preset button with a mood color swatch (control id = CID_B_PRESET0 + i).
+pub const RK_PRESET: u32 = 19u32;
 /// Minimap row height: 6 px top pad + 264 px map + 4 px gap + 2 x 22 px text lines + 4 px pad.
 pub const STUDIO_MINIMAP_MAP: f32 = 264.0f32;
 pub const STUDIO_MINIMAP_LINE_H: f32 = 22.0f32;
@@ -321,6 +333,11 @@ pub const CID_B_SHOT_RENDER_ALL: u32 = 480u32;
 /// Studio → World minimap drag/hit control id (RK_MINIMAP row; stored in `studio_drag_id` while
 /// the pointer is down on the map).
 pub const CID_MINIMAP: u32 = 500u32;
+// Folder / file open buttons: custom .vxshader cards, .cube LUTs, app data folder, settings file.
+pub const CID_B_OPEN_SHADERS: u32 = 520u32;
+pub const CID_B_OPEN_LUTS: u32 = 521u32;
+pub const CID_B_OPEN_DATA: u32 = 522u32;
+pub const CID_B_OPEN_SETTINGS: u32 = 523u32;
 
 // Info row ids (RK_INFO / RK_INFO2).
 pub const I_WORLD_TITLE: u32 = 1u32;
@@ -375,6 +392,7 @@ pub const I_SHOT_COUNT: u32 = 52u32;
 pub const I_SHOT_EMPTY: u32 = 53u32;
 pub const I_SHOT_LAST: u32 = 54u32;
 pub const I_SHOT_MORE: u32 = 55u32;
+pub const I_RENDER_COST: u32 = 56u32;
 // Rig-info row ids (Finishing → Active effects; RK_RIGINFO).
 pub const R_STYLE: u32 = 10u32;
 pub const R_FILTER: u32 = 1u32;
@@ -1877,6 +1895,10 @@ pub fn studio_button_label(id: u32, arg: u32) -> str {
     if id == CID_B_BATCH { return "Render batch" }
     if id == CID_B_COPY_STILL { return "Copy last still" }
     if id == CID_B_OPEN_FOLDER { return "Open folder" }
+    if id == CID_B_OPEN_SHADERS { return "Open cards folder" }
+    if id == CID_B_OPEN_LUTS { return "Open LUTs folder" }
+    if id == CID_B_OPEN_DATA { return "Open data folder" }
+    if id == CID_B_OPEN_SETTINGS { return "Open settings file" }
     if id == CID_B_MAT_PREV { return "‹ Prev" }
     if id == CID_B_MAT_NEXT { return "Next ›" }
     if id == CID_B_MAT_PICK_BLOCK { return "Pick block" }
@@ -2042,6 +2064,10 @@ pub fn studio_control_click(mut q: QuickState, id: u32, arg: u32, prev: bool) {
     if id == CID_B_BATCH { q.start_batch(); return }
     if id == CID_B_COPY_STILL { q.copy_requested = true; return }
     if id == CID_B_OPEN_FOLDER { q.open_folder_requested = true; return }
+    if id == CID_B_OPEN_SHADERS { q.open_path_requested = "shaders"; return }
+    if id == CID_B_OPEN_LUTS { q.open_path_requested = "luts"; return }
+    if id == CID_B_OPEN_DATA { q.open_path_requested = "data"; return }
+    if id == CID_B_OPEN_SETTINGS { q.open_path_requested = "settings"; return }
     if id == CID_G_TRANSPARENT {
         q.transparent = !q.transparent
         q.settings_rev += 1u64
@@ -2354,6 +2380,7 @@ pub fn text_field_label(id: u32) -> str {
     if id == TEXT_FIELD_CREDITS { return "Credits" }
     if id == TEXT_FIELD_MARK { return "Mark" }
     if id == TEXT_FIELD_SHOT_NAME { return "Shot name" }
+    if id == TEXT_FIELD_MAT_FILTER { return "Find block state" }
     "Text"
 }
 
@@ -2489,6 +2516,7 @@ pub fn studio_info_label(id: u32) -> str {
     if id == I_PLACEHOLDER { return "Placeholders" }
     if id == I_OUT_DIR { return "Output folder" }
     if id == I_TARGET { return "Target" }
+    if id == I_RENDER_COST { return "Cost vs 1080p" }
     if id == I_LAST_SAVED { return "Last saved" }
     if id == I_THEME { return "Resolved theme" }
     if id == I_QUALITY { return "Quality" }
@@ -2554,6 +2582,15 @@ pub fn studio_info_value(q: QuickState, info: StudioInfo, id: u32) -> str {
     if id == I_PLACEHOLDER { return "credits · logo" }
     if id == I_OUT_DIR { return non_empty(info.out_dir) }
     if id == I_TARGET { return q.target_label() }
+    if id == I_RENDER_COST {
+        let (tw, th) = still_target_size(q.aspect, q.still_w > 0u32 && q.still_h > 0u32, q.still_w, q.still_h)
+        let mp: f32 = (tw.to_f32() * th.to_f32()) / 1000000.0f32
+        let mult: f32 = (tw.to_f32() * th.to_f32()) / (1920.0f32 * 1080.0f32)
+        let s: str = "${round_dec(mult, 1u8)}× · "
+        std.text.push_f32(mut s, round_dec(mp, 1u8), 1u8)
+        s.push(" MP")
+        return s
+    }
     if id == I_LAST_SAVED { return non_empty(q.last_saved_name) }
     if id == I_THEME { return appearance_summary(q.appearance, q.system_light) }
     if id == I_QUALITY { return "High (auto)" }
@@ -2630,12 +2667,21 @@ pub struct StudioRow {
 
 pub const STUDIO_MAX_ROWS: u64 = 160u64;
 
+pub const STUDIO_MAX_SECTIONS: u64 = 48u64;
+
 /// Fixed-size (stack) row list for the active tab: no heap allocation per frame.
 pub struct StudioRows {
     pub n: u64,
     pub content_h: f32,
     pub max_scroll: f32,
     pub items: [StudioRow; 160u64],
+    /// Pinned header of the section currently at the top of the scroll viewport (zero rect when
+    /// the first section header is still visible).
+    pub sticky: StudioRow,
+    /// Content-space y of each collapsible section header, used by the panel header jump buttons.
+    pub section_y: [f32; 48u64],
+    pub section_id: [u32; 48u64],
+    pub section_n: u64,
 }
 
 priv struct RowBuilder {
@@ -2646,6 +2692,12 @@ priv struct RowBuilder {
     view_y: f32,
     view_bottom: f32,
     scroll: f32,
+    pad: f32,
+}
+
+/// Empty pinned-header sentinel.
+pub fn studio_no_sticky() -> StudioRow {
+    StudioRow { kind: 0u32, id: 0u32, arg: 0u32, rect: Rect.new(0.0f32, 0.0f32, 0.0f32, 0.0f32), vis: false }
 }
 
 priv fn rb_push(
@@ -2674,8 +2726,23 @@ priv fn rb_row(mut rb: RowBuilder, kind: u32, id: u32, arg: u32, h: f32) {
     rb.y = ry + h
 }
 
-/// Collapsible section header row.
+/// Collapsible section header row. Records its content-space y for section jumps and pins the
+/// active section header to the top of the viewport once it scrolls off screen.
 priv fn rb_section(mut rb: RowBuilder, sec: u32) {
+    if rb.rows.section_n < STUDIO_MAX_SECTIONS {
+        rb.rows.section_y[rb.rows.section_n] = rb.y
+        rb.rows.section_id[rb.rows.section_n] = sec
+        rb.rows.section_n += 1u64
+    }
+    // The deepest section whose own header has scrolled above the viewport top is the current
+    // section; pin its header to the top of the panel until the next section reaches view_y.
+    if rb.y - rb.scroll <= 0.0f32 {
+        rb.rows.sticky = StudioRow {
+            kind: RK_SECTION, id: sec, arg: sec,
+            rect: Rect.new(rb.x - rb.pad, rb.view_y, rb.w + 2.0f32 * rb.pad, STUDIO_SECTION_H),
+            vis: true,
+        }
+    }
     rb_row(mut rb, RK_SECTION, sec, sec, STUDIO_SECTION_H)
 }
 
@@ -2863,21 +2930,22 @@ priv fn build_look_rows(q: QuickState, mut rb: RowBuilder) {
     // ---- Look --------------------------------------------------------
     rb_section(mut rb, SEC_LOOK_PRESET)
     if section_open(q, SEC_LOOK_PRESET) {
-        // World-mood suggestion: "For this world: <Name>" + Apply suggestion (while live).
-        rb_row(mut rb, RK_INFO, I_SUGGEST_LOOK, 0u32, STUDIO_INFO_H)
+        // World-mood suggestion card: one highlighted, clickable card ("For this world" + Apply).
         if q.suggestion_active {
-            rb_row(mut rb, RK_BUTTON, CID_B_APPLY_SUGGEST, 0u32, STUDIO_BTN_H + 2.0f32)
+            rb_row(mut rb, RK_SUGGEST, CID_B_APPLY_SUGGEST, 0u32, 44.0f32)
+        } else {
+            rb_row(mut rb, RK_INFO, I_SUGGEST_LOOK, 0u32, STUDIO_INFO_H)
         }
         rb.y += 6.0f32
         // 22 looks in two rows: Featured (12, 2x6 grid) and Classics (10, 2x5 grid).
         rb_row(mut rb, RK_INFO, I_PRESET_FEATURED, 0u32, STUDIO_INFO_H)
         rb.y += 2.0f32
-        rb_grid(mut rb, RK_BUTTON, CID_B_PRESET0, 0u32, LOOK_FEATURED_COUNT, 2u64, 26.0f32, 6.0f32)
+        rb_grid(mut rb, RK_PRESET, CID_B_PRESET0, 0u32, LOOK_FEATURED_COUNT, 2u64, 26.0f32, 6.0f32)
         rb.y += 10.0f32
         rb_row(mut rb, RK_INFO, I_PRESET_CLASSICS, 0u32, STUDIO_INFO_H)
         rb.y += 2.0f32
         rb_grid(
-            mut rb, RK_BUTTON, CID_B_PRESET0 + LOOK_FEATURED_COUNT.to_u32(), LOOK_FEATURED_COUNT.to_u32(),
+            mut rb, RK_PRESET, CID_B_PRESET0 + LOOK_FEATURED_COUNT.to_u32(), LOOK_FEATURED_COUNT.to_u32(),
             LOOK_COUNT - LOOK_FEATURED_COUNT, 2u64, 26.0f32, 6.0f32,
         )
         rb.y += 10.0f32
@@ -3065,6 +3133,10 @@ priv fn build_finishing_rows(q: QuickState, mut rb: RowBuilder) {
         rb_row(mut rb, RK_BUTTON, CID_B_STYLE_RELOAD, 0u32, STUDIO_BTN_H + 2.0f32)
         rb.y += 4.0f32
         rb_row(mut rb, RK_INFO, I_CUSTOM_INFO, 0u32, STUDIO_INFO_H)
+        if q.custom_cards.len() == 0u64 {
+            rb.y += 2.0f32
+            rb_row(mut rb, RK_BUTTON, CID_B_OPEN_SHADERS, 0u32, STUDIO_BTN_H + 2.0f32)
+        }
         if q.custom_error_txt.len() > 0u64 {
             rb_row(mut rb, RK_INFO2, I_CUSTOM_ERROR, 0u32, STUDIO_INFO2_H)
         }
@@ -3080,6 +3152,10 @@ priv fn build_finishing_rows(q: QuickState, mut rb: RowBuilder) {
         rb_row(mut rb, RK_BUTTON, CID_B_LUT_RELOAD, 0u32, STUDIO_BTN_H + 2.0f32)
         rb.y += 4.0f32
         rb_row(mut rb, RK_INFO, I_LUT_INFO, 0u32, STUDIO_INFO_H)
+        if q.lut_files.len() == 0u64 {
+            rb.y += 2.0f32
+            rb_row(mut rb, RK_BUTTON, CID_B_OPEN_LUTS, 0u32, STUDIO_BTN_H + 2.0f32)
+        }
         rb.y += 6.0f32
     }
     // 3D FX emitters: add buttons at the focus, emitter list (up to 8 visible rows with
@@ -3254,6 +3330,7 @@ priv fn build_render_rows(q: QuickState, mut rb: RowBuilder) {
         rb_grid(mut rb, RK_BUTTON, CID_B_SIZE0, 0u32, 8u64, 2u64, 26.0f32, 6.0f32)
         rb.y += 8.0f32
         rb_row(mut rb, RK_INFO, I_TARGET, 0u32, STUDIO_INFO_H)
+        rb_row(mut rb, RK_INFO, I_RENDER_COST, 0u32, STUDIO_INFO_H)
         rb.y += 4.0f32
     }
     rb_section(mut rb, SEC_REN_PRESENT)
@@ -3310,8 +3387,10 @@ priv fn build_settings_rows(q: QuickState, mut rb: RowBuilder) {
     }
     rb_section(mut rb, SEC_SET_DATA)
     if section_open(q, SEC_SET_DATA) {
-        rb_row(mut rb, RK_INFO2, I_DATA_DIR, 0u32, STUDIO_INFO2_H)
-        rb_row(mut rb, RK_INFO2, I_SETTINGS_FILE, 0u32, STUDIO_INFO2_H)
+        rb_row(mut rb, RK_INFO, I_DATA_DIR, 0u32, STUDIO_INFO_H)
+        rb_row(mut rb, RK_INFO, I_SETTINGS_FILE, 0u32, STUDIO_INFO_H)
+        rb.y += 4.0f32
+        rb_grid(mut rb, RK_BUTTON, CID_B_OPEN_DATA, 0u32, 2u64, 2u64, 26.0f32, 6.0f32)
         rb.y += 8.0f32
     }
     rb_row(mut rb, RK_BUTTON, CID_B_RESET_SETTINGS, 0u32, STUDIO_BTN_H + 2.0f32)
@@ -3324,20 +3403,30 @@ priv fn build_materials_rows(q: QuickState, mut rb: RowBuilder) {
     // ---- Materials ---------------------------------------------------
     rb_section(mut rb, SEC_MAT_STATES)
     if section_open(q, SEC_MAT_STATES) {
+        rb_row(mut rb, RK_TEXT, TEXT_FIELD_MAT_FILTER, 0u32, 46.0f32)
+        rb.y += 2.0f32
         let n: u64 = q.mat_states.len()
-        if n == 0u64 {
-            rb_row(mut rb, RK_INFO, I_MAT_PAGE, 0u32, STUDIO_INFO_H)
-        } else {
-            let pages: u64 = (n + MAT_STATES_PER_PAGE - 1u64) / MAT_STATES_PER_PAGE
+        let shown_n: u64 = if q.mat_filter_text.len() > 0u64 { q.mat_filter_n } else { n }
+        if shown_n > 0u64 {
+            let pages: u64 = (shown_n + MAT_STATES_PER_PAGE - 1u64) / MAT_STATES_PER_PAGE
             let page: u64 = (q.mat_page % pages) * MAT_STATES_PER_PAGE
-            let k: u64 = 0u64
-            while k < MAT_STATES_PER_PAGE && page + k < n {
-                rb_row(mut rb, RK_MATSTATE, (page + k).to_u32(), (page + k).to_u32(), 26.0f32)
-                k += 1u64
+            let seen: u64 = 0u64
+            let emitted: u64 = 0u64
+            let i: u64 = 0u64
+            while i < n && emitted < MAT_STATES_PER_PAGE {
+                let st = q.mat_states.view_of()[i]
+                if mat_filter_hit(q, st.short, st.name) {
+                    if seen >= page {
+                        rb_row(mut rb, RK_MATSTATE, i.to_u32(), i.to_u32(), 26.0f32)
+                        emitted += 1u64
+                    }
+                    seen += 1u64
+                }
+                i += 1u64
             }
         }
         rb.y += 4.0f32
-        if n > MAT_STATES_PER_PAGE {
+        if shown_n > MAT_STATES_PER_PAGE {
             rb_grid(mut rb, RK_BUTTON, CID_B_MAT_PREV, 0u32, 2u64, 2u64, 26.0f32, 6.0f32)
             rb.y += 6.0f32
         }
@@ -3396,14 +3485,24 @@ pub fn studio_build_rows(q: QuickState, panel: Rect, view: Rect) -> StudioRows {
     let zero_row: StudioRow = StudioRow {
         kind: 0u32, id: 0u32, arg: 0u32, rect: Rect.new(0.0f32, 0.0f32, 0.0f32, 0.0f32), vis: false,
     }
+    if panel.w <= 0.0f32 || view.h <= 0.0f32 {
+        return StudioRows {
+            n: 0u64, content_h: 0.0f32, max_scroll: 0.0f32, items: [zero_row; 160u64],
+            sticky: studio_no_sticky(), section_y: [0.0f32; 48u64], section_id: [0u32; 48u64], section_n: 0u64,
+        }
+    }
     let rb = RowBuilder {
-        rows: StudioRows { n: 0u64, content_h: 0.0f32, max_scroll: 0.0f32, items: [zero_row; 160u64] },
+        rows: StudioRows {
+            n: 0u64, content_h: 0.0f32, max_scroll: 0.0f32, items: [zero_row; 160u64],
+            sticky: studio_no_sticky(), section_y: [0.0f32; 48u64], section_id: [0u32; 48u64], section_n: 0u64,
+        },
         x: panel.x + STUDIO_PAD,
         w: panel.w - 2.0f32 * STUDIO_PAD,
         y: 8.0f32,
         view_y: view.y,
         view_bottom: view.bottom(),
         scroll: q.studio_scroll,
+        pad: STUDIO_PAD,
     }
     let tab: u64 = q.studio_tab % STUDIO_TAB_COUNT
     if tab == 0u64 {
@@ -3509,7 +3608,7 @@ priv fn panel_cycle(
     let cx: f32 = row.x + row.w - cw
     let cyy: f32 = cy - ch * 0.5f32
     let fill: u32 = if hovered { th.hover } else { th.surface2 }
-    let border: u32 = if active { if th.light { th.accent_ink } else { th.accent } } else { th.hairline }
+    let border: u32 = if active { th.selection_border } else { th.hairline }
     ui_rect(mut b, cx, cyy, cw, ch, fill)
     ui_outline_rect(mut b, cx, cyy, cw, ch, border)
     let arrow_fg: u32 = if hovered { th.text2 } else { th.text3 }
@@ -3529,7 +3628,7 @@ priv fn panel_button(
         return
     }
     let fill: u32 = if pressed { th.selected } else if hovered { th.hover } else { th.surface2 }
-    let border: u32 = if active { if th.light { th.accent_ink } else { th.accent } } else { th.hairline }
+    let border: u32 = if active { th.selection_border } else { th.hairline }
     ui_rect(mut b, rect.x, rect.y, rect.w, rect.h, fill)
     ui_outline_rect(mut b, rect.x, rect.y, rect.w, rect.h, border)
     let fg: u32 = if active || hovered { th.text1 } else { th.text2 }
@@ -3546,8 +3645,14 @@ priv fn section_header(
     }
     let cy: f32 = rect.y + rect.h * 0.5f32
     ui_text_left_mid(app, mut b, rect.x, cy, label, 13.0f32, gpu.TEXT_SEMIBOLD, th.text1)
+    // Explicit rounded chevron tile makes the collapsible section affordance obvious.
+    let bsz: f32 = 18.0f32
+    let bx: f32 = rect.x + rect.w - bsz
+    let by: f32 = cy - bsz * 0.5f32
+    ui_round_rect(mut b, bx, by, bsz, bsz, 4.0f32, if hovered { th.selected } else { th.surface2 })
+    ui_outline_rect(mut b, bx, by, bsz, bsz, th.hairline)
     let glyph: str = if open { "▾" } else { "▸" }
-    ui_text_right_mid(app, mut b, rect.x + rect.w, cy, glyph, 11.0f32, gpu.TEXT_REGULAR, th.text3)
+    ui_text_centered(app, mut b, bx, by, bsz, bsz, glyph, 10.0f32, gpu.TEXT_MEDIUM, if hovered { th.text1 } else { th.text2 })
 }
 
 /// Single-line info row: label left (text2), value right-aligned (text1 medium).
@@ -3594,21 +3699,50 @@ priv fn draw_studio_rail(
         let hov: bool = q.has_mouse && hit(r, q.mouse_x, q.mouse_y)
         if active {
             ui_round_rect(mut b, r.x, r.y, r.w, r.h, 8.0f32, th.selected)
-            ui_round_rect(mut b, 0.0f32, r.y + 12.0f32, 2.0f32, r.h - 24.0f32, 1.0f32, th.accent)
+            ui_round_rect(mut b, r.x, r.y, r.w, r.h, 8.0f32, th.selection_border)
+            ui_round_rect(mut b, r.x + 1.0f32, r.y + 1.0f32, r.w - 2.0f32, r.h - 2.0f32, 7.0f32, th.selected)
+            ui_round_rect(mut b, 0.0f32, r.y + 12.0f32, 2.0f32, r.h - 24.0f32, 1.0f32, th.selection_border)
         } else if hov {
             ui_round_rect(mut b, r.x, r.y, r.w, r.h, 8.0f32, th.hover)
         }
         let mx: f32 = r.x + r.w * 0.5f32
-        let tile_y: f32 = r.y + 7.0f32
-        let tile_fill: u32 = if active { if th.light { th.accent_ink } else { th.accent } } else { th.surface2 }
-        ui_round_rect(mut b, mx - 10.0f32, tile_y, 20.0f32, 20.0f32, 5.0f32, tile_fill)
-        let mark_fg: u32 = if active { th.on_accent } else if hov { th.text1 } else { th.text2 }
-        ui_text_centered(app, mut b, mx - 10.0f32, tile_y, 20.0f32, 20.0f32, STUDIO_TAB_MARKS[i], 10.5f32, gpu.TEXT_SEMIBOLD, mark_fg)
-        let lbl_fg: u32 = if active { th.text1 } else if hov { th.text2 } else { th.text3 }
-        ui_text_centered(app, mut b, r.x, r.y + 28.0f32, r.w, 14.0f32, STUDIO_TAB_LABELS[i], 8.0f32, gpu.TEXT_REGULAR, lbl_fg)
+        let tile_y: f32 = r.y + 6.0f32
+        let tile_fill: u32 = if active { th.surface2 } else { th.surface1 }
+        let tile_border: u32 = if active { th.selection_border } else { th.hairline }
+        ui_panel(mut b, mx - 13.0f32, tile_y, 26.0f32, 20.0f32, 5.0f32, tile_fill, tile_border)
+        let mark_fg: u32 = if active || hov { th.text1 } else { th.text2 }
+        ui_text_centered(app, mut b, mx - 13.0f32, tile_y, 26.0f32, 20.0f32, STUDIO_TAB_MARKS[i], 10.5f32, gpu.TEXT_SEMIBOLD, mark_fg)
+        let lbl_fg: u32 = if active { th.text1 } else { th.text2 }
+        ui_text_centered(app, mut b, r.x, r.y + 28.0f32, r.w, 14.0f32, STUDIO_TAB_LABELS[i], 8.5f32, gpu.TEXT_REGULAR, lbl_fg)
         i += 1u64
     }
+    let cb: Rect = lo.rail_collapse_btn
+    let cbh: bool = q.has_mouse && hit(cb, q.mouse_x, q.mouse_y)
+    ui_round_rect(mut b, cb.x, cb.y, cb.w, cb.h, 6.0f32, if cbh { th.hover } else { th.surface1 })
+    ui_outline_rect(mut b, cb.x, cb.y, cb.w, cb.h, th.hairline)
+    ui_text_centered(app, mut b, cb.x, cb.y, cb.w, cb.h, if q.studio_panel_collapsed { "»" } else { "«" }, 13.0f32, gpu.TEXT_MEDIUM, if cbh { th.text1 } else { th.text2 })
     ui_rect(mut b, lo.rail.right() - 1.0f32, lo.rail.y, 1.0f32, lo.rail.h, th.hairline)
+}
+
+/// Hover tooltip for the Studio rail: shows the full tab name and its 1–8 shortcut.
+priv fn draw_rail_tooltip(
+    app: gpu.App, th: Theme, mut b: gpu.UiBatch, q: QuickState, lo: QuickLayout,
+) needs { std.mem.Arena, gpu.Vx } {
+    if !q.has_mouse || !hit(lo.rail, q.mouse_x, q.mouse_y) { return }
+    let i: u64 = 0u64
+    while i < STUDIO_TAB_COUNT {
+        let r: Rect = studio_rail_item(lo, i)
+        if hit(r, q.mouse_x, q.mouse_y) {
+            let tw: f32 = 138.0f32
+            let tx: f32 = lo.rail.right() + 10.0f32
+            let ty: f32 = r.y + 8.0f32
+            ui_panel(mut b, tx, ty, tw, 28.0f32, 6.0f32, th.surface1, th.selection_border)
+            let label: str = "${STUDIO_TAB_LABELS[i]}  (${i + 1u64})"
+            ui_text_left_mid(app, mut b, tx + 10.0f32, ty + 14.0f32, label, 11.5f32, gpu.TEXT_MEDIUM, th.text1)
+            return
+        }
+        i += 1u64
+    }
 }
 
 priv fn draw_studio_row(
@@ -3642,9 +3776,25 @@ priv fn draw_studio_row(
             app, th, mut b, r.rect, studio_cycle_label(r.id), studio_cycle_value(q, r.id), hov,
             studio_cycle_active(q, r.id),
         )
-    } else if r.kind == RK_BUTTON {
+    } else if r.kind == RK_SUGGEST {
+        // Highlighted world-mood suggestion card: "For this world" + suggested look + Apply zone.
+        let hov_card: bool = q.has_mouse && hit(r.rect, q.mouse_x, q.mouse_y)
+        let fill: u32 = if hov_card { th.selected } else { th.surface2 }
+        ui_panel(mut b, r.rect.x, r.rect.y, r.rect.w, r.rect.h, 6.0f32, fill, th.selection_border)
+        let accent: u32 = if th.light { th.accent_ink } else { th.accent }
+        ui_circle(mut b, r.rect.x + 12.0f32, r.rect.y + 14.0f32, 3.0f32, accent)
+        ui_text_left_mid(app, mut b, r.rect.x + 22.0f32, r.rect.y + 14.0f32, "For this world", 10.5f32, gpu.TEXT_REGULAR, th.text3)
+        let name: str = if q.suggestion_active { look_title(q.suggested_look) } else { "—" }
+        ui_text_left_mid(app, mut b, r.rect.x + 12.0f32, r.rect.y + 31.0f32, name, 12.5f32, gpu.TEXT_MEDIUM, th.text1)
+        let apply_txt: str = "Apply ›"
+        let (aw, _) = app.text_size(apply_txt, 11.5f32, gpu.TEXT_MEDIUM)
+        let ax: f32 = r.rect.right() - aw - 12.0f32
+        ui_text_left_mid(app, mut b, ax, r.rect.y + 31.0f32, apply_txt, 11.5f32, gpu.TEXT_MEDIUM, if hov_card { th.text1 } else { th.text2 })
+    } else if r.kind == RK_BUTTON || r.kind == RK_PRESET {
         let pressed: bool = q.press_flash > 0.0f32 && q.press_id == r.id
-        let lbl: str = studio_button_label(r.id, r.arg)
+        let lbl: str = if r.id == CID_B_RESET_SETTINGS && q.reset_confirm > 0.0f32 {
+            "Confirm reset all settings?"
+        } else { studio_button_label(r.id, r.arg) }
         if r.id >= CID_B_SHOT0 && r.id < CID_B_SHOT0 + 5u32 {
             let si: u64 = r.arg.to_u64()
             if si < q.shot_n && q.shot_labels[si].len() > 0u64 { lbl = q.shot_labels[si].clone() }
@@ -3663,6 +3813,12 @@ priv fn draw_studio_row(
             app, th, mut b, r.rect, lbl, false, hov, pressed,
             studio_button_active(q, r.id, r.arg),
         )
+        if r.kind == RK_PRESET {
+            let si: u64 = (r.id - CID_B_PRESET0).to_u64()
+            if si < LOOK_SWATCHES.len() {
+                ui_round_rect(mut b, r.rect.x + 5.0f32, r.rect.y + 5.0f32, 4.0f32, r.rect.h - 10.0f32, 2.0f32, rgb(LOOK_SWATCHES[si]))
+            }
+        }
     } else if r.kind == RK_PRIMARY {
         let pressed: bool = q.render_flash > 0.0f32 || (q.press_flash > 0.0f32 && q.press_id == r.id)
         panel_button(app, th, mut b, r.rect, studio_button_label(r.id, r.arg), true, hov, pressed, true)
@@ -3675,6 +3831,7 @@ priv fn draw_studio_row(
         let label: str = text_field_label(r.id)
         let txt: str = if r.id == TEXT_FIELD_CREDITS { q.credits_disp.clone() }
             else if r.id == TEXT_FIELD_MARK { q.mark_disp.clone() }
+            else if r.id == TEXT_FIELD_MAT_FILTER { q.mat_filter_disp.clone() }
             else { q.shot_name_disp.clone() }
         ui_text_left_mid(app, mut b, r.rect.x, r.rect.y + 8.0f32, label, 11.0f32, gpu.TEXT_REGULAR,
                          if focused { th.text2 } else { th.text3 })
@@ -3693,7 +3850,10 @@ priv fn draw_studio_row(
         let cy: f32 = by + bh * 0.5f32
         let tx: f32 = bx + 8.0f32
         let fg: u32 = if txt.len() > 0u64 { th.text1 } else { th.text3 }
-        let shown: str = if txt.len() > 0u64 { txt } else if focused { "" } else { "type text..." }
+        let shown: str = if txt.len() > 0u64 { txt }
+            else if focused { "" }
+            else if r.id == TEXT_FIELD_MAT_FILTER { "filter states..." }
+            else { "type text..." }
         ui_text_left_mid(app, mut b, tx, cy, shown, 12.0f32, gpu.TEXT_REGULAR, fg)
         if focused {
             let (tw, _) = app.text_size(txt, 12.0f32, gpu.TEXT_REGULAR)
@@ -3732,7 +3892,7 @@ priv fn draw_studio_row(
             let sel: bool = q.shot_sel == idx.to_i64()
             let fill: u32 = if sel { th.selected } else if hov { th.hover } else { th.surface2 }
             ui_rect(mut b, r.rect.x, r.rect.y + 1.0f32, r.rect.w, r.rect.h - 2.0f32, fill)
-            let border: u32 = if sel { if th.light { th.accent_ink } else { th.accent } } else { th.hairline }
+            let border: u32 = if sel { th.selection_border } else { th.hairline }
             ui_outline_rect(mut b, r.rect.x, r.rect.y + 1.0f32, r.rect.w, r.rect.h - 2.0f32, border)
             let nm: str = q.shots.view_of()[idx].name.clone()
             let fg: u32 = if sel || hov { th.text1 } else { th.text2 }
@@ -3748,7 +3908,7 @@ priv fn draw_studio_row(
             let sel: bool = q.mat_state_idx == idx
             let fill: u32 = if sel { th.selected } else if hov { th.hover } else { th.surface2 }
             ui_rect(mut b, r.rect.x, r.rect.y + 1.0f32, r.rect.w, r.rect.h - 2.0f32, fill)
-            let border: u32 = if sel { if th.light { th.accent_ink } else { th.accent } } else { th.hairline }
+            let border: u32 = if sel { th.selection_border } else { th.hairline }
             ui_outline_rect(mut b, r.rect.x, r.rect.y + 1.0f32, r.rect.w, r.rect.h - 2.0f32, border)
             let lbl = q.mat_states.view_of()[idx].label.clone()
             let fg: u32 = if sel || hov { th.text1 } else { th.text2 }
@@ -3766,7 +3926,7 @@ priv fn draw_studio_row(
                 ui_rect(mut b, r.rect.x, r.rect.y + 2.0f32, r.rect.w, r.rect.h - 4.0f32, fill)
             }
             if sel {
-                ui_rect(mut b, r.rect.x, r.rect.y + 5.0f32, 2.0f32, r.rect.h - 10.0f32, th.accent)
+                ui_rect(mut b, r.rect.x, r.rect.y + 5.0f32, 2.0f32, r.rect.h - 10.0f32, th.selection_border)
             }
             let cy: f32 = r.rect.y + r.rect.h * 0.5f32
             let sum: str = if idx < q.mat_rule_summaries.len() { q.mat_rule_summaries.view_of()[idx].clone() } else { "" }
@@ -3809,44 +3969,106 @@ pub fn draw_studio(
     }
     q.studio_scroll_max = rows.max_scroll
 
-    // Opaque themed panel surface (surface1) with hairlines at both edges.
-    ui_rect(mut b, lo.panel.x, lo.panel.y, lo.panel.w, lo.panel.h, th.surface1)
-    ui_rect(mut b, lo.panel.x, lo.panel.y, 1.0f32, lo.panel.h, th.hairline)
-    ui_rect(mut b, lo.panel.right() - 1.0f32, lo.panel.y, 1.0f32, lo.panel.h, th.hairline)
-    let title: str = STUDIO_TAB_TITLES[q.studio_tab % STUDIO_TAB_COUNT]
-    ui_text_left_mid(app, mut b, lo.panel.x + 14.0f32, lo.panel.y + STUDIO_HEADER_H * 0.5f32, title, 14.0f32, gpu.TEXT_SEMIBOLD, th.text1)
-    ui_hline(mut b, lo.panel.x + 1.0f32, lo.panel.y + STUDIO_HEADER_H - 1.0f32, lo.panel.w - 2.0f32, th.hairline)
+    if lo.panel.w > 0.0f32 {
+        // Opaque themed panel surface (surface1) with hairlines at both edges.
+        ui_rect(mut b, lo.panel.x, lo.panel.y, lo.panel.w, lo.panel.h, th.surface1)
+        ui_rect(mut b, lo.panel.x, lo.panel.y, 1.0f32, lo.panel.h, th.hairline)
+        ui_rect(mut b, lo.panel.right() - 1.0f32, lo.panel.y, 1.0f32, lo.panel.h, th.hairline)
+        let title: str = STUDIO_TAB_TITLES[q.studio_tab % STUDIO_TAB_COUNT]
+        ui_text_left_mid(app, mut b, lo.panel.x + 14.0f32, lo.panel.y + STUDIO_HEADER_H * 0.5f32, title, 14.0f32, gpu.TEXT_SEMIBOLD, th.text1)
+        ui_hline(mut b, lo.panel.x + 1.0f32, lo.panel.y + STUDIO_HEADER_H - 1.0f32, lo.panel.w - 2.0f32, th.hairline)
 
-    let base_rig: LightRig = q.base_rig()
-    let cur_rig: LightRig = q.current_rig()
-    let ri: u64 = 0u64
-    while ri < rows.n {
-        let r: StudioRow = rows.items[ri]
-        ri += 1u64
-        if !r.vis { continue }
-        if r.kind == RK_MINIMAP { mm_rect = minimap_row_map_rect(r.rect) }
-        let hov: bool = q.has_mouse && hit(r.rect, q.mouse_x, q.mouse_y)
-        draw_studio_row(app, th, mut b, mut q, r, hov, info, base_rig, cur_rig)
-    }
+        // Section-jump buttons in the panel header (previous / next section).
+        let p1: bool = q.has_mouse && hit(lo.panel_header_prev, q.mouse_x, q.mouse_y) && rows.section_n > 0u64
+        let p2: bool = q.has_mouse && hit(lo.panel_header_next, q.mouse_x, q.mouse_y) && rows.section_n > 0u64
+        ui_round_rect(mut b, lo.panel_header_prev.x, lo.panel_header_prev.y, lo.panel_header_prev.w, lo.panel_header_prev.h, 4.0f32, if p1 { th.hover } else { th.surface2 })
+        ui_outline_rect(mut b, lo.panel_header_prev.x, lo.panel_header_prev.y, lo.panel_header_prev.w, lo.panel_header_prev.h, th.hairline)
+        ui_text_centered(app, mut b, lo.panel_header_prev.x, lo.panel_header_prev.y, lo.panel_header_prev.w, lo.panel_header_prev.h, "⌃", 11.0f32, gpu.TEXT_MEDIUM, if p1 { th.text1 } else { th.text2 })
+        ui_round_rect(mut b, lo.panel_header_next.x, lo.panel_header_next.y, lo.panel_header_next.w, lo.panel_header_next.h, 4.0f32, if p2 { th.hover } else { th.surface2 })
+        ui_outline_rect(mut b, lo.panel_header_next.x, lo.panel_header_next.y, lo.panel_header_next.w, lo.panel_header_next.h, th.hairline)
+        ui_text_centered(app, mut b, lo.panel_header_next.x, lo.panel_header_next.y, lo.panel_header_next.w, lo.panel_header_next.h, "⌄", 11.0f32, gpu.TEXT_MEDIUM, if p2 { th.text1 } else { th.text2 })
 
-    // Slim scrollbar thumb when the tab content overflows the viewport.
-    if rows.max_scroll > 0.0f32 {
-        let view: Rect = lo.panel_view
-        let track_x: f32 = lo.panel.right() - 7.0f32
-        let track_y: f32 = view.y + 4.0f32
-        let track_h: f32 = view.h - 8.0f32
-        ui_round_rect(mut b, track_x, track_y, 3.0f32, track_h, 1.5f32, th.track)
-        let frac: f32 = if rows.content_h > 0.0f32 { view.h / rows.content_h } else { 1.0f32 }
-        let thumb_h: f32 = track_h * frac
-        if thumb_h < 28.0f32 { thumb_h = 28.0f32 }
-        if thumb_h > track_h { thumb_h = track_h }
-        let pos: f32 = clamp01(q.studio_scroll / rows.max_scroll)
-        let thumb_y: f32 = track_y + (track_h - thumb_h) * pos
-        ui_round_rect(mut b, track_x, thumb_y, 3.0f32, thumb_h, 1.5f32, th.text3)
+        let base_rig: LightRig = q.base_rig()
+        let cur_rig: LightRig = q.current_rig()
+        let ri: u64 = 0u64
+        while ri < rows.n {
+            let r: StudioRow = rows.items[ri]
+            ri += 1u64
+            if !r.vis { continue }
+            if r.kind == RK_MINIMAP { mm_rect = minimap_row_map_rect(r.rect) }
+            let hov: bool = q.has_mouse && hit(r.rect, q.mouse_x, q.mouse_y)
+            draw_studio_row(app, th, mut b, mut q, r, hov, info, base_rig, cur_rig)
+        }
+
+        // Pinned header of the section currently scrolled past the top edge.
+        if rows.sticky.vis {
+            let sr: Rect = rows.sticky.rect
+            ui_rect(mut b, sr.x, sr.y, sr.w, sr.h, th.surface1)
+            ui_hline(mut b, sr.x, sr.bottom() - 1.0f32, sr.w, th.hairline)
+            let shov: bool = q.has_mouse && hit(sr, q.mouse_x, q.mouse_y)
+            section_header(app, th, mut b, sr, studio_section_label(rows.sticky.id), section_open(q, rows.sticky.id), shov)
+        }
+
+        // Visible scrollbar + subtle edge fades when content is clipped above/below.
+        if rows.max_scroll > 0.0f32 {
+            let view: Rect = lo.panel_view
+            if q.studio_scroll > 1.0f32 {
+                ui_rect(mut b, view.x, view.y, view.w - 6.0f32, 5.0f32, with_alpha(th.surface0, 0.45f32))
+            }
+            if q.studio_scroll < rows.max_scroll - 1.0f32 {
+                ui_rect(mut b, view.x, view.bottom() - 5.0f32, view.w - 6.0f32, 5.0f32, with_alpha(th.surface0, 0.45f32))
+            }
+            let track_x: f32 = lo.panel.right() - 7.0f32
+            let track_y: f32 = view.y + 4.0f32
+            let track_h: f32 = view.h - 8.0f32
+            let bar_hov: bool = q.has_mouse && q.mouse_x >= track_x - 4.0f32 && q.mouse_x <= lo.panel.right() && q.mouse_y >= track_y && q.mouse_y <= track_y + track_h
+            ui_round_rect(mut b, track_x, track_y, 4.0f32, track_h, 2.0f32, th.track)
+            let frac: f32 = if rows.content_h > 0.0f32 { view.h / rows.content_h } else { 1.0f32 }
+            let thumb_h: f32 = track_h * frac
+            let thumb_h: f32 = if thumb_h < 34.0f32 { 34.0f32 } else if thumb_h > track_h { track_h } else { thumb_h }
+            let pos: f32 = clamp01(q.studio_scroll / rows.max_scroll)
+            let thumb_y: f32 = track_y + (track_h - thumb_h) * pos
+            ui_round_rect(mut b, track_x, thumb_y, 4.0f32, thumb_h, 2.0f32, if bar_hov { th.text1 } else { th.text2 })
+        }
     }
 
     draw_statusbar(app, th, mut b, q, lo, status_left, status_right)
     mm_rect
+}
+
+/// Floating Studio overlay (rail tooltip + `?` shortcuts popover), drawn in the **second** UI
+/// batch after the live minimap image so tooltips always sit above the minimap and its markers.
+pub fn draw_studio_overlays(
+    app: gpu.App, th: Theme, mut b: gpu.UiBatch, q: QuickState, lo: QuickLayout,
+) needs { std.mem.Arena, gpu.Vx } {
+    draw_rail_tooltip(app, th, mut b, q, lo)
+    draw_help_popover(app, th, mut b, q, lo)
+}
+
+/// Jumps the Studio panel scroll to the previous (-1) or next (+1) collapsible section header.
+pub fn studio_jump_section(mut q: QuickState, lo: QuickLayout, dir: i64) {
+    let rows: StudioRows = studio_build_rows(q, lo.panel, lo.panel_view)
+    if rows.section_n == 0u64 { return }
+    let i: u64 = 0u64
+    if dir > 0i64 {
+        while i < rows.section_n {
+            if rows.section_y[i] > q.studio_scroll + STUDIO_SECTION_H + 4.0f32 {
+                q.studio_scroll = studio_scroll_clamped(rows.section_y[i] - STUDIO_SECTION_H - 4.0f32, rows.max_scroll)
+                return
+            }
+            i += 1u64
+        }
+        q.studio_scroll = rows.max_scroll
+    } else {
+        let best: i64 = -1i64
+        while i < rows.section_n {
+            if rows.section_y[i] < q.studio_scroll - 4.0f32 { best = i.to_i64() }
+            i += 1u64
+        }
+        q.studio_scroll = if best >= 0i64 {
+            studio_scroll_clamped(rows.section_y[best.to_u64()] - STUDIO_SECTION_H - 4.0f32, rows.max_scroll)
+        } else { 0.0f32 }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -4070,6 +4292,10 @@ pub fn studio_on_mouse_down(
 ) {
     if hit(lo.rail, mx, my) {
         q.text_focus = TEXT_FIELD_NONE
+        if hit(lo.rail_collapse_btn, mx, my) {
+            q.studio_panel_collapsed = !q.studio_panel_collapsed
+            return
+        }
         let i: u64 = 0u64
         while i < STUDIO_TAB_COUNT {
             let r: Rect = studio_rail_item(lo, i)
@@ -4082,8 +4308,20 @@ pub fn studio_on_mouse_down(
         return
     }
     if !hit(lo.panel, mx, my) { return }
-    if my < lo.panel_view.y { return }
+    if my < lo.panel_view.y {
+        if hit(lo.panel_header_prev, mx, my) {
+            studio_jump_section(mut q, lo, -1i64)
+        } else if hit(lo.panel_header_next, mx, my) {
+            studio_jump_section(mut q, lo, 1i64)
+        }
+        return
+    }
     let rows: StudioRows = studio_build_rows(q, lo.panel, lo.panel_view)
+    if rows.sticky.vis && hit(rows.sticky.rect, mx, my) {
+        q.text_focus = TEXT_FIELD_NONE
+        toggle_section(mut q, rows.sticky.arg)
+        return
+    }
     let ri: u64 = 0u64
     while ri < rows.n {
         let r: StudioRow = rows.items[ri]
@@ -4134,10 +4372,17 @@ pub fn studio_on_mouse_down(
             let cx: f32 = r.rect.right() - 140.0f32
             let prev: bool = mx >= cx && mx < cx + 22.0f32
             studio_control_click(mut q, r.id, r.arg, prev)
-        } else if r.kind == RK_BUTTON || r.kind == RK_PRIMARY {
+        } else if r.kind == RK_BUTTON || r.kind == RK_PRIMARY || r.kind == RK_PRESET || r.kind == RK_SUGGEST {
             q.press_id = r.id
             q.press_flash = 0.18f32
-            studio_control_click(mut q, r.id, r.arg, false)
+            if r.id == CID_B_RESET_SETTINGS && q.reset_confirm <= 0.0f32 {
+                // Two-step confirmation so a misclick cannot wipe saved settings.
+                q.reset_confirm = 6.0f32
+                q.show_toast("Click again to reset all settings", true, 3.0f32)
+            } else {
+                q.reset_confirm = 0.0f32
+                studio_control_click(mut q, r.id, r.arg, false)
+            }
         } else if r.kind == RK_MATSTATE {
             q.press_id = r.id
             q.press_flash = 0.12f32
@@ -4213,6 +4458,25 @@ pub fn studio_wheel_scroll(scroll: f32, max_scroll: f32, delta: i32) -> f32 {
 /// clamped to 0..max_scroll. Returns true (consumed) when the wheel was over the shell.
 pub fn studio_on_wheel(mut q: QuickState, lo: QuickLayout, delta: i32) -> bool {
     let rows: StudioRows = studio_build_rows(q, lo.panel, lo.panel_view)
+    // Wheel over a slider fine-steps its value (2% of range per notch) instead of scrolling.
+    if delta != 0i32 && q.has_mouse {
+        let ri: u64 = 0u64
+        while ri < rows.n {
+            let r: StudioRow = rows.items[ri]
+            ri += 1u64
+            if r.kind == RK_SLIDER && r.vis && hit(r.rect, q.mouse_x, q.mouse_y) {
+                let base: LightRig = q.base_rig()
+                let cur: f32 = studio_slider_value_with_base(q, r.id, base)
+                let span: f32 = studio_slider_max_q(q, r.id) - studio_slider_min_q(q, r.id)
+                let step: f32 = span * 0.02f32
+                let dir: f32 = if delta > 0i32 { 1.0f32 } else { -1.0f32 }
+                studio_slider_set(mut q, r.id, cur + dir * step)
+                q.clip_drag_end()
+                q.studio_scroll_max = rows.max_scroll
+                return true
+            }
+        }
+    }
     if delta != 0i32 {
         q.studio_scroll = studio_wheel_scroll(q.studio_scroll, rows.max_scroll, delta)
     }

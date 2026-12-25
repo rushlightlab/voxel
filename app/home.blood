@@ -302,7 +302,14 @@ pub fn draw_home(
             ui_text_left_mid(app, mut b, r.x + 14.0f32, r.y + 18.0f32, nm, 13.0f32, gpu.TEXT_MEDIUM, th.text1)
             ui_text_left_mid(app, mut b, r.x + 14.0f32, r.y + 36.0f32, pth, 11.0f32, gpu.TEXT_REGULAR, th.text3)
             let open_fg: u32 = if hov { th.text1 } else { th.text3 }
-            ui_text_right_mid(app, mut b, r.right() - 14.0f32, r.y + r.h * 0.5f32, "Open →", 11.5f32, gpu.TEXT_MEDIUM, open_fg)
+            ui_text_right_mid(app, mut b, r.right() - 14.0f32, r.y + 20.0f32, "Open →", 11.5f32, gpu.TEXT_MEDIUM, open_fg)
+            // Recency / safety metadata: the list is ordered newest-first; worlds are read-only.
+            if i == 0u64 {
+                ui_circle(mut b, r.right() - 92.0f32, r.y + 39.0f32, 3.0f32, if th.light { th.accent_ink } else { th.accent })
+                ui_text_left_mid(app, mut b, r.right() - 84.0f32, r.y + 39.0f32, "Last opened", 10.0f32, gpu.TEXT_MEDIUM, th.text3)
+            } else {
+                ui_text_right_mid(app, mut b, r.right() - 14.0f32, r.y + 39.0f32, "Read-only", 10.0f32, gpu.TEXT_REGULAR, th.text3)
+            }
             i += 1u64
         }
     }

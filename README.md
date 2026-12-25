@@ -102,7 +102,14 @@ blood test                        # workspace tests
 blood bench                       # microbenchmarks (public bench_* functions)
 blood profile app.main --static --release   # static code-size/L1I profile
 blood build app.main --release --opt 3 --lto thin -o target\voxel.exe   # optimized build
+powershell -NoProfile -File tools\stamp_exe_icon.ps1   # stamp voxel.ico into voxel.exe (Explorer icon)
+# or: powershell -NoProfile -File tools\build.ps1      # build + stamp in one step
 ```
+
+The app icon comes from [design/icon/voxel.ico](design/icon/voxel.ico): `gpu/native/vx_win32.c`
+embeds the ICO bytes (`tools/embed_icon.ps1` regenerates `voxel_icon.inc`) and sets the window's
+title-bar/taskbar `HICON` at startup, while `tools/stamp_exe_icon.ps1` adds `RT_ICON` /
+`RT_GROUP_ICON` to `voxel.exe` so Windows Explorer shows the same icon.
 
 ## Usage
 

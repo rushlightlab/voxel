@@ -2923,8 +2923,8 @@ priv fn studio_info_build(
     info.mark = brief_text(texts.mark, 18u64)
     info.logo = if has_logo { "loaded ${logo_w}×${logo_h}" } else { "none" }
     info.out_dir = brief_text(texts.out_dir, 40u64)
-    info.data_dir = brief_text(texts.data_dir, 40u64)
-    info.settings_file = brief_text(texts.settings_file, 40u64)
+    info.data_dir = path_basename(texts.data_dir)
+    info.settings_file = path_basename(texts.settings_file)
     info.device = texts.device
     info.dxr = texts.dxr
     info
@@ -7088,9 +7088,15 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                             // Minimap overlay pass: live map image (ui_image_draw) between the main UI
                             // batch and the small markers/frame/hint/coords batch. draw_studio returns the
                             // minimap row's map rect (zero on other tabs), so no second row build is needed.
+                            // Always reset the second batch first: draw_studio_minimap_overlay clears
+                            // it only when the minimap is visible, and ui_draw does not clear. Leaving
+                            // it uncleared would carry stale minimap/tooltip geometry into every frame.
+                            ui_overlay_batch.clear()
                             if mm_rect.w > 0.0f32 {
                                 draw_studio_minimap_overlay(app, theme, mut ui_overlay_batch, mut q, mm_rect)
                             }
+                            draw_studio_overlays(app, theme, mut ui_overlay_batch, q, lo)
+                            let _ = app.ui_draw(ui_overlay_batch)
                         } else {
                             draw_quick(app, theme, mut ui_batch, q, lo, status_left, "Auto quality: High")
                             let _ = app.ui_draw(ui_batch)
@@ -7309,6 +7315,31 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             let ok: bool = if mk { app.open_folder(od) } else { false }
             if ok {
                 q.show_toast("Opened output folder", true, 2.5f32)
+            } else {
+                q.show_toast("Could not open folder", false, 2.5f32)
+            }
+        }
+
+        // --- Folder / file open shortcuts from Studio (cards, LUTs, data, settings). ---
+        if world_mode && q.open_path_requested.len() > 0u64 {
+            let what: str = q.open_path_requested.clone()
+            q.open_path_requested = ""
+            let root: str = app_data_dir()
+            let target: str = if what == "shaders" {
+                std.path.join(root, custom_shaders_rel())
+            } else if what == "luts" {
+                std.path.join(root, custom_luts_rel())
+            } else {
+                root
+            }
+            let mk: bool = try { std.sys.Fs.make_dir_all(target)?; true } catch { std.sys.IoError { .. } => false }
+            let ok: bool = if mk { app.open_folder(target) } else { false }
+            let label: str = if what == "shaders" { "custom cards" }
+                else if what == "luts" { "LUTs" }
+                else if what == "settings" { "settings" }
+                else { "data" }
+            if ok {
+                q.show_toast("Opened ${label} folder", true, 2.5f32)
             } else {
                 q.show_toast("Could not open folder", false, 2.5f32)
             }
@@ -7675,11 +7706,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             fps_display = (title_frames * 1_000_000_000u64 + dt / 2u64) / dt
             // Status-bar string is rebuilt at the same twice-a-second cadence instead of every frame.
             status_left = "${short_name}    ${cur_w} × ${cur_h}    ${fps_display} fps"
-            let title: str = "Voxel · "
-            title.push(short_name)
-            title.push(" · ")
-            title.push(tenths(fps_ten))
-            title.push(" fps")
+            let title: str = "Voxel · ${tenths(fps_ten)} fps"
             let _ = app.set_title(title)
             last_title_ns = now2
             title_window_start = now2

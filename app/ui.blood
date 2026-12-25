@@ -217,7 +217,7 @@ pub fn chip(
 ) needs { std.mem.Arena, gpu.Vx } {
     if state.active {
         let fill: u32 = if state.hovered { th.selected } else { th.surface2 }
-        let border: u32 = if th.light { th.accent_ink } else { th.accent }
+        let border: u32 = th.selection_border
         ui_panel(mut b, x, y, w, h, CHIP_RADIUS, fill, border)
         ui_text_centered(app, mut b, x, y, w, h, label, CHIP_TEXT_PX, gpu.TEXT_MEDIUM, th.text1)
     } else {

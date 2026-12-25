@@ -31,9 +31,10 @@ test "theme dark and light tokens match the design table" {
     assert d.track == rgba(0x2Cu8, 0x2Cu8, 0x2Cu8, 255u8)
     assert d.hairline == rgba(255u8, 255u8, 255u8, 20u8)
     assert d.hairline_strong == rgba(0x33u8, 0x33u8, 0x33u8, 255u8)
+    assert d.selection_border == rgba(0x62u8, 0x71u8, 0x82u8, 255u8)
     assert d.text1 == rgba(0xEDu8, 0xEDu8, 0xEDu8, 255u8)
-    assert d.text2 == rgba(0xA0u8, 0xA0u8, 0xA0u8, 255u8)
-    assert d.text3 == rgba(0x78u8, 0x78u8, 0x78u8, 255u8)
+    assert d.text2 == rgba(0xA8u8, 0xA8u8, 0xA8u8, 255u8)
+    assert d.text3 == rgba(0x8Eu8, 0x8Eu8, 0x8Eu8, 255u8)
     assert d.accent == rgba(0xE6u8, 0xA2u8, 0x3Cu8, 255u8)
     assert d.accent_hover == rgba(0xF0u8, 0xB2u8, 0x55u8, 255u8)
     assert d.accent_pressed == rgba(0xCCu8, 0x8Cu8, 0x2Au8, 255u8)
@@ -54,9 +55,10 @@ test "theme dark and light tokens match the design table" {
     assert l.track == rgba(0xD6u8, 0xD6u8, 0xD6u8, 255u8)
     assert l.hairline == rgba(0u8, 0u8, 0u8, 20u8)
     assert l.hairline_strong == rgba(0xC9u8, 0xC9u8, 0xC9u8, 255u8)
+    assert l.selection_border == rgba(0x8Bu8, 0x97u8, 0xA5u8, 255u8)
     assert l.text1 == rgba(0x1Au8, 0x1Au8, 0x1Au8, 255u8)
-    assert l.text2 == rgba(0x5Cu8, 0x5Cu8, 0x5Cu8, 255u8)
-    assert l.text3 == rgba(0x7Au8, 0x7Au8, 0x7Au8, 255u8)
+    assert l.text2 == rgba(0x54u8, 0x54u8, 0x54u8, 255u8)
+    assert l.text3 == rgba(0x6Bu8, 0x6Bu8, 0x6Bu8, 255u8)
     assert l.accent == d.accent
     assert l.accent_hover == rgba(0xEFu8, 0xAEu8, 0x4Cu8, 255u8)
     assert l.accent_pressed == rgba(0xD0u8, 0x8Du8, 0x28u8, 255u8)
@@ -6572,13 +6574,13 @@ test "world-mood suggestion: QuickState offer/apply/gate, Studio rows and 22-pre
     let ri: u64 = 0u64
     while ri < rows0.n {
         let r = rows0.items[ri]
-        if r.kind == RK_BUTTON && r.id >= CID_B_PRESET0 && r.id < CID_B_PRESET0 + 22u32 {
+        if r.kind == RK_PRESET && r.id >= CID_B_PRESET0 && r.id < CID_B_PRESET0 + 22u32 {
             n_presets += 1u64
             assert r.arg == (r.id - CID_B_PRESET0)
             if r.arg < 12u32 { n_featured += 1u64 } else { n_classics += 1u64 }
             assert r.rect.w > 100.0f32 && r.rect.h == 26.0f32
         }
-        if r.kind == RK_BUTTON && r.id == CID_B_APPLY_SUGGEST { has_apply = true }
+        if r.kind == RK_SUGGEST && r.id == CID_B_APPLY_SUGGEST { has_apply = true }
         if r.kind == RK_INFO && r.id == I_SUGGEST_LOOK { has_for_world = true }
         if r.kind == RK_INFO && r.id == I_PRESET_FEATURED { has_feat = true }
         if r.kind == RK_INFO && r.id == I_PRESET_CLASSICS { has_class = true }
@@ -6604,7 +6606,7 @@ test "world-mood suggestion: QuickState offer/apply/gate, Studio rows and 22-pre
     let ri1: u64 = 0u64
     while ri1 < rows1.n {
         let r = rows1.items[ri1]
-        if r.kind == RK_BUTTON && r.id == CID_B_APPLY_SUGGEST && r.arg == 0u32 { has_apply1 = true }
+        if r.kind == RK_SUGGEST && r.id == CID_B_APPLY_SUGGEST && r.arg == 0u32 { has_apply1 = true }
         ri1 += 1u64
     }
     assert has_apply1
@@ -8907,7 +8909,8 @@ test "studio_on_mouse_down: RK_CYCLE hits left arrow zone on the right-aligned c
     let view = Rect.new(48.0f32, 88.0f32, 320.0f32, 1160.0f32)
     let lo = QuickLayout {
         w: 1280.0f32, h: 1280.0f32, topbar: z, mark: z, wordmark_x: 0.0f32,
-        world_chip: z, look_chip: z, quick_toggle: z, studio_toggle: z, render_btn: z,
+        world_chip: z, look_chip: z, quick_toggle: z, studio_toggle: z,
+        help_btn: z, help_popover: z, render_btn: z,
         canvas: z, orbit_chip: z, shot_chip: z, suggest_chip: z,
         dock: z, recipe_chip: z, light_label_x: 0.0f32, slider: z, slider_cy: 0.0f32,
         time_right_x: 0.0f32, filter_chip: z, aspect_chip: z, effect_chip: z, logo_chip: z,
@@ -8915,6 +8918,7 @@ test "studio_on_mouse_down: RK_CYCLE hits left arrow zone on the right-aligned c
         rail: Rect.new(0.0f32, 48.0f32, 48.0f32, 1200.0f32),
         panel: panel,
         panel_view: view,
+        rail_collapse_btn: z, panel_header_prev: z, panel_header_next: z,
     }
     let q = QuickState.new()
     q.studio = true
@@ -9577,7 +9581,8 @@ test "Studio World tab minimap: top section, layout, click/drag moves camera, se
     let view = Rect.new(48.0f32, 88.0f32, 320.0f32, 1160.0f32)
     let lo = QuickLayout {
         w: 1280.0f32, h: 1280.0f32, topbar: z, mark: z, wordmark_x: 0.0f32,
-        world_chip: z, look_chip: z, quick_toggle: z, studio_toggle: z, render_btn: z,
+        world_chip: z, look_chip: z, quick_toggle: z, studio_toggle: z,
+        help_btn: z, help_popover: z, render_btn: z,
         canvas: z, orbit_chip: z, shot_chip: z, suggest_chip: z,
         dock: z, recipe_chip: z, light_label_x: 0.0f32, slider: z, slider_cy: 0.0f32,
         time_right_x: 0.0f32, filter_chip: z, aspect_chip: z, effect_chip: z, logo_chip: z,
@@ -9585,6 +9590,7 @@ test "Studio World tab minimap: top section, layout, click/drag moves camera, se
         rail: Rect.new(0.0f32, 48.0f32, 48.0f32, 1200.0f32),
         panel: panel,
         panel_view: view,
+        rail_collapse_btn: z, panel_header_prev: z, panel_header_next: z,
     }
     let q = QuickState.new()
     q.studio = true
@@ -9771,4 +9777,143 @@ test "hot-path helpers stay heap-allocation free (@budget max_heap_allocs 0)" {
     assert m == LIGHT_UPLOAD_MAX && out.len() == LIGHT_UPLOAD_MAX && picks.len() == 128u64
     assert near(out.view_of()[0u64].pos[0u64], 1.0f32)
     assert near(out.view_of()[63u64].pos[0u64], 64.0f32)
+}
+
+// UI polish: selection tokens distinct from primary action, scannable presets, sticky headers,
+// section jumps, materials search, cost indicator, and empty-state folder actions.
+test "ui polish: selection tokens and rail marks" {
+    let d = Theme.dark()
+    let l = Theme.light()
+    assert d.selection_border != d.accent && l.selection_border != l.accent
+    assert d.selection_border > d.hairline_strong
+    assert d.text3 > rgba(0x80u8, 0x80u8, 0x80u8, 255u8)
+    assert l.text3 < rgba(0x80u8, 0x80u8, 0x80u8, 255u8)
+    assert STUDIO_TAB_MARKS.len() == 8u64
+    assert STUDIO_TAB_MARKS[0u64] == "Wo" && STUDIO_TAB_MARKS[7u64] == "Ma"
+    assert LOOK_SWATCHES.len() == LOOK_COUNT
+    assert LOOK_SWATCHES[18u64] == 0x8DA6BCu32
+}
+
+test "ui polish: collapsed panel, sticky section header, section jumps" {
+    let q = QuickState.new()
+    let panel = Rect.new(48.0f32, 48.0f32, 320.0f32, 644.0f32)
+    let view = Rect.new(48.0f32, 88.0f32, 320.0f32, 605.0f32)
+    let lo = QuickLayout {
+        w: 1280.0f32, h: 720.0f32, topbar: Rect.new(0.0f32, 0.0f32, 1280.0f32, 48.0f32),
+        mark: Rect.new(0.0f32, 0.0f32, 0.0f32, 0.0f32), wordmark_x: 0.0f32,
+        world_chip: Rect.new(0.0f32, 0.0f32, 0.0f32, 0.0f32),
+        look_chip: Rect.new(0.0f32, 0.0f32, 0.0f32, 0.0f32),
+        quick_toggle: Rect.new(0.0f32, 0.0f32, 0.0f32, 0.0f32),
+        studio_toggle: Rect.new(0.0f32, 0.0f32, 0.0f32, 0.0f32),
+        help_btn: Rect.new(0.0f32, 0.0f32, 0.0f32, 0.0f32),
+        help_popover: Rect.new(0.0f32, 0.0f32, 0.0f32, 0.0f32),
+        render_btn: Rect.new(0.0f32, 0.0f32, 0.0f32, 0.0f32),
+        canvas: Rect.new(0.0f32, 48.0f32, 1280.0f32, 644.0f32),
+        orbit_chip: Rect.new(0.0f32, 0.0f32, 0.0f32, 0.0f32),
+        shot_chip: Rect.new(0.0f32, 0.0f32, 0.0f32, 0.0f32),
+        suggest_chip: Rect.new(0.0f32, 0.0f32, 0.0f32, 0.0f32),
+        dock: Rect.new(0.0f32, 0.0f32, 0.0f32, 0.0f32),
+        recipe_chip: Rect.new(0.0f32, 0.0f32, 0.0f32, 0.0f32),
+        light_label_x: 0.0f32, slider: Rect.new(0.0f32, 0.0f32, 0.0f32, 0.0f32), slider_cy: 0.0f32,
+        time_right_x: 0.0f32,
+        filter_chip: Rect.new(0.0f32, 0.0f32, 0.0f32, 0.0f32),
+        aspect_chip: Rect.new(0.0f32, 0.0f32, 0.0f32, 0.0f32),
+        effect_chip: Rect.new(0.0f32, 0.0f32, 0.0f32, 0.0f32),
+        logo_chip: Rect.new(0.0f32, 0.0f32, 0.0f32, 0.0f32),
+        statusbar: Rect.new(0.0f32, 692.0f32, 1280.0f32, 28.0f32),
+        frame: Rect.new(0.0f32, 0.0f32, 0.0f32, 0.0f32),
+        studio: true, rail: Rect.new(0.0f32, 48.0f32, 48.0f32, 644.0f32),
+        panel: panel, panel_view: view,
+        rail_collapse_btn: Rect.new(8.0f32, 450.0f32, 32.0f32, 28.0f32),
+        panel_header_prev: Rect.new(316.0f32, 57.0f32, 22.0f32, 22.0f32),
+        panel_header_next: Rect.new(342.0f32, 57.0f32, 22.0f32, 22.0f32),
+    }
+    q.studio_tab = 2u64 // Camera: many sections
+    let rows = studio_build_rows(q, panel, view)
+    assert rows.section_n >= 4u64
+    assert !rows.sticky.vis
+    // Jump to next section, then verify sticky header pins once scrolled past it.
+    studio_jump_section(mut q, lo, 1i64)
+    assert q.studio_scroll > 0.0f32
+    let rows2 = studio_build_rows(q, panel, view)
+    assert rows2.sticky.vis && rows2.sticky.kind == RK_SECTION
+    assert near(rows2.sticky.rect.y, view.y)
+    assert rows2.sticky.id == rows2.section_id[0u32.to_u64()]
+    studio_jump_section(mut q, lo, -1i64)
+    assert q.studio_scroll == 0.0f32
+    // Collapsed inspector yields no rows (and no negative-width geometry).
+    let empty = studio_build_rows(q, Rect.new(48.0f32, 48.0f32, 0.0f32, 644.0f32), view)
+    assert empty.n == 0u64 && empty.section_n == 0u64
+}
+
+test "ui polish: materials count separators, search filter, pick hint" {
+    assert format_count_sep(3u64) == "3"
+    assert format_count_sep(14195911u64) == "14,195,911"
+    assert format_count_sep(1000u64) == "1,000"
+    let q = QuickState.new()
+    q.studio_tab = 7u64
+    q.mat_states.push(MatStateCount { name: "minecraft:deepslate", short: "deepslate", count: 14195911u64, label: "deepslate · 14,195,911" })
+    q.mat_states.push(MatStateCount { name: "minecraft:stone", short: "stone", count: 13938302u64, label: "stone · 13,938,302" })
+    q.mat_states.push(MatStateCount { name: "minecraft:blue_stained_glass", short: "blue_stained_glass", count: 680179u64, label: "blue_stained_glass · 680,179" })
+    let panel = Rect.new(48.0f32, 48.0f32, 320.0f32, 644.0f32)
+    let view = Rect.new(48.0f32, 88.0f32, 320.0f32, 605.0f32)
+    let rows0 = studio_build_rows(q, panel, view)
+    let n0: u64 = 0u64
+    let ri: u64 = 0u64
+    while ri < rows0.n {
+        if rows0.items[ri].kind == RK_MATSTATE { n0 += 1u64 }
+        ri += 1u64
+    }
+    assert n0 == 3u64
+    q.mat_filter_text = "GLASS"
+    q.refresh_mat_filter()
+    assert q.mat_filter_n == 1u64 && q.mat_filter_disp == "GLASS"
+    assert std.text.contains(q.mat_page_label, "1 of 3")
+    let rows1 = studio_build_rows(q, panel, view)
+    let n1: u64 = 0u64
+    let idx1: u32 = 99u32
+    let ri1: u64 = 0u64
+    while ri1 < rows1.n {
+        if rows1.items[ri1].kind == RK_MATSTATE {
+            n1 += 1u64
+            idx1 = rows1.items[ri1].arg
+        }
+        ri1 += 1u64
+    }
+    assert n1 == 1u64 && idx1 == 2u32
+    assert text_field_label(TEXT_FIELD_MAT_FILTER) == "Find block state"
+    assert std.text.contains(mat_pick_hint(MAT_PICK_NONE), "click a block")
+}
+
+test "ui polish: render cost, folder actions, and transient UX flags" {
+    let q = QuickState.new()
+    let info = StudioInfo.new()
+    assert studio_info_label(I_RENDER_COST) == "Cost vs 1080p"
+    assert studio_info_value(q, info, I_RENDER_COST) == "4.0× · 8.3 MP"
+    q.set_size_preset(0u64)
+    assert studio_info_value(q, info, I_RENDER_COST) == "1.0× · 2.1 MP"
+    assert studio_button_label(CID_B_OPEN_SHADERS, 0u32) == "Open cards folder"
+    assert studio_button_label(CID_B_OPEN_LUTS, 0u32) == "Open LUTs folder"
+    assert studio_button_label(CID_B_OPEN_DATA, 0u32) == "Open data folder"
+    assert studio_button_label(CID_B_OPEN_SETTINGS, 0u32) == "Open settings file"
+    studio_control_click(mut q, CID_B_OPEN_SHADERS, 0u32, false)
+    assert q.open_path_requested == "shaders"
+    studio_control_click(mut q, CID_B_OPEN_LUTS, 0u32, false)
+    assert q.open_path_requested == "luts"
+    assert !q.hint_dim && !q.help_open && !q.studio_panel_collapsed
+    assert q.dock_idle == 0.0f32 && q.reset_confirm == 0.0f32
+    // Finishing empty states expose drop-in folder actions.
+    q.studio_tab = 3u64
+    let panel = Rect.new(48.0f32, 48.0f32, 320.0f32, 644.0f32)
+    let view = Rect.new(48.0f32, 88.0f32, 320.0f32, 605.0f32)
+    let rows = studio_build_rows(q, panel, view)
+    let has_shaders: bool = false
+    let has_luts: bool = false
+    let ri: u64 = 0u64
+    while ri < rows.n {
+        if rows.items[ri].id == CID_B_OPEN_SHADERS { has_shaders = true }
+        if rows.items[ri].id == CID_B_OPEN_LUTS { has_luts = true }
+        ri += 1u64
+    }
+    assert has_shaders && has_luts
 }

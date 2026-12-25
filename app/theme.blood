@@ -2,7 +2,8 @@
 ///
 /// Colors are packed RGBA8 `u32` values (R in bits 0..7, G 8..15, B 16..23, A 24..31),
 /// matching `gpu.UiVertex.rgba`: RGB is sRGB-encoded; alpha is linear coverage. Amber
-/// (`accent`) is the single accent and only marks the primary action, active state or focus.
+/// (`accent`) is reserved for primary actions and active slider fills; `selection_border`
+/// marks selections so the primary action always stands out.
 namespace app
 
 /// Packs RGBA8 bytes into a `u32` (R low byte, A high byte).
@@ -48,6 +49,7 @@ pub struct Theme {
     pub track: u32,
     pub hairline: u32,
     pub hairline_strong: u32,
+    pub selection_border: u32,
     pub text1: u32,
     pub text2: u32,
     pub text3: u32,
@@ -74,9 +76,10 @@ pub fn Theme.dark() -> Theme {
         track: rgb(0x2C2C2Cu32),
         hairline: rgba(255u8, 255u8, 255u8, 20u8),
         hairline_strong: rgb(0x333333u32),
+        selection_border: rgb(0x627182u32),
         text1: rgb(0xEDEDEDu32),
-        text2: rgb(0xA0A0A0u32),
-        text3: rgb(0x787878u32),
+        text2: rgb(0xA8A8A8u32),
+        text3: rgb(0x8E8E8Eu32),
         accent: rgb(0xE6A23Cu32),
         accent_hover: rgb(0xF0B255u32),
         accent_pressed: rgb(0xCC8C2Au32),
@@ -101,9 +104,10 @@ pub fn Theme.light() -> Theme {
         track: rgb(0xD6D6D6u32),
         hairline: rgba(0u8, 0u8, 0u8, 20u8),
         hairline_strong: rgb(0xC9C9C9u32),
+        selection_border: rgb(0x8B97A5u32),
         text1: rgb(0x1A1A1Au32),
-        text2: rgb(0x5C5C5Cu32),
-        text3: rgb(0x7A7A7Au32),
+        text2: rgb(0x545454u32),
+        text3: rgb(0x6B6B6Bu32),
         accent: rgb(0xE6A23Cu32),
         accent_hover: rgb(0xEFAE4Cu32),
         accent_pressed: rgb(0xD08D28u32),

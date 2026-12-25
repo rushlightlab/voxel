@@ -221,20 +221,25 @@ Mode switches keep view; Home cycles spawn/player; path keys capture orbit eye/p
 or iso eye. Live loop does no per-frame arena/heap allocation (hoisted buffers, cached strings,
 `vx_text_*_n`, reused region buffers, dirty-flag uploads).
 
-**Quick/Studio.** Quick: 48 px top bar, canvas chips (camera, Find a shot, mood), frame guide
-(non-16:9 dim/3 % hairline/credits+mark placeholders), 44 px dock (recipe, Light, filter, aspect,
-FX, Logo), 28 px status bar; H hides UI. Studio: 48 px rail + 320 px panel over the world, 8
-tabs; `StudioRows` (max 160) is shared by drawing and hit-testing; panel/rail consume left
-clicks; focused text fields suppress shortcuts. Tabs: **World** minimap (click/drag to move
-camera)/info/reload/home/open-world/recents/Find-a-shot; **Look** suggestion, 22-preset grid
-(12+10), recipes, sliders, reset;
+**Quick/Studio.** Quick: 48 px top bar (world/look chips, `?` shortcuts popover, Quick/Studio,
+Render still), canvas chips (camera, Find a shot, mood; camera hint dims after first interaction),
+frame guide (non-16:9 dim/3 % hairline/credits+mark placeholders), 44 px dock (recipe, Time of day,
+filter, aspect, FX, Logo; auto-hides after 6 s idle), 28 px status bar; H hides UI. Studio: 48 px
+rail (2-letter marks, 1–8 shortcuts, hover tooltips, collapse button) + 320 px panel over the
+world, 8 tabs; `StudioRows` (max 160) is shared by drawing and hit-testing; sticky section
+headers, section-jump buttons in the panel header, visible scrollbar, wheel fine-step on sliders;
+amber is reserved for primary actions while neutral `selection_border` marks selections; panel/rail
+consume left clicks; focused text fields suppress shortcuts. Tabs: **World** minimap (click/drag to move
+camera)/info/reload/home/open-world/recents/Find-a-shot; **Look** highlighted mood-suggestion card,
+22-preset grid with mood swatches (12+10), recipes, sliders, reset;
 **Camera** mode/FOV/angles (Orbit also Distance, all modes View distance/radius), path editor (keys, play, easing, duration 2..120 s, preview, FPS
 12/24/30/60, render anim), clip, DOF, home/reset; **Finishing** stack overview, card, LUT,
 emitters, split/detail, lens dirt, overlay image, filter/FX; **Overlay** aspect/template,
 credits/mark fields, logo, sizes/opacity; **Render** shots list, size presets, template/aspect/
 format/samples/transparent/renderer, PT controls, render still/batch, copy last still, open
-folder; **Settings** appearance/theme, info, reset (keeps Studio mode, recents, tab);
-**Materials** inventory, editor, scope + pick, rules, clear.
+folder + cost vs 1080p; **Settings** appearance/theme, info, folder shortcuts, two-step reset
+(keeps Studio mode, recents, tab); **Materials** searchable inventory with grouped counts, editor,
+scope + pick, rules, clear.
 
 **Home.** 560 px card: Open folder…, Open .mcworld… (native `*.mcworld` file picker;
 `VOXEL_TEST_FILE_PICK` hook), demo, inline error, 5 of 8 recents, assets/version; Enter opens
