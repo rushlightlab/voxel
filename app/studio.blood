@@ -133,6 +133,8 @@ pub const CID_T_ISO_SIZE: u32 = 33u32;
 pub const CID_T_FLY_SPEED: u32 = 34u32;
 pub const CID_T_FLY_YAW: u32 = 35u32;
 pub const CID_T_FLY_PITCH: u32 = 36u32;
+// Orbit camera distance (blocks, 12..120; same as mouse-wheel zoom) — Camera tab, Orbit mode.
+pub const CID_T_ORBIT_DIST: u32 = 29u32;
 // Materials tab sliders: tint R/G/B (0.2..2.0 multiplier, 1.0 = neutral), light intensity
 // (0.25..8), light radius (0..32 blocks, 0 = table default).
 pub const CID_T_MAT_TINT_R: u32 = 37u32;
@@ -152,6 +154,9 @@ pub const CID_T_CLIP_TOP: u32 = 204u32;
 // and the playhead 0..duration.
 pub const CID_T_PATH_DURATION: u32 = 210u32;
 pub const CID_T_PATH_PLAYHEAD: u32 = 211u32;
+// World streaming / view distance radius in chunks (1..8, default 4; Camera tab, live region
+// reload when released, persisted in settings.json). Also `--radius` CLI override on start.
+pub const CID_T_VIEW_RADIUS: u32 = 212u32;
 // Stylised effect-card sliders (Finishing tab -> Effect card): strength 0..1 and param 0..1.
 // IDs 242/243 map to free fmt-cache slots 50/51 (id % 64).
 pub const CID_T_STYLE_AMOUNT: u32 = 242u32;
@@ -731,6 +736,7 @@ pub fn QuickState.reset_all_settings(mut q: QuickState) {
     q.still_template = StillTemplate.Clean
     q.still_w = 0u32
     q.still_h = 0u32
+    q.radius = RADIUS_DEFAULT
     q.out_dir = ""
     q.still_format = StillFormat.Png
     q.samples = 1u32
@@ -769,6 +775,7 @@ pub fn QuickState.to_settings(q: QuickState) -> AppSettings {
     AppSettings {
         theme: normalize_appearance(q.appearance).clone(),
         studio_on: q.studio,
+        radius: normalize_radius(q.radius),
         look: q.look_id.clone(),
         filter: filter_id_at(q.filter_idx).clone(),
         fx_layer: q.fx_layer.to_u32(),
@@ -873,6 +880,8 @@ pub fn studio_slider_label(id: u32) -> str {
     if id == CID_T_FLY_SPEED { return "Fly speed" }
     if id == CID_T_FLY_YAW { return "Fly yaw" }
     if id == CID_T_FLY_PITCH { return "Fly pitch" }
+    if id == CID_T_ORBIT_DIST { return "Distance" }
+    if id == CID_T_VIEW_RADIUS { return "View distance" }
     if id == CID_T_MAT_TINT_R { return "Tint R" }
     if id == CID_T_MAT_TINT_G { return "Tint G" }
     if id == CID_T_MAT_TINT_B { return "Tint B" }
@@ -1028,6 +1037,8 @@ pub fn studio_slider_min(id: u32) -> f32 {
     if id == CID_T_FLY_SPEED { return FLY_SPEED_MIN }
     if id == CID_T_FLY_YAW { return -180.0f32 }
     if id == CID_T_FLY_PITCH { return -FLY_PITCH_MAX_DEG }
+    if id == CID_T_ORBIT_DIST { return ORBIT_DIST_MIN }
+    if id == CID_T_VIEW_RADIUS { return RADIUS_MIN.to_f32() }
     if id == CID_T_MAT_TINT_R || id == CID_T_MAT_TINT_G || id == CID_T_MAT_TINT_B { return 0.2f32 }
     if id == CID_T_MAT_LIGHT { return 0.25f32 }
     if id == CID_T_MAT_RADIUS { return 0.0f32 }
@@ -1094,6 +1105,8 @@ pub fn studio_slider_max(id: u32) -> f32 {
     if id == CID_T_FLY_SPEED { return FLY_SPEED_MAX }
     if id == CID_T_FLY_YAW { return 180.0f32 }
     if id == CID_T_FLY_PITCH { return FLY_PITCH_MAX_DEG }
+    if id == CID_T_ORBIT_DIST { return ORBIT_DIST_MAX }
+    if id == CID_T_VIEW_RADIUS { return RADIUS_MAX.to_f32() }
     if id == CID_T_MAT_TINT_R || id == CID_T_MAT_TINT_G || id == CID_T_MAT_TINT_B { return 2.0f32 }
     if id == CID_T_MAT_LIGHT { return 8.0f32 }
     if id == CID_T_MAT_RADIUS { return 32.0f32 }
@@ -1130,7 +1143,7 @@ pub fn studio_slider_dec(id: u32) -> u8 {
     if id == CID_T_FOV || id == CID_T_ELEV || id == CID_T_AZIMUTH || id == CID_T_ISO_SIZE || id == CID_T_FLY_SPEED
         || id == CID_T_FLY_YAW || id == CID_T_FLY_PITCH || id == CID_T_DOF_FOCUS || id == CID_T_DOF_MAX_BLUR
         || id == CID_T_CLOUD_ALT || id == CID_T_CLOUD_THICK || clip_slider_id(id) || id == CID_T_PATH_DURATION
-        || id == CID_T_FX_COUNT {
+        || id == CID_T_FX_COUNT || id == CID_T_ORBIT_DIST || id == CID_T_VIEW_RADIUS {
         return 0u8
     }
     if id == CID_T_PATH_PLAYHEAD || id == CID_T_FX_INTENSITY { return 1u8 }
@@ -1143,7 +1156,9 @@ pub fn studio_slider_suffix(id: u32) -> str {
         return "°"
     }
     if id == CID_T_FLY_SPEED { return " b/s" }
-    if id == CID_T_DOF_FOCUS || id == CID_T_ISO_SIZE || id == CID_T_CLOUD_ALT || id == CID_T_CLOUD_THICK {
+    if id == CID_T_VIEW_RADIUS { return " chunks" }
+    if id == CID_T_ORBIT_DIST || id == CID_T_DOF_FOCUS || id == CID_T_ISO_SIZE || id == CID_T_CLOUD_ALT
+        || id == CID_T_CLOUD_THICK {
         return " b"
     }
     if id == CID_T_DOF_MAX_BLUR { return " px" }
@@ -1169,6 +1184,8 @@ pub fn studio_slider_value(q: QuickState, id: u32) -> f32 {
     if id == CID_T_FLY_SPEED { return q.fly_speed }
     if id == CID_T_FLY_YAW { return wrap_deg_180(q.fly_yaw * (180.0f32 / std.f32.PI)) }
     if id == CID_T_FLY_PITCH { return clamp_f(q.fly_pitch * (180.0f32 / std.f32.PI), -FLY_PITCH_MAX_DEG, FLY_PITCH_MAX_DEG) }
+    if id == CID_T_ORBIT_DIST { return q.distance }
+    if id == CID_T_VIEW_RADIUS { return q.radius.to_f32() }
     if id == CID_T_MAT_TINT_R || id == CID_T_MAT_TINT_G || id == CID_T_MAT_TINT_B || id == CID_T_MAT_LIGHT
         || id == CID_T_MAT_RADIUS {
         return mat_slider_value(q, id)
@@ -1311,6 +1328,19 @@ pub fn studio_slider_set(mut q: QuickState, id: u32, v: f32) {
     if id == CID_T_FLY_SPEED { q.fly_speed = val; return }
     if id == CID_T_FLY_YAW { q.fly_yaw = val * (std.f32.PI / 180.0f32); return }
     if id == CID_T_FLY_PITCH { q.fly_pitch = val * (std.f32.PI / 180.0f32); return }
+    if id == CID_T_ORBIT_DIST { q.distance = round_dec(val, 0u8); return }
+    if id == CID_T_VIEW_RADIUS {
+        // Whole-chunk radius; the app loop reloads the region around the focus once the drag
+        // ends (studio_drag_id clears) or immediately for keyboard/CLI-driven changes.
+        let ri: i32 = round_dec(val, 0u8).to_i32()
+        let lo: i32 = RADIUS_MIN.to_i32()
+        let hi: i32 = RADIUS_MAX.to_i32()
+        if ri < lo { ri = lo }
+        if ri > hi { ri = hi }
+        q.radius = ri.to_u32()
+        q.settings_rev += 1u64
+        return
+    }
     if id == CID_T_MAT_TINT_R || id == CID_T_MAT_TINT_G || id == CID_T_MAT_TINT_B || id == CID_T_MAT_LIGHT
         || id == CID_T_MAT_RADIUS {
         mat_slider_set(mut q, id, val)
@@ -1382,6 +1412,12 @@ pub fn studio_slider_reset(mut q: QuickState, id: u32) {
     if id == CID_T_AZIMUTH { q.azimuth = 0.72f32; return }
     if id == CID_T_ISO_SIZE { q.iso_size = ISO_SIZE_DEFAULT; return }
     if id == CID_T_FLY_SPEED { q.fly_speed = FLY_SPEED_DEFAULT; return }
+    if id == CID_T_ORBIT_DIST { q.distance = ORBIT_DIST_DEFAULT; return }
+    if id == CID_T_VIEW_RADIUS {
+        q.radius = RADIUS_DEFAULT
+        q.settings_rev += 1u64
+        return
+    }
     if id == CID_T_FLY_YAW || id == CID_T_FLY_PITCH {
         let (yaw, pitch) = fly_look_at(q.fly_pos, q.pivot)
         q.fly_yaw = yaw
@@ -2838,10 +2874,16 @@ priv fn build_camera_rows(q: QuickState, mut rb: RowBuilder) {
         } else {
             rb_row(mut rb, RK_SLIDER, CID_T_ELEV, 0u32, STUDIO_ROW_H)
             rb_row(mut rb, RK_SLIDER, CID_T_AZIMUTH, 0u32, STUDIO_ROW_H)
+            if q.camera_mode is .Orbit {
+                rb_row(mut rb, RK_SLIDER, CID_T_ORBIT_DIST, 0u32, STUDIO_ROW_H)
+            }
             if q.camera_mode is .Iso {
                 rb_row(mut rb, RK_SLIDER, CID_T_FOV, 0u32, STUDIO_ROW_H)
             }
         }
+        // View distance (streaming radius in chunks): applies to every camera mode; the app
+        // reloads the region around the current focus when it changes (deferred until drag end).
+        rb_row(mut rb, RK_SLIDER, CID_T_VIEW_RADIUS, 0u32, STUDIO_ROW_H)
         rb.y += 6.0f32
     }
     // Camera path & animation (M18): key capture, duration/easing/playhead/Preview, and the

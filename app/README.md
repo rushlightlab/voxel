@@ -50,7 +50,7 @@ paths) carry `@cold` to reduce hot-loop I-cache pressure.
 material/clip failure, 5 still/anim/video failure.
 
 ```
---world DIR|FILE.mcworld --jar PATH --legacy-assets auto|on|off --radius N (0..8, 4) --demo mesh|gradient
+--world DIR|FILE.mcworld --jar PATH --legacy-assets auto|on|off --radius N (0..8; default settings radius, else 4) --demo mesh|gradient
 --adapter N --w N (1280) --h N (720) --frames N --tearing --theme system|dark|light
 --studio --home --no-settings --headless --clock S --help
 --preset ID --suggest on|off --filter ID --recipe ID --shot N --elev DEG (-5..85, 38)
@@ -131,7 +131,9 @@ Per-chunk draw entries prebuild model matrix + conservative AABB (chunk origin 1
 camera/shadow frustums, still camera frustums and translucent sort order are cached/invalidated
 by region revision + eye (+ pivot Y / lights state), so lights and translucent sorting skip
 unchanged frames. Streaming reloads the square `radius` when horizontal distance to the center
-exceeds `radius*16 - 24` (floor 8) and the chunk changes; rule/clip changes remesh without
+exceeds `radius*16 - 24` (floor 8) and the chunk changes; changing the persisted radius (Studio
+Camera -> View distance, 1..8 chunks default 4; or `--radius`) reloads around the focus chunk at
+the new radius (deferred until the slider drag ends); rule/clip changes remesh without
 re-decode, and a remesh whose bake fingerprint (`extra_material_textures` order) is unchanged
 keeps the baked mesh table + GPU texture array (clip-only or class/tint/light rule edits only
 re-scan, re-mesh and re-upload meshes). Live switch: `prepare_world` -> `commit_world`
@@ -161,9 +163,12 @@ frustum -> `draw_fx` -> `end_scene` (post) -> `ui_draw` -> `frame_end`. Between 
 load/switch drain, still/anim/batch jobs, pickers, uploads, saves, drops. Home draws gradient +
 card; demo skips UI.
 
-**Camera.** Orbit: az 0.72 rad (41.25°), elev 38°, dist 40 (12..120), elev -5..85°, pan pivot Y
+**Camera.** Orbit: az 0.72 rad (41.25°), elev 38°, dist 40 (12..120; wheel over viewport or
+Studio Camera -> Distance slider), elev -5..85°, pan pivot Y
 clamp ±60, near 0.1/far 500, FOV 25..80 (45); Fly: pitch ±89°, speed 2..120 (20; Shift x4, Ctrl
-x0.25); Iso: ortho height 60 (20..200), eye 320 back, near 1/far 900 (shading/fog use orbit eye).
+x0.25; wheel over viewport or Fly speed slider); Iso: ortho height 60 (20..200, wheel or Iso size
+slider), eye 320 back, near 1/far 900 (shading/fog use orbit eye). View distance / streaming
+radius 1..8 chunks (default 4) lives in Studio Camera -> View distance and settings.json.
 Mode switches keep view; Home cycles spawn/player; path keys capture orbit eye/pivot, Fly eye+24,
 or iso eye. Live loop does no per-frame arena/heap allocation (hoisted buffers, cached strings,
 `vx_text_*_n`, reused region buffers, dirty-flag uploads).
@@ -174,7 +179,7 @@ FX, Logo), 28 px status bar; H hides UI. Studio: 48 px rail + 320 px panel over 
 tabs; `StudioRows` (max 160) is shared by drawing and hit-testing; panel/rail consume left
 clicks; focused text fields suppress shortcuts. Tabs: **World** info/reload/home/open-world/
 recents/Find-a-shot; **Look** suggestion, 22-preset grid (12+10), recipes, sliders, reset;
-**Camera** mode/FOV/angles, path editor (keys, play, easing, duration 2..120 s, preview, FPS
+**Camera** mode/FOV/angles (Orbit also Distance, all modes View distance/radius), path editor (keys, play, easing, duration 2..120 s, preview, FPS
 12/24/30/60, render anim), clip, DOF, home/reset; **Finishing** stack overview, card, LUT,
 emitters, split/detail, lens dirt, overlay image, filter/FX; **Overlay** aspect/template,
 credits/mark fields, logo, sizes/opacity; **Render** shots list, size presets, template/aspect/
@@ -283,7 +288,7 @@ Details: [gpu/README.md](../gpu/README.md).
 | `%LOCALAPPDATA%\Voxel\luts\` | `.cube` LUTs (`--lut-dir`). |
 | `%USERPROFILE%\Pictures\Voxel\` | Default output (`--out` / settings `out_dir`). |
 
-**Settings fields.** `theme`, `studio_on`, `look`,
+**Settings fields.** `theme`, `studio_on`, `radius` (view distance 1..8 chunks, default 4), `look`,
 `filter`, `fx_layer`, `aspect`, `template`, `still_w/h`, `out_dir`, `samples`, `format`,
 `quality`, `transparent`, `renderer`, `pt_samples`, `pt_bounces`, `pt_denoise`, clip (`clip_*`:
 off, cylinder, r 26, 28x22, -14/+34), style (`style_kind` 0, `style_amount` 0.8, `style_param`

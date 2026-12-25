@@ -238,7 +238,8 @@ priv fn usage() -> str {
     s.push("  --legacy-assets M  legacy (1.8-1.12.2) jar asset synthesis: auto (default: synthesize\n")
     s.push("                when the pack has no blockstates and only textures/blocks), on (force\n")
     s.push("                whenever legacy textures exist) or off (disable; legacy blocks fall back)\n")
-    s.push("  --radius N    chunk radius around the pivot in world mode (default: 4, max: 8)\n")
+    s.push("  --radius N    chunk radius around the pivot in world mode (0..8; default: settings\n")
+    s.push("                radius, else 4; also Studio -> Camera -> View distance, persisted)\n")
     s.push("  --demo NAME   mesh (textured voxel scene) or gradient (first-light shader); without\n")
     s.push("                --world/--demo and with no usable last_world the app opens on the home screen\n")
     s.push("  --adapter N   DXGI adapter index from the list (default: Auto / high performance)\n")
@@ -3875,6 +3876,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     // Legacy asset synthesis policy: 0 auto (legacy layout only), 1 on, 2 off.
     let legacy_assets_mode: u8 = 0u8
     let radius: i64 = 4i64
+    let has_radius_arg: bool = false
     let adapter_index: i32 = -1i32
     let want_w: u32 = DEFAULT_W
     let want_h: u32 = DEFAULT_H
@@ -4084,6 +4086,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             let v = parse_i64(args[ai + 1u64]) ?? -1i64
             if v >= 0i64 && v <= 8i64 {
                 radius = v
+                has_radius_arg = true
             } else {
                 let _ = write_out("error: --radius expects an integer in 0..8\n")
                 return 2u8
@@ -5321,6 +5324,15 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     } else if saved_layer {
         q.appearance = normalize_appearance(loaded_settings.theme).clone()
     }
+    // View distance / streaming radius: CLI --radius > settings radius > default 4. The local
+    // `radius` tracks the loaded region radius (Studio's View distance slider changes q.radius
+    // live and the render loop reloads the region at the new radius).
+    if has_radius_arg {
+        q.radius = radius.to_u32()
+    } else if saved_layer {
+        q.radius = normalize_radius(loaded_settings.radius)
+    }
+    radius = q.radius.to_i64()
     // System appearance: read the Windows AppsUseLightTheme flag once at startup (refreshed at
     // the title cadence below when appearance is "system"). Recent worlds + last_world come from
     // settings.json (skipped with --no-settings).
@@ -5844,6 +5856,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     let world_pivot: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
     let region_cx: i32 = 0i32
     let region_cz: i32 = 0i32
+    let loaded_radius: i64 = radius
     let region_anchor_y: f32 = 0.0f32
     let world_bedrock: bool = false
     let bsrc: Option<BedrockSource> = Option.None
@@ -6480,6 +6493,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                             q.region_cx = region_cx
                             q.region_cz = region_cz
                             q.world_pivot = world_pivot
+                            loaded_radius = radius
                             let sw_ms: u64 = (std.sys.Clock.now() - t_sw0) / 1_000_000u64
                             if home_mode {
                                 home_mode = false
@@ -6659,7 +6673,20 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             // when the distance threshold is not exceeded; otherwise the streaming rule decides.
             let force_reload: bool = q.reload_requested
             q.reload_requested = false
-            let reload_to: Option<(i32, i32)> = if force_reload {
+            let want_radius: i64 = q.radius.to_i64()
+            let radius_changed: bool = want_radius != loaded_radius
+            let reload_to: Option<(i32, i32)> = if radius_changed {
+                // View distance slider changed: reload around the camera focus chunk at the new
+                // radius. Deferred while the slider drag is active so it applies on release.
+                if drag_busy {
+                    Option.None
+                } else {
+                    Option.Some((
+                        floor_div16(floor_to_i32(focus[0u64].to_f64())),
+                        floor_div16(floor_to_i32(focus[2u64].to_f64())),
+                    ))
+                }
+            } else if force_reload {
                 Option.Some((
                     floor_div16(floor_to_i32(focus[0u64].to_f64())),
                     floor_div16(floor_to_i32(focus[2u64].to_f64())),
@@ -6667,6 +6694,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             } else {
                 recenter_chunk(focus, region_cx, region_cz, radius)
             }
+            let target_radius: i64 = if radius_changed { want_radius } else { radius }
             match reload_to {
                 .Some(nc) => {
                     let t_rl = std.sys.Clock.now()
@@ -6674,22 +6702,24 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                         match bsrc {
                             .Some(bs) => load_region_bedrock(
                                 mut rs, app, pack, tint_lookup, bs.world, bs.index, nc.0, nc.1,
-                                radius.to_i32(), focus, q.mat_rules.view_of(), q.clip_region(),
+                                target_radius.to_i32(), focus, q.mat_rules.view_of(), q.clip_region(),
                             ),
                             .None => load_region(
                                 mut rs, app, region_dir, mut pack, tint_lookup, regions, nc.0, nc.1,
-                                radius.to_i32(), focus, q.mat_rules.view_of(), q.clip_region(),
+                                target_radius.to_i32(), focus, q.mat_rules.view_of(), q.clip_region(),
                             ),
                         }
                     } else {
                         load_region(
                             mut rs, app, region_dir, mut pack, tint_lookup, regions, nc.0, nc.1,
-                            radius.to_i32(), focus, q.mat_rules.view_of(), q.clip_region(),
+                            target_radius.to_i32(), focus, q.mat_rules.view_of(), q.clip_region(),
                         )
                     }
                     let rl_ms: u64 = (std.sys.Clock.now() - t_rl) / 1_000_000u64
                     match lr {
                         .Ok(_) => {
+                            radius = target_radius
+                            loaded_radius = target_radius
                             region_cx = nc.0
                             region_cz = nc.1
                             world_pivot = [

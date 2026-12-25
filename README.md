@@ -75,7 +75,8 @@ textures and block models are read at runtime from your own `.minecraft` install
 
 **App**
 - Default **Quick mode** with top bar, look chip, recipes, frame guide and keyboard shortcuts; **Studio**
-  workspace with 8 tabs (Look, Finishing, Render, Overlay, World, Camera, Settings, Materials).
+  workspace with 8 tabs (Look, Finishing, Render, Overlay, World, Camera, Settings, Materials), including
+  **Orbit Distance** and **View distance / streaming radius** sliders (1–8 chunks, persisted, live region reload).
 - Home screen with native folder picker, recent worlds, live world switching, drag-and-drop, dark/light/
   System theme, persistent settings (`%LOCALAPPDATA%\Voxel\settings.json`).
 

@@ -2768,6 +2768,34 @@ test "studio slider mapping: value from x, set, reset, camera + Light sliders" {
     assert near(q.iso_size, 60.0f32)
     studio_slider_reset(mut q, CID_T_FLY_SPEED)
     assert near(q.fly_speed, 20.0f32)
+    // View distance / streaming radius slider (chunks, 1..8, integer snap, persisted) + Orbit
+    // Distance slider (blocks, 12..120, same range as mouse-wheel zoom).
+    assert studio_slider_label(CID_T_VIEW_RADIUS) == "View distance"
+    assert studio_slider_suffix(CID_T_VIEW_RADIUS) == " chunks"
+    assert studio_slider_label(CID_T_ORBIT_DIST) == "Distance"
+    assert studio_slider_suffix(CID_T_ORBIT_DIST) == " b"
+    assert near(studio_slider_min(CID_T_VIEW_RADIUS), 1.0f32) && near(studio_slider_max(CID_T_VIEW_RADIUS), 8.0f32)
+    assert near(studio_slider_min(CID_T_ORBIT_DIST), 12.0f32) && near(studio_slider_max(CID_T_ORBIT_DIST), 120.0f32)
+    assert near(studio_slider_value(q, CID_T_VIEW_RADIUS), 4.0f32)
+    studio_slider_set(mut q, CID_T_VIEW_RADIUS, 7.6f32)
+    assert q.radius == 8u32 && near(studio_slider_value(q, CID_T_VIEW_RADIUS), 8.0f32)
+    assert q.to_settings().radius == 8u32
+    q.settings_rev = 0u64
+    studio_slider_reset(mut q, CID_T_VIEW_RADIUS)
+    assert q.radius == 4u32 && q.settings_rev == 1u64
+    studio_slider_set(mut q, CID_T_VIEW_RADIUS, 0.2f32)
+    assert q.radius == 1u32
+    studio_slider_reset(mut q, CID_T_VIEW_RADIUS)
+    studio_slider_set(mut q, CID_T_ORBIT_DIST, 73.0f32)
+    assert near(q.distance, 73.0f32) && near(studio_slider_value(q, CID_T_ORBIT_DIST), 73.0f32)
+    studio_slider_set(mut q, CID_T_ORBIT_DIST, 5.0f32)
+    assert near(q.distance, 12.0f32)
+    studio_slider_reset(mut q, CID_T_ORBIT_DIST)
+    assert near(q.distance, 40.0f32)
+    let qr2 = QuickState.new()
+    qr2.radius = 7u32
+    qr2.reset_all_settings()
+    assert qr2.radius == 4u32
     // Reset camera restores framing defaults (mode stays).
     q.azimuth = 1.9f32
     q.elevation_deg = 70.0f32
@@ -2947,6 +2975,18 @@ test "settings json: round-trip, defaults, corrupt and partial input" {
     let back = decode_app_settings(txt)
     assert back == s
     assert back.out_dir == "C:\\out\\voxel" && back.theme == "light" && back.fx_layer == 2u32
+    // View distance / radius: default 4, accepts 1..8, out-of-range falls back to the default,
+    // and QuickState -> to_settings round-trips it.
+    assert AppSettings {}.radius == 4u32
+    assert decode_app_settings("{\"radius\":7}").radius == 7u32
+    assert decode_app_settings("{\"radius\":1}").radius == 1u32
+    assert decode_app_settings("{\"radius\":0}").radius == 4u32
+    assert decode_app_settings("{\"radius\":99}").radius == 4u32
+    let qr = QuickState.new()
+    qr.radius = 6u32
+    assert qr.to_settings().radius == 6u32
+    assert decode_app_settings(encode_app_settings(qr.to_settings())).radius == 6u32
+    assert normalize_radius(0u32) == 4u32 && normalize_radius(9u32) == 4u32 && normalize_radius(8u32) == 8u32
 
     // Corrupt / empty / unknown-key documents fall back to the defaults.
     let d = decode_app_settings("not json at all {{{")

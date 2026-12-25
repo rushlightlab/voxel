@@ -2117,8 +2117,8 @@ pub fn orbit_drag(azimuth: f32, elevation_deg: f32, dx: f32, dy: f32) -> (f32, f
 pub fn zoom_distance(distance: f32, wheel_delta: i32) -> f32 {
     let step: f32 = (wheel_delta.to_f32() / 120.0f32) * 3.5f32
     let d: f32 = distance - step
-    if d < 12.0f32 { d = 12.0f32 }
-    if d > 120.0f32 { d = 120.0f32 }
+    if d < ORBIT_DIST_MIN { d = ORBIT_DIST_MIN }
+    if d > ORBIT_DIST_MAX { d = ORBIT_DIST_MAX }
     d
 }
 
@@ -2932,6 +2932,9 @@ pub struct QuickState {
     pub fly_speed: f32,
     /// Iso orthographic view height in blocks (wheel adjusts 20..200).
     pub iso_size: f32,
+    /// World streaming radius around the camera in chunks (Studio Camera "View distance",
+    /// persisted in settings.json; changing it reloads the region at the next frame).
+    pub radius: u32,
     /// Held virtual keys (256-bit mask) tracked from KeyDown/KeyUp for Fly movement.
     pub keys: [u64; 4],
     /// True while the UI/overlays are hidden (`H`): the loop draws the world only.
@@ -3254,6 +3257,7 @@ pub fn QuickState.new() -> QuickState {
         fly_pitch: 0.0f32,
         fly_speed: FLY_SPEED_DEFAULT,
         iso_size: ISO_SIZE_DEFAULT,
+        radius: RADIUS_DEFAULT,
         keys: [0u64; 4],
         ui_hidden: false,
         home_spawn: [0.0f32, 0.0f32, 0.0f32],

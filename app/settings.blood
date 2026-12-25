@@ -60,6 +60,9 @@ namespace app
 pub struct AppSettings {
     pub theme: str = "system",
     pub studio_on: bool = false,
+    /// World streaming / view distance radius in chunks 1..8 (default 4; Studio Camera slider,
+    /// also `--radius` CLI override for a session).
+    pub radius: u32 = 4u32,
     pub look: str = "golden_hour",
     pub filter: str = "natural",
     pub fx_layer: u32 = 0u32,
@@ -258,6 +261,7 @@ pub fn normalize_settings(s: AppSettings) -> AppSettings {
     let out = AppSettings {
         theme: s.theme.clone(),
         studio_on: s.studio_on,
+        radius: s.radius,
         look: s.look.clone(),
         filter: s.filter.clone(),
         fx_layer: s.fx_layer,
@@ -310,6 +314,7 @@ pub fn normalize_settings(s: AppSettings) -> AppSettings {
         overlay_fit: s.overlay_fit.clone(),
     }
     out.theme = normalize_appearance(s.theme).clone()
+    out.radius = normalize_radius(s.radius)
     // Recent worlds: trim trailing separators, dedupe case-insensitively, cap at 8. last_world is
     // trimmed as well (existence is checked at startup, not here, so deleted folders simply fall
     // through to the home screen).

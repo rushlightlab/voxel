@@ -125,6 +125,23 @@ pub const FOV_MIN_DEG: f32 = 25.0f32
 pub const FOV_MAX_DEG: f32 = 80.0f32
 pub const CAM_NEAR: f32 = 0.1f32
 pub const CAM_FAR: f32 = 500.0f32
+/// World streaming / view distance radius in chunks (Studio Camera "View distance", `--radius`,
+/// settings.json): the loaded region is a (2*radius+1)^2 chunk square around the camera focus.
+pub const RADIUS_MIN: u32 = 1u32
+pub const RADIUS_MAX: u32 = 8u32
+pub const RADIUS_DEFAULT: u32 = 4u32
+
+/// Clamps a persisted/setting radius into `RADIUS_MIN..RADIUS_MAX` (invalid -> default 4).
+pub fn normalize_radius(v: u32) -> u32 {
+    if v < RADIUS_MIN || v > RADIUS_MAX { return RADIUS_DEFAULT }
+    v
+}
+
+/// Orbit camera distance range (blocks) — mouse wheel zoom + Studio Camera "Distance" slider.
+pub const ORBIT_DIST_MIN: f32 = 12.0f32
+pub const ORBIT_DIST_MAX: f32 = 120.0f32
+pub const ORBIT_DIST_DEFAULT: f32 = 40.0f32
+
 /// Isometric ortho camera sits this far back along the view direction (so nothing clips behind
 /// the near plane regardless of the region extent); near/far bracket the loaded region.
 pub const ISO_EYE_DIST: f32 = 320.0f32
