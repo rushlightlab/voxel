@@ -8855,7 +8855,7 @@ test "studio_on_mouse_down: RK_CYCLE hits left arrow zone on the right-aligned c
     let lo = QuickLayout {
         w: 1280.0f32, h: 1280.0f32, topbar: z, mark: z, wordmark_x: 0.0f32,
         world_chip: z, look_chip: z, quick_toggle: z, studio_toggle: z, render_btn: z,
-        overflow: z, canvas: z, orbit_chip: z, shot_chip: z, suggest_chip: z,
+        canvas: z, orbit_chip: z, shot_chip: z, suggest_chip: z,
         dock: z, recipe_chip: z, light_label_x: 0.0f32, slider: z, slider_cy: 0.0f32,
         time_right_x: 0.0f32, filter_chip: z, aspect_chip: z, effect_chip: z, logo_chip: z,
         statusbar: z, frame: z, studio: true,
@@ -9424,7 +9424,7 @@ test "Studio World tab minimap: top section, layout, click/drag moves camera, se
     let lo = QuickLayout {
         w: 1280.0f32, h: 1280.0f32, topbar: z, mark: z, wordmark_x: 0.0f32,
         world_chip: z, look_chip: z, quick_toggle: z, studio_toggle: z, render_btn: z,
-        overflow: z, canvas: z, orbit_chip: z, shot_chip: z, suggest_chip: z,
+        canvas: z, orbit_chip: z, shot_chip: z, suggest_chip: z,
         dock: z, recipe_chip: z, light_label_x: 0.0f32, slider: z, slider_cy: 0.0f32,
         time_right_x: 0.0f32, filter_chip: z, aspect_chip: z, effect_chip: z, logo_chip: z,
         statusbar: z, frame: z, studio: true,

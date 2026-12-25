@@ -3801,7 +3801,6 @@ pub struct QuickLayout {
     pub quick_toggle: Rect,
     pub studio_toggle: Rect,
     pub render_btn: Rect,
-    pub overflow: Rect,
     pub canvas: Rect,
     pub orbit_chip: Rect,
     pub shot_chip: Rect,
@@ -3849,9 +3848,8 @@ pub fn QuickLayout.compute(app: gpu.App, q: QuickState, w: f32, h: f32) -> Quick
     let look_chip = Rect.new(world_chip.x + world_chip.w + 8.0f32, 10.0f32, look_w, CHIP_H)
 
     // --- Top bar, right group ---
-    let overflow = Rect.new(w - 16.0f32 - 24.0f32, 12.0f32, 24.0f32, 24.0f32)
     let render_w: f32 = 96.0f32
-    let render_btn = Rect.new(overflow.x - 10.0f32 - render_w, 8.0f32, render_w, 32.0f32)
+    let render_btn = Rect.new(w - 16.0f32 - render_w, 8.0f32, render_w, 32.0f32)
     let toggle_w: f32 = 54.0f32
     let studio_toggle = Rect.new(render_btn.x - 18.0f32 - toggle_w, 0.0f32, toggle_w, TOPBAR_H)
     let quick_toggle = Rect.new(studio_toggle.x - toggle_w - 2.0f32, 0.0f32, toggle_w, TOPBAR_H)
@@ -3934,7 +3932,6 @@ pub fn QuickLayout.compute(app: gpu.App, q: QuickState, w: f32, h: f32) -> Quick
         quick_toggle: quick_toggle,
         studio_toggle: studio_toggle,
         render_btn: render_btn,
-        overflow: overflow,
         canvas: canvas,
         orbit_chip: orbit_chip,
         shot_chip: shot_chip,
@@ -4244,6 +4241,9 @@ pub fn QuickState.on_event(
                     q.request_render()
                 } else if hit(lo.shot_chip, q.mouse_x, q.mouse_y) {
                     q.next_shot()
+                } else if hit(lo.orbit_chip, q.mouse_x, q.mouse_y) {
+                    // Camera hint chip doubles as the camera-mode switch (Orbit/Fly/Iso).
+                    q.cycle_camera()
                 } else if q.suggestion_active && hit(lo.suggest_chip, q.mouse_x, q.mouse_y) {
                     q.apply_suggested_look()
                 } else if q.studio && (hit(lo.rail, q.mouse_x, q.mouse_y) || hit(lo.panel, q.mouse_x, q.mouse_y)) {
@@ -4260,6 +4260,9 @@ pub fn QuickState.on_event(
                     q.toggle_aspect()
                 } else if hit(lo.effect_chip, q.mouse_x, q.mouse_y) && !q.studio {
                     q.cycle_fx()
+                } else if hit(lo.logo_chip, q.mouse_x, q.mouse_y) && !q.studio {
+                    // Logo chip: pick a logo image (same flow as Studio -> Overlay -> Load logo).
+                    q.logo_pick_requested = true
                 } else if q.mat_pick_mode != MAT_PICK_NONE && hit(lo.canvas, q.mouse_x, q.mouse_y) {
                     // Materials pick mode: the next viewport left click casts a pick ray (handled
                     // by the app loop with the loaded chunks; Esc cancels).
@@ -4457,7 +4460,7 @@ pub fn draw_frame_guide(
 }
 
 /// Top bar (48 px, surface1 + bottom hairline): mark, wordmark, world chip, look chip,
-/// Quick | Studio switch (active item = q.studio), Render primary button, overflow glyph.
+/// Quick | Studio switch (active item = q.studio), Render primary button.
 pub fn draw_topbar(
     app: gpu.App, th: Theme, mut b: gpu.UiBatch, q: QuickState, lo: QuickLayout,
 ) needs { std.mem.Arena, gpu.Vx } {
@@ -4475,12 +4478,10 @@ pub fn draw_topbar(
     let look_lbl: str = look_chip_label(q)
     chip(app, th, mut b, lo.look_chip.x, lo.look_chip.y, lo.look_chip.w, lo.look_chip.h, look_lbl, ChipState { hovered: hovered(q, lo.look_chip), active: true })
 
-    // Quick / Studio plain text switch, Render primary button, overflow.
+    // Quick / Studio plain text switch, Render primary button.
     plain_text_toggle(app, th, mut b, lo.quick_toggle.x, lo.quick_toggle.y, lo.quick_toggle.w, lo.quick_toggle.h, "Quick", ToggleState { hovered: hovered(q, lo.quick_toggle), active: !q.studio })
     plain_text_toggle(app, th, mut b, lo.studio_toggle.x, lo.studio_toggle.y, lo.studio_toggle.w, lo.studio_toggle.h, "Studio", ToggleState { hovered: hovered(q, lo.studio_toggle), active: q.studio })
     primary_button(app, th, mut b, lo.render_btn.x, lo.render_btn.y, lo.render_btn.w, lo.render_btn.h, "Render", PressState { hovered: hovered(q, lo.render_btn), pressed: q.render_flash > 0.0f32 })
-    let ov_fg: u32 = if hovered(q, lo.overflow) { th.text1 } else { th.text2 }
-    ui_text_centered(app, mut b, lo.overflow.x, lo.overflow.y, lo.overflow.w, lo.overflow.h, "⋯", 15.0f32, gpu.TEXT_MEDIUM, ov_fg)
 }
 
 /// Two quiet canvas chips: camera mode + hint (top-left; right of the Studio panel in Studio
@@ -4622,7 +4623,7 @@ pub fn draw_quick(
     chip(app, th, mut b, lo.aspect_chip.x, lo.aspect_chip.y, lo.aspect_chip.w, lo.aspect_chip.h, aspect_lbl, ChipState { hovered: hovered(q, lo.aspect_chip), active: !aspect_is_full(q.aspect) })
     let fx_lbl: str = fx_layer_label(q.fx_layer)
     chip(app, th, mut b, lo.effect_chip.x, lo.effect_chip.y, lo.effect_chip.w, lo.effect_chip.h, fx_lbl, ChipState { hovered: hovered(q, lo.effect_chip), active: q.fx_layer != 0u64 })
-    chip(app, th, mut b, lo.logo_chip.x, lo.logo_chip.y, lo.logo_chip.w, lo.logo_chip.h, "Logo", ChipState { hovered: hovered(q, lo.logo_chip), active: false })
+    chip(app, th, mut b, lo.logo_chip.x, lo.logo_chip.y, lo.logo_chip.w, lo.logo_chip.h, "Logo", ChipState { hovered: hovered(q, lo.logo_chip), active: q.logo.w > 0u32 })
 
     // --- 5. Status bar ---
     draw_statusbar(app, th, mut b, q, lo, status_left, status_right)
