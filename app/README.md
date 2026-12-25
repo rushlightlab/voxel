@@ -293,8 +293,9 @@ sky alpha 0, world/water alpha 1, coverage through FXAA/DOF/overlay; RGB behind 
 graded, glows add no coverage. In-app names `voxel-<world>-<preset>-<YYYYMMDD-HHMMSS>.<ext>`
 (uniquified -2/-3; `custom` with time override) in `--out`/settings/`Pictures\Voxel`.
 
-**Batch.** CLI renders 7 recipes as `<n>-<recipe-id>.<ext>`; in-app previews at 1280 long
-edge.
+**Batch.** CLI renders 7 recipes as `<n>-<recipe-id>.<ext>` into the `--batch DIR` folder;
+in-app previews at 1280 long edge into `<out>/batch-<stamp>/` (a fresh folder per run, so the
+gallery folder stays tidy and a repeated click never overwrites earlier results).
 
 **Paths/animation.** Keys sorted (cap 32), duration 2..120 s (12), Linear/Smooth; 1 key constant,
 2 eased lerp, 3+ uniform Catmull-Rom with duplicated end keys, FOV lerped; up +Y. In-app
@@ -330,7 +331,10 @@ off, cylinder, r 26, 28x22, -14/+34), style (`style_kind` 0, `style_amount` 0.8,
 [], `fx_emitters` [], `credits_text` credits, `mark_text` logo, `logo_path` "", logo/credits
 scale+opacity 1.0, `lens_dirt` 0, `overlay_image` "", `overlay_opacity` 1.0, `overlay_blend`
 normal, `overlay_fit` fit. Saved on `settings_rev` and exit unless `--no-settings` (also skips
-materials/`last_world`/recents); unknown enums -> defaults, clamps, recents dedupe/cap 8, text
+materials/`last_world`/recents) or a one-shot CLI mode (`--render`, `--render-shot`,
+`--render-all-shots`, `--batch`, `--save-shot`, `--anim`, `--video`), whose flags/shot state are
+temporary session overrides and never rewrite the user's `settings.json`; unknown enums ->
+defaults, clamps, recents dedupe/cap 8, text
 96 B, paths trimmed. Not persisted: live tweaks, time-of-day, clip center, last-saved path,
 recent labels, custom card selection.
 

@@ -6057,6 +6057,10 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         last_settings_rev = q.settings_rev
     }
     let settings_modified: bool = false
+    // One-shot CLI modes (stills, batch, animations, shots) must never rewrite the user's
+    // settings.json: their flags/shot state are temporary session overrides, not user edits.
+    let persist_settings_ok: bool = !no_settings && !has_render_arg && !has_render_shot_arg
+        && !has_render_all_shots_arg && !has_batch_arg && !has_save_shot_arg && !has_anim_arg && !has_video_arg
 
     // 4. Render loop.
     let t_start = std.sys.Clock.now()
@@ -6091,6 +6095,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     // In-app batch queue state (one recipe per frame; restored when the last one finishes).
     let batch_snap: BatchState = batch_capture(q)
     let batch_snap_valid: bool = false
+    let batch_out_dir: str = ""
     // Named shots render queue (M27): Studio → Render → Shots "Render"/"Render all" and CLI
     // --render-all-shots share one-job-per-frame rendering (between frames: apply shot + upload
     // assets + remesh clip; after presenting: render still with the shot's own aspect/template/
@@ -7383,7 +7388,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 let done_ms: u64 = (std.sys.Clock.now() - shot_job_time0) / 1_000_000u64
                 let okn: u64 = shot_job_ok
                 let failn: u64 = shot_job_fail
-                let dir_show: str = brief_text(shot_job_dir, 34u64)
+                let dir_show: str = brief_text(shot_job_dir, 18u64)
                 let done_line: str = "shots done: ${okn} files in ${done_ms} ms (${shot_job_dir})\n"
                 let _ = write_out(done_line)
                 if shot_job_cli {
@@ -7431,6 +7436,8 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             if !batch_snap_valid {
                 batch_snap = batch_capture(q)
                 batch_snap_valid = true
+                let bo_base: str = if q.out_dir.len() > 0u64 { q.out_dir.clone() } else { default_out_dir() }
+                batch_out_dir = batch_output_dir(bo_base, wall_stamp())
             }
             let bpos: u64 = q.batch_pos
             if bpos >= recipe_count() {
@@ -7473,8 +7480,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 match bres {
                     .Ok(bytes) => {
                         let bms: u64 = (std.sys.Clock.now() - t_b0) / 1_000_000u64
-                        let out_dir_eff: str = if q.out_dir.len() > 0u64 { q.out_dir.clone() } else { default_out_dir() }
-                        let dst: str = batch_output_path(out_dir_eff, ridx + 1u64, rid, q.still_format)
+                        let dst: str = batch_output_path(batch_out_dir, ridx + 1u64, rid, q.still_format)
                         match save_still_bytes(dst, bytes) {
                             .Ok(path) => {
                                 q.batch_saved += 1u64
@@ -7509,9 +7515,12 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                         batch_restore(mut q, batch_snap)
                         batch_snap_valid = false
                     }
+                    let bdir_show: str = brief_text(batch_out_dir, 20u64)
                     if failed_n == 0u64 {
+                        q.shot_last_txt = "Batch: ${saved_n} saved → ${bdir_show}"
                         q.show_toast("Batch: ${saved_n} saved", true, 3.0f32)
                     } else {
+                        q.shot_last_txt = "Batch: ${saved_n} saved, ${failed_n} failed"
                         q.show_toast("Batch: ${saved_n} saved, ${failed_n} failed", false, 3.0f32)
                     }
                 } else {
@@ -7641,7 +7650,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         // Persist settings.json as soon as a Studio/Quick control changes a persisted setting.
         // Skip while a CLI shot queue is applying shots (its state is temporary; never persist
         // a rendered shot's look/frame into the user's settings.json).
-        let persist_now: bool = !no_settings && !(shot_job_cli && shot_jobs.len() > 0u64)
+        let persist_now: bool = persist_settings_ok && !(shot_job_cli && shot_jobs.len() > 0u64)
         if persist_now && q.settings_rev != last_settings_rev {
             let snap: AppSettings = q.to_settings()
             let _ = save_app_settings(settings_path, snap)
@@ -7652,7 +7661,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
 
     // Save settings + material rules on exit too (no-op with --no-settings or when
     // LOCALAPPDATA is unset; leave corrupt files untouched unless modified during the run).
-    if !no_settings {
+    if persist_settings_ok {
         if !settings_corrupt || settings_modified || q.settings_rev != last_settings_rev {
             let snap: AppSettings = q.to_settings()
             let _ = save_app_settings(settings_path, snap)

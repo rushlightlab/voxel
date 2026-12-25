@@ -39,6 +39,10 @@
 #define VX_MAX_PENDING_EVENTS 256u
 #define VX_MAX_APPS 8u
 #define VX_SWAPCHAIN_BUFFERS 3u
+// Per-back-buffer UI vertex slot capacity: room for the main UI batch plus secondary batches in
+// the same frame (e.g. Studio World minimap overlay after ui_image_draw), each draw capped at
+// VX_MAX_UI_VERTICES. Batches accumulate at a per-frame cursor instead of overwriting offset 0.
+#define VX_UI_SLOT_VERTICES (VX_MAX_UI_VERTICES * 2u)
 #define VX_NAME_CAP 128u
 #define VX_ERROR_CAP 512u
 #define VX_SRV_HEAP_CAP 80u        // 0 shadow, 1..64 tex arrays, 65 UI, 66..72 HDR/post, 73 still image, 74 god rays, 75 LDR (FXAA/style src), 76 styled LDR (FXAA src), 77 LUT strip, 78 overlay image, 79 live UI image
@@ -409,8 +413,9 @@ typedef struct VxApp {
     uint8_t *ui_atlas_cpu;                                    // CPU-side RGBA8 mirror written by vx_text.c (4 MB)
     ID3D12Resource *ui_atlas_upload[VX_SWAPCHAIN_BUFFERS];    // per-frame mapped UPLOAD staging buffers (4 MB each)
     uint8_t *ui_atlas_mapped[VX_SWAPCHAIN_BUFFERS];
-    ID3D12Resource *ui_vb;           // per-back-buffer UPLOAD vertex ring (VX_MAX_UI_VERTICES each)
+    ID3D12Resource *ui_vb;           // per-back-buffer UPLOAD vertex ring (VX_UI_SLOT_VERTICES each)
     uint8_t *ui_vb_mapped;
+    uint32_t ui_vb_used[VX_SWAPCHAIN_BUFFERS]; // vertices uploaded into each ring slot this frame
     ID3D12Resource *ui_ib;           // mapped UPLOAD index buffer: quad pattern 0,1,2,0,2,3
     VxText *text;
 

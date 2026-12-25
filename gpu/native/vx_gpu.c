@@ -1615,9 +1615,9 @@ static bool create_ui_resources(VxApp *a) {
                        D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     if (!upload_end(a)) goto fail;
 
-    // Per-back-buffer UI vertex ring: VX_MAX_UI_VERTICES * 20 B per swapchain buffer, mapped.
+    // Per-back-buffer UI vertex ring: VX_UI_SLOT_VERTICES * 20 B per swapchain buffer, mapped.
     a->ui_vb = create_buffer_resource(a->device, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ,
-                                      (uint64_t)VX_SWAPCHAIN_BUFFERS * (uint64_t)VX_MAX_UI_VERTICES *
+                                      (uint64_t)VX_SWAPCHAIN_BUFFERS * (uint64_t)VX_UI_SLOT_VERTICES *
                                           VX_UI_VERTEX_BYTES);
     if (!a->ui_vb) {
         vx_set_error("UI vertex ring allocation failed");
@@ -4974,6 +4974,7 @@ bool vx_frame_begin(uint64_t handle) {
     a->frame_shadow_valid = false;
     a->world_bound_mode = 0u;
     a->sky_drawn = false;
+    a->ui_vb_used[bi] = 0u;
     a->in_frame = true;
     QueryPerformanceCounter(&a->frame_ts);
     return true;
@@ -6341,19 +6342,29 @@ static void ui_upload_dirty_atlas(VxApp *a) {
     }
 }
 
-// Copies one UI vertex batch into `ring_slot` of the mapped vertex ring and draws it with the
-// UI PSO on the currently bound overlay RTV (viewport = a->width x a->height, so still renders
-// use the still size), sampling SRV heap slot `srv_slot`: VX_SRV_UI_SLOT = the glyph/fill atlas,
-// VX_SRV_STILL_IMAGE_SLOT = a still's logo image (full 0..1 UV, sRGB texture).
+// Copies one UI vertex batch into `ring_slot` of the mapped vertex ring at that slot's per-frame
+// cursor (recorded draw calls read the same UPLOAD memory, so consecutive batches in one frame
+// must not overwrite each other's vertices) and draws it with the UI PSO on the currently bound
+// overlay RTV (viewport = a->width x a->height, so still renders use the still size), sampling
+// SRV heap slot `srv_slot`: VX_SRV_UI_SLOT = the glyph/fill atlas, VX_SRV_STILL_IMAGE_SLOT = a
+// still's logo image (full 0..1 UV, sRGB texture).
 static bool ui_draw_batch(VxApp *a, uint32_t ring_slot, const VxUiVertex *verts, size_t vertex_count,
                           uint32_t srv_slot) {
     if (!a || !a->cmd || !a->ui_pso || !a->ui_root_sig || !a->ui_vb || !a->ui_ib || !a->ui_vb_mapped) return false;
     if (!verts || vertex_count == 0u || (vertex_count % 4u) != 0u || vertex_count > VX_MAX_UI_VERTICES) return false;
     if (ring_slot >= VX_SWAPCHAIN_BUFFERS) ring_slot = 0u;
     ID3D12GraphicsCommandList *cmd = a->cmd;
-    size_t slot_bytes = (size_t)VX_MAX_UI_VERTICES * sizeof(VxUiVertex);
+    size_t slot_bytes = (size_t)VX_UI_SLOT_VERTICES * sizeof(VxUiVertex);
+    uint32_t used = a->ui_vb_used[ring_slot];
+    if ((uint64_t)used + (uint64_t)vertex_count > (uint64_t)VX_UI_SLOT_VERTICES) {
+        vx_set_error("vx_ui_draw: per-frame UI vertex budget exceeded (%u + %zu > %u)", (unsigned)used,
+                     vertex_count, (unsigned)VX_UI_SLOT_VERTICES);
+        return false;
+    }
+    size_t off_bytes = (size_t)used * sizeof(VxUiVertex);
     size_t bytes = vertex_count * sizeof(VxUiVertex);
-    memcpy(a->ui_vb_mapped + (size_t)ring_slot * slot_bytes, verts, bytes);
+    memcpy(a->ui_vb_mapped + (size_t)ring_slot * slot_bytes + off_bytes, verts, bytes);
+    a->ui_vb_used[ring_slot] = used + (uint32_t)vertex_count;
 
     // Full-target viewport/scissor (the world pass uses the same rect; reset defensively).
     D3D12_VIEWPORT vp;
@@ -6385,7 +6396,7 @@ static bool ui_draw_batch(VxApp *a, uint32_t ring_slot, const VxUiVertex *verts,
     ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(cmd, 1u, srv_gpu_handle(a, srv_slot));
 
     D3D12_VERTEX_BUFFER_VIEW vb;
-    vb.BufferLocation = ID3D12Resource_GetGPUVirtualAddress(a->ui_vb) + (uint64_t)ring_slot * (uint64_t)slot_bytes;
+    vb.BufferLocation = ID3D12Resource_GetGPUVirtualAddress(a->ui_vb) + (uint64_t)ring_slot * (uint64_t)slot_bytes + (uint64_t)off_bytes;
     vb.SizeInBytes = (UINT)bytes;
     vb.StrideInBytes = (UINT)sizeof(VxUiVertex);
     ID3D12GraphicsCommandList_IASetVertexBuffers(cmd, 0u, 1u, &vb);
@@ -7928,6 +7939,8 @@ uint64_t vx_still_render(uint64_t handle, uint64_t tex_id, uint32_t width, uint3
             a->frame_shadow_valid = false;
             a->world_bound_mode = 0u;
             a->sky_drawn = false;
+            a->ui_vb_used[0] = 0u;
+            a->ui_vb_used[1] = 0u;
 
             // Logo image upload: UPLOAD staging -> sRGB texture, then to PIXEL_SHADER_RESOURCE.
             if (image_quad_count > 0u) {

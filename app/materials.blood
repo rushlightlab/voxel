@@ -1658,6 +1658,10 @@ pub fn mat_toggle_emissive(mut q: QuickState) {
 /// Scope "World" button: clears any armed pick and switches the edited rule (or the default
 /// scope for a new rule) to World.
 pub fn mat_choose_scope_world(mut q: QuickState) {
+    if q.mat_pick_mode != MAT_PICK_NONE {
+        // Switching back to World cancels an armed pick; drop its "click in the viewport" toast.
+        q.toast_secs = 0.0f32
+    }
     q.mat_pick_mode = MAT_PICK_NONE
     q.mat_scope = .World
     if q.mat_rule_idx >= 0i64 && q.mat_rule_idx.to_u64() < q.mat_rules.len() {

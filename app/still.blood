@@ -817,6 +817,14 @@ pub fn batch_output_path(dir: str, index: u64, recipe_id: str, format: StillForm
     std.path.join(dir, batch_file_name(index, recipe_id, format))
 }
 
+/// Output folder for an in-app "Render batch" run with timestamp `stamp`:
+/// `<out_dir>/batch-<stamp>` (keeps the gallery folder tidy and never clobbers a previous run;
+/// the CLI `--batch DIR` still writes straight into the folder passed on the command line).
+@cold
+pub fn batch_output_dir(dir: str, stamp: str) -> str {
+    std.path.join(dir, "batch-${stamp}")
+}
+
 /// Size of the in-app batch preview for `aspect`: fits the aspect into a `long_edge` px long
 /// edge (16:9 @1280 -> 1280x720, 1:1 -> 1280x1280, 4:5 -> 1024x1280, 3:2 -> 1280x853,
 /// 9:16 -> 720x1280, 2.39:1 -> 1280x536); each side is at least 1.

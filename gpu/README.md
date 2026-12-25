@@ -209,7 +209,9 @@ Gradient-only: `frame_begin -> draw -> frame_end`; no shadow pass forces `shadow
 - **Scheduling/UI:** scene pass clears + sky; first blend copies scene + flips depth;
   `vx_scene_end` restores depth + runs post; overlay pass PRESENT -> RT (clears only gradient/UI
   frames). `VxUiVertex` 20 B (`x,y,u,v,rgba`), quads TL,TR,BR,BL, index `0,1,2,0,2,3`, paint
-  order; `vx_ui_draw` <= 16384 verts into a 3-slot mapped ring, `b0 = (w,h)`, premultiplied
+  order; `vx_ui_draw` <= 16384 verts per call into a 3-slot mapped ring (2x16384 verts per slot;
+  calls in one frame append at a per-frame cursor so a second batch / overlay never overwrites
+  the first batch's vertices), `b0 = (w,h)`, premultiplied
   blend; atlas 1024² RGBA8 (white RGB + coverage, white texel `UI_WHITE_UV`), same PSO draws
   still logos via temp sRGB texture (SRV 73); DirectWrite Geist 400/500/600 + Segoe UI/Symbol
   fallback, 4 subpixel bins, 8192 glyph cache; `vx_text_measure` = `round(w*64) |

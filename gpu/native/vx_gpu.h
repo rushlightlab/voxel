@@ -578,10 +578,13 @@ bool vx_texarray_destroy(uint64_t handle, uint64_t tex_id);
 
 /// Draws one 2D UI batch on top of everything drawn so far this frame (after the world/scene
 /// passes, inside the same main render pass). `verts` is `vertex_count` VxUiVertex records
-/// (multiple of 4, 1..VX_MAX_UI_VERTICES), copied into a per-back-buffer UPLOAD ring and drawn
-/// in vertex order with the UI PSO (pixel coordinates, premultiplied alpha blend, depth off).
-/// Any glyphs rasterized since the last draw are copied into the UI atlas first. Starts the
-/// render pass if nothing was drawn yet. Call between vx_frame_begin and vx_frame_end.
+/// (multiple of 4, 1..VX_MAX_UI_VERTICES), copied into a per-back-buffer UPLOAD ring at that
+/// ring slot's per-frame cursor and drawn in vertex order with the UI PSO (pixel coordinates,
+/// premultiplied alpha blend, depth off). Several vx_ui_draw calls may be interleaved with
+/// other overlay draws in one frame (up to 2 * VX_MAX_UI_VERTICES vertices per back-buffer slot;
+/// each call keeps its own vertices). Any glyphs rasterized since the last draw are copied into
+/// the UI atlas first. Starts the render pass if nothing was drawn yet. Call between
+/// vx_frame_begin and vx_frame_end.
 bool vx_ui_draw(uint64_t handle, const VxUiVertex *verts, size_t vertex_count);
 
 /// Shapes and rasterizes `text_utf8` for the UI batch: appends 4 vertices per visible glyph to

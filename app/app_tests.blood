@@ -4045,6 +4045,7 @@ test "batch naming, recipe order and preview sizes" {
     assert batch_file_name(7u64, "vertical_story", StillFormat.Webp) == "7-vertical_story.webp"
     assert batch_output_path("captures\\batch", 2u64, "cinematic_vista", StillFormat.Png) == "captures\\batch/2-cinematic_vista.png"
     assert batch_output_path("captures\\batch", 4u64, "snow_postcard", StillFormat.Jpg) == "captures\\batch/4-snow_postcard.jpg"
+    assert batch_output_dir("captures", "20261224-180353") == "captures/batch-20261224-180353"
     // --batch-recipes subset parsing: order kept, duplicates skipped, unknown/empty rejected.
     match parse_batch_recipes_arg("ocean_view, diorama_card") {
         .Some(v) => { assert v.len() == 2u64 && v[0u64] == 5u64 && v[1u64] == 0u64 },
