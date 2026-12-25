@@ -9174,6 +9174,360 @@ test "QuickLayout key reuses cached layout until size or state inputs change" {
 }
 
 // ---------------------------------------------------------------------------
+// Interactive minimap: colours, top-block scan, mapping, teleport, Studio row
+// ---------------------------------------------------------------------------
+
+priv fn test_mm_state(name: str, is_air: bool, tint_kind: u8) -> mesh.StateMesh {
+    mesh.StateMesh {
+        name: name.clone(), is_air: is_air, opaque: !is_air, translucent: false, cutout: false,
+        tint_kind: tint_kind, full_cube: true, greedy: false,
+        face_quad: [0u8; 6], greedy_uv_mask: 0u8,
+        water: false, emissive: false, leaf: false, metal: false,
+        quads: Vec.new<mcdata.BakedQuad>(), layers: Vec.new<u32>(),
+        normals: Vec.new<[i8; 3]>(), ao_dirs: Vec.new<u8>(),
+    }
+}
+
+priv fn test_mm_quad(tintindex: i32) -> mcdata.BakedQuad {
+    mcdata.BakedQuad {
+        positions: [0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 1.0f32, 1.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32],
+        normal: [0.0f32, 1.0f32, 0.0f32],
+        face: 1u8,
+        cullface: Option.None,
+        uv: [0.0f32, 0.0f32, 1.0f32, 0.0f32, 1.0f32, 1.0f32, 0.0f32, 1.0f32],
+        texture: "minecraft:block/grass_block_top",
+        tintindex: tintindex,
+        uv_rotation: 0u16,
+    }
+}
+
+priv fn test_mm_table(entries: Vec<mesh.StateMesh>) -> mesh.MeshTable {
+    let n: u64 = entries.len()
+    mesh.MeshTable {
+        entries: entries.clone(),
+        state_info: Vec.with_capacity<u32>(n + 1u64),
+        textures: mesh.TextureBank.new(),
+        missing_models: 0u64,
+        missing_model_names: Vec.new<str>(),
+    }
+}
+
+test "minimap colours: texture average, biome tints, layer combine, fallback hash" {
+    // 16x16 frame: one opaque warm texel + 255 transparent black -> average ignores alpha < 128.
+    let frame: Vec<u8> = Vec.filled(1024u64, 0u8)
+    let fv = frame.slice_mut(0u64, 1024u64)
+    fv[0u64] = 200u8
+    fv[1u64] = 100u8
+    fv[2u64] = 50u8
+    fv[3u64] = 255u8
+    let avg = minimap_avg_frame(frame.view_of())
+    assert (avg & 0xFFu32) == 200u32
+    assert ((avg >> 8u32) & 0xFFu32) == 100u32
+    assert ((avg >> 16u32) & 0xFFu32) == 50u32
+    // Fully transparent frame falls back to averaging every texel (0,0,0).
+    let clear: Vec<u8> = Vec.filled(1024u64, 0u8)
+    assert minimap_avg_frame(clear.view_of()) == 0u32
+    // Tints: kind 3 = none (identity); grass = x(0.50,0.72,0.32), foliage x(0.36,0.62,0.22),
+    // water x(0.24,0.44,0.72) on white.
+    let white: u32 = 0x00FFFFFFu32
+    assert minimap_tint(white, 3u8) == white
+    let g = minimap_tint(white, 0u8)
+    assert (g & 0xFFu32) == 128u32 && ((g >> 8u32) & 0xFFu32) == 184u32 && ((g >> 16u32) & 0xFFu32) == 82u32
+    let f = minimap_tint(white, 1u8)
+    assert (f & 0xFFu32) == 92u32 && ((f >> 8u32) & 0xFFu32) == 158u32 && ((f >> 16u32) & 0xFFu32) == 56u32
+    let w = minimap_tint(white, 2u8)
+    assert (w & 0xFFu32) == 61u32 && ((w >> 8u32) & 0xFFu32) == 112u32 && ((w >> 16u32) & 0xFFu32) == 184u32
+    // combine_layers: average of pure red + pure blue = (128,0,128), untinted kind 3.
+    let layers: Vec<u32> = []
+    layers.push(0x000000FFu32)
+    layers.push(0x00FF0000u32)
+    let c = minimap_combine_layers(layers.view_of(), "minecraft:test", 3u8)
+    assert (c & 0xFFu32) == 128u32 && ((c >> 8u32) & 0xFFu32) == 0u32 && ((c >> 16u32) & 0xFFu32) == 128u32
+    // Empty layer list -> deterministic name hash colour, then tinted.
+    let h = minimap_name_hash_color("minecraft:stone")
+    assert h != minimap_name_hash_color("minecraft:dirt")
+    assert (h & 0xFFu32) >= 72u32 && (h & 0xFFu32) <= 135u32
+    let empty: Vec<u32> = []
+    assert minimap_combine_layers(empty.view_of(), "minecraft:stone", 3u8) == h
+    assert minimap_combine_layers(empty.view_of(), "minecraft:stone", 0u8) == minimap_tint(h, 0u8)
+    // state colours: air -> 0, stone (no layers) -> fallback, grass with layer 1 -> tinted layer.
+    let entries: Vec<mesh.StateMesh> = []
+    entries.push(test_mm_state("minecraft:air", true, 0u8))
+    entries.push(test_mm_state("minecraft:stone", false, 3u8))
+    entries.push(test_mm_state("minecraft:grass_block", false, 0u8))
+    let table = test_mm_table(entries)
+    let lcol: Vec<u32> = []
+    lcol.push(0x00808080u32)
+    lcol.push(0x00FFFFFFu32)
+    let scol = minimap_state_colors(table, lcol.view_of())
+    assert scol.len() == 3u64
+    assert scol.view_of()[0u64] == 0u32
+    assert scol.view_of()[1u64] == minimap_name_hash_color("minecraft:stone")
+    // Effective tint: only quads with tintindex >= 0 make a state grass/foliage/water tinted;
+    // untinted states (empty quads or tintindex -1) keep their texture colours (kind 3).
+    let untinted: Vec<mcdata.BakedQuad> = []
+    untinted.push(test_mm_quad(-1i32))
+    assert minimap_effective_tint(0u8, untinted.view_of()) == 3u8
+    let none_q: Vec<mcdata.BakedQuad> = []
+    assert minimap_effective_tint(1u8, none_q.view_of()) == 3u8
+    let tinted: Vec<mcdata.BakedQuad> = []
+    tinted.push(test_mm_quad(-1i32))
+    tinted.push(test_mm_quad(0i32))
+    assert minimap_effective_tint(0u8, tinted.view_of()) == 0u8
+    assert minimap_effective_tint(1u8, tinted.view_of()) == 1u8
+    assert minimap_effective_tint(2u8, tinted.view_of()) == 2u8
+}
+
+test "minimap_build: top-block scan, heights, empty pixels, mapping round trip, click clamping" {
+    let entries: Vec<mesh.StateMesh> = []
+    entries.push(test_mm_state("minecraft:air", true, 0u8))
+    entries.push(test_mm_state("minecraft:stone", false, 3u8))
+    entries.push(test_mm_state("minecraft:grass_block", false, 0u8))
+    let table = test_mm_table(entries)
+    // Section y=0: stone at local (3, 0, 4). Section y=1: grass at local (5, 3, 6). Section y=2:
+    // uniform air above everything (must be skipped).
+    let base_cells: Vec<u32> = Vec.filled(4096u64, 0u32)
+    let bv = base_cells.slice_mut(0u64, 4096u64)
+    bv[0u64 * 256u64 + 4u64 * 16u64 + 3u64] = 1u32
+    let top_cells: Vec<u32> = Vec.filled(4096u64, 0u32)
+    let tv = top_cells.slice_mut(0u64, 4096u64)
+    tv[3u64 * 256u64 + 6u64 * 16u64 + 5u64] = 2u32
+    let s0 = mesh.SectionData {
+        y: 0i32, uniform: false, uniform_state: 0u32, cells: base_cells,
+        biome_palette: Vec.new<str>(), biome_uniform: true, biome_cells: Vec.new<u16>(),
+    }
+    let s1 = mesh.SectionData {
+        y: 1i32, uniform: false, uniform_state: 0u32, cells: top_cells,
+        biome_palette: Vec.new<str>(), biome_uniform: true, biome_cells: Vec.new<u16>(),
+    }
+    let s2 = mesh.SectionData {
+        y: 2i32, uniform: true, uniform_state: 0u32, cells: Vec.new<u32>(),
+        biome_palette: Vec.new<str>(), biome_uniform: true, biome_cells: Vec.new<u16>(),
+    }
+    let set = mesh.ChunkSet.new()
+    set.insert(mesh.ChunkData { cx: 0i32, cz: 0i32, sections: [s0, s1, s2] })
+    let coords: Vec<(i32, i32)> = []
+    coords.push((0i32, 0i32))
+    let scol: Vec<u32> = []
+    scol.push(0u32)
+    scol.push(0x00204060u32)
+    scol.push(0x0030A050u32)
+    let mm = minimap_build(set, table, coords.view_of(), scol.view_of())
+    assert mm.valid && mm.w == 16u32 && mm.h == 16u32
+    assert near(mm.step, 1.0f32) && near(mm.origin_x, 0.0f32) && near(mm.origin_z, 0.0f32)
+    assert mm.pixels.len() == 1024u64 && mm.heights.len() == 256u64
+    // Column (3,4): stone at y=0 -> surface top 1, colour 0x00204060 (r 0x60, g 0x40, b 0x20).
+    let i_stone: u64 = 4u64 * 16u64 + 3u64
+    assert near(mm.heights.view_of()[i_stone], 1.0f32)
+    assert mm.pixels[i_stone * 4u64] == 0x60u8 && mm.pixels[i_stone * 4u64 + 1u64] == 0x40u8
+    assert mm.pixels[i_stone * 4u64 + 2u64] == 0x20u8 && mm.pixels[i_stone * 4u64 + 3u64] == 255u8
+    // Column (5,6): grass at section 1 local y=3 -> world y 19 -> top 20, colour 0x0030A050.
+    let i_grass: u64 = 6u64 * 16u64 + 5u64
+    assert near(mm.heights.view_of()[i_grass], 20.0f32)
+    assert mm.pixels[i_grass * 4u64] == 0x50u8 && mm.pixels[i_grass * 4u64 + 1u64] == 0xA0u8
+    assert mm.pixels[i_grass * 4u64 + 2u64] == 0x30u8 && mm.pixels[i_grass * 4u64 + 3u64] == 255u8
+    // Empty column (0,0): transparent pixel, sentinel height, height lookup None.
+    assert mm.pixels[0u64] == 0u8 && mm.pixels[3u64] == 0u8
+    assert mm.heights.view_of()[0u64] == MINIMAP_NO_HEIGHT
+    match minimap_height_at_world(mm, 0.5f32, 0.5f32) {
+        .Some(_) => assert false,
+        .None => {},
+    }
+    match minimap_height_at_world(mm, 3.5f32, 4.5f32) {
+        .Some(h) => assert near(h, 1.0f32),
+        .None => assert false,
+    }
+    // Mapping round trip + rect click mapping/clamping.
+    let (u, v) = minimap_world_to_px(mm, 3.5f32, 4.5f32)
+    assert near(u, 3.5f32) && near(v, 4.5f32)
+    let (wx0, wz0) = minimap_px_to_world(mm, 3.5f32, 4.5f32)
+    assert near(wx0, 3.5f32) && near(wz0, 4.5f32)
+    let rect = Rect.new(100.0f32, 100.0f32, 160.0f32, 160.0f32)
+    let (cxw, czw) = minimap_rect_to_world(mm, rect, 180.0f32, 180.0f32)
+    assert near(cxw, 8.0f32) && near(czw, 8.0f32)
+    let (clx, clz) = minimap_rect_to_world(mm, rect, 50.0f32, 50.0f32)
+    assert near(clx, 0.0f32) && near(clz, 0.0f32)
+    let (chx, chz) = minimap_rect_to_world(mm, rect, 300.0f32, 300.0f32)
+    assert near(chx, 16.0f32) && near(chz, 16.0f32)
+    // Outside-map height clamps to the border pixel (empty) -> None.
+    match minimap_height_at_world(mm, 40.0f32, 0.5f32) {
+        .Some(_) => assert false,
+        .None => {},
+    }
+    // Screen mapping: pixel (3.5, 4.5) -> rect + 35/45 px; markers clamp 8 px inside the rect.
+    let (sx, sy) = minimap_world_to_screen(mm, rect, 3.5f32, 4.5f32)
+    assert near(sx, 135.0f32) && near(sy, 145.0f32)
+    let (mx, my) = minimap_marker_screen(mm, rect, -100.0f32, -100.0f32, 8.0f32)
+    assert near(mx, 108.0f32) && near(my, 108.0f32)
+    let (mx2, my2) = minimap_marker_screen(mm, rect, 400.0f32, 400.0f32, 8.0f32)
+    assert near(mx2, 252.0f32) && near(my2, 252.0f32)
+    assert minimap_in_bounds(mm, 8.0f32, 8.0f32)
+    assert !minimap_in_bounds(mm, -1.0f32, 8.0f32)
+    // Empty coords -> invalid empty map.
+    let none_coords: Vec<(i32, i32)> = []
+    let empty_mm = minimap_build(mesh.ChunkSet.new(), table, none_coords.view_of(), scol.view_of())
+    assert !empty_mm.valid && empty_mm.w == 0u32
+}
+
+test "minimap_move_to_world: Orbit/Iso pivot clamp vs Fly fly_pos + pivot follow, empty fallback" {
+    let q = QuickState.new()
+    q.camera_mode = CameraMode.Orbit
+    q.pivot = [10.0f32, 64.0f32, 20.0f32]
+    q.pivot_base_y = 64.0f32
+    q.fly_pos = [1.0f32, 2.0f32, 3.0f32]
+    q.fly_yaw = 0.5f32
+    q.fly_pitch = -0.25f32
+    // Orbit: pivot XZ = target, Y = surface clamped to base +-60; Fly pos untouched.
+    minimap_move_to_world(mut q, 120.0f32, -40.0f32, .Some(200.0f32))
+    assert near(q.pivot[0u64], 120.0f32) && near(q.pivot[2u64], -40.0f32)
+    assert near(q.pivot[1u64], 124.0f32)
+    assert near(q.fly_pos[0u64], 1.0f32) && near(q.fly_pos[1u64], 2.0f32)
+    assert q.clip_dirty
+    minimap_move_to_world(mut q, 120.0f32, -40.0f32, .Some(-10.0f32))
+    assert near(q.pivot[1u64], 4.0f32)
+    // No surface height: keeps the current pivot Y with the new XZ.
+    minimap_move_to_world(mut q, 5.0f32, 7.0f32, .None)
+    assert near(q.pivot[0u64], 5.0f32) && near(q.pivot[1u64], 4.0f32) && near(q.pivot[2u64], 7.0f32)
+    // Iso behaves like Orbit.
+    q.camera_mode = CameraMode.Iso
+    q.pivot = [0.0f32, 64.0f32, 0.0f32]
+    minimap_move_to_world(mut q, 30.0f32, 40.0f32, .Some(70.0f32))
+    assert near(q.pivot[1u64], 70.0f32) && near(q.pivot[0u64], 30.0f32) && near(q.pivot[2u64], 40.0f32)
+    // Fly: fly_pos = surface + 8 (yaw/pitch kept), pivot follows at surface (clamped).
+    q.camera_mode = CameraMode.Fly
+    q.fly_pos = [1.0f32, 2.0f32, 3.0f32]
+    q.pivot = [0.0f32, 64.0f32, 0.0f32]
+    minimap_move_to_world(mut q, 50.0f32, 60.0f32, .Some(80.0f32))
+    assert near(q.fly_pos[0u64], 50.0f32) && near(q.fly_pos[1u64], 88.0f32) && near(q.fly_pos[2u64], 60.0f32)
+    assert near(q.fly_yaw, 0.5f32) && near(q.fly_pitch, -0.25f32)
+    assert near(q.pivot[0u64], 50.0f32) && near(q.pivot[1u64], 80.0f32) && near(q.pivot[2u64], 60.0f32)
+    minimap_move_to_world(mut q, 50.0f32, 60.0f32, .Some(200.0f32))
+    assert near(q.fly_pos[1u64], 208.0f32)
+    assert near(q.pivot[1u64], 124.0f32)
+    // No surface: keeps current fly Y and pivot Y.
+    minimap_move_to_world(mut q, 9.0f32, 11.0f32, .None)
+    assert near(q.fly_pos[0u64], 9.0f32) && near(q.fly_pos[1u64], 208.0f32) && near(q.fly_pos[2u64], 11.0f32)
+    assert near(q.pivot[1u64], 124.0f32)
+    // Diorama clip centred on the pivot follows the moved pivot in both modes.
+    q.clip_enabled = true
+    q.clip_center_on_pivot = true
+    q.clip_shape = CLIP_SHAPE_CYLINDER
+    minimap_move_to_world(mut q, 33.0f32, 44.0f32, .Some(60.0f32))
+    let c = q.clip_region()
+    assert near(c.cx, 33.0f32) && near(c.cz, 44.0f32)
+}
+
+test "Studio World tab minimap: top section, layout, click/drag moves camera, section close hides" {
+    let z = Rect.new(0.0f32, 0.0f32, 0.0f32, 0.0f32)
+    let panel = Rect.new(48.0f32, 48.0f32, 320.0f32, 1200.0f32)
+    let view = Rect.new(48.0f32, 88.0f32, 320.0f32, 1160.0f32)
+    let lo = QuickLayout {
+        w: 1280.0f32, h: 1280.0f32, topbar: z, mark: z, wordmark_x: 0.0f32,
+        world_chip: z, look_chip: z, quick_toggle: z, studio_toggle: z, render_btn: z,
+        overflow: z, canvas: z, orbit_chip: z, shot_chip: z, suggest_chip: z,
+        dock: z, recipe_chip: z, light_label_x: 0.0f32, slider: z, slider_cy: 0.0f32,
+        time_right_x: 0.0f32, filter_chip: z, aspect_chip: z, effect_chip: z, logo_chip: z,
+        statusbar: z, frame: z, studio: true,
+        rail: Rect.new(0.0f32, 48.0f32, 48.0f32, 1200.0f32),
+        panel: panel,
+        panel_view: view,
+    }
+    let q = QuickState.new()
+    q.studio = true
+    q.set_studio_tab(0u64)
+    q.pivot_base_y = 50.0f32
+    q.pivot = [8.0f32, 50.0f32, 8.0f32]
+    // 4x4 map, origin (0,0), 4 blocks/px (16 blocks span); only pixel (1,1) has height 50.
+    let pix: Vec<u8> = Vec.filled(64u64, 255u8)
+    let hs: Vec<f32> = Vec.filled(16u64, MINIMAP_NO_HEIGHT)
+    let hv = hs.slice_mut(0u64, 16u64)
+    hv[1u64 * 4u64 + 1u64] = 50.0f32
+    q.minimap = Minimap {
+        w: 4u32, h: 4u32, origin_x: 0.0f32, origin_z: 0.0f32, step: 4.0f32,
+        pixels: pix, heights: hs, valid: true,
+    }
+    assert studio_section_label(SEC_WORLD_MINIMAP) == "Minimap"
+    assert section_open(q, SEC_WORLD_MINIMAP)
+    let rows = studio_build_rows(q, panel, view)
+    let found: bool = false
+    let row_rect = z
+    let ri: u64 = 0u64
+    while ri < rows.n {
+        let r = rows.items[ri]
+        if r.kind == RK_MINIMAP && r.id == CID_MINIMAP && r.vis {
+            found = true
+            row_rect = r.rect
+            break
+        }
+        ri += 1u64
+    }
+    assert found
+    // First row after the top section: minimap sits at the top of the World tab.
+    assert rows.items[0u64].kind == RK_SECTION && rows.items[0u64].id == SEC_WORLD_MINIMAP
+    assert rows.items[1u64].kind == RK_MINIMAP
+    let mr: Rect = minimap_row_map_rect(row_rect)
+    assert near(mr.w, STUDIO_MINIMAP_MAP) && near(mr.h, STUDIO_MINIMAP_MAP)
+    assert mr.x >= row_rect.x && mr.right() <= row_rect.right()
+    // Click on pixel (1.5, 1.5) centre -> world (6, 6), surface height 50.
+    let cxp: f32 = mr.x + (1.5f32 / 4.0f32) * mr.w
+    let cyp: f32 = mr.y + (1.5f32 / 4.0f32) * mr.h
+    studio_on_mouse_down(mut q, lo, cxp, cyp, 100u64)
+    assert q.studio_drag_id == CID_MINIMAP
+    assert near(q.pivot[0u64], 6.0f32) && near(q.pivot[1u64], 50.0f32) && near(q.pivot[2u64], 6.0f32)
+    // Drag to pixel (0.5, 2.5) -> world (2, 10) on an empty pixel: keeps pivot Y 50.
+    let dx2: f32 = mr.x + (0.5f32 / 4.0f32) * mr.w
+    let dy2: f32 = mr.y + (2.5f32 / 4.0f32) * mr.h
+    studio_on_mouse_drag(mut q, dx2, dy2)
+    assert near(q.pivot[0u64], 2.0f32) && near(q.pivot[1u64], 50.0f32) && near(q.pivot[2u64], 10.0f32)
+    // Drag past the bottom-right corner clamps to the map edge world XZ (16, 16).
+    studio_on_mouse_drag(mut q, mr.right() + 80.0f32, mr.bottom() + 80.0f32)
+    assert near(q.pivot[0u64], 16.0f32) && near(q.pivot[2u64], 16.0f32)
+    // Release clears the drag; the clip centred on the pivot follows the click.
+    q.studio_drag_id = 0u32
+    q.clip_enabled = true
+    q.clip_center_on_pivot = true
+    q.clip_shape = CLIP_SHAPE_CYLINDER
+    studio_on_mouse_down(mut q, lo, cxp, cyp, 200u64)
+    assert q.studio_drag_id == CID_MINIMAP
+    let clip = q.clip_region()
+    assert near(clip.cx, 6.0f32) && near(clip.cz, 6.0f32)
+    studio_on_mouse_drag(mut q, dx2, dy2)
+    let clip2 = q.clip_region()
+    assert near(clip2.cx, 2.0f32) && near(clip2.cz, 10.0f32)
+    q.studio_drag_id = 0u32
+    // Fly: click moves fly_pos to surface + 8 keeping yaw/pitch, pivot follows at surface.
+    q.camera_mode = CameraMode.Fly
+    q.fly_pos = [1.0f32, 2.0f32, 3.0f32]
+    q.fly_yaw = 1.25f32
+    q.fly_pitch = -0.1f32
+    q.pivot = [8.0f32, 50.0f32, 8.0f32]
+    studio_on_mouse_down(mut q, lo, cxp, cyp, 300u64)
+    assert q.studio_drag_id == CID_MINIMAP
+    assert near(q.fly_pos[0u64], 6.0f32) && near(q.fly_pos[1u64], 58.0f32) && near(q.fly_pos[2u64], 6.0f32)
+    assert near(q.fly_yaw, 1.25f32) && near(q.fly_pitch, -0.1f32)
+    assert near(q.pivot[0u64], 6.0f32) && near(q.pivot[1u64], 50.0f32) && near(q.pivot[2u64], 6.0f32)
+    q.studio_drag_id = 0u32
+    // Clicking the row padding (outside the square map) starts no drag and moves nothing.
+    let px_before: f32 = q.pivot[0u64]
+    studio_on_mouse_down(mut q, lo, row_rect.x + 2.0f32, row_rect.y + 2.0f32, 400u64)
+    assert q.studio_drag_id == 0u32 && near(q.pivot[0u64], px_before)
+    // Collapsing the Minimap section removes the row; Open world stays visible below.
+    toggle_section(mut q, SEC_WORLD_MINIMAP)
+    assert !section_open(q, SEC_WORLD_MINIMAP)
+    let rows2 = studio_build_rows(q, panel, view)
+    let has_mm: bool = false
+    let has_open: bool = false
+    let rj: u64 = 0u64
+    while rj < rows2.n {
+        let r = rows2.items[rj]
+        if r.kind == RK_MINIMAP { has_mm = true }
+        if r.kind == RK_PRIMARY && r.id == CID_B_OPEN_WORLD && r.vis { has_open = true }
+        rj += 1u64
+    }
+    assert !has_mm && has_open
+}
+
+// ---------------------------------------------------------------------------
 // Zero-allocation guards for per-frame hot pure helpers
 // ---------------------------------------------------------------------------
 

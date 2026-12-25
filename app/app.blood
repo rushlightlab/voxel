@@ -2054,6 +2054,11 @@ priv struct RegionState {
     state_counts: Vec<MatStateCount>,
     /// Valid texture-bank layer names ordered by layer index (Materials texture cycle).
     tex_names: Vec<str>,
+    /// Per-texture-layer average RGB (packed 0x00RRGGBB) from the latest texture bake (kept
+    /// across remeshes that reuse the bake; cleared on re-bake/load), used by the minimap.
+    layer_colors: Vec<u32>,
+    /// Per-block-state minimap colours indexed by state id (0 for air), built from the bake.
+    state_colors: Vec<u32>,
     /// Diorama clip region the current resources were built with (scans + mesher).
     clip: ClipRegion,
     /// Legacy asset synthesis policy: 0 auto (legacy pack layout only), 1 on (forced whenever
@@ -2127,6 +2132,8 @@ priv fn RegionState.new(pack: mcdata.Pack) -> RegionState needs { std.sys.Fs } {
         mat_ov: mesh.MatOverrides.empty(),
         state_counts: Vec.new<MatStateCount>(),
         tex_names: Vec.new<str>(),
+        layer_colors: Vec.new<u32>(),
+        state_colors: Vec.new<u32>(),
         clip: ClipRegion.off(),
         legacy_assets: 0u8,
         legacy_augmented: false,
@@ -2486,6 +2493,8 @@ priv fn reset_region_runtime(mut rs: RegionState, app: gpu.App) needs { gpu.Vx }
     rs.state_water = 0u64
     rs.state_metal = 0u64
     rs.trans_kinds = ""
+    rs.layer_colors.clear()
+    rs.state_colors.clear()
     rs.b_subchunks_ok = 0u64
     rs.b_subchunks_failed = 0u64
     rs.b_skipped_air = 0u64
@@ -2599,6 +2608,10 @@ priv fn build_region_resources(
         rs.table = mesh.bake_registry_with_textures(pack, rs.registry, extra.view_of())
         rs.bake_ms = (std.sys.Clock.now() - t_bake) / 1_000_000u64
         rs.layers = rs.table.textures.layer_count()
+        // Minimap colours: per-layer texture averages + per-state tinted colours, computed now
+        // while the CPU RGBA texture bytes still exist (released after the texture-array upload).
+        rs.layer_colors = minimap_layer_colors(rs.table.textures)
+        rs.state_colors = minimap_state_colors(rs.table, rs.layer_colors.view_of())
         rs.missing_textures = rs.table.textures.missing.len()
         rs.missing_models = rs.table.missing_models
         rs.nonempty = mesh.count_nonempty_sections(rs.set, rs.table)
@@ -6113,6 +6126,11 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     // and light selection never allocate every frame (a per-frame allocation here leaked ~8 MB/s
     // in the interactive loop and eventually tripped the arena trap on a 4K still).
     let ui_batch = gpu.UiBatch.new()
+    // Second small UI batch for the Studio → World minimap overlay (frame/markers/hint/coords),
+    // flushed after the live map image drawn by ui_image_draw between the two batch draws.
+    let ui_overlay_batch = gpu.UiBatch.new()
+    // Region revision the minimap image was last built/uploaded for (rebuild on change).
+    let map_rev: u64 = 0u64
     let draws: Vec<DrawItem> = Vec.with_capacity<DrawItem>(rs.trans_draws.len())
     let light_picks: Vec<LightPick> = Vec.with_capacity<LightPick>(rs.light_cands.len())
     let frame_lights: Vec<gpu.Light> = Vec.with_capacity<gpu.Light>(LIGHT_UPLOAD_MAX)
@@ -6755,6 +6773,33 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             }
             if !running { break }
         }
+        // Minimap: rebuild the top-down region map whenever the region changed
+        // (initial load, streaming reload, clip/material remesh all bump `rs.draw_rev`) and
+        // upload it as the live UI image between frames (never inside a frame or an open upload
+        // batch - both are closed here). The map itself is drawn later in the Studio World tab.
+        if world_mode && rs.draw_rev != map_rev {
+            let t_mm0 = std.sys.Clock.now()
+            let mm: Minimap = minimap_build(
+                rs.set, rs.table, rs.chunk_coords.view_of(), rs.state_colors.view_of(),
+            )
+            let mm_build_ms: u64 = (std.sys.Clock.now() - t_mm0) / 1_000_000u64
+            let mm_upload_ms: u64 = 0u64
+            let mm_ok: bool = true
+            if mm.valid {
+                let t_mu0 = std.sys.Clock.now()
+                mm_ok = app.set_ui_image(mm.pixels.view_of(), mm.w, mm.h)
+                mm_upload_ms = (std.sys.Clock.now() - t_mu0) / 1_000_000u64
+            }
+            q.minimap = mm
+            map_rev = rs.draw_rev
+            if q.minimap.valid {
+                let mm_line: str = "minimap: ${q.minimap.w}x${q.minimap.h} px (${q.minimap.step} blocks/px), build ${mm_build_ms} ms, upload ${mm_upload_ms} ms\n"
+                let _ = write_out(mm_line)
+                if !mm_ok {
+                    let _ = err_line("minimap upload failed: ${gpu.last_error()}")
+                }
+            }
+        }
 
         if !app.frame_begin() {
             fail_msg = gpu.last_error()
@@ -6962,10 +7007,14 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 let theme: Theme = theme_for(resolve_theme_name(q.appearance, q.system_light))
                 if q.studio {
                     draw_studio(app, theme, mut ui_batch, mut q, lo, status_left, "Auto quality: High", studio_info)
+                    let _ = app.ui_draw(ui_batch)
+                    // Minimap overlay pass: live map image (ui_image_draw) between the main UI
+                    // batch and the small markers/frame/hint/coords batch.
+                    draw_studio_minimap_overlay(app, theme, mut ui_overlay_batch, mut q, lo)
                 } else {
                     draw_quick(app, theme, mut ui_batch, q, lo, status_left, "Auto quality: High")
+                    let _ = app.ui_draw(ui_batch)
                 }
-                let _ = app.ui_draw(ui_batch)
             }
         } else if home_mode {
             // Home / empty state: gradient demo backdrop + centered themed card drawn with the UI

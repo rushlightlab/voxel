@@ -33,6 +33,7 @@ paths) carry `@cold` to reduce hot-loop I-cache pressure.
 | `fx.blood` | FX emitters: kinds, 7 presets, 8 colours, clamps, GPU mapping, placement, list editing, parser, settings codec. |
 | `filters.blood` | 10 camera filters and merge `apply_filter`. |
 | `clip.blood` | Diorama `ClipRegion` (cylinder/box, Y range), bounds, `clip_to_mesh`, parsers, defaults (r=26, -14/+34). |
+| `minimap.blood` | Studio → World region minimap: `Minimap` (RGBA8 image + surface heights + world mapping), top-block scan per pixel, texture/state colour averages + biome tints, world↔pixel↔screen mapping/height lookup, click/drag camera teleport target (`minimap_move_to_world`). |
 | `camera.blood` | `CameraMode` (Orbit/Fly/Iso), pan/zoom/fly math, projections, pick ray, key helpers. |
 | `timeline.blood` | `CameraPath` (Catmull-Rom), easing, sampling, playback, path parser, animation plan, ffmpeg lookup. |
 | `home.blood` | Home card layout/draw/events (`Open folder…`, `Open .mcworld…`, demo, recents), recent helpers. |
@@ -152,6 +153,35 @@ identically. The load report adds `world format: Bedrock (...)`, `bedrock index:
 `bedrock region: ...` lines; legacy-terrain chunks are reported as not supported. Studio World
 tab shows `name · Bedrock <version>` plus the shared region stats.
 
+**Minimap (Studio → World).** `app/minimap.blood` builds a square top-down map of the loaded
+region whenever `rs.draw_rev` changes (initial load, streaming reload, clip/material remesh):
+bounds = `chunk_coords` min/max chunks × 16 blocks, edge = `min(span, 320)` px (r4 144 px,
+r8 272 px, r16 320 px, `step` = blocks/px), so north (-Z) is at the top and west (-X) at the
+left. Each pixel samples world XZ at its centre, looks up the chunk (`ChunkSet.chunk_view`) and
+scans its sections top-down for the highest non-air block (`cells[y*256 + z*16 + x]`, uniform
+sections use `uniform_state`), storing surface top Y (`world_y + 1`) and colour; empty columns
+are transparent with the `MINIMAP_NO_HEIGHT` sentinel. Colours: after each texture bake (before
+the CPU RGBA bytes are released) every 16x16 layer is averaged over texels with alpha ≥ 128,
+then each block state averages its layers and applies the grass/foliage/water tint only when a
+baked quad has `tintindex >= 0` (`minimap_effective_tint`), palette-tinted states without
+texture layers fall back to a name hash colour; a ±22 % left/up height-difference hillshade adds
+relief. `layer_colors`/`state_colors` live in `RegionState` and survive remeshes that reuse the
+bake. The app loop rebuilds the map and uploads it with `App.set_ui_image` between frames (never
+inside a frame or upload batch), logging `minimap: WxH px (step blocks/px), build N ms, upload
+M ms`. Studio → World shows a **Minimap** section at the top (open by default, 264 px square
+image + hint "Click or drag to move camera" + camera mode + cached camera/focus coords). Drawing
+is three-pass for correct layering: main `UiBatch` (panel/rows) → `App.ui_draw` →
+`App.ui_image_draw` (the live map, drawn immediately) → small reusable overlay `UiBatch` with
+frame, diorama clip outline (circle/rect from `q.clip_region()`), spawn/player/pivot dots, camera
+view line/amber arrow (Fly `fly_pos`+yaw; Orbit/Iso orbit eye → pivot) and hint/coords. Click or
+drag inside the map (`RK_MINIMAP` / `CID_MINIMAP`, stored in `studio_drag_id` with the map rect
+in `studio_drag_track`) maps the pointer to world XZ and the pixel's surface height:
+Orbit/Iso set `pivot = clamp_pivot_y([wx, surface or current Y, wz])`; Fly sets
+`fly_pos = [wx, surface + 8 or current Y, wz]` (yaw/pitch kept) and moves `pivot` to the surface
+so a clip centered on the pivot follows. The clip remesh is deferred while `studio_drag_id` is
+set and runs once on release; far clicks trigger the normal streaming reload around the new
+focus.
+
 **Frame loop.** Per frame: events/layout (one cached `QuickLayout` shared by hit-testing and
 draw, recomputed only when size or layout state changes) -> camera tick + path
 playback/preview (path pose drives view; interactive fields kept) -> re-center -> nearest 64
@@ -177,8 +207,9 @@ or iso eye. Live loop does no per-frame arena/heap allocation (hoisted buffers, 
 (non-16:9 dim/3 % hairline/credits+mark placeholders), 44 px dock (recipe, Light, filter, aspect,
 FX, Logo), 28 px status bar; H hides UI. Studio: 48 px rail + 320 px panel over the world, 8
 tabs; `StudioRows` (max 160) is shared by drawing and hit-testing; panel/rail consume left
-clicks; focused text fields suppress shortcuts. Tabs: **World** info/reload/home/open-world/
-recents/Find-a-shot; **Look** suggestion, 22-preset grid (12+10), recipes, sliders, reset;
+clicks; focused text fields suppress shortcuts. Tabs: **World** minimap (click/drag to move
+camera)/info/reload/home/open-world/recents/Find-a-shot; **Look** suggestion, 22-preset grid
+(12+10), recipes, sliders, reset;
 **Camera** mode/FOV/angles (Orbit also Distance, all modes View distance/radius), path editor (keys, play, easing, duration 2..120 s, preview, FPS
 12/24/30/60, render anim), clip, DOF, home/reset; **Finishing** stack overview, card, LUT,
 emitters, split/detail, lens dirt, overlay image, filter/FX; **Overlay** aspect/template,

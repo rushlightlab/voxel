@@ -77,6 +77,12 @@ textures and block models are read at runtime from your own `.minecraft` install
 - Default **Quick mode** with top bar, look chip, recipes, frame guide and keyboard shortcuts; **Studio**
   workspace with 8 tabs (Look, Finishing, Render, Overlay, World, Camera, Settings, Materials), including
   **Orbit Distance** and **View distance / streaming radius** sliders (1–8 chunks, persisted, live region reload).
+- **Studio → World minimap**: top-down map of the loaded region (top-most non-air block per column, coloured
+  from the block textures with grass/foliage/water tints and relief shading) with camera view arrow, pivot,
+  spawn/player dots and the diorama clip outline; **click or drag on the map to move the camera** there
+  (Orbit/Iso move the orbit pivot to the clicked surface; Fly jumps `fly_pos` above the surface keeping
+  yaw/pitch; moves the pivot too so an active clip centered on the pivot recenters on release; far clicks
+  stream the region around the new spot).
 - Home screen with native folder picker, recent worlds, live world switching, drag-and-drop, dark/light/
   System theme, persistent settings (`%LOCALAPPDATA%\Voxel\settings.json`).
 

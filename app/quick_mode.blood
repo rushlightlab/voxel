@@ -3191,6 +3191,15 @@ pub struct QuickState {
     /// Set when rules change: the app loop remeshes and saves materials.json.
     pub mat_dirty: bool,
     pub mat_rev: u64,
+    // --- Region minimap (app/minimap.blood; shown in Studio -> World) ---
+    /// Top-down map of the loaded region (image bytes + heights + world mapping), rebuilt by the
+    /// app loop whenever the region changes; empty until the first region load finishes.
+    pub minimap: Minimap,
+    /// Cached camera/focus coordinates label for the minimap row (rebuilt only when the rounded
+    /// position changes - no per-frame string building).
+    pub mm_coord_txt: str,
+    pub mm_coord_key: [f32; 3],
+    pub mm_coord_valid: bool,
 }
 
 pub fn QuickState.new() -> QuickState {
@@ -3424,6 +3433,10 @@ pub fn QuickState.new() -> QuickState {
         mat_next_id: 1u64,
         mat_dirty: false,
         mat_rev: 0u64,
+        minimap: Minimap.empty(),
+        mm_coord_txt: "",
+        mm_coord_key: [0.0f32, 0.0f32, 0.0f32],
+        mm_coord_valid: false,
     }
 }
 
@@ -4192,7 +4205,7 @@ pub fn QuickState.on_event(
                 q.set_time_from_slider(q.mouse_x, lo.slider)
             }
             if q.studio_drag_id != 0u32 && !q.ui_hidden {
-                studio_on_mouse_drag(mut q, q.mouse_x)
+                studio_on_mouse_drag(mut q, q.mouse_x, q.mouse_y)
             }
         }
         gpu.Event.MouseDown { button, x, y } => {
@@ -4275,6 +4288,12 @@ pub fn QuickState.on_event(
                 // Clip sliders apply on drag end (value changed live while dragging, world
                 // rebuild + cached info label refresh happen here).
                 q.clip_drag_end()
+                // Minimap drag release: refresh the cached clip label (the clip centre follows
+                // the pivot); the app loop remeshes the clip on its next iteration now that
+                // studio_drag_id is clear.
+                if q.studio_drag_id == CID_MINIMAP {
+                    q.refresh_clip_label()
+                }
                 q.studio_drag_id = 0u32
             }
         }
@@ -4303,6 +4322,9 @@ pub fn QuickState.on_event(
                 keys_clear(mut q.keys)
                 q.dragging_slider = false
                 q.clip_drag_end()
+                if q.studio_drag_id == CID_MINIMAP {
+                    q.refresh_clip_label()
+                }
                 q.studio_drag_id = 0u32
                 if q.orbit_drag {
                     q.orbit_drag = false

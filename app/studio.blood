@@ -56,6 +56,13 @@ pub const RK_TEXT: u32 = 14u32;
 pub const RK_STACK: u32 = 15u32;
 /// Render → Shots saved-shot row (arg = shot index; name + summary, click selects).
 pub const RK_SHOTROW: u32 = 16u32;
+/// Studio → World minimap row (`CID_MINIMAP`): square map image + hint/coords; click/drag moves
+/// the camera (the row's map rect is stored in `q.studio_drag_track` while dragging).
+pub const RK_MINIMAP: u32 = 17u32;
+/// Minimap row height: 6 px top pad + 264 px map + 4 px gap + 2 x 22 px text lines + 4 px pad.
+pub const STUDIO_MINIMAP_MAP: f32 = 264.0f32;
+pub const STUDIO_MINIMAP_LINE_H: f32 = 22.0f32;
+pub const STUDIO_MINIMAP_H: f32 = 322.0f32;
 
 // Section ids (bit positions in `QuickState.studio_collapsed`).
 pub const SEC_LOOK_PRESET: u32 = 1u32;
@@ -67,6 +74,7 @@ pub const SEC_CAM_DOF: u32 = 11u32;
 pub const SEC_CAM_NAV: u32 = 12u32;
 pub const SEC_CAM_CLIP: u32 = 13u32;
 pub const SEC_CAM_PATH: u32 = 14u32;
+pub const SEC_WORLD_MINIMAP: u32 = 19u32;
 pub const SEC_WORLD_OPEN: u32 = 27u32;
 pub const SEC_WORLD_INFO: u32 = 20u32;
 pub const SEC_WORLD_ACTIONS: u32 = 21u32;
@@ -310,6 +318,9 @@ pub const CID_B_SHOT_UPD0: u32 = 420u32; // +0..15
 pub const CID_B_SHOT_DEL0: u32 = 440u32; // +0..15
 pub const CID_B_SHOT_REN0: u32 = 460u32; // +0..15
 pub const CID_B_SHOT_RENDER_ALL: u32 = 480u32;
+/// Studio → World minimap drag/hit control id (RK_MINIMAP row; stored in `studio_drag_id` while
+/// the pointer is down on the map).
+pub const CID_MINIMAP: u32 = 500u32;
 
 // Info row ids (RK_INFO / RK_INFO2).
 pub const I_WORLD_TITLE: u32 = 1u32;
@@ -2683,6 +2694,7 @@ pub fn studio_section_label(sec: u32) -> str {
     if sec == SEC_CAM_NAV { return "Navigation" }
     if sec == SEC_CAM_CLIP { return "Clip region" }
     if sec == SEC_CAM_PATH { return "Camera path & animation" }
+    if sec == SEC_WORLD_MINIMAP { return "Minimap" }
     if sec == SEC_WORLD_OPEN { return "Open world" }
     if sec == SEC_WORLD_INFO { return "World info" }
     if sec == SEC_WORLD_ACTIONS { return "Actions" }
@@ -2736,9 +2748,23 @@ pub fn studio_riginfo_label(id: u32) -> str {
     "Effect"
 }
 
-/// World tab: open world + recent worlds, world info, actions, find-a-shot candidates.
+/// Map image rect inside a minimap row: square `STUDIO_MINIMAP_MAP` (264 px, clamped to the
+/// row width), horizontally centred, 6 px below the row top. Shared by drawing and hit-testing.
+pub fn minimap_row_map_rect(row: Rect) -> Rect {
+    let size: f32 = if row.w < STUDIO_MINIMAP_MAP { row.w } else { STUDIO_MINIMAP_MAP }
+    Rect.new(row.x + (row.w - size) * 0.5f32, row.y + 6.0f32, size, size)
+}
+
+/// World tab: minimap, open world + recent worlds, world info, actions, find-a-shot candidates.
 @inline(never)
 priv fn build_world_rows(q: QuickState, mut rb: RowBuilder) {
+    // ---- Minimap -----------------------------------------------------
+    // Top-down region map (open by default): click or drag on the map moves the camera there.
+    rb_section(mut rb, SEC_WORLD_MINIMAP)
+    if section_open(q, SEC_WORLD_MINIMAP) {
+        rb_row(mut rb, RK_MINIMAP, CID_MINIMAP, 0u32, STUDIO_MINIMAP_H)
+        rb.y += 8.0f32
+    }
     // ---- World -------------------------------------------------------
     // Open world (native folder picker -> live switch) + up to 5 recent-world rows.
     rb_section(mut rb, SEC_WORLD_OPEN)
@@ -3719,6 +3745,14 @@ priv fn draw_studio_row(
             ui_text_centered(app, mut b, r.rect.right() - 56.0f32, r.rect.y, 32.0f32, r.rect.h, on_txt, 10.5f32, gpu.TEXT_MEDIUM, on_fg)
             ui_text_centered(app, mut b, r.rect.right() - 24.0f32, r.rect.y, 24.0f32, r.rect.h, "×", 13.0f32, gpu.TEXT_MEDIUM, th.text3)
         }
+    } else if r.kind == RK_MINIMAP {
+        // Minimap row: dark map placeholder + hairline underneath the live image. The image,
+        // frame, clip outline, markers, hint and coordinates are drawn by
+        // `draw_studio_minimap_overlay` right after the main batch flush (ui_image_draw renders
+        // immediately, between the two UiBatch draws).
+        let mr: Rect = minimap_row_map_rect(r.rect)
+        ui_rect(mut b, mr.x, mr.y, mr.w, mr.h, th.surface0)
+        ui_outline_rect(mut b, mr.x, mr.y, mr.w, mr.h, th.hairline)
     }
 }
 
@@ -3776,6 +3810,185 @@ pub fn draw_studio(
     }
 
     draw_statusbar(app, th, mut b, q, lo, status_left, status_right)
+}
+
+// ---------------------------------------------------------------------------
+// Studio → World minimap overlay (second UI batch drawn after the live map image)
+// ---------------------------------------------------------------------------
+
+/// Thick line segment as two triangles (axis-aligned quads cannot rotate).
+priv fn minimap_line(mut b: gpu.UiBatch, x0: f32, y0: f32, x1: f32, y1: f32, w: f32, color: u32) {
+    let dx: f32 = x1 - x0
+    let dy: f32 = y1 - y0
+    let len: f32 = std.f32.sqrt(dx * dx + dy * dy)
+    if len < 0.0001f32 { return }
+    let hw: f32 = w * 0.5f32
+    let nx: f32 = (-dy / len) * hw
+    let ny: f32 = (dx / len) * hw
+    b.tri(x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny, color)
+    b.tri(x0 + nx, y0 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny, color)
+}
+
+/// Filled arrowhead centred at `(cx, cy)` pointing along the unit screen direction `(dx, dy)`.
+priv fn minimap_arrow(
+    mut b: gpu.UiBatch, cx: f32, cy: f32, dx: f32, dy: f32, len: f32, half_w: f32, color: u32,
+) {
+    let tip_x: f32 = cx + dx * len
+    let tip_y: f32 = cy + dy * len
+    let bx: f32 = cx - dx * len * 0.45f32
+    let by: f32 = cy - dy * len * 0.45f32
+    let px: f32 = -dy * half_w
+    let py: f32 = dx * half_w
+    b.tri(tip_x, tip_y, bx + px, by + py, bx - px, by - py, color)
+}
+
+/// Filled dot with a dark contrast ring.
+priv fn minimap_dot(
+    mut b: gpu.UiBatch, cx: f32, cy: f32, r_out: f32, r_in: f32, c_out: u32, c_in: u32,
+) {
+    ui_circle(mut b, cx, cy, r_out, c_out)
+    ui_circle(mut b, cx, cy, r_in, c_in)
+}
+
+/// Draws the Studio → World minimap overlay into the reusable second batch `b`: the uploaded
+/// map image via `app.ui_image_draw` (drawn immediately on the overlay pass, above the already
+/// flushed main UI batch and below this batch), then the frame, diorama clip outline, spawn /
+/// player / pivot dots, camera view line + amber arrow, hint line ("Click or drag to move
+/// camera" + camera mode) and the cached camera/focus coordinates. Does nothing unless the
+/// World tab's minimap row is laid out and fully visible. Call after `app.ui_draw(ui_batch)`
+/// and before `frame_end`; allocations: none per frame once the coordinate text is cached.
+pub fn draw_studio_minimap_overlay(
+    app: gpu.App, th: Theme, mut b: gpu.UiBatch, mut q: QuickState, lo: QuickLayout,
+) needs { std.mem.Arena, gpu.Vx } {
+    b.clear()
+    let rows: StudioRows = studio_build_rows(q, lo.panel, lo.panel_view)
+    let found: bool = false
+    let row: StudioRow = rows.items[0u64]
+    let ri: u64 = 0u64
+    while ri < rows.n {
+        let r: StudioRow = rows.items[ri]
+        ri += 1u64
+        if r.kind == RK_MINIMAP && r.vis {
+            row = r
+            found = true
+        }
+    }
+    if !found { return }
+    let mr: Rect = minimap_row_map_rect(row.rect)
+    let mm: Minimap = q.minimap
+    let have_map: bool = mm.valid && mm.w > 0u32 && mm.h > 0u32
+        && mm.pixels.len() >= mm.w.to_u64() * mm.h.to_u64() * 4u64
+    if have_map {
+        let _ = app.ui_image_draw(mr.x, mr.y, mr.w, mr.h, 1.0f32)
+    }
+    // Frame: 1 px strong hairline just outside the image.
+    ui_outline_rect(mut b, mr.x - 1.0f32, mr.y - 1.0f32, mr.w + 2.0f32, mr.h + 2.0f32, th.hairline_strong)
+
+    if have_map {
+        // Diorama clip outline (cylinder ring or box rectangle) mapped world XZ -> map rect.
+        let clip: ClipRegion = q.clip_region()
+        if clip_active(clip) {
+            let ccol: u32 = rgba(124u8, 200u8, 255u8, 235u8)
+            if clip.shape == CLIP_SHAPE_BOX {
+                let (ax, ay) = minimap_world_to_screen(mm, mr, clip.cx - clip.half_w, clip.cz - clip.half_d)
+                let (bx, by) = minimap_world_to_screen(mm, mr, clip.cx + clip.half_w, clip.cz - clip.half_d)
+                let (cx2, cy2) = minimap_world_to_screen(mm, mr, clip.cx + clip.half_w, clip.cz + clip.half_d)
+                let (dx2, dy2) = minimap_world_to_screen(mm, mr, clip.cx - clip.half_w, clip.cz + clip.half_d)
+                minimap_line(mut b, ax, ay, bx, by, 1.6f32, ccol)
+                minimap_line(mut b, bx, by, cx2, cy2, 1.6f32, ccol)
+                minimap_line(mut b, cx2, cy2, dx2, dy2, 1.6f32, ccol)
+                minimap_line(mut b, dx2, dy2, ax, ay, 1.6f32, ccol)
+            } else {
+                let (c0x, c0y) = minimap_world_to_screen(mm, mr, clip.cx, clip.cz)
+                let rpx: f32 = clip.radius / mm.step * (mr.w / mm.w.to_f32())
+                let segs: u64 = 36u64
+                let pxi: f32 = c0x + rpx
+                let pyi: f32 = c0y
+                let si: u64 = 1u64
+                while si <= segs {
+                    let a: f32 = (si.to_f32() / segs.to_f32()) * std.f32.PI * 2.0f32
+                    let nx: f32 = c0x + rpx * std.f32.cos(a)
+                    let ny: f32 = c0y + rpx * std.f32.sin(a)
+                    minimap_line(mut b, pxi, pyi, nx, ny, 1.6f32, ccol)
+                    pxi = nx
+                    pyi = ny
+                    si += 1u64
+                }
+            }
+        }
+        // Spawn (green) and player (blue) dots when inside the loaded region.
+        if minimap_in_bounds(mm, q.home_spawn[0u64], q.home_spawn[2u64]) {
+            let (sx, sy) = minimap_world_to_screen(mm, mr, q.home_spawn[0u64], q.home_spawn[2u64])
+            minimap_dot(mut b, sx, sy, 4.2f32, 2.6f32, rgba(0u8, 0u8, 0u8, 150u8), th.success)
+        }
+        if q.has_player && minimap_in_bounds(mm, q.home_player[0u64], q.home_player[2u64]) {
+            let (px, py) = minimap_world_to_screen(mm, mr, q.home_player[0u64], q.home_player[2u64])
+            minimap_dot(mut b, px, py, 4.2f32, 2.6f32, rgba(0u8, 0u8, 0u8, 150u8), rgba(130u8, 205u8, 255u8, 255u8))
+        }
+        // Camera position + view direction: Fly uses fly_pos/yaw, Orbit/Iso use the orbit eye
+        // looking at the pivot (eye clamped to the map edge so it stays visible when off-map).
+        let cam_x: f32 = 0.0f32
+        let cam_z: f32 = 0.0f32
+        let dir_x: f32 = 0.0f32
+        let dir_z: f32 = 0.0f32
+        if q.camera_mode is .Fly {
+            cam_x = q.fly_pos[0u64]
+            cam_z = q.fly_pos[2u64]
+            dir_x = std.f32.cos(q.fly_yaw)
+            dir_z = std.f32.sin(q.fly_yaw)
+        } else {
+            let eye = camera_shade_eye(q.camera_mode, q.pivot, q.azimuth, q.elevation_deg, q.distance, q.fly_pos)
+            cam_x = eye[0u64]
+            cam_z = eye[2u64]
+            let ddx: f32 = q.pivot[0u64] - eye[0u64]
+            let ddz: f32 = q.pivot[2u64] - eye[2u64]
+            let dl: f32 = std.f32.sqrt(ddx * ddx + ddz * ddz)
+            if dl > 0.0001f32 {
+                dir_x = ddx / dl
+                dir_z = ddz / dl
+            }
+        }
+        let (cpx, cpy) = minimap_marker_screen(mm, mr, cam_x, cam_z, 8.0f32)
+        let (pvx, pvy) = minimap_marker_screen(mm, mr, q.pivot[0u64], q.pivot[2u64], 6.0f32)
+        if q.camera_mode is .Fly {
+            minimap_line(mut b, cpx, cpy, cpx + dir_x * 15.0f32, cpy + dir_z * 15.0f32, 1.6f32, with_alpha(th.accent, 0.85f32))
+        } else {
+            let ldx: f32 = pvx - cpx
+            let ldy: f32 = pvy - cpy
+            if ldx * ldx + ldy * ldy > 4.0f32 {
+                minimap_line(mut b, cpx, cpy, pvx, pvy, 1.5f32, with_alpha(th.accent, 0.80f32))
+            }
+        }
+        minimap_dot(mut b, pvx, pvy, 4.6f32, 2.3f32, rgba(0u8, 0u8, 0u8, 150u8), rgba(245u8, 245u8, 245u8, 240u8))
+        minimap_arrow(mut b, cpx, cpy, dir_x, dir_z, 13.0f32, 6.4f32, rgba(0u8, 0u8, 0u8, 165u8))
+        minimap_arrow(mut b, cpx, cpy, dir_x, dir_z, 11.0f32, 5.0f32, th.accent)
+    }
+
+    // Hint + camera mode line and camera/focus coordinate line under the map.
+    let hint_cy: f32 = mr.bottom() + 4.0f32 + STUDIO_MINIMAP_LINE_H * 0.5f32
+    let coord_cy: f32 = mr.bottom() + 4.0f32 + STUDIO_MINIMAP_LINE_H * 1.5f32
+    if !have_map {
+        ui_text_centered(app, mut b, mr.x, mr.y, mr.w, mr.h, "No map yet", 11.5f32, gpu.TEXT_REGULAR, th.text3)
+    }
+    ui_text_left_mid(app, mut b, mr.x, hint_cy, "Click or drag to move camera", 10.5f32, gpu.TEXT_REGULAR, th.text3)
+    let mode_txt: str = if q.camera_mode is .Fly { "Fly" } else if q.camera_mode is .Iso { "Iso" } else { "Orbit" }
+    ui_text_right_mid(app, mut b, mr.right(), hint_cy, mode_txt, 10.5f32, gpu.TEXT_MEDIUM, th.text3)
+    let focus = camera_focus(q.camera_mode, q.pivot, q.fly_pos)
+    let kx: f32 = round_dec(focus[0u64], 1u8)
+    let ky: f32 = round_dec(focus[1u64], 1u8)
+    let kz: f32 = round_dec(focus[2u64], 1u8)
+    if !q.mm_coord_valid || q.mm_coord_key[0u64] != kx || q.mm_coord_key[1u64] != ky || q.mm_coord_key[2u64] != kz {
+        q.mm_coord_key = [kx, ky, kz]
+        q.mm_coord_valid = true
+        q.mm_coord_txt = format_block_pos(q.mm_coord_key)
+    }
+    let coord_lbl: str = if q.camera_mode is .Fly { "Camera" } else { "Focus" }
+    ui_text_left_mid(app, mut b, mr.x, coord_cy, coord_lbl, 11.0f32, gpu.TEXT_REGULAR, th.text2)
+    let coords: str = if q.mm_coord_valid && q.mm_coord_txt.len() > 0u64 { q.mm_coord_txt.clone() } else { "—" }
+    ui_text_right_mid(app, mut b, mr.right(), coord_cy, coords, 11.5f32, gpu.TEXT_MEDIUM, th.text1)
+    if b.verts.len() > 0u64 {
+        let _ = app.ui_draw(b)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -3876,15 +4089,42 @@ pub fn studio_on_mouse_down(
             } else {
                 mat_select_rule(mut q, idx)
             }
+        } else if r.kind == RK_MINIMAP {
+            // Minimap: a left press inside the map starts a drag (studio_drag_id = CID_MINIMAP,
+            // map rect kept in studio_drag_track) and immediately moves the camera/pivot to the
+            // clicked world XZ; pointer moves keep moving it, release re-enables clip remesh.
+            let mr: Rect = minimap_row_map_rect(r.rect)
+            if q.minimap.valid && hit(mr, mx, my) {
+                q.text_focus = TEXT_FIELD_NONE
+                q.press_id = CID_MINIMAP
+                q.press_flash = 0.12f32
+                q.studio_drag_id = CID_MINIMAP
+                q.studio_drag_track = mr
+                let (wx, wz) = minimap_rect_to_world(q.minimap, mr, mx, my)
+                let sy: Option<f32> = minimap_height_at_world(q.minimap, wx, wz)
+                minimap_move_to_world(mut q, wx, wz, sy)
+                q.refresh_clip_label()
+            } else {
+                q.studio_drag_id = 0u32
+            }
         }
         return
     }
 }
 
-/// Pointer move while a Studio slider is dragged: maps mouse x through the stored track rect.
-pub fn studio_on_mouse_drag(mut q: QuickState, mx: f32) {
+/// Pointer move while a Studio control is dragged: sliders map mouse x through the stored track
+/// rect; the minimap maps mouse x/y inside the stored map rect to world XZ and moves the camera.
+pub fn studio_on_mouse_drag(mut q: QuickState, mx: f32, my: f32) {
     let id: u32 = q.studio_drag_id
     if id == 0u32 { return }
+    if id == CID_MINIMAP {
+        if !q.minimap.valid { return }
+        let mr: Rect = q.studio_drag_track
+        let (wx, wz) = minimap_rect_to_world(q.minimap, mr, mx, my)
+        let sy: Option<f32> = minimap_height_at_world(q.minimap, wx, wz)
+        minimap_move_to_world(mut q, wx, wz, sy)
+        return
+    }
     let v: f32 = studio_slider_value_from_x_q(q, id, mx, q.studio_drag_track)
     studio_slider_set(mut q, id, v)
 }
