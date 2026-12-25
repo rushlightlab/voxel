@@ -56,7 +56,7 @@ struct VxText {
     VxTextFace faces[VX_TEXT_FACES];
     VxGlyphEntry glyphs[VX_TEXT_GLYPH_CAP];
     VxMetricEntry metrics[VX_TEXT_METRIC_CAP];
-    uint8_t *atlas; // CPU-side RGBA8 1024x1024 atlas mirror (white RGB + alpha coverage)
+    uint8_t *atlas; // CPU-side R8 1024x1024 atlas mirror (alpha coverage, SRV swizzled to (1,1,1,R))
     uint32_t shelf_x, shelf_y, shelf_h;
     uint32_t dirty_y0, dirty_y1;
     bool ready;
@@ -261,10 +261,8 @@ static bool lookup_metric(VxText *t, int wi, uint32_t cp, float size_px, int *fi
 // (0,0) solid white) when the 1024x1024 atlas or glyph hash table fills up.
 static void atlas_reset(VxText *t) {
     memset(t->glyphs, 0, sizeof(t->glyphs));
-    for (size_t i = 0u; i < (size_t)VX_TEXT_DIM * (size_t)VX_TEXT_DIM; i++) {
-        t->atlas[i * 4u + 3u] = 0u;
-    }
-    t->atlas[3] = 0xFFu; // solid-fill texel (0,0): white, opaque
+    memset(t->atlas, 0, (size_t)VX_TEXT_DIM * (size_t)VX_TEXT_DIM);
+    t->atlas[0] = 0xFFu; // solid-fill texel (0,0): coverage 1.0 (swizzled to (1,1,1,1))
     t->shelf_x = 2u;
     t->shelf_y = 1u;
     t->shelf_h = 0u;
@@ -399,8 +397,8 @@ static const VxGlyphEntry *raster_glyph(VxText *t, int fi, uint32_t em_q4, uint1
     uint32_t ay = t->shelf_y;
     for (uint32_t r = 0u; r < gh; r++) {
         const uint8_t *src = g_vx_text_scratch + (size_t)r * gw;
-        uint8_t *dst = t->atlas + ((size_t)(ay + r) * VX_TEXT_DIM + ax) * 4u + 3u;
-        for (uint32_t c = 0u; c < gw; c++) dst[c * 4u] = src[c];
+        uint8_t *dst = t->atlas + (size_t)(ay + r) * VX_TEXT_DIM + ax;
+        memcpy(dst, src, gw);
     }
     t->shelf_x += gw + 1u;
     if (gh > t->shelf_h) t->shelf_h = gh;

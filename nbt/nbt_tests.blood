@@ -307,3 +307,284 @@ test "open decodes gzip and zlib payloads transparently" {
     let res2: Result<Root, Error> = try { .Ok(open(zl, 4u64)?) } catch { e => .Err(e) }
     assert res2 is .Err(.ZlibFailed)
 }
+
+priv fn skip_test_nbt() -> Vec<u8> {
+    let b: Vec<u8> = []
+    put_u8(mut b, TAG_COMPOUND)
+    put_str(mut b, "")
+
+    // Kept before skipped fields
+    put_named_int(mut b, "keep_first", 123i32)
+
+    // Skipped scalars (byte, short, int, long, float, double, string)
+    put_u8(mut b, TAG_BYTE)
+    put_str(mut b, "skip_byte")
+    put_u8(mut b, 7u8)
+    put_u8(mut b, TAG_SHORT)
+    put_str(mut b, "skip_short")
+    put_u16(mut b, 0x1234u16)
+    put_named_int(mut b, "skip_int", -99i32)
+    put_u8(mut b, TAG_LONG)
+    put_str(mut b, "skip_long")
+    put_u64(mut b, 0x0102_0304_0506_0708u64)
+    put_u8(mut b, TAG_FLOAT)
+    put_str(mut b, "skip_float")
+    put_u32(mut b, 0x3FC0_0000u32)
+    put_u8(mut b, TAG_DOUBLE)
+    put_str(mut b, "skip_double")
+    put_u64(mut b, 0xC002_0000_0000_0000u64)
+    put_named_str(mut b, "skip_str", "dropped string payload")
+
+    // Skipped arrays (byte, int, long)
+    put_u8(mut b, TAG_BYTE_ARRAY)
+    put_str(mut b, "skip_bytes")
+    put_u32(mut b, 4u32)
+    put_u8(mut b, 10u8)
+    put_u8(mut b, 20u8)
+    put_u8(mut b, 30u8)
+    put_u8(mut b, 40u8)
+
+    put_u8(mut b, TAG_INT_ARRAY)
+    put_str(mut b, "skip_ints")
+    put_u32(mut b, 2u32)
+    put_u32(mut b, 11u32)
+    put_u32(mut b, 22u32)
+
+    put_u8(mut b, TAG_LONG_ARRAY)
+    put_str(mut b, "skip_longs")
+    put_u32(mut b, 2u32)
+    put_u64(mut b, 100u64)
+    put_u64(mut b, 200u64)
+
+    // Skipped lists (empty TAG_END list, scalar list, list of compounds)
+    put_u8(mut b, TAG_LIST)
+    put_str(mut b, "skip_empty_list")
+    put_u8(mut b, TAG_END)
+    put_u32(mut b, 0u32)
+
+    put_u8(mut b, TAG_LIST)
+    put_str(mut b, "skip_int_list")
+    put_u8(mut b, TAG_INT)
+    put_u32(mut b, 3u32)
+    put_u32(mut b, 1u32)
+    put_u32(mut b, 2u32)
+    put_u32(mut b, 3u32)
+
+    put_u8(mut b, TAG_LIST)
+    put_str(mut b, "skip_nested_list")
+    put_u8(mut b, TAG_COMPOUND)
+    put_u32(mut b, 2u32)
+    put_named_str(mut b, "a", "one")
+    put_u8(mut b, TAG_END)
+    put_named_int(mut b, "b", 2i32)
+    put_u8(mut b, TAG_END)
+
+    // Skipped nested compound with inner list of strings and arrays
+    put_u8(mut b, TAG_COMPOUND)
+    put_str(mut b, "skip_compound")
+    put_named_str(mut b, "inner_str", "nested")
+    put_u8(mut b, TAG_LIST)
+    put_str(mut b, "inner_list")
+    put_u8(mut b, TAG_STRING)
+    put_u32(mut b, 2u32)
+    put_str(mut b, "x")
+    put_str(mut b, "yy")
+    put_u8(mut b, TAG_END)
+
+    // Kept list of section compounds with per-section skipped keys (depth 2)
+    put_u8(mut b, TAG_LIST)
+    put_str(mut b, "sections")
+    put_u8(mut b, TAG_COMPOUND)
+    put_u32(mut b, 1u32)
+    put_u8(mut b, TAG_BYTE)
+    put_str(mut b, "Y")
+    put_u8(mut b, 3u8)
+    put_u8(mut b, TAG_BYTE_ARRAY)
+    put_str(mut b, "SkyLight")
+    put_u32(mut b, 4u32)
+    put_u8(mut b, 0xFFu8)
+    put_u8(mut b, 0xFFu8)
+    put_u8(mut b, 0xFFu8)
+    put_u8(mut b, 0xFFu8)
+    put_named_str(mut b, "kept_in_sec", "ok")
+    put_u8(mut b, TAG_END)
+
+    // Kept after all skipped fields (verifies exact wire cursor alignment)
+    put_named_str(mut b, "keep_last", "aligned")
+    put_u8(mut b, TAG_END)
+    b
+}
+
+test "parse_root_skip skips all payload kinds and keeps remaining keys identical" {
+    let raw = skip_test_nbt()
+    let skip_keys: Vec<str> = [
+        "skip_byte",
+        "skip_short",
+        "skip_int",
+        "skip_long",
+        "skip_float",
+        "skip_double",
+        "skip_str",
+        "skip_bytes",
+        "skip_ints",
+        "skip_longs",
+        "skip_empty_list",
+        "skip_int_list",
+        "skip_nested_list",
+        "skip_compound",
+        "SkyLight",
+    ]
+    let full = parse_ok(raw)
+    let skipped_res: Result<Root, Error> = try {
+        .Ok(parse_root_skip(raw, skip_keys.view_of())?)
+    } catch { e => .Err(e) }
+    let skipped = match skipped_res {
+        .Ok(r) => r,
+        .Err(_) => {
+            assert false
+            return
+        },
+    }
+
+    assert skipped.name == full.name
+    expect_i64(skipped, "keep_first", 123i64)
+    let .Some(last_s) = skipped.get("keep_last") else {
+        assert false
+        return
+    }
+    let .Some(last_f) = full.get("keep_last") else {
+        assert false
+        return
+    }
+    assert last_s.as_str_view() == .Some("aligned")
+    assert last_s.as_str_view() == last_f.as_str_view()
+
+    // Every skipped top-level key is absent.
+    assert skipped.get("skip_byte") is .None
+    assert skipped.get("skip_short") is .None
+    assert skipped.get("skip_int") is .None
+    assert skipped.get("skip_long") is .None
+    assert skipped.get("skip_float") is .None
+    assert skipped.get("skip_double") is .None
+    assert skipped.get("skip_str") is .None
+    assert skipped.get("skip_bytes") is .None
+    assert skipped.get("skip_ints") is .None
+    assert skipped.get("skip_longs") is .None
+    assert skipped.get("skip_empty_list") is .None
+    assert skipped.get("skip_int_list") is .None
+    assert skipped.get("skip_nested_list") is .None
+    assert skipped.get("skip_compound") is .None
+
+    // Per-section SkyLight is skipped while sibling section keys match full parse.
+    let .Some(secs_v) = skipped.get("sections") else {
+        assert false
+        return
+    }
+    if secs_v is .List(secs) {
+        assert secs.items.len() == 1u64
+        let .Some(sec0) = secs.items.get_view(0u64) else {
+            assert false
+            return
+        }
+        assert sec0.compound_get("SkyLight") is .None
+        let .Some(yv) = sec0.compound_get("Y") else {
+            assert false
+            return
+        }
+        assert yv.as_i64() == .Some(3i64)
+        let .Some(kv) = sec0.compound_get("kept_in_sec") else {
+            assert false
+            return
+        }
+        assert kv.as_str_view() == .Some("ok")
+    } else {
+        assert false
+    }
+}
+
+test "parse_root_skip rejects truncated and malformed skipped payloads" {
+    let raw = skip_test_nbt()
+    let skip_keys: Vec<str> = [
+        "skip_byte",
+        "skip_short",
+        "skip_int",
+        "skip_long",
+        "skip_float",
+        "skip_double",
+        "skip_str",
+        "skip_bytes",
+        "skip_ints",
+        "skip_longs",
+        "skip_empty_list",
+        "skip_int_list",
+        "skip_nested_list",
+        "skip_compound",
+        "SkyLight",
+    ]
+    // Every truncated prefix fails cleanly.
+    let k: u64 = 0u64
+    while k < raw.len() {
+        let res: Result<Root, Error> = try {
+            .Ok(parse_root_skip(raw[0u64..k], skip_keys.view_of())?)
+        } catch { e => .Err(e) }
+        assert res is .Err
+        k += 1u64
+    }
+
+    // Bad child tag inside a skipped compound.
+    let bad_child: Vec<u8> = [
+        TAG_COMPOUND, 0u8, 0u8,
+        TAG_COMPOUND, 0u8, 1u8, 120u8,
+        99u8, 0u8, 0u8,
+        TAG_END,
+        TAG_END,
+    ]
+    let x_key: Vec<str> = ["x"]
+    let r_bad: Result<Root, Error> = try {
+        .Ok(parse_root_skip(bad_child, x_key.view_of())?)
+    } catch { e => .Err(e) }
+    assert r_bad is .Err(.BadTag(99u8))
+
+    // Bad list element type inside a skipped list.
+    let bad_list: Vec<u8> = [
+        TAG_COMPOUND, 0u8, 0u8,
+        TAG_LIST, 0u8, 1u8, 120u8,
+        77u8, 0u8, 0u8, 0u8, 0u8,
+        TAG_END,
+    ]
+    let r_list: Result<Root, Error> = try {
+        .Ok(parse_root_skip(bad_list, x_key.view_of())?)
+    } catch { e => .Err(e) }
+    assert r_list is .Err(.BadListType(77u8))
+
+    // Negative array length inside a skipped byte array.
+    let neg_arr: Vec<u8> = [
+        TAG_COMPOUND, 0u8, 0u8,
+        TAG_BYTE_ARRAY, 0u8, 1u8, 120u8,
+        0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8,
+        TAG_END,
+    ]
+    let r_neg: Result<Root, Error> = try {
+        .Ok(parse_root_skip(neg_arr, x_key.view_of())?)
+    } catch { e => .Err(e) }
+    assert r_neg is .Err(.NegativeLength)
+
+    // Depth limit is enforced inside skipped nested compounds.
+    let deep: Vec<u8> = []
+    put_u8(mut deep, TAG_COMPOUND)
+    put_str(mut deep, "")
+    put_u8(mut deep, TAG_COMPOUND)
+    put_str(mut deep, "x")
+    put_u8(mut deep, TAG_COMPOUND)
+    put_str(mut deep, "a")
+    put_u8(mut deep, TAG_COMPOUND)
+    put_str(mut deep, "b")
+    put_u8(mut deep, TAG_END)
+    put_u8(mut deep, TAG_END)
+    put_u8(mut deep, TAG_END)
+    put_u8(mut deep, TAG_END)
+    let r_depth: Result<Root, Error> = try {
+        .Ok(parse_root_skip_with_depth(deep, 3u64, x_key.view_of())?)
+    } catch { e => .Err(e) }
+    assert r_depth is .Err(.DepthExceeded)
+}

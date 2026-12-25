@@ -489,16 +489,12 @@ float fx_value_noise(float2 p) {
     return lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y);
 }
 
-// 3-octave value-noise fbm normalized to ~0..1 (organic leak edges).
-float fx_fbm(float2 p) {
-    float s = 0.0;
-    float amp = 0.5;
-    [unroll] for (int k = 0; k < 3; k++) {
-        s += amp * fx_value_noise(p);
-        p = p * 2.03 + float2(17.1, 9.2);
-        amp *= 0.5;
-    }
-    return s / 0.875;
+// 2-octave value-noise fbm normalized to ~0..1 (smooth low-frequency leak edges).
+float fx_fbm2(float2 p) {
+    float s = 0.5 * fx_value_noise(p);
+    p = p * 2.03 + float2(17.1, 9.2);
+    s += 0.25 * fx_value_noise(p);
+    return s / 0.75;
 }
 
 // View-ray distance to the scene at uv (sky depth = 1e6), reconstructed with
@@ -596,8 +592,8 @@ float3 lens_flare_at(float2 uv, float2 screen_sz) {
 // One star-filter tap: reads the bright-passed half-res bloom texture (t_bloom_half, 4x fewer
 // pixels & cache-friendly) with a selective highlight gate so flat bright sky does not wash
 // into haze while lanterns, moon, sun disc and specular glints produce crisp 6-point streaks.
-#define STAR_TAPS 8
-#define STAR_SPACING_PX 6.0
+#define STAR_TAPS 4
+#define STAR_SPACING_PX 12.0
 
 float3 star_tap_val(float3 s) {
     float l = max(max(s.r, s.g), s.b);
@@ -613,8 +609,8 @@ float3 star_tap(float2 uv) {
 }
 
 // Star filter (linear HDR, pre-exposure): 6-point sparkle on bright points. Samples the
-// bright-passed half-res bloom texture (t1) along 3 axes at 0/60/120 deg with 8 steps per side
-// (48 half-res taps instead of 96 full-res HDR taps) and exponential falloff exp(-k * 0.44).
+// bright-passed half-res bloom texture (t1) along 3 axes at 0/60/120 deg with 4 steps per side
+// at 2x stride (24 half-res taps, half-step centered with matched energy weight).
 float3 star_filter_at(float2 uv, float2 screen_sz) {
     float strength = g_fx.w;
     if (strength <= 0.0005) return float3(0.0, 0.0, 0.0);
@@ -636,8 +632,9 @@ float3 star_filter_at(float2 uv, float2 screen_sz) {
     [unroll] for (int a = 0; a < 3; a++) {
         float3 tint = (a == 0) ? warm : cool;
         [unroll] for (int k = 1; k <= STAR_TAPS; k++) {
-            float w = exp(-(float)k * 0.44);
-            float2 off = axes[a] * step_uv * (float)k;
+            float fk = (float)k - 0.5;
+            float w = exp(-fk * 0.88) * 1.644;
+            float2 off = axes[a] * step_uv * fk;
             float3 s1 = star_tap(uv + off);
             float3 s2 = star_tap(uv - off);
             acc += (s1 + s2) * (w * tint);
@@ -653,8 +650,8 @@ float3 star_filter_at(float2 uv, float2 screen_sz) {
 float leak_mask(float2 uv, float2 c, float radius, float aspect, float t, float seed) {
     float2 p = (uv - c) * float2(aspect, 1.0) / radius;
     float2 q = p * 1.6 + float2(seed * 5.3, seed * 2.7) + float2(t * 0.022, -t * 0.016);
-    float n1 = fx_fbm(q);
-    float n2 = fx_fbm(q * 1.9 + float2(4.7, 9.1));
+    float n1 = fx_fbm2(q);
+    float n2 = fx_fbm2(q * 1.9 + float2(4.7, 9.1));
     float2 warp = float2(n1 - 0.5, n2 - 0.5) * 0.95;
     float rr = length(p + warp);
     float body = 1.0 - smoothstep(0.18, 0.92, rr);

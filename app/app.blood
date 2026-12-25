@@ -723,26 +723,29 @@ pub fn chunk_aabb_from_y(origin: [f32; 3], min_y: i32, max_y: i32) -> ([f32; 3],
     (mn, mx)
 }
 
-/// True when two eye positions are identical (light/translucent sort cache key).
-priv fn eye_same(a: [f32; 3], b: [f32; 3]) -> bool {
-    a[0u64] == b[0u64] && a[1u64] == b[1u64] && a[2u64] == b[2u64]
+/// Squared distance between two 3D positions (light/translucent sort cache hysteresis).
+priv fn eye_dist2(a: [f32; 3], b: [f32; 3]) -> f32 {
+    let dx: f32 = a[0u64] - b[0u64]
+    let dy: f32 = a[1u64] - b[1u64]
+    let dz: f32 = a[2u64] - b[2u64]
+    dx * dx + dy * dy + dz * dz
 }
 
 /// Cache key predicate for nearest-64 light selection: recompute only when the region/lights
-/// revision, lights on/off state, or eye position changed.
+/// revision, lights on/off state, or eye position moved past the 1-block hysteresis threshold.
 priv fn light_cache_hit(
     valid: bool, cached_rev: u64, cached_on: bool, cached_eye: [f32; 3], rev: u64, on: bool, eye: [f32; 3],
 ) -> bool {
-    valid && cached_rev == rev && cached_on == on && eye_same(cached_eye, eye)
+    valid && cached_rev == rev && cached_on == on && eye_dist2(cached_eye, eye) <= 1.0f32
 }
 
-/// Cache key predicate for the translucent back-to-front mesh order (eye + region revision +
-/// shadow/world pivot Y, which feeds the sort's Y term).
+/// Cache key predicate for the translucent back-to-front mesh order (eye moved past the 2-block
+/// hysteresis threshold, or region revision / shadow pivot Y changed).
 priv fn trans_sort_cache_hit(
     valid: bool, cached_rev: u64, cached_pivot_y: f32, cached_eye: [f32; 3], rev: u64, pivot_y: f32,
     eye: [f32; 3],
 ) -> bool {
-    valid && cached_rev == rev && cached_pivot_y == pivot_y && eye_same(cached_eye, eye)
+    valid && cached_rev == rev && cached_pivot_y == pivot_y && eye_dist2(cached_eye, eye) <= 4.0f32
 }
 
 /// One translucent chunk draw candidate, sorted back-to-front (descending distance squared).
@@ -2295,54 +2298,62 @@ priv fn load_region(
             li += 1u64
         }
     }
-    // Phase 2 (parallel): decode chunk NBT + sections per task; input order is preserved by
-    // par_map, so interning below yields the same registry / chunk order as the sequential loop.
+    // Phase 2+3 (64-chunk waves): decode chunk NBT + sections in parallel per wave, then intern
+    // sequentially in deterministic task order and drop each wave before the next so peak decode
+    // RAM stays bounded at large radii (e.g. 1,089 chunks at radius 16).
     let raws_view: view Vec<JavaRegionRaw> = jraws
-    let decoded = std.tasks.par_map(tasks.view_of(), |task: JavaDecodeTask| -> JavaDecoded {
-        let raw = raws_view.view_of()[task.rslot].raw
-        let root = anvil.decode_chunk(raw.view_of(), task.loc, anvil.MAX_CHUNK_NBT_BYTES) catch {
-            anvil.Error.Io | anvil.Error.Nbt | anvil.Error.NotAWorld | anvil.Error.AmbiguousWorld | anvil.Error.RegionTooSmall | anvil.Error.BadChunkHeader | anvil.Error.BadCompression(_) | anvil.Error.ChunkTooLarge => {
-                return JavaDecoded { failed: true, keep: false, sections: Vec.new<anvil.RawSection>() }
-            },
+    let wave_n: u64 = 64u64
+    let total_tasks: u64 = tasks.len()
+    let wstart: u64 = 0u64
+    while wstart < total_tasks {
+        let wend: u64 = if wstart + wave_n < total_tasks { wstart + wave_n } else { total_tasks }
+        let wave_tasks = tasks.view_of()[wstart..wend]
+        let decoded = std.tasks.par_map(wave_tasks, |task: JavaDecodeTask| -> JavaDecoded {
+            let raw = raws_view.view_of()[task.rslot].raw
+            let root = anvil.decode_chunk_geometry(raw.view_of(), task.loc, anvil.MAX_CHUNK_NBT_BYTES) catch {
+                anvil.Error.Io | anvil.Error.Nbt | anvil.Error.NotAWorld | anvil.Error.AmbiguousWorld | anvil.Error.RegionTooSmall | anvil.Error.BadChunkHeader | anvil.Error.BadCompression(_) | anvil.Error.ChunkTooLarge => {
+                    return JavaDecoded { failed: true, keep: false, sections: Vec.new<anvil.RawSection>() }
+                },
+            }
+            let keep: bool = true
+            match root.get("Status") {
+                .Some(sv) => {
+                    match sv.as_str() {
+                        .Some(s) => {
+                            if !std.text.contains(s, "full") { keep = false }
+                        },
+                        .None => {}
+                    }
+                },
+                .None => {}
+            }
+            if !keep {
+                return JavaDecoded { failed: false, keep: false, sections: Vec.new<anvil.RawSection>() }
+            }
+            let raw_sections = anvil.decode_sections(root)
+            JavaDecoded { failed: false, keep: true, sections: raw_sections }
+        })
+        let di: u64 = 0u64
+        while di < decoded.len() {
+            let d = decoded.view_of()[di]
+            let loc = wave_tasks[di].loc
+            di += 1u64
+            if d.failed {
+                chunk_fail += 1u64
+                continue
+            }
+            if !d.keep { continue }
+            rs.sections += d.sections.len()
+            let chunk = mesh.intern_chunk(mut rs.registry, loc.cx, loc.cz, d.sections.view_of())
+            rs.set.insert(move chunk)
+            rs.chunk_coords.push((loc.cx, loc.cz))
+            rs.chunks_loaded += 1u64
         }
-        let keep: bool = true
-        match root.get("Status") {
-            .Some(sv) => {
-                match sv.as_str() {
-                    .Some(s) => {
-                        if !std.text.contains(s, "full") { keep = false }
-                    },
-                    .None => {}
-                }
-            },
-            .None => {}
-        }
-        if !keep {
-            return JavaDecoded { failed: false, keep: false, sections: Vec.new<anvil.RawSection>() }
-        }
-        let raw_sections = anvil.decode_sections(root)
-        JavaDecoded { failed: false, keep: true, sections: raw_sections }
-    })
-    // Phase 3 (sequential): intern in deterministic task order.
-    let di: u64 = 0u64
-    while di < decoded.len() {
-        let d = decoded.view_of()[di]
-        let loc = tasks.view_of()[di].loc
-        di += 1u64
-        if d.failed {
-            chunk_fail += 1u64
-            continue
-        }
-        if !d.keep { continue }
-        rs.sections += d.sections.len()
-        let chunk = mesh.intern_chunk(mut rs.registry, loc.cx, loc.cz, d.sections.view_of())
-        rs.set.insert(move chunk)
-        rs.chunk_coords.push((loc.cx, loc.cz))
-        rs.chunks_loaded += 1u64
+        decoded.clear()
+        wstart = wend
     }
     jraws.clear()
     tasks.clear()
-    decoded.clear()
     if region_fail > 0u64 || chunk_fail > 0u64 {
         std.sys.Stdio.eprintln("warning: load_region skipped ${region_fail} unreadable region file(s) and ${chunk_fail} failed chunk(s)")
     }
@@ -6217,13 +6228,8 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     while running {
         // Layout for hit-testing the events of this frame (only the world editor and the home
         // screen handle events; skipping it in demo modes also keeps those loops allocation-free).
-        let lo_events: Option<QuickLayout> = if world_mode {
-            let (lo_v, lk_v) = ensure_layout(app, q, cur_w.to_f32(), cur_h.to_f32(), lo_cache, lo_key)
-            lo_cache = Option.Some(lo_v.clone())
-            lo_key = Option.Some(lk_v)
-            Option.Some(lo_v)
-        } else {
-            Option.None
+        if world_mode {
+            ensure_layout(app, q, cur_w.to_f32(), cur_h.to_f32(), mut lo_cache, mut lo_key)
         }
         let lo_home: HomeLayout = if home_mode {
             home_layout(cur_w.to_f32(), cur_h.to_f32(), hs.error_show.len() > 0u64, q.recent_worlds.len())
@@ -6258,7 +6264,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 _ => {}
             }
             if running && world_mode {
-                match lo_events {
+                match lo_cache {
                     .Some(lo_ev) => { q.on_event(app, ev, lo_ev) },
                     .None => {},
                 }
@@ -7071,24 +7077,26 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             // `H` hides the UI/overlays: world only, title/fps keep updating). Quick mode draws
             // the frame guide + dock; Studio mode draws the rail + panel shell instead.
             if !q.ui_hidden {
-                let (lo_v, lk_v) = ensure_layout(app, q, cur_w.to_f32(), cur_h.to_f32(), lo_cache, lo_key)
-                lo_cache = Option.Some(lo_v.clone())
-                lo_key = Option.Some(lk_v)
-                let lo = lo_v
-                ui_batch.clear()
-                let theme: Theme = theme_for(resolve_theme_name(q.appearance, q.system_light))
-                if q.studio {
-                    let mm_rect: Rect = draw_studio(app, theme, mut ui_batch, mut q, lo, status_left, "Auto quality: High", studio_info)
-                    let _ = app.ui_draw(ui_batch)
-                    // Minimap overlay pass: live map image (ui_image_draw) between the main UI
-                    // batch and the small markers/frame/hint/coords batch. draw_studio returns the
-                    // minimap row's map rect (zero on other tabs), so no second row build is needed.
-                    if mm_rect.w > 0.0f32 {
-                        draw_studio_minimap_overlay(app, theme, mut ui_overlay_batch, mut q, mm_rect)
-                    }
-                } else {
-                    draw_quick(app, theme, mut ui_batch, q, lo, status_left, "Auto quality: High")
-                    let _ = app.ui_draw(ui_batch)
+                ensure_layout(app, q, cur_w.to_f32(), cur_h.to_f32(), mut lo_cache, mut lo_key)
+                match lo_cache {
+                    .Some(lo) => {
+                        ui_batch.clear()
+                        let theme: Theme = theme_for(resolve_theme_name(q.appearance, q.system_light))
+                        if q.studio {
+                            let mm_rect: Rect = draw_studio(app, theme, mut ui_batch, mut q, lo, status_left, "Auto quality: High", studio_info)
+                            let _ = app.ui_draw(ui_batch)
+                            // Minimap overlay pass: live map image (ui_image_draw) between the main UI
+                            // batch and the small markers/frame/hint/coords batch. draw_studio returns the
+                            // minimap row's map rect (zero on other tabs), so no second row build is needed.
+                            if mm_rect.w > 0.0f32 {
+                                draw_studio_minimap_overlay(app, theme, mut ui_overlay_batch, mut q, mm_rect)
+                            }
+                        } else {
+                            draw_quick(app, theme, mut ui_batch, q, lo, status_left, "Auto quality: High")
+                            let _ = app.ui_draw(ui_batch)
+                        }
+                    },
+                    .None => {},
                 }
             }
         } else if home_mode {

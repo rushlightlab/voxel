@@ -1199,95 +1199,118 @@ pub fn studio_slider_suffix(id: u32) -> str {
     ""
 }
 
-/// Current displayed value of Studio slider `id`: the active override, or (when not overridden)
-/// the preset rig's effective value clamped into the slider range.
-pub fn studio_slider_value(q: QuickState, id: u32) -> f32 {
-    if id == CID_T_LIGHT { return clamp_time_hours(q.time_hours) }
-    if id == CID_T_FOV { return q.fov_deg }
-    if id == CID_T_ELEV { return q.elevation_deg }
-    if id == CID_T_AZIMUTH { return wrap_deg_180(q.azimuth * (180.0f32 / std.f32.PI)) }
-    if id == CID_T_ISO_SIZE { return q.iso_size }
-    if id == CID_T_FLY_SPEED { return q.fly_speed }
-    if id == CID_T_FLY_YAW { return wrap_deg_180(q.fly_yaw * (180.0f32 / std.f32.PI)) }
-    if id == CID_T_FLY_PITCH { return clamp_f(q.fly_pitch * (180.0f32 / std.f32.PI), -FLY_PITCH_MAX_DEG, FLY_PITCH_MAX_DEG) }
-    if id == CID_T_ORBIT_DIST { return q.distance }
-    if id == CID_T_VIEW_RADIUS { return q.radius.to_f32() }
+/// Non-rig slider values (do not depend on `q.base_rig()`). Returns `(true, value)` when handled.
+priv fn studio_slider_value_early(q: QuickState, id: u32) -> (bool, f32) {
+    if id == CID_T_LIGHT { return (true, clamp_time_hours(q.time_hours)) }
+    if id == CID_T_FOV { return (true, q.fov_deg) }
+    if id == CID_T_ELEV { return (true, q.elevation_deg) }
+    if id == CID_T_AZIMUTH { return (true, wrap_deg_180(q.azimuth * (180.0f32 / std.f32.PI))) }
+    if id == CID_T_ISO_SIZE { return (true, q.iso_size) }
+    if id == CID_T_FLY_SPEED { return (true, q.fly_speed) }
+    if id == CID_T_FLY_YAW { return (true, wrap_deg_180(q.fly_yaw * (180.0f32 / std.f32.PI))) }
+    if id == CID_T_FLY_PITCH { return (true, clamp_f(q.fly_pitch * (180.0f32 / std.f32.PI), -FLY_PITCH_MAX_DEG, FLY_PITCH_MAX_DEG)) }
+    if id == CID_T_ORBIT_DIST { return (true, q.distance) }
+    if id == CID_T_VIEW_RADIUS { return (true, q.radius.to_f32()) }
     if id == CID_T_MAT_TINT_R || id == CID_T_MAT_TINT_G || id == CID_T_MAT_TINT_B || id == CID_T_MAT_LIGHT
         || id == CID_T_MAT_RADIUS {
-        return mat_slider_value(q, id)
+        return (true, mat_slider_value(q, id))
     }
-    if id == CID_T_CLIP_RADIUS { return q.clip_radius }
-    if id == CID_T_CLIP_HALF_W { return q.clip_half_w }
-    if id == CID_T_CLIP_HALF_D { return q.clip_half_d }
-    if id == CID_T_CLIP_BOTTOM { return q.clip_bottom_off.to_f32() }
-    if id == CID_T_CLIP_TOP { return q.clip_top_off.to_f32() }
-    if id == CID_T_PATH_DURATION { return q.path_duration() }
-    if id == CID_T_PATH_PLAYHEAD { return q.path_time() }
-    if id == CID_T_LOGO_SCALE { return clamp_logo_scale(q.logo_scale) }
-    if id == CID_T_LOGO_OPACITY { return clamp_logo_opacity(q.logo_opacity) }
-    if id == CID_T_CREDITS_SCALE { return clamp_credits_scale(q.credits_scale) }
-    if id == CID_T_CREDITS_OPACITY { return clamp_credits_opacity(q.credits_opacity) }
-    if id == CID_T_LENS_DIRT { return clamp_lens_dirt(q.lens_dirt) }
-    if id == CID_T_OVERLAY_OPACITY { return clamp_overlay_opacity(q.overlay_opacity) }
-    if id == CID_T_STYLE_AMOUNT { return style_clamp01(q.style_amount) }
-    if id == CID_T_STYLE_PARAM { return style_clamp01(q.style_param) }
+    if id == CID_T_CLIP_RADIUS { return (true, q.clip_radius) }
+    if id == CID_T_CLIP_HALF_W { return (true, q.clip_half_w) }
+    if id == CID_T_CLIP_HALF_D { return (true, q.clip_half_d) }
+    if id == CID_T_CLIP_BOTTOM { return (true, q.clip_bottom_off.to_f32()) }
+    if id == CID_T_CLIP_TOP { return (true, q.clip_top_off.to_f32()) }
+    if id == CID_T_PATH_DURATION { return (true, q.path_duration()) }
+    if id == CID_T_PATH_PLAYHEAD { return (true, q.path_time()) }
+    if id == CID_T_LOGO_SCALE { return (true, clamp_logo_scale(q.logo_scale)) }
+    if id == CID_T_LOGO_OPACITY { return (true, clamp_logo_opacity(q.logo_opacity)) }
+    if id == CID_T_CREDITS_SCALE { return (true, clamp_credits_scale(q.credits_scale)) }
+    if id == CID_T_CREDITS_OPACITY { return (true, clamp_credits_opacity(q.credits_opacity)) }
+    if id == CID_T_LENS_DIRT { return (true, clamp_lens_dirt(q.lens_dirt)) }
+    if id == CID_T_OVERLAY_OPACITY { return (true, clamp_overlay_opacity(q.overlay_opacity)) }
+    if id == CID_T_STYLE_AMOUNT { return (true, style_clamp01(q.style_amount)) }
+    if id == CID_T_STYLE_PARAM { return (true, style_clamp01(q.style_param)) }
     let cw: i64 = custom_slider_which(id)
     if cw >= 0i64 {
         let sp: ParamSpec = custom_param_spec(q, cw.to_u64())
         let v: f32 = custom_param_value(q, cw.to_u64())
-        if sp.max > sp.min { return clamp_f(v, sp.min, sp.max) }
-        return v
+        if sp.max > sp.min { return (true, clamp_f(v, sp.min, sp.max)) }
+        return (true, v)
     }
-    if id == CID_T_LUT_STRENGTH { return style_clamp01(q.lut_strength) }
-    if id == CID_T_SPLIT_BALANCE { return clamp_f(q.split_balance, 0.2f32, 0.8f32) }
-    if id == CID_T_SPLIT_STRENGTH { return style_clamp01(q.split_strength) }
-    if id == CID_T_SHARPEN { return style_clamp01(q.sharpen) }
-    if id == CID_T_CLARITY { return style_clamp01(q.clarity) }
-    if fx_slider_id(id) { return fx_slider_value(q, id) }
+    if id == CID_T_LUT_STRENGTH { return (true, style_clamp01(q.lut_strength)) }
+    if id == CID_T_SPLIT_BALANCE { return (true, clamp_f(q.split_balance, 0.2f32, 0.8f32)) }
+    if id == CID_T_SPLIT_STRENGTH { return (true, style_clamp01(q.split_strength)) }
+    if id == CID_T_SHARPEN { return (true, style_clamp01(q.sharpen)) }
+    if id == CID_T_CLARITY { return (true, style_clamp01(q.clarity)) }
+    if fx_slider_id(id) { return (true, fx_slider_value(q, id)) }
     if id == CID_T_DOF_FOCUS {
-        if q.tweaks.has_dof_focus { return clamp_f(q.tweaks.dof_focus, studio_slider_min(id), studio_slider_max(id)) }
-        return clamp_f(camera_focus_dist(q.camera_mode, q.distance), studio_slider_min(id), studio_slider_max(id))
+        if q.tweaks.has_dof_focus { return (true, clamp_f(q.tweaks.dof_focus, studio_slider_min(id), studio_slider_max(id))) }
+        return (true, clamp_f(camera_focus_dist(q.camera_mode, q.distance), studio_slider_min(id), studio_slider_max(id)))
     }
-    let t = q.tweaks.clone()
-    if id == CID_T_EXPOSURE { return if t.has_exposure { t.exposure_mul } else { 1.0f32 } }
-    let base = q.base_rig()
-    if id == CID_T_BLOOM { return if t.has_bloom { t.bloom } else { clamp_f(base.bloom_intensity, 0.0f32, 1.2f32) } }
-    if id == CID_T_CLOUD_COVER { return if t.has_cloud_cover { t.cloud_cover } else { clamp_f(base.cloud_cover, 0.0f32, 1.0f32) } }
-    if id == CID_T_PARTICLE_AMOUNT { return if t.has_particle_amount { t.particle_amount } else { clamp_f(base.particle_amount, 0.0f32, 1.0f32) } }
-    if id == CID_T_GODRAY { return if t.has_godray { t.godray } else { clamp_f(base.godray_intensity, 0.0f32, 1.0f32) } }
-    if id == CID_T_WATER_WAVE { return if t.has_water_wave { t.water_wave } else { clamp_f(base.water_wave, 0.0f32, 1.5f32) } }
-    if id == CID_T_SATURATION { return if t.has_saturation { t.saturation } else { clamp_f(base.saturation, 0.5f32, 1.5f32) } }
-    if id == CID_T_CONTRAST { return if t.has_contrast { t.contrast } else { clamp_f(base.contrast, 0.6f32, 1.5f32) } }
-    if id == CID_T_WARMTH { return if t.has_warmth { t.warmth } else { clamp_f(base.warmth, -0.3f32, 0.3f32) } }
-    if id == CID_T_VIGNETTE { return if t.has_vignette { t.vignette } else { clamp_f(base.vignette, 0.0f32, 0.8f32) } }
-    if id == CID_T_GRAIN { return if t.has_grain { t.grain } else { clamp_f(base.grain, 0.0f32, 0.5f32) } }
-    if id == CID_T_CLOUD_ALT { return if t.has_cloud_altitude { t.cloud_altitude } else { clamp_f(base.cloud_altitude, 80.0f32, 200.0f32) } }
-    if id == CID_T_CLOUD_THICK { return if t.has_cloud_thickness { t.cloud_thickness } else { clamp_f(base.cloud_thickness, 20.0f32, 120.0f32) } }
-    if id == CID_T_MIST { return if t.has_mist_density { t.mist_density } else { clamp_f(base.mist_density, 0.0f32, 1.2f32) } }
-    if id == CID_T_FOG_DIST { return if t.has_fog_distance { t.fog_distance } else { 1.0f32 } }
-    if id == CID_T_EMISSIVE { return if t.has_emissive { t.emissive_gain } else { clamp_f(base.emissive_gain, 0.4f32, 1.8f32) } }
-    if id == CID_T_LEAF { return if t.has_leaf { t.leaf } else { clamp_f(base.leaf_translucency, 0.0f32, 1.2f32) } }
-    if id == CID_T_WATER_REFL { return if t.has_water_reflection { t.water_reflection } else { clamp_f(base.water_reflection, 0.0f32, 1.5f32) } }
-    if id == CID_T_CAUSTICS { return if t.has_caustics { t.caustics } else { clamp_f(base.caustics, 0.0f32, 1.2f32) } }
-    if id == CID_T_FOAM { return if t.has_foam { t.foam } else { clamp_f(base.foam, 0.0f32, 1.0f32) } }
-    if id == CID_T_MICRO_PBR { return if t.has_micro_pbr { t.micro_pbr } else { clamp_f(base.micro_pbr, 0.0f32, 1.2f32) } }
-    if id == CID_T_DOF_APERTURE { return if t.has_dof_aperture { t.dof_aperture } else { clamp_f(base.dof_aperture, 0.0f32, 1.5f32) } }
-    if id == CID_T_TILT_SHIFT { return if t.has_tilt_shift { t.tilt_shift } else { clamp_f(base.tilt_shift, 0.0f32, 1.0f32) } }
-    if id == CID_T_LENS_FLARE { return if t.has_lens_flare { t.lens_flare } else { clamp_f(base.lens_flare, 0.0f32, 1.2f32) } }
-    if id == CID_T_LEAK { return if t.has_leak { t.leak } else { clamp_f(base.leak, 0.0f32, 1.2f32) } }
-    if id == CID_T_STAR { return if t.has_star_filter { t.star_filter } else { clamp_f(base.star_filter, 0.0f32, 1.2f32) } }
-    if id == CID_T_DOF_MAX_BLUR { return if t.has_dof_max_blur { t.dof_max_blur } else { clamp_f(base.dof_max_blur, 0.0f32, 24.0f32) } }
+    if id == CID_T_EXPOSURE { return (true, if q.tweaks.has_exposure { q.tweaks.exposure_mul } else { 1.0f32 }) }
+    if id == CID_T_FOG_DIST { return (true, if q.tweaks.has_fog_distance { q.tweaks.fog_distance } else { 1.0f32 }) }
+    (false, 0.0f32)
+}
+
+/// Rig-backed slider value using a precomputed `base` rig (no `base_rig()` / `tweaks.clone()`).
+priv fn studio_slider_value_from_base(q: QuickState, id: u32, base: LightRig) -> f32 {
+    if id == CID_T_BLOOM { return if q.tweaks.has_bloom { q.tweaks.bloom } else { clamp_f(base.bloom_intensity, 0.0f32, 1.2f32) } }
+    if id == CID_T_CLOUD_COVER { return if q.tweaks.has_cloud_cover { q.tweaks.cloud_cover } else { clamp_f(base.cloud_cover, 0.0f32, 1.0f32) } }
+    if id == CID_T_PARTICLE_AMOUNT { return if q.tweaks.has_particle_amount { q.tweaks.particle_amount } else { clamp_f(base.particle_amount, 0.0f32, 1.0f32) } }
+    if id == CID_T_GODRAY { return if q.tweaks.has_godray { q.tweaks.godray } else { clamp_f(base.godray_intensity, 0.0f32, 1.0f32) } }
+    if id == CID_T_WATER_WAVE { return if q.tweaks.has_water_wave { q.tweaks.water_wave } else { clamp_f(base.water_wave, 0.0f32, 1.5f32) } }
+    if id == CID_T_SATURATION { return if q.tweaks.has_saturation { q.tweaks.saturation } else { clamp_f(base.saturation, 0.5f32, 1.5f32) } }
+    if id == CID_T_CONTRAST { return if q.tweaks.has_contrast { q.tweaks.contrast } else { clamp_f(base.contrast, 0.6f32, 1.5f32) } }
+    if id == CID_T_WARMTH { return if q.tweaks.has_warmth { q.tweaks.warmth } else { clamp_f(base.warmth, -0.3f32, 0.3f32) } }
+    if id == CID_T_VIGNETTE { return if q.tweaks.has_vignette { q.tweaks.vignette } else { clamp_f(base.vignette, 0.0f32, 0.8f32) } }
+    if id == CID_T_GRAIN { return if q.tweaks.has_grain { q.tweaks.grain } else { clamp_f(base.grain, 0.0f32, 0.5f32) } }
+    if id == CID_T_CLOUD_ALT { return if q.tweaks.has_cloud_altitude { q.tweaks.cloud_altitude } else { clamp_f(base.cloud_altitude, 80.0f32, 200.0f32) } }
+    if id == CID_T_CLOUD_THICK { return if q.tweaks.has_cloud_thickness { q.tweaks.cloud_thickness } else { clamp_f(base.cloud_thickness, 20.0f32, 120.0f32) } }
+    if id == CID_T_MIST { return if q.tweaks.has_mist_density { q.tweaks.mist_density } else { clamp_f(base.mist_density, 0.0f32, 1.2f32) } }
+    if id == CID_T_EMISSIVE { return if q.tweaks.has_emissive { q.tweaks.emissive_gain } else { clamp_f(base.emissive_gain, 0.4f32, 1.8f32) } }
+    if id == CID_T_LEAF { return if q.tweaks.has_leaf { q.tweaks.leaf } else { clamp_f(base.leaf_translucency, 0.0f32, 1.2f32) } }
+    if id == CID_T_WATER_REFL { return if q.tweaks.has_water_reflection { q.tweaks.water_reflection } else { clamp_f(base.water_reflection, 0.0f32, 1.5f32) } }
+    if id == CID_T_CAUSTICS { return if q.tweaks.has_caustics { q.tweaks.caustics } else { clamp_f(base.caustics, 0.0f32, 1.2f32) } }
+    if id == CID_T_FOAM { return if q.tweaks.has_foam { q.tweaks.foam } else { clamp_f(base.foam, 0.0f32, 1.0f32) } }
+    if id == CID_T_MICRO_PBR { return if q.tweaks.has_micro_pbr { q.tweaks.micro_pbr } else { clamp_f(base.micro_pbr, 0.0f32, 1.2f32) } }
+    if id == CID_T_DOF_APERTURE { return if q.tweaks.has_dof_aperture { q.tweaks.dof_aperture } else { clamp_f(base.dof_aperture, 0.0f32, 1.5f32) } }
+    if id == CID_T_TILT_SHIFT { return if q.tweaks.has_tilt_shift { q.tweaks.tilt_shift } else { clamp_f(base.tilt_shift, 0.0f32, 1.0f32) } }
+    if id == CID_T_LENS_FLARE { return if q.tweaks.has_lens_flare { q.tweaks.lens_flare } else { clamp_f(base.lens_flare, 0.0f32, 1.2f32) } }
+    if id == CID_T_LEAK { return if q.tweaks.has_leak { q.tweaks.leak } else { clamp_f(base.leak, 0.0f32, 1.2f32) } }
+    if id == CID_T_STAR { return if q.tweaks.has_star_filter { q.tweaks.star_filter } else { clamp_f(base.star_filter, 0.0f32, 1.2f32) } }
+    if id == CID_T_DOF_MAX_BLUR { return if q.tweaks.has_dof_max_blur { q.tweaks.dof_max_blur } else { clamp_f(base.dof_max_blur, 0.0f32, 24.0f32) } }
     0.0f32
 }
 
-/// Slider position 0..1 for the displayed value of Studio slider `id`.
-pub fn studio_slider_t(q: QuickState, id: u32) -> f32 {
+/// Current displayed value of Studio slider `id` reusing a precomputed `base` rig.
+priv fn studio_slider_value_with_base(q: QuickState, id: u32, base: LightRig) -> f32 {
+    let (done, v) = studio_slider_value_early(q, id)
+    if done { return v }
+    studio_slider_value_from_base(q, id, base)
+}
+
+/// Current displayed value of Studio slider `id`: the active override, or (when not overridden)
+/// the preset rig's effective value clamped into the slider range.
+priv fn studio_slider_value(q: QuickState, id: u32) -> f32 {
+    let (done, v) = studio_slider_value_early(q, id)
+    if done { return v }
+    studio_slider_value_from_base(q, id, q.base_rig())
+}
+
+/// Slider position 0..1 for a precomputed slider value `v`.
+priv fn studio_slider_t_from_val(q: QuickState, id: u32, v: f32) -> f32 {
     let lo: f32 = studio_slider_min_q(q, id)
     let hi: f32 = studio_slider_max_q(q, id)
     if hi <= lo { return 0.0f32 }
     // Playhead spans 0..duration (its max follows the Duration slider, not the 120 s cap).
     if id == CID_T_PATH_PLAYHEAD { return clamp01(q.path_time() / q.path_duration()) }
-    clamp01((studio_slider_value(q, id) - lo) / (hi - lo))
+    clamp01((v - lo) / (hi - lo))
+}
+
+/// Slider position 0..1 for the displayed value of Studio slider `id`.
+priv fn studio_slider_t(q: QuickState, id: u32) -> f32 {
+    if id == CID_T_PATH_PLAYHEAD { return clamp01(q.path_time() / q.path_duration()) }
+    studio_slider_t_from_val(q, id, studio_slider_value(q, id))
 }
 
 /// Studio slider value from mouse x over its track: `min + clamp01((mx - track.x) / track.w) *
@@ -2145,8 +2168,8 @@ pub fn fmt_cached(mut q: QuickState, slot: u32, value: f32, decimals: u8, suffix
     out
 }
 
-/// Display text of Studio slider `id` (slot-cached; Light uses the HH:MM clock formatter).
-pub fn studio_slider_text(mut q: QuickState, id: u32) -> str {
+/// Display text of Studio slider `id` for a precomputed value `v` (slot-cached; Light uses HH:MM).
+priv fn studio_slider_text_from_val(mut q: QuickState, id: u32, v: f32) -> str {
     if id == CID_T_LIGHT {
         let s: u64 = CID_T_LIGHT.to_u64()
         let key: f32 = round_dec(q.time_hours, 2u8)
@@ -2156,8 +2179,16 @@ pub fn studio_slider_text(mut q: QuickState, id: u32) -> str {
         }
         return q.fmt_txt[s].clone()
     }
-    let v: f32 = studio_slider_value(q, id)
     fmt_cached(mut q, id, v, studio_slider_dec(id), studio_slider_suffix(id))
+}
+
+/// Display text of Studio slider `id` (slot-cached; Light uses the HH:MM clock formatter).
+priv fn studio_slider_text(mut q: QuickState, id: u32) -> str {
+    if id == CID_T_LIGHT {
+        return studio_slider_text_from_val(mut q, id, q.time_hours)
+    }
+    let v: f32 = studio_slider_value(q, id)
+    studio_slider_text_from_val(mut q, id, v)
 }
 
 /// One-line effect-card summary for the active selection: "None", built-in "Cel / Toon ·
@@ -3582,6 +3613,7 @@ priv fn draw_studio_rail(
 
 priv fn draw_studio_row(
     app: gpu.App, th: Theme, mut b: gpu.UiBatch, mut q: QuickState, r: StudioRow, hov: bool, info: StudioInfo,
+    base_rig: LightRig, cur_rig: LightRig,
 ) needs { std.mem.Arena, gpu.Vx } {
     if r.kind == RK_SECTION {
         section_header(app, th, mut b, r.rect, studio_section_label(r.id), section_open(q, r.id), hov)
@@ -3591,8 +3623,9 @@ priv fn draw_studio_row(
         info_wide(app, th, mut b, r.rect, studio_info_label(r.id), studio_info_value(q, info, r.id))
     } else if r.kind == RK_SLIDER {
         let id: u32 = r.id
-        let txt: str = studio_slider_text(mut q, id)
-        let t: f32 = studio_slider_t(q, id)
+        let val: f32 = studio_slider_value_with_base(q, id, base_rig)
+        let txt: str = studio_slider_text_from_val(mut q, id, val)
+        let t: f32 = studio_slider_t_from_val(q, id, val)
         let dragging: bool = q.studio_drag_id == id
         panel_slider(app, th, mut b, r.rect, studio_slider_label_q(q, id), txt, t, hov || dragging, dragging)
     } else if r.kind == RK_TOGGLE {
@@ -3634,8 +3667,7 @@ priv fn draw_studio_row(
         let pressed: bool = q.render_flash > 0.0f32 || (q.press_flash > 0.0f32 && q.press_id == r.id)
         panel_button(app, th, mut b, r.rect, studio_button_label(r.id, r.arg), true, hov, pressed, true)
     } else if r.kind == RK_RIGINFO {
-        let rig = q.current_rig()
-        info_row(app, th, mut b, r.rect, studio_riginfo_label(r.id), studio_rig_text(mut q, r.id, rig))
+        info_row(app, th, mut b, r.rect, studio_riginfo_label(r.id), studio_rig_text(mut q, r.id, cur_rig))
     } else if r.kind == RK_TEXT {
         // Inline single-line text field: small label above a 24 px box; focused = accent border,
         // selected fill and a 1.5 px caret right after the (cached, truncated) text.
@@ -3785,6 +3817,8 @@ pub fn draw_studio(
     ui_text_left_mid(app, mut b, lo.panel.x + 14.0f32, lo.panel.y + STUDIO_HEADER_H * 0.5f32, title, 14.0f32, gpu.TEXT_SEMIBOLD, th.text1)
     ui_hline(mut b, lo.panel.x + 1.0f32, lo.panel.y + STUDIO_HEADER_H - 1.0f32, lo.panel.w - 2.0f32, th.hairline)
 
+    let base_rig: LightRig = q.base_rig()
+    let cur_rig: LightRig = q.current_rig()
     let ri: u64 = 0u64
     while ri < rows.n {
         let r: StudioRow = rows.items[ri]
@@ -3792,7 +3826,7 @@ pub fn draw_studio(
         if !r.vis { continue }
         if r.kind == RK_MINIMAP { mm_rect = minimap_row_map_rect(r.rect) }
         let hov: bool = q.has_mouse && hit(r.rect, q.mouse_x, q.mouse_y)
-        draw_studio_row(app, th, mut b, mut q, r, hov, info)
+        draw_studio_row(app, th, mut b, mut q, r, hov, info, base_rig, cur_rig)
     }
 
     // Slim scrollbar thumb when the tab content overflows the viewport.
@@ -3818,6 +3852,49 @@ pub fn draw_studio(
 // ---------------------------------------------------------------------------
 // Studio → World minimap overlay (second UI batch drawn after the live map image)
 // ---------------------------------------------------------------------------
+
+/// Clips a 2D line segment `(x0, y0) -> (x1, y1)` against the axis-aligned rectangle `mr`
+/// (Liang-Barsky). Returns `.None` when the segment lies completely outside `mr`.
+pub fn clip_segment_to_rect(
+    x0: f32, y0: f32, x1: f32, y1: f32, mr: Rect,
+) -> Option<(f32, f32, f32, f32)> {
+    if mr.w <= 0.0f32 || mr.h <= 0.0f32 { return Option.None }
+    let dx: f32 = x1 - x0
+    let dy: f32 = y1 - y0
+    let t0: f32 = 0.0f32
+    let t1: f32 = 1.0f32
+    let p: [f32; 4] = [-dx, dx, -dy, dy]
+    let q: [f32; 4] = [x0 - mr.x, mr.right() - x0, y0 - mr.y, mr.bottom() - y0]
+    let i: u64 = 0u64
+    while i < 4u64 {
+        let pi: f32 = p[i]
+        let qi: f32 = q[i]
+        if pi == 0.0f32 {
+            if qi < 0.0f32 { return Option.None }
+        } else {
+            let r: f32 = qi / pi
+            if pi < 0.0f32 {
+                if r > t1 { return Option.None }
+                if r > t0 { t0 = r }
+            } else {
+                if r < t0 { return Option.None }
+                if r < t1 { t1 = r }
+            }
+        }
+        i += 1u64
+    }
+    Option.Some((x0 + t0 * dx, y0 + t0 * dy, x0 + t1 * dx, y0 + t1 * dy))
+}
+
+/// Thick line segment clipped to `mr` so wide diorama outlines never bleed outside the minimap.
+priv fn minimap_clipped_line(
+    mut b: gpu.UiBatch, mr: Rect, x0: f32, y0: f32, x1: f32, y1: f32, w: f32, color: u32,
+) {
+    match clip_segment_to_rect(x0, y0, x1, y1, mr) {
+        .Some(seg) => minimap_line(mut b, seg.0, seg.1, seg.2, seg.3, w, color),
+        .None => {},
+    }
+}
 
 /// Thick line segment as two triangles (axis-aligned quads cannot rotate).
 priv fn minimap_line(mut b: gpu.UiBatch, x0: f32, y0: f32, x1: f32, y1: f32, w: f32, color: u32) {
@@ -3883,10 +3960,10 @@ pub fn draw_studio_minimap_overlay(
                 let (bx, by) = minimap_world_to_screen(mm, mr, clip.cx + clip.half_w, clip.cz - clip.half_d)
                 let (cx2, cy2) = minimap_world_to_screen(mm, mr, clip.cx + clip.half_w, clip.cz + clip.half_d)
                 let (dx2, dy2) = minimap_world_to_screen(mm, mr, clip.cx - clip.half_w, clip.cz + clip.half_d)
-                minimap_line(mut b, ax, ay, bx, by, 1.6f32, ccol)
-                minimap_line(mut b, bx, by, cx2, cy2, 1.6f32, ccol)
-                minimap_line(mut b, cx2, cy2, dx2, dy2, 1.6f32, ccol)
-                minimap_line(mut b, dx2, dy2, ax, ay, 1.6f32, ccol)
+                minimap_clipped_line(mut b, mr, ax, ay, bx, by, 1.6f32, ccol)
+                minimap_clipped_line(mut b, mr, bx, by, cx2, cy2, 1.6f32, ccol)
+                minimap_clipped_line(mut b, mr, cx2, cy2, dx2, dy2, 1.6f32, ccol)
+                minimap_clipped_line(mut b, mr, dx2, dy2, ax, ay, 1.6f32, ccol)
             } else {
                 let (c0x, c0y) = minimap_world_to_screen(mm, mr, clip.cx, clip.cz)
                 let rpx: f32 = clip.radius / mm.step * (mr.w / mm.w.to_f32())
@@ -3898,7 +3975,7 @@ pub fn draw_studio_minimap_overlay(
                     let a: f32 = (si.to_f32() / segs.to_f32()) * std.f32.PI * 2.0f32
                     let nx: f32 = c0x + rpx * std.f32.cos(a)
                     let ny: f32 = c0y + rpx * std.f32.sin(a)
-                    minimap_line(mut b, pxi, pyi, nx, ny, 1.6f32, ccol)
+                    minimap_clipped_line(mut b, mr, pxi, pyi, nx, ny, 1.6f32, ccol)
                     pxi = nx
                     pyi = ny
                     si += 1u64

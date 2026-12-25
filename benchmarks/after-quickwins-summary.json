@@ -1,0 +1,80 @@
+{
+  "tag": "after-quickwins",
+  "timestamp": "2026-12-24T21:11:25.3109531-08:00",
+  "exe_bytes": 5438976,
+  "java_r4_still": {
+    "exit_code": 0,
+    "wall_ms": 943.9,
+    "peak_ws_mb": 380.3,
+    "peak_priv_mb": 640.1,
+    "geometry": "495451 quads, 1981804 vertices, 2972706 indices",
+    "load_line": "decode 37 ms, bake 5 ms, mesh 36 ms, upload 40 ms",
+    "region_line": "center chunk (31, 56), 81 chunks, 495451 quads, 4763 trans quads, 8435 water, 818 metal, 658 emissive, decode 37 ms, bake 5 ms, mesh 36 ms, upload 40 ms (146 ms)",
+    "still_saved": "1280x720, samples 1, 66 ms",
+    "summary": "3 frames in 0.10 s, avg 29.7 fps, adapter \"NVIDIA GeForce RTX 3060 Laptop GPU\", 1280x720, world \"Christmas Island\", 81 chunks, 495451 quads, 1981804 verts, 119 layers, 81 meshes, world PSO, translucent PSO, sky, shadows 2048, HDR post, bloom, UI, 37 translucent meshes, 64 lights, dxr: tier 1.2, vsync, last CPU frame 2.089 ms"
+  },
+  "java_r6_1080p": {
+    "exit_code": 0,
+    "wall_ms": 1111.8,
+    "peak_ws_mb": 417.8,
+    "peak_priv_mb": 778.0,
+    "geometry": "1013282 quads, 4053128 vertices, 6079692 indices",
+    "load_line": "decode 61 ms, bake 7 ms, mesh 73 ms, upload 76 ms",
+    "region_line": "center chunk (31, 56), 169 chunks, 1013282 quads, 8963 trans quads, 18276 water, 1650 metal, 1378 emissive, decode 61 ms, bake 7 ms, mesh 73 ms, upload 76 ms (285 ms)",
+    "still_saved": "1920x1080, samples 1, 102 ms",
+    "summary": "3 frames in 0.13 s, avg 21.9 fps, adapter \"NVIDIA GeForce RTX 3060 Laptop GPU\", 1280x720, world \"Christmas Island\", 169 chunks, 1013282 quads, 4053128 verts, 122 layers, 169 meshes, world PSO, translucent PSO, sky, shadows 2048, HDR post, bloom, UI, 79 translucent meshes, 64 lights, dxr: tier 1.2, vsync, last CPU frame 2.1033 ms"
+  },
+  "java_60frames_studio": {
+    "exit_code": 0,
+    "wall_ms": 1112.4,
+    "peak_ws_mb": 377.4,
+    "peak_priv_mb": 655.6,
+    "geometry": "495451 quads, 1981804 vertices, 2972706 indices",
+    "load_line": "decode 34 ms, bake 4 ms, mesh 35 ms, upload 38 ms",
+    "region_line": "center chunk (31, 56), 81 chunks, 495451 quads, 4763 trans quads, 8435 water, 818 metal, 658 emissive, decode 34 ms, bake 4 ms, mesh 35 ms, upload 38 ms (138 ms)",
+    "summary": "60 frames in 0.22 s, avg 269.0 fps, adapter \"NVIDIA GeForce RTX 3060 Laptop GPU\", 1280x720, world \"Christmas Island\", 81 chunks, 495451 quads, 1981804 verts, 119 layers, 81 meshes, world PSO, translucent PSO, sky, shadows 2048, HDR post, bloom, UI, 37 translucent meshes, 64 lights, dxr: tier 1.2, tearing, last CPU frame 0.4993 ms"
+  },
+  "java_r16_60frames_studio": {
+    "exit_code": 0,
+    "wall_ms": 2429.3,
+    "peak_ws_mb": 522.7,
+    "peak_priv_mb": 1529.6,
+    "geometry": "5353655 quads, 21414620 vertices, 32121930 indices",
+    "load_line": "decode 254 ms, bake 4 ms, mesh 393 ms, upload 350 ms",
+    "region_line": "center chunk (31, 56), 1089 chunks, 5353655 quads, 43099 trans quads, 97414 water, 8009 metal, 7518 emissive, decode 254 ms, bake 4 ms, mesh 393 ms, upload 350 ms (1332 ms)",
+    "summary": "60 frames in 0.39 s, avg 151.4 fps, adapter \"NVIDIA GeForce RTX 3060 Laptop GPU\", 1280x720, world \"Christmas Island\", 1089 chunks, 5353655 quads, 21414620 verts, 133 layers, 1089 meshes, world PSO, translucent PSO, sky, shadows 2048, HDR post, bloom, UI, 352 translucent meshes, 64 lights, dxr: tier 1.2, tearing, last CPU frame 0.4266 ms"
+  },
+  "java_dxr_pt32": {
+    "exit_code": 0,
+    "wall_ms": 1224.8,
+    "peak_ws_mb": 377.4,
+    "peak_priv_mb": 723.4,
+    "geometry": "495451 quads, 1981804 vertices, 2972706 indices",
+    "load_line": "decode 38 ms, bake 5 ms, mesh 33 ms, upload 34 ms",
+    "region_line": "center chunk (31, 56), 81 chunks, 495451 quads, 4763 trans quads, 8435 water, 818 metal, 658 emissive, decode 38 ms, bake 5 ms, mesh 33 ms, upload 34 ms (142 ms)",
+    "still_saved": "1280x720, pathtrace 32 spp + denoise, 377 ms",
+    "summary": "3 frames in 0.40 s, avg 7.3 fps, adapter \"NVIDIA GeForce RTX 3060 Laptop GPU\", 1280x720, world \"Christmas Island\", 81 chunks, 495451 quads, 1981804 verts, 119 layers, 81 meshes, world PSO, translucent PSO, sky, shadows 2048, HDR post, bloom, UI, 37 translucent meshes, 64 lights, dxr: tier 1.2, vsync, last CPU frame 1.6307 ms"
+  },
+  "bedrock_cheese_r4": {
+    "exit_code": 0,
+    "wall_ms": 834.8,
+    "peak_ws_mb": 301.0,
+    "peak_priv_mb": 506.0,
+    "geometry": "203252 quads, 813008 vertices, 1219512 indices",
+    "load_line": "decode 11 ms, bake 10 ms, mesh 14 ms, upload 23 ms",
+    "region_line": "center chunk (-34, 8), 81 chunks, 203252 quads, 10436 trans quads, 872 water, 633 metal, 17445 emissive, decode 11 ms, bake 10 ms, mesh 14 ms, upload 23 ms (78 ms)",
+    "still_saved": "1280x720, samples 1, 42 ms",
+    "summary": "3 frames in 0.07 s, avg 41.0 fps, adapter \"NVIDIA GeForce RTX 3060 Laptop GPU\", 1280x720, world \"The Great Cheese II\", 81 chunks, 203252 quads, 813008 verts, 255 layers, 81 meshes, world PSO, translucent PSO, sky, shadows 2048, HDR post, bloom, UI, 23 translucent meshes, 64 lights, dxr: tier 1.2, vsync, last CPU frame 1.9688 ms"
+  },
+  "bedrock_zelda_r5": {
+    "exit_code": 0,
+    "wall_ms": 1599.0,
+    "peak_ws_mb": 534.9,
+    "peak_priv_mb": 782.2,
+    "geometry": "1074110 quads, 4296440 vertices, 6444660 indices",
+    "load_line": "decode 13 ms, bake 7 ms, mesh 60 ms, upload 71 ms",
+    "region_line": "center chunk (13, 10), 121 chunks, 1074110 quads, 15 trans quads, 1440 water, 775 metal, 222 emissive, decode 13 ms, bake 7 ms, mesh 60 ms, upload 71 ms (175 ms)",
+    "still_saved": "1280x720, samples 1, 26 ms",
+    "summary": "3 frames in 0.07 s, avg 42.6 fps, adapter \"NVIDIA GeForce RTX 3060 Laptop GPU\", 1280x720, world \"LoZ - Ocarina of Craft\", 121 chunks, 1074110 quads, 4296440 verts, 241 layers, 121 meshes, world PSO, translucent PSO, sky, shadows 2048, HDR post, bloom, UI, 4 translucent meshes, 64 lights, dxr: tier 1.2, vsync, last CPU frame 1.6454 ms"
+  }
+}

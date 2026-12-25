@@ -159,6 +159,7 @@ _Static_assert(VX_SRV_OVERLAY_SLOT + 1u == VX_SRV_UI_IMAGE_SLOT, "live UI image 
 _Static_assert(VX_SRV_UI_IMAGE_SLOT + 1u == VX_SRV_HEAP_CAP, "SRV heap ends with the live UI image slot");
 
 static uint32_t overlay_rtv_slot(VxApp *a);
+static uint64_t align_up_u64(uint64_t x, uint64_t a);
 static void ui_upload_dirty_atlas(VxApp *a);
 static bool ui_draw_batch(VxApp *a, uint32_t ring_slot, const VxUiVertex *verts, size_t vertex_count,
                           uint32_t srv_slot);
@@ -1070,10 +1071,10 @@ static bool create_post_pipeline(VxApp *a) {
         DXGI_FORMAT rtv;
         ID3D12PipelineState **out;
     } passes[7] = {
-        { vx_dxil_bright_ps, sizeof(vx_dxil_bright_ps), DXGI_FORMAT_R16G16B16A16_FLOAT, &a->post_bright_pso },
-        { vx_dxil_down_ps, sizeof(vx_dxil_down_ps), DXGI_FORMAT_R16G16B16A16_FLOAT, &a->post_down_pso },
-        { vx_dxil_blur_ps, sizeof(vx_dxil_blur_ps), DXGI_FORMAT_R16G16B16A16_FLOAT, &a->post_blur_pso },
-        { vx_dxil_godray_ps, sizeof(vx_dxil_godray_ps), DXGI_FORMAT_R16G16B16A16_FLOAT, &a->post_godray_pso },
+        { vx_dxil_bright_ps, sizeof(vx_dxil_bright_ps), DXGI_FORMAT_R11G11B10_FLOAT, &a->post_bright_pso },
+        { vx_dxil_down_ps, sizeof(vx_dxil_down_ps), DXGI_FORMAT_R11G11B10_FLOAT, &a->post_down_pso },
+        { vx_dxil_blur_ps, sizeof(vx_dxil_blur_ps), DXGI_FORMAT_R11G11B10_FLOAT, &a->post_blur_pso },
+        { vx_dxil_godray_ps, sizeof(vx_dxil_godray_ps), DXGI_FORMAT_R11G11B10_FLOAT, &a->post_godray_pso },
         { vx_dxil_composite_ps, sizeof(vx_dxil_composite_ps), DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, &a->post_composite_pso },
         { vx_dxil_fxaa_ps, sizeof(vx_dxil_fxaa_ps), DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, &a->post_fxaa_pso },
         { vx_dxil_style_ps, sizeof(vx_dxil_style_ps), DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, &a->post_style_pso },
@@ -1540,11 +1541,8 @@ static bool create_ui_resources(VxApp *a) {
         vx_set_error("UI atlas CPU mirror allocation failed");
         goto fail;
     }
-    memset(a->ui_atlas_cpu, 0xFF, VX_UI_ATLAS_BYTES);
-    for (size_t i = 0u; i < (size_t)VX_UI_ATLAS_DIM * (size_t)VX_UI_ATLAS_DIM; i++) {
-        a->ui_atlas_cpu[i * 4u + 3u] = 0u;
-    }
-    a->ui_atlas_cpu[3] = 0xFFu; // solid-fill texel (0,0): white, opaque
+    memset(a->ui_atlas_cpu, 0, VX_UI_ATLAS_BYTES);
+    a->ui_atlas_cpu[0] = 0xFFu; // solid-fill texel (0,0): coverage 1.0 (swizzled to (1,1,1,1))
 
     for (uint32_t bi = 0u; bi < VX_SWAPCHAIN_BUFFERS; bi++) {
         a->ui_atlas_upload[bi] = create_buffer_resource(a->device, D3D12_HEAP_TYPE_UPLOAD,
@@ -1575,7 +1573,7 @@ static bool create_ui_resources(VxApp *a) {
     td.Height = VX_UI_ATLAS_DIM;
     td.DepthOrArraySize = 1u;
     td.MipLevels = 1u;
-    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    td.Format = DXGI_FORMAT_R8_UNORM;
     td.SampleDesc.Count = 1u;
     td.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
     td.Flags = D3D12_RESOURCE_FLAG_NONE;
@@ -1588,9 +1586,13 @@ static bool create_ui_resources(VxApp *a) {
     }
     D3D12_SHADER_RESOURCE_VIEW_DESC srv;
     memset(&srv, 0, sizeof(srv));
-    srv.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    srv.Format = DXGI_FORMAT_R8_UNORM;
     srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-    srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    srv.Shader4ComponentMapping = D3D12_ENCODE_SHADER_4_COMPONENT_MAPPING(
+        D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_1,
+        D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_1,
+        D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_1,
+        D3D12_SHADER_COMPONENT_MAPPING_FROM_MEMORY_COMPONENT_0);
     srv.Texture2D.MostDetailedMip = 0u;
     srv.Texture2D.MipLevels = 1u;
     srv.Texture2D.PlaneSlice = 0u;
@@ -1604,11 +1606,12 @@ static bool create_ui_resources(VxApp *a) {
     src.pResource = a->ui_atlas_upload[0];
     src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
     src.PlacedFootprint.Offset = 0u;
-    src.PlacedFootprint.Footprint.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    src.PlacedFootprint.Footprint.Format = DXGI_FORMAT_R8_UNORM;
     src.PlacedFootprint.Footprint.Width = VX_UI_ATLAS_DIM;
     src.PlacedFootprint.Footprint.Height = VX_UI_ATLAS_DIM;
     src.PlacedFootprint.Footprint.Depth = 1u;
-    src.PlacedFootprint.Footprint.RowPitch = VX_UI_ATLAS_DIM * 4u;
+    src.PlacedFootprint.Footprint.RowPitch =
+        (UINT)align_up_u64(VX_UI_ATLAS_DIM, D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
     D3D12_TEXTURE_COPY_LOCATION dst;
     memset(&dst, 0, sizeof(dst));
     dst.pResource = a->ui_atlas;
@@ -1894,9 +1897,9 @@ static bool create_depth(VxApp *a) {
     return true;
 }
 
-// Creates one RGBA16F render-target texture (initial PIXEL_SHADER_RESOURCE) for the HDR scene,
-// scene copy or bloom chain, with an optimized clear value matching begin_scene_pass.
-static ID3D12Resource *create_hdr_texture_a(VxApp *a, uint32_t w, uint32_t h, float clear_a) {
+// Creates one floating-point render-target texture (initial PIXEL_SHADER_RESOURCE) for the HDR
+// scene/copy (RGBA16F) or bloom/god-ray chain (R11G11B10F), with an optimized clear value.
+static ID3D12Resource *create_hdr_texture_fmt(VxApp *a, uint32_t w, uint32_t h, DXGI_FORMAT fmt, float clear_a) {
     D3D12_HEAP_PROPERTIES hp;
     memset(&hp, 0, sizeof(hp));
     hp.Type = D3D12_HEAP_TYPE_DEFAULT;
@@ -1909,13 +1912,13 @@ static ID3D12Resource *create_hdr_texture_a(VxApp *a, uint32_t w, uint32_t h, fl
     d.Height = h;
     d.DepthOrArraySize = 1u;
     d.MipLevels = 1u;
-    d.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    d.Format = fmt;
     d.SampleDesc.Count = 1u;
     d.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
     d.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
     D3D12_CLEAR_VALUE cv;
     memset(&cv, 0, sizeof(cv));
-    cv.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    cv.Format = fmt;
     cv.Color[0] = 0.020f;
     cv.Color[1] = 0.026f;
     cv.Color[2] = 0.045f;
@@ -1932,19 +1935,27 @@ static ID3D12Resource *create_hdr_texture_a(VxApp *a, uint32_t w, uint32_t h, fl
     return res;
 }
 
-static ID3D12Resource *create_hdr_texture(VxApp *a, uint32_t w, uint32_t h) {
-    return create_hdr_texture_a(a, w, h, 1.0f);
+static ID3D12Resource *create_hdr_texture_a(VxApp *a, uint32_t w, uint32_t h, float clear_a) {
+    return create_hdr_texture_fmt(a, w, h, DXGI_FORMAT_R16G16B16A16_FLOAT, clear_a);
 }
 
-static void create_hdr_rtv_srv(VxApp *a, ID3D12Resource *res, uint32_t rtv_slot, uint32_t srv_slot) {
+static ID3D12Resource *create_hdr_texture(VxApp *a, uint32_t w, uint32_t h) {
+    return create_hdr_texture_fmt(a, w, h, DXGI_FORMAT_R16G16B16A16_FLOAT, 1.0f);
+}
+
+static ID3D12Resource *create_bloom_texture(VxApp *a, uint32_t w, uint32_t h) {
+    return create_hdr_texture_fmt(a, w, h, DXGI_FORMAT_R11G11B10_FLOAT, 1.0f);
+}
+
+static void create_hdr_rtv_srv(VxApp *a, ID3D12Resource *res, DXGI_FORMAT fmt, uint32_t rtv_slot, uint32_t srv_slot) {
     D3D12_RENDER_TARGET_VIEW_DESC rd;
     memset(&rd, 0, sizeof(rd));
-    rd.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    rd.Format = fmt;
     rd.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
     ID3D12Device_CreateRenderTargetView(a->device, res, &rd, rtv_handle(a, rtv_slot));
     D3D12_SHADER_RESOURCE_VIEW_DESC srv;
     memset(&srv, 0, sizeof(srv));
-    srv.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    srv.Format = fmt;
     srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
     srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
     srv.Texture2D.MostDetailedMip = 0u;
@@ -2030,15 +2041,22 @@ static void create_scene_views(VxApp *a) {
         ID3D12Device_CreateRenderTargetView(a->device, a->ldr_styled, &ru,
                                             rtv_handle(a, VX_RTV_LDR_STYLED_UNORM_SLOT));
     }
-    if (a->hdr_scene) create_hdr_rtv_srv(a, a->hdr_scene, VX_RTV_HDR_SLOT, VX_SRV_HDR_SCENE_SLOT);
-    if (a->bloom_half[0]) create_hdr_rtv_srv(a, a->bloom_half[0], VX_RTV_BLOOM_HALF_A_SLOT, VX_SRV_BLOOM_HALF_A_SLOT);
-    if (a->bloom_half[1]) create_hdr_rtv_srv(a, a->bloom_half[1], VX_RTV_BLOOM_HALF_B_SLOT, VX_SRV_BLOOM_HALF_B_SLOT);
+    if (a->hdr_scene)
+        create_hdr_rtv_srv(a, a->hdr_scene, DXGI_FORMAT_R16G16B16A16_FLOAT, VX_RTV_HDR_SLOT, VX_SRV_HDR_SCENE_SLOT);
+    if (a->bloom_half[0])
+        create_hdr_rtv_srv(a, a->bloom_half[0], DXGI_FORMAT_R11G11B10_FLOAT, VX_RTV_BLOOM_HALF_A_SLOT,
+                           VX_SRV_BLOOM_HALF_A_SLOT);
+    if (a->bloom_half[1])
+        create_hdr_rtv_srv(a, a->bloom_half[1], DXGI_FORMAT_R11G11B10_FLOAT, VX_RTV_BLOOM_HALF_B_SLOT,
+                           VX_SRV_BLOOM_HALF_B_SLOT);
     if (a->bloom_quarter[0])
-        create_hdr_rtv_srv(a, a->bloom_quarter[0], VX_RTV_BLOOM_QUARTER_A_SLOT, VX_SRV_BLOOM_QUARTER_A_SLOT);
+        create_hdr_rtv_srv(a, a->bloom_quarter[0], DXGI_FORMAT_R11G11B10_FLOAT, VX_RTV_BLOOM_QUARTER_A_SLOT,
+                           VX_SRV_BLOOM_QUARTER_A_SLOT);
     if (a->bloom_quarter[1])
-        create_hdr_rtv_srv(a, a->bloom_quarter[1], VX_RTV_BLOOM_QUARTER_B_SLOT, VX_SRV_BLOOM_QUARTER_B_SLOT);
+        create_hdr_rtv_srv(a, a->bloom_quarter[1], DXGI_FORMAT_R11G11B10_FLOAT, VX_RTV_BLOOM_QUARTER_B_SLOT,
+                           VX_SRV_BLOOM_QUARTER_B_SLOT);
     if (a->godray_target)
-        create_hdr_rtv_srv(a, a->godray_target, VX_RTV_GODRAY_SLOT, VX_SRV_GODRAY_SLOT);
+        create_hdr_rtv_srv(a, a->godray_target, DXGI_FORMAT_R11G11B10_FLOAT, VX_RTV_GODRAY_SLOT, VX_SRV_GODRAY_SLOT);
     if (a->scene_copy) {
         D3D12_SHADER_RESOURCE_VIEW_DESC srv;
         memset(&srv, 0, sizeof(srv));
@@ -2078,11 +2096,11 @@ static bool create_scene_targets(VxApp *a) {
     a->scene_copy = create_hdr_texture(a, w, h);
     a->ldr_color = create_ldr_texture(a, w, h);
     a->ldr_styled = create_ldr_texture(a, w, h);
-    a->bloom_half[0] = create_hdr_texture(a, a->bloom_half_w, a->bloom_half_h);
-    a->bloom_half[1] = create_hdr_texture(a, a->bloom_half_w, a->bloom_half_h);
-    a->bloom_quarter[0] = create_hdr_texture(a, a->bloom_quarter_w, a->bloom_quarter_h);
-    a->bloom_quarter[1] = create_hdr_texture(a, a->bloom_quarter_w, a->bloom_quarter_h);
-    a->godray_target = create_hdr_texture(a, a->bloom_quarter_w, a->bloom_quarter_h);
+    a->bloom_half[0] = create_bloom_texture(a, a->bloom_half_w, a->bloom_half_h);
+    a->bloom_half[1] = create_bloom_texture(a, a->bloom_half_w, a->bloom_half_h);
+    a->bloom_quarter[0] = create_bloom_texture(a, a->bloom_quarter_w, a->bloom_quarter_h);
+    a->bloom_quarter[1] = create_bloom_texture(a, a->bloom_quarter_w, a->bloom_quarter_h);
+    a->godray_target = create_bloom_texture(a, a->bloom_quarter_w, a->bloom_quarter_h);
     if (!a->hdr_scene || !a->scene_copy || !a->ldr_color || !a->ldr_styled || !a->bloom_half[0] ||
         !a->bloom_half[1] || !a->bloom_quarter[0] || !a->bloom_quarter[1] || !a->godray_target) {
         COM_RELEASE(a->hdr_scene);
@@ -3612,7 +3630,9 @@ uint64_t vx_mesh_upload(uint64_t handle, const VxWorldVertex *vertices, size_t v
     }
 
     uint32_t slot = VX_MAX_MESHES;
-    for (uint32_t i = 0u; i < VX_MAX_MESHES; i++) {
+    uint32_t start = a->mesh_slot_hint % VX_MAX_MESHES;
+    for (uint32_t k = 0u; k < VX_MAX_MESHES; k++) {
+        uint32_t i = (start + k) % VX_MAX_MESHES;
         if (!a->meshes[i].alive) {
             slot = i;
             break;
@@ -3622,6 +3642,7 @@ uint64_t vx_mesh_upload(uint64_t handle, const VxWorldVertex *vertices, size_t v
         vx_set_error("vx_mesh_upload: mesh table full (max %u live meshes)", VX_MAX_MESHES);
         return 0u;
     }
+    a->mesh_slot_hint = (slot + 1u) % VX_MAX_MESHES;
 
     // Canonical quad indices (0,1,2,0,2,3 per vertex quad) can share the static world quad IB.
     bool canonical = vertex_count <= (size_t)VX_SHARED_QUAD_MAX_VERTS && (vertex_count % 4u) == 0u
@@ -4480,36 +4501,45 @@ static bool ui_image_upload_raw(VxApp *a, uint32_t w, uint32_t h, const uint8_t 
     }
     ID3D12Resource_Unmap(staging, 0u, NULL);
 
-    D3D12_HEAP_PROPERTIES hp;
-    memset(&hp, 0, sizeof(hp));
-    hp.Type = D3D12_HEAP_TYPE_DEFAULT;
-    hp.CreationNodeMask = 1u;
-    hp.VisibleNodeMask = 1u;
-    D3D12_RESOURCE_DESC td;
-    memset(&td, 0, sizeof(td));
-    td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-    td.Width = w;
-    td.Height = h;
-    td.DepthOrArraySize = 1u;
-    td.MipLevels = 1u;
-    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-    td.SampleDesc.Count = 1u;
-    td.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
-    td.Flags = D3D12_RESOURCE_FLAG_NONE;
+    bool reuse = (a->ui_image_tex != NULL && a->ui_image_w == w && a->ui_image_h == h);
     ID3D12Resource *res = NULL;
-    HRESULT hr = ID3D12Device_CreateCommittedResource(a->device, &hp, D3D12_HEAP_FLAG_NONE, &td,
-                                                      D3D12_RESOURCE_STATE_COPY_DEST, NULL,
-                                                      &IID_ID3D12Resource, (void **)&res);
-    if (FAILED(hr) || !res) {
-        vx_set_error("vx_set_ui_image: CreateCommittedResource failed (0x%08lX)", (unsigned long)hr);
-        COM_RELEASE(res);
+    if (reuse) {
+        res = a->ui_image_tex;
+    } else {
+        D3D12_HEAP_PROPERTIES hp;
+        memset(&hp, 0, sizeof(hp));
+        hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+        hp.CreationNodeMask = 1u;
+        hp.VisibleNodeMask = 1u;
+        D3D12_RESOURCE_DESC td;
+        memset(&td, 0, sizeof(td));
+        td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        td.Width = w;
+        td.Height = h;
+        td.DepthOrArraySize = 1u;
+        td.MipLevels = 1u;
+        td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        td.SampleDesc.Count = 1u;
+        td.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+        td.Flags = D3D12_RESOURCE_FLAG_NONE;
+        HRESULT hr = ID3D12Device_CreateCommittedResource(a->device, &hp, D3D12_HEAP_FLAG_NONE, &td,
+                                                          D3D12_RESOURCE_STATE_COPY_DEST, NULL,
+                                                          &IID_ID3D12Resource, (void **)&res);
+        if (FAILED(hr) || !res) {
+            vx_set_error("vx_set_ui_image: CreateCommittedResource failed (0x%08lX)", (unsigned long)hr);
+            COM_RELEASE(res);
+            COM_RELEASE(staging);
+            return false;
+        }
+    }
+    if (!upload_begin(a)) {
+        if (!reuse) COM_RELEASE(res);
         COM_RELEASE(staging);
         return false;
     }
-    if (!upload_begin(a)) {
-        COM_RELEASE(res);
-        COM_RELEASE(staging);
-        return false;
+    if (reuse) {
+        barrier_transition(a->upload_cmd, res, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                           D3D12_RESOURCE_STATE_COPY_DEST);
     }
     D3D12_TEXTURE_COPY_LOCATION src;
     memset(&src, 0, sizeof(src));
@@ -4532,13 +4562,17 @@ static bool ui_image_upload_raw(VxApp *a, uint32_t w, uint32_t h, const uint8_t 
     bool ok = upload_end(a);
     COM_RELEASE(staging);
     if (!ok) {
-        COM_RELEASE(res);
+        if (!reuse) COM_RELEASE(res);
         return false;
     }
-    ID3D12Resource *old = a->ui_image_tex;
-    a->ui_image_tex = res;
-    create_ui_image_srv(a, res);
-    COM_RELEASE(old);
+    if (!reuse) {
+        ID3D12Resource *old = a->ui_image_tex;
+        a->ui_image_tex = res;
+        a->ui_image_w = w;
+        a->ui_image_h = h;
+        create_ui_image_srv(a, res);
+        COM_RELEASE(old);
+    }
     return true;
 }
 
@@ -4813,6 +4847,8 @@ static void release_app(VxApp *a) {
     COM_RELEASE(a->lut_tex);
     COM_RELEASE(a->overlay_tex);
     COM_RELEASE(a->ui_image_tex);
+    a->ui_image_w = 0u;
+    a->ui_image_h = 0u;
     COM_RELEASE(a->sky_pso);
     COM_RELEASE(a->sky_root_sig);
     COM_RELEASE(a->shadow_pso);
@@ -5080,6 +5116,8 @@ bool vx_frame_begin(uint64_t handle) {
     a->shadow_active = false;
     a->frame_shadow_valid = false;
     a->world_bound_mode = 0u;
+    a->bound_ib = NULL;
+    a->bound_ib_off = 0u;
     a->sky_drawn = false;
     a->ui_vb_used[bi] = 0u;
     a->in_frame = true;
@@ -5254,6 +5292,8 @@ static bool ensure_scene_copy(VxApp *a) {
     D3D12_CPU_DESCRIPTOR_HANDLE ro = dsv_ro_handle(a);
     ID3D12GraphicsCommandList_OMSetRenderTargets(cmd, 1u, &rtv, FALSE, &ro);
     a->world_bound_mode = 0u; // read-only DSV / render-target rebind: next world draw rebinds
+    a->bound_ib = NULL;
+    a->bound_ib_off = 0u;
     a->scene_copied = true;
     return true;
 }
@@ -5475,6 +5515,8 @@ static void finish_scene(VxApp *a) {
     a->scene_pass_started = false;
     a->scene_copied = false;
     a->world_bound_mode = 0u;
+    a->bound_ib = NULL;
+    a->bound_ib_off = 0u;
     a->sky_drawn = false;
     if (!a->post_done) {
         // Composite samples the scene depth for DOF, so the depth buffer must be readable.
@@ -5549,6 +5591,8 @@ bool vx_shadow_begin(uint64_t handle, const float *light_view_proj16) {
 
     ID3D12GraphicsCommandList *cmd = a->cmd;
     a->world_bound_mode = 0u; // shadow PSO/root signature
+    a->bound_ib = NULL;
+    a->bound_ib_off = 0u;
     a->shadow_cache_valid = false;
     if (a->shadow_in_psr) {
         barrier_transition(cmd, a->shadow_map, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
@@ -5604,6 +5648,19 @@ bool vx_shadow_reuse(uint64_t handle, const float *light_view_proj16) {
     return true;
 }
 
+static void bind_mesh_ib(VxApp *a, ID3D12GraphicsCommandList *cmd, const VxMesh *m) {
+    if (m->ib == a->bound_ib && m->ib_off == a->bound_ib_off) return;
+    D3D12_INDEX_BUFFER_VIEW ib;
+    ib.BufferLocation = ID3D12Resource_GetGPUVirtualAddress(m->ib) + m->ib_off;
+    ib.SizeInBytes = m->ib_shared
+                         ? (UINT)((uint64_t)(VX_SHARED_QUAD_MAX_VERTS / 4u) * 6u * sizeof(uint32_t))
+                         : (UINT)((uint64_t)m->index_count * sizeof(uint32_t));
+    ib.Format = DXGI_FORMAT_R32_UINT;
+    ID3D12GraphicsCommandList_IASetIndexBuffer(cmd, &ib);
+    a->bound_ib = m->ib;
+    a->bound_ib_off = m->ib_off;
+}
+
 bool vx_shadow_draw_mesh(uint64_t handle, uint64_t mesh_id, const float *model16) {
     g_last_error[0] = '\0';
     VxApp *a = app_from_handle(handle);
@@ -5632,11 +5689,7 @@ bool vx_shadow_draw_mesh(uint64_t handle, uint64_t mesh_id, const float *model16
     vb.SizeInBytes = (UINT)((uint64_t)m->vertex_count * sizeof(VxWorldVertex));
     vb.StrideInBytes = (UINT)sizeof(VxWorldVertex);
     ID3D12GraphicsCommandList_IASetVertexBuffers(cmd, 0u, 1u, &vb);
-    D3D12_INDEX_BUFFER_VIEW ib;
-    ib.BufferLocation = ID3D12Resource_GetGPUVirtualAddress(m->ib) + m->ib_off;
-    ib.SizeInBytes = (UINT)((uint64_t)m->index_count * sizeof(uint32_t));
-    ib.Format = DXGI_FORMAT_R32_UINT;
-    ID3D12GraphicsCommandList_IASetIndexBuffer(cmd, &ib);
+    bind_mesh_ib(a, cmd, m);
     ID3D12GraphicsCommandList_DrawIndexedInstanced(cmd, m->index_count, 1u, 0u, 0, 0);
     return true;
 }
@@ -6105,6 +6158,8 @@ bool vx_scene_begin(uint64_t handle, uint64_t tex_id, const VxSceneParams *param
     a->scene_tex_slot = t->srv_slot;
     a->sky_drawn = false;
     a->world_bound_mode = 0u;
+    a->bound_ib = NULL;
+    a->bound_ib_off = 0u;
 
     // Sky is deferred until opaque draws complete (ensure_sky_drawn: Early-Z against the
     // writable scene depth). Bind the world state for the first opaque draw now.
@@ -6158,11 +6213,7 @@ static bool draw_world_mesh(VxApp *a, VxMesh *m, const float *model16, bool blen
     vb.SizeInBytes = (UINT)((uint64_t)m->vertex_count * sizeof(VxWorldVertex));
     vb.StrideInBytes = (UINT)sizeof(VxWorldVertex);
     ID3D12GraphicsCommandList_IASetVertexBuffers(cmd, 0u, 1u, &vb);
-    D3D12_INDEX_BUFFER_VIEW ib;
-    ib.BufferLocation = ID3D12Resource_GetGPUVirtualAddress(m->ib) + m->ib_off;
-    ib.SizeInBytes = (UINT)((uint64_t)m->index_count * sizeof(uint32_t));
-    ib.Format = DXGI_FORMAT_R32_UINT;
-    ID3D12GraphicsCommandList_IASetIndexBuffer(cmd, &ib);
+    bind_mesh_ib(a, cmd, m);
     ID3D12GraphicsCommandList_DrawIndexedInstanced(cmd, m->index_count, 1u, 0u, 0, 0);
     a->frame_drew = true;
     return true;
@@ -6217,6 +6268,8 @@ bool vx_draw_mesh_blend(uint64_t handle, uint64_t mesh_id, const float *model16)
 bool vx_scene_end(uint64_t handle) {
     VxApp *a = app_from_handle(handle);
     if (!a || !a->in_frame || !a->scene_active) return false;
+    a->bound_ib = NULL;
+    a->bound_ib_off = 0u;
     finish_scene(a);
     return true;
 }
@@ -6441,7 +6494,7 @@ static void ui_upload_dirty_atlas(VxApp *a) {
     if (a->text && vx_text_take_dirty(a->text, &dy0, &dy1) && dy1 > dy0 && a->ui_atlas && a->ui_atlas_cpu &&
         a->ui_atlas_upload[bi] && a->ui_atlas_mapped[bi]) {
         if (dy1 > VX_UI_ATLAS_DIM) dy1 = VX_UI_ATLAS_DIM;
-        size_t row_pitch = (size_t)VX_UI_ATLAS_DIM * 4u;
+        size_t row_pitch = (size_t)align_up_u64(VX_UI_ATLAS_DIM, D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
         size_t off = (size_t)dy0 * row_pitch;
         size_t bytes = (size_t)(dy1 - dy0) * row_pitch;
         memcpy(a->ui_atlas_mapped[bi] + off, a->ui_atlas_cpu + off, bytes);
@@ -6452,11 +6505,11 @@ static void ui_upload_dirty_atlas(VxApp *a) {
         src.pResource = a->ui_atlas_upload[bi];
         src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
         src.PlacedFootprint.Offset = 0u;
-        src.PlacedFootprint.Footprint.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        src.PlacedFootprint.Footprint.Format = DXGI_FORMAT_R8_UNORM;
         src.PlacedFootprint.Footprint.Width = VX_UI_ATLAS_DIM;
         src.PlacedFootprint.Footprint.Height = VX_UI_ATLAS_DIM;
         src.PlacedFootprint.Footprint.Depth = 1u;
-        src.PlacedFootprint.Footprint.RowPitch = VX_UI_ATLAS_DIM * 4u;
+        src.PlacedFootprint.Footprint.RowPitch = (UINT)row_pitch;
         D3D12_TEXTURE_COPY_LOCATION dst;
         memset(&dst, 0, sizeof(dst));
         dst.pResource = a->ui_atlas;
@@ -6538,6 +6591,8 @@ static bool ui_draw_batch(VxApp *a, uint32_t ring_slot, const VxUiVertex *verts,
     ib.SizeInBytes = (UINT)(((uint64_t)vertex_count / 4u) * 6u * sizeof(uint32_t));
     ib.Format = DXGI_FORMAT_R32_UINT;
     ID3D12GraphicsCommandList_IASetIndexBuffer(cmd, &ib);
+    a->bound_ib = NULL;
+    a->bound_ib_off = 0u;
     ID3D12GraphicsCommandList_IASetPrimitiveTopology(cmd, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     ID3D12GraphicsCommandList_DrawIndexedInstanced(cmd, (UINT)((vertex_count / 4u) * 6u), 1u, 0u, 0, 0);
     a->frame_drew = true;
@@ -7764,7 +7819,6 @@ static bool pt_still_record(VxApp *a, uint64_t tex_id, uint32_t width, uint32_t 
             ID3D12GraphicsCommandList_SetComputeRootUnorderedAccessView(cmd, 4u, dst_va);
             ID3D12GraphicsCommandList_Dispatch(cmd, gx, gy, 1u);
             pt_state_to(cmd, dst, dst_state, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-            pt_global_uav_barrier(cmd);
         }
         pt_state_to(cmd, tg->dn_a, &tg->dna_state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     }
@@ -7964,21 +8018,23 @@ uint64_t vx_still_render(uint64_t handle, uint64_t tex_id, uint32_t width, uint3
     ID3D12Resource *s_logo_up = NULL;
     bool ok = true;
 
-    s_depth = create_depth_texture(a, width, height);
+    bool need_depth = !use_pt;
+    bool need_copy = !use_pt && translucent_count > 0u;
+    if (need_depth) s_depth = create_depth_texture(a, width, height);
     s_hdr = create_hdr_texture_a(a, width, height, params->backdrop_kind == 4u ? 0.0f : 1.0f);
-    s_copy = create_hdr_texture(a, width, height);
+    if (need_copy) s_copy = create_hdr_texture(a, width, height);
     s_ldr = create_ldr_texture(a, width, height);
     s_ldr2 = create_ldr_texture(a, width, height);
-    s_bh[0] = create_hdr_texture(a, hw, hh);
-    s_bh[1] = create_hdr_texture(a, hw, hh);
-    s_bq[0] = create_hdr_texture(a, qw, qh);
-    s_bq[1] = create_hdr_texture(a, qw, qh);
-    s_god = create_hdr_texture(a, qw, qh);
+    s_bh[0] = create_bloom_texture(a, hw, hh);
+    s_bh[1] = create_bloom_texture(a, hw, hh);
+    s_bq[0] = create_bloom_texture(a, qw, qh);
+    s_bq[1] = create_bloom_texture(a, qw, qh);
+    s_god = create_bloom_texture(a, qw, qh);
     s_target = create_still_target(a, width, height);
     s_readback = create_buffer_resource(a->device, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST,
                                         (uint64_t)row_pitch * (uint64_t)height);
-    if (!s_depth || !s_hdr || !s_copy || !s_ldr || !s_ldr2 || !s_bh[0] || !s_bh[1] || !s_bq[0] || !s_bq[1] ||
-        !s_god || !s_target || !s_readback) {
+    if ((need_depth && !s_depth) || !s_hdr || (need_copy && !s_copy) || !s_ldr || !s_ldr2 || !s_bh[0] || !s_bh[1] ||
+        !s_bq[0] || !s_bq[1] || !s_god || !s_target || !s_readback) {
         ok = false;
         if (s_readback == NULL) vx_set_error("vx_still_render: readback buffer allocation failed");
     }
@@ -8048,7 +8104,18 @@ uint64_t vx_still_render(uint64_t handle, uint64_t tex_id, uint32_t width, uint3
         a->hdr_is_psr = true;
         a->still_active = true;
         a->still_target = s_target;
-        create_depth_views(a, s_depth);
+        if (s_depth) {
+            create_depth_views(a, s_depth);
+        } else if (a->srv_heap) {
+            D3D12_SHADER_RESOURCE_VIEW_DESC nsrv;
+            memset(&nsrv, 0, sizeof(nsrv));
+            nsrv.Format = DXGI_FORMAT_R32_FLOAT;
+            nsrv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+            nsrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+            nsrv.Texture2D.MipLevels = 1u;
+            ID3D12Device_CreateShaderResourceView(a->device, NULL, &nsrv,
+                                                  srv_cpu_handle(a, VX_SRV_SCENE_DEPTH_SLOT));
+        }
         create_scene_views(a);
 
         // Reuse back-buffer 0's allocator/list + scene CB slot (the GPU is idle).
@@ -8072,6 +8139,8 @@ uint64_t vx_still_render(uint64_t handle, uint64_t tex_id, uint32_t width, uint3
             a->shadow_active = false;
             a->frame_shadow_valid = false;
             a->world_bound_mode = 0u;
+            a->bound_ib = NULL;
+            a->bound_ib_off = 0u;
             a->sky_drawn = false;
             a->ui_vb_used[0] = 0u;
             a->ui_vb_used[1] = 0u;
@@ -8286,6 +8355,8 @@ uint64_t vx_still_render(uint64_t handle, uint64_t tex_id, uint32_t width, uint3
     a->shadow_active = false;
     a->frame_pass_started = false;
     a->world_bound_mode = 0u;
+    a->bound_ib = NULL;
+    a->bound_ib_off = 0u;
     a->sky_drawn = false;
     a->still_active = false;
     a->still_target = NULL;

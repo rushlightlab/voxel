@@ -4003,18 +4003,19 @@ pub fn layout_key_matches(q: QuickState, key: LayoutKey, w: f32, h: f32) -> bool
         && q.aspect == key.aspect && q.fx_layer == key.fx_layer
 }
 
-/// Returns the cached layout when its key still matches, otherwise computes and caches a fresh
-/// one. Used before events (hit testing) and before drawing so both share one computation for
-/// unchanged frames while still reflecting layout-affecting state edits immediately.
+/// Ensures `cache` / `key` hold the up-to-date layout for `(q, w, h)`, recomputing only on a
+/// cache miss (zero `LayoutKey` / `QuickLayout` clones on steady-state cache hits). Used before
+/// events (hit testing) and before drawing so both share one computation for unchanged frames
+/// while still reflecting layout-affecting state edits immediately.
 pub fn ensure_layout(
-    app: gpu.App, q: QuickState, w: f32, h: f32, cache: Option<QuickLayout>, key: Option<LayoutKey>,
-) -> (QuickLayout, LayoutKey) needs { std.mem.Arena, gpu.Vx } {
+    app: gpu.App, q: QuickState, w: f32, h: f32, mut cache: Option<QuickLayout>, mut key: Option<LayoutKey>,
+) needs { std.mem.Arena, gpu.Vx } {
     match cache {
-        .Some(lo) => {
+        .Some(_) => {
             match key {
                 .Some(k) => {
                     if layout_key_matches(q, k, w, h) {
-                        return (lo, k.clone())
+                        return
                     }
                 },
                 .None => {},
@@ -4022,8 +4023,8 @@ pub fn ensure_layout(
         },
         .None => {},
     }
-    let fresh = QuickLayout.compute(app, q, w, h)
-    (fresh, layout_key_of(q, w, h))
+    cache = Option.Some(QuickLayout.compute(app, q, w, h))
+    key = Option.Some(layout_key_of(q, w, h))
 }
 
 

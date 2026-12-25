@@ -371,6 +371,272 @@ pub fn parse_root(data: [u8]) -> Root fails { Error } {
     Root { name: name, value: value }
 }
 
+// ---------------------------------------------------------------------------
+// Selective zero-allocation wire skipping
+// ---------------------------------------------------------------------------
+
+priv fn bytes_eq_str(name_bytes: [u8], key: str) -> bool {
+    let kb: [u8] = key
+    let n = name_bytes.len()
+    if n != kb.len() { return false }
+    let i: u64 = 0u64
+    while i < n {
+        if name_bytes[i] != kb[i] { return false }
+        i += 1u64
+    }
+    true
+}
+
+priv fn should_skip_key(name_bytes: [u8], skip_keys: [str]) -> bool {
+    let n = skip_keys.len()
+    let i: u64 = 0u64
+    while i < n {
+        if bytes_eq_str(name_bytes, skip_keys[i]) {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+priv fn skip_bytes(mut r: Reader, n: u64) fails { Error } {
+    if n > r.data.len() - r.pos { fail .Truncated }
+    r.pos += n
+}
+
+priv fn skip_string(mut r: Reader) fails { Error } {
+    let n = r.take_u16()?.to_u64()
+    if n > MAX_STRING_BYTES { fail .TooLarge }
+    if n > r.data.len() - r.pos { fail .Truncated }
+    r.pos += n
+}
+
+/// Skips any NBT payload directly on `r.data` by advancing `r.pos` while validating bounds,
+/// nesting depth, list/array lengths, and compound child tags without allocating.
+priv fn skip_payload(mut r: Reader, tag: u8, depth: u64, max_depth: u64) fails { Error } {
+    if tag == TAG_BYTE {
+        skip_bytes(mut r, 1u64)?
+        return
+    }
+    if tag == TAG_SHORT {
+        skip_bytes(mut r, 2u64)?
+        return
+    }
+    if tag == TAG_INT || tag == TAG_FLOAT {
+        skip_bytes(mut r, 4u64)?
+        return
+    }
+    if tag == TAG_LONG || tag == TAG_DOUBLE {
+        skip_bytes(mut r, 8u64)?
+        return
+    }
+    if tag == TAG_BYTE_ARRAY {
+        let n = r.take_len(MAX_ARRAY_ITEMS)?
+        skip_bytes(mut r, n)?
+        return
+    }
+    if tag == TAG_STRING {
+        skip_string(mut r)?
+        return
+    }
+    if tag == TAG_INT_ARRAY {
+        let n = r.take_len(MAX_ARRAY_ITEMS)?
+        if n > (r.data.len() - r.pos) / 4u64 { fail .Truncated }
+        r.pos += n * 4u64
+        return
+    }
+    if tag == TAG_LONG_ARRAY {
+        let n = r.take_len(MAX_ARRAY_ITEMS)?
+        if n > (r.data.len() - r.pos) / 8u64 { fail .Truncated }
+        r.pos += n * 8u64
+        return
+    }
+    if tag == TAG_LIST {
+        let elem = r.take_u8()?
+        if elem > TAG_LONG_ARRAY { fail .BadListType(elem) }
+        let n = r.take_len(MAX_LIST_ITEMS)?
+        if elem == TAG_END {
+            if n > 0u64 { fail .BadListType(elem) }
+            return
+        }
+        if elem == TAG_BYTE {
+            if n > r.data.len() - r.pos { fail .Truncated }
+            if depth >= max_depth { fail .DepthExceeded }
+            r.pos += n
+            return
+        }
+        if elem == TAG_SHORT {
+            if n > (r.data.len() - r.pos) / 2u64 { fail .Truncated }
+            if depth >= max_depth { fail .DepthExceeded }
+            r.pos += n * 2u64
+            return
+        }
+        if elem == TAG_INT || elem == TAG_FLOAT {
+            if n > (r.data.len() - r.pos) / 4u64 { fail .Truncated }
+            if depth >= max_depth { fail .DepthExceeded }
+            r.pos += n * 4u64
+            return
+        }
+        if elem == TAG_LONG || elem == TAG_DOUBLE {
+            if n > (r.data.len() - r.pos) / 8u64 { fail .Truncated }
+            if depth >= max_depth { fail .DepthExceeded }
+            r.pos += n * 8u64
+            return
+        }
+        let min_bytes: u64 = if elem == TAG_COMPOUND {
+            1u64
+        } else if elem == TAG_STRING {
+            2u64
+        } else if elem == TAG_LIST {
+            5u64
+        } else {
+            4u64
+        }
+        if n > (r.data.len() - r.pos) / min_bytes { fail .Truncated }
+        if depth >= max_depth { fail .DepthExceeded }
+        let child_depth = depth + 1u64
+        let i: u64 = 0u64
+        while i < n {
+            skip_payload(mut r, elem, child_depth, max_depth)?
+            i += 1u64
+        }
+        return
+    }
+    if tag == TAG_COMPOUND {
+        if depth >= max_depth { fail .DepthExceeded }
+        let child_depth = depth + 1u64
+        while true {
+            let child_tag = r.take_u8()?
+            if child_tag == TAG_END { break }
+            if child_tag > TAG_LONG_ARRAY { fail .BadTag(child_tag) }
+            skip_string(mut r)?
+            skip_payload(mut r, child_tag, child_depth, max_depth)?
+        }
+        return
+    }
+    fail .BadTag(tag)
+}
+
+priv fn parse_list_skip(
+    mut r: Reader,
+    depth: u64,
+    max_depth: u64,
+    skip_keys: [str],
+) -> Value fails { Error } {
+    let elem = r.take_u8()?
+    if elem > TAG_LONG_ARRAY { fail .BadListType(elem) }
+    let n = r.take_len(MAX_LIST_ITEMS)?
+    if elem == TAG_END {
+        if n > 0u64 { fail .BadListType(elem) }
+        return .List(List { elem: TAG_END, items: Vec.new<Value>() })
+    }
+    let min_bytes: u64 = if elem == TAG_BYTE || elem == TAG_COMPOUND {
+        1u64
+    } else if elem == TAG_SHORT || elem == TAG_STRING {
+        2u64
+    } else if elem == TAG_INT || elem == TAG_FLOAT || elem == TAG_BYTE_ARRAY || elem == TAG_INT_ARRAY || elem == TAG_LONG_ARRAY {
+        4u64
+    } else if elem == TAG_LIST {
+        5u64
+    } else {
+        8u64
+    }
+    if n > (r.data.len() - r.pos) / min_bytes { fail .Truncated }
+    if depth >= max_depth { fail .DepthExceeded }
+    let items: Vec<Value> = Vec.with_capacity<Value>(n)
+    let child_depth = depth + 1u64
+    for _: u64 in 0u64..n {
+        items.push(parse_payload_skip(mut r, elem, child_depth, max_depth, skip_keys)?)
+    }
+    .List(List { elem: elem, items: items })
+}
+
+priv fn parse_compound_skip(
+    mut r: Reader,
+    depth: u64,
+    max_depth: u64,
+    skip_keys: [str],
+) -> Value fails { Error } {
+    if depth >= max_depth { fail .DepthExceeded }
+    let child_depth = depth + 1u64
+    let check_skip = skip_keys.len() > 0u64 && depth <= 3u64
+    let map: Map<str, Value> = Map.new()
+    while true {
+        let tag = r.take_u8()?
+        if tag == TAG_END { break }
+        if tag > TAG_LONG_ARRAY { fail .BadTag(tag) }
+        let name_len = r.take_u16()?.to_u64()
+        if name_len > MAX_STRING_BYTES { fail .TooLarge }
+        if name_len > r.data.len() - r.pos { fail .Truncated }
+        let name_start = r.pos
+        r.pos += name_len
+        if check_skip && should_skip_key(r.data[name_start..name_start + name_len], skip_keys) {
+            skip_payload(mut r, tag, child_depth, max_depth)?
+        } else {
+            let name = std.text.from_utf8_lossy(r.data[name_start..name_start + name_len])
+            let value = parse_payload_skip(mut r, tag, child_depth, max_depth, skip_keys)?
+            map.insert(name, value)
+        }
+    }
+    .Compound(map)
+}
+
+priv fn parse_payload_skip(
+    mut r: Reader,
+    tag: u8,
+    depth: u64,
+    max_depth: u64,
+    skip_keys: [str],
+) -> Value fails { Error } {
+    if tag == TAG_BYTE { return .Byte(r.take_u8()?.to_i8()) }
+    if tag == TAG_SHORT { return .Short(r.take_u16()?.to_i16()) }
+    if tag == TAG_INT { return .Int(r.take_u32()?.to_i32()) }
+    if tag == TAG_LONG { return .Long(r.take_u64()?.to_i64()) }
+    if tag == TAG_FLOAT { return .Float(std.f32.from_bits(r.take_u32()?)) }
+    if tag == TAG_DOUBLE { return .Double(std.f64.from_bits(r.take_u64()?)) }
+    if tag == TAG_BYTE_ARRAY {
+        let n = r.take_len(MAX_ARRAY_ITEMS)?
+        return .ByteArray(r.take_vec(n)?)
+    }
+    if tag == TAG_STRING { return .Str(r.read_string()?) }
+    if tag == TAG_LIST { return parse_list_skip(mut r, depth, max_depth, skip_keys)? }
+    if tag == TAG_COMPOUND { return parse_compound_skip(mut r, depth, max_depth, skip_keys)? }
+    if tag == TAG_INT_ARRAY {
+        let n = r.take_len(MAX_ARRAY_ITEMS)?
+        if n > (r.data.len() - r.pos) / 4u64 { fail .Truncated }
+        let items = read_be_i32_array(r.data, r.pos, n)
+        r.pos += n * 4u64
+        return .IntArray(items)
+    }
+    if tag == TAG_LONG_ARRAY {
+        let n = r.take_len(MAX_ARRAY_ITEMS)?
+        if n > (r.data.len() - r.pos) / 8u64 { fail .Truncated }
+        let items = read_be_i64_array(r.data, r.pos, n)
+        r.pos += n * 8u64
+        return .LongArray(items)
+    }
+    fail .BadTag(tag)
+}
+
+/// Parses one uncompressed root compound with a custom nesting depth limit, skipping any compound
+/// entry (up to depth 3, covering top-level chunk keys, `Level.*`, and per-section keys) whose
+/// name matches an entry in `skip_keys` without allocating its key or payload.
+pub fn parse_root_skip_with_depth(data: [u8], max_depth: u64, skip_keys: [str]) -> Root fails { Error } {
+    if data.len() == 0u64 { fail .EmptyInput }
+    let r = Reader { data: data, pos: 0u64, depth: 0u32 }
+    let tag = r.take_u8()?
+    if tag != TAG_COMPOUND { fail .BadTag(tag) }
+    let name = r.read_string()?
+    let value = parse_compound_skip(mut r, 0u64, max_depth, skip_keys)?
+    Root { name: name, value: value }
+}
+
+/// Parses one uncompressed root compound using `DEFAULT_MAX_DEPTH`, skipping any compound entry
+/// (up to depth 3) whose name matches an entry in `skip_keys` without allocating its key or payload.
+pub fn parse_root_skip(data: [u8], skip_keys: [str]) -> Root fails { Error } {
+    parse_root_skip_with_depth(data, DEFAULT_MAX_DEPTH.to_u64(), skip_keys)?
+}
+
 /// Opens a raw, gzip-wrapped or zlib-wrapped NBT file and parses its root compound.
 pub fn open(data: [u8], max_out: u64) -> Root fails { Error } {
     if data.len() == 0u64 { fail .EmptyInput }

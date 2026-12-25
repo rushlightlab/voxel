@@ -453,8 +453,31 @@ fn read_u32_be(data: [u8], at: u64) -> u32 {
         | data[at + 3u64].to_u32()
 }
 
-/// Decodes one chunk (zlib/gzip/uncompressed payload) from raw region-file bytes at `loc`.
-pub fn decode_chunk(bytes: [u8], loc: ChunkLoc, max_out: u64) -> nbt.Root fails { Error } {
+priv fn geom_skip_keys() -> Vec<str> {
+    [
+        "SkyLight",
+        "BlockLight",
+        "Heightmaps",
+        "structures",
+        "Structures",
+        "fluid_ticks",
+        "block_ticks",
+        "CarvingMasks",
+        "PostProcessing",
+        "Lights",
+        "LiquidsToBeTicked",
+        "ToBeTicked",
+        "entities",
+        "Entities",
+    ]
+}
+
+priv fn decode_chunk_inner(
+    bytes: [u8],
+    loc: ChunkLoc,
+    max_out: u64,
+    skip_keys: [str],
+) -> nbt.Root fails { Error } {
     if loc.byte_offset + 8u64 > bytes.len() { fail .BadChunkHeader }
     if loc.byte_len < 8u64 { fail .BadChunkHeader }
     let total_len = read_u32_be(bytes, loc.byte_offset).to_u64()
@@ -469,23 +492,54 @@ pub fn decode_chunk(bytes: [u8], loc: ChunkLoc, max_out: u64) -> nbt.Root fails 
         let raw = nbt.decompress_gzip(payload, max_out) catch {
             _ => fail .Nbt,
         }
-        nbt.parse_root(raw) catch {
-            _ => fail .Nbt,
+        if skip_keys.len() == 0u64 {
+            nbt.parse_root(raw) catch {
+                _ => fail .Nbt,
+            }
+        } else {
+            nbt.parse_root_skip(raw, skip_keys) catch {
+                _ => fail .Nbt,
+            }
         }
     } else if comp == 2u8 {
         let raw = nbt.decompress_zlib(payload, max_out) catch {
             _ => fail .Nbt,
         }
-        nbt.parse_root(raw) catch {
-            _ => fail .Nbt,
+        if skip_keys.len() == 0u64 {
+            nbt.parse_root(raw) catch {
+                _ => fail .Nbt,
+            }
+        } else {
+            nbt.parse_root_skip(raw, skip_keys) catch {
+                _ => fail .Nbt,
+            }
         }
     } else if comp == 3u8 {
-        nbt.parse_root(payload) catch {
-            _ => fail .Nbt,
+        if skip_keys.len() == 0u64 {
+            nbt.parse_root(payload) catch {
+                _ => fail .Nbt,
+            }
+        } else {
+            nbt.parse_root_skip(payload, skip_keys) catch {
+                _ => fail .Nbt,
+            }
         }
     } else {
         fail .BadCompression(comp)
     }
+}
+
+/// Decodes one chunk (zlib/gzip/uncompressed payload) from raw region-file bytes at `loc`.
+pub fn decode_chunk(bytes: [u8], loc: ChunkLoc, max_out: u64) -> nbt.Root fails { Error } {
+    let empty: Vec<str> = Vec.new<str>()
+    decode_chunk_inner(bytes, loc, max_out, empty.view_of())?
+}
+
+/// Decodes one chunk for geometry/meshing, wire-skipping non-geometry NBT subtrees (lighting,
+/// heightmaps, structures, scheduled ticks, carving masks, post-processing, and entities).
+pub fn decode_chunk_geometry(bytes: [u8], loc: ChunkLoc, max_out: u64) -> nbt.Root fails { Error } {
+    let keys = geom_skip_keys()
+    decode_chunk_inner(bytes, loc, max_out, keys.view_of())?
 }
 
 // ---------------------------------------------------------------------------

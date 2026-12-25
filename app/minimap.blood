@@ -202,7 +202,9 @@ pub fn minimap_effective_tint(tint_kind: u8, quads: [mcdata.BakedQuad]) -> u8 {
 }
 
 /// Per-block-state map colours indexed by state id (`0` for air; call after a bake, before the
-/// CPU texture bytes are released). Uses each state's `layers` + effective biome tint.
+/// CPU texture bytes are released). Prefers the `+Y` top face when present (full-cube `face_quad[1]`
+/// or any quad with `face == 1u8`) so grass/mycelium/podzol show their top rather than an average
+/// diluted by 5 side/bottom faces; falls back to all layers otherwise.
 pub fn minimap_state_colors(table: mesh.MeshTable, layer_colors: [u32]) -> Vec<u32> {
     let entries = table.entries.view_of()
     let out: Vec<u32> = Vec.with_capacity<u32>(entries.len())
@@ -214,17 +216,53 @@ pub fn minimap_state_colors(table: mesh.MeshTable, layer_colors: [u32]) -> Vec<u
         if e.is_air {
             out.push(0u32)
         } else {
-            let layers: Vec<u32> = Vec.with_capacity<u32>(e.layers.len())
-            let li: u64 = 0u64
-            while li < e.layers.len() {
-                let l = e.layers.view_of()[li]
+            let e_layers = e.layers.view_of()
+            let e_quads = e.quads.view_of()
+            let top_qi: u64 = e.face_quad[1u64].to_u64()
+            if e.full_cube && top_qi < e_layers.len() && top_qi < e_quads.len() {
+                let layers: Vec<u32> = Vec.with_capacity<u32>(1u64)
+                let l: u32 = e_layers[top_qi]
                 if l.to_u64() < lc {
                     layers.push(layer_colors[l.to_u64()])
                 }
-                li += 1u64
+                let tk: u8 = if e_quads[top_qi].tintindex >= 0i32 { e.tint_kind } else { 3u8 }
+                out.push(minimap_combine_layers(layers.view_of(), e.name, tk))
+            } else {
+                let up_layers: Vec<u32> = Vec.new<u32>()
+                let has_up: bool = false
+                let up_tinted: bool = false
+                let qi: u64 = 0u64
+                while qi < e_quads.len() {
+                    let q = e_quads[qi]
+                    if q.face == 1u8 {
+                        has_up = true
+                        if q.tintindex >= 0i32 { up_tinted = true }
+                        if qi < e_layers.len() {
+                            let l: u32 = e_layers[qi]
+                            if l.to_u64() < lc {
+                                up_layers.push(layer_colors[l.to_u64()])
+                            }
+                        }
+                    }
+                    qi += 1u64
+                }
+                if has_up {
+                    let tk: u8 = if up_tinted { e.tint_kind } else { 3u8 }
+                    out.push(minimap_combine_layers(up_layers.view_of(), e.name, tk))
+                } else {
+                    let layers: Vec<u32> = Vec.with_capacity<u32>(e_layers.len())
+                    let li: u64 = 0u64
+                    while li < e_layers.len() {
+                        let l: u32 = e_layers[li]
+                        if l.to_u64() < lc {
+                            layers.push(layer_colors[l.to_u64()])
+                        }
+                        li += 1u64
+                    }
+                    let tk: u8 = minimap_effective_tint(e.tint_kind, e_quads)
+                    out.push(minimap_combine_layers(layers.view_of(), e.name, tk))
+                }
             }
-            let tk: u8 = minimap_effective_tint(e.tint_kind, e.quads.view_of())
-            out.push(minimap_combine_layers(layers.view_of(), e.name, tk))
         }
         i += 1u64
     }

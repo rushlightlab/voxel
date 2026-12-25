@@ -57,7 +57,7 @@
 #define VX_SRV_BLOOM_QUARTER_A_SLOT 71u
 #define VX_SRV_BLOOM_QUARTER_B_SLOT 72u
 #define VX_SRV_STILL_IMAGE_SLOT 73u // still logo image bound to the UI PSO while drawing image quads
-#define VX_SRV_GODRAY_SLOT 74u     // quarter-res RGBA16F god-ray target (post composite t4)
+#define VX_SRV_GODRAY_SLOT 74u     // quarter-res R11G11B10F god-ray target (post composite t4)
 #define VX_SRV_LDR_COLOR_SLOT 75u  // B8G8R8A8_UNORM LDR intermediate (sRGB bytes, FXAA/style t0)
 #define VX_SRV_LDR_STYLED_SLOT 76u // B8G8R8A8_UNORM post-style LDR target (sRGB bytes, FXAA t0 when styled)
 #define VX_SRV_LUT_SLOT 77u        // 3D LUT strip (N x N*N R8G8B8A8_UNORM, post composite t5; 1x1 dummy until vx_set_lut)
@@ -83,7 +83,7 @@
 #define VX_RTV_LDR_STYLED_SLOT 11u
 #define VX_RTV_LDR_STYLED_UNORM_SLOT 12u
 #define VX_MAX_CUSTOM_STYLES 16u   // custom .vxshader card PSO slots (SceneParams.style_custom_slot = slot + 1)
-#define VX_UI_ATLAS_BYTES ((size_t)VX_UI_ATLAS_DIM * (size_t)VX_UI_ATLAS_DIM * 4u)
+#define VX_UI_ATLAS_BYTES ((size_t)VX_UI_ATLAS_DIM * (size_t)VX_UI_ATLAS_DIM)
 #define VX_UI_VERTEX_BYTES 20u     // sizeof(VxUiVertex), asserted in vx_gpu.c
 #define VX_WORLD_CAMERA_DWORDS 20u // view_proj[16] + camera xyz + reserve
 #define VX_WORLD_MODEL_DWORDS 20u  // model[16] + tint RGBA
@@ -322,9 +322,11 @@ typedef struct VxApp {
                                  // vx_set_overlay_image)
     ID3D12Resource *ui_image_tex; // W x H R8G8B8A8_UNORM live 2D UI image (SRV 79; 1x1 transparent dummy until
                                   // vx_set_ui_image)
+    uint32_t ui_image_w;
+    uint32_t ui_image_h;
     ID3D12Resource *bloom_half[2];
     ID3D12Resource *bloom_quarter[2];
-    ID3D12Resource *godray_target; // quarter-res RGBA16F god-ray target (RTV 9, SRV 74)
+    ID3D12Resource *godray_target; // quarter-res R11G11B10F god-ray target (RTV 9, SRV 74)
     uint32_t bloom_half_w;
     uint32_t bloom_half_h;
     uint32_t bloom_quarter_w;
@@ -358,10 +360,10 @@ typedef struct VxApp {
 
     // --- HDR post chain (fullscreen passes: bright -> blur -> down -> composite -> sRGB RTV) ---
     ID3D12RootSignature *post_root_sig;
-    ID3D12PipelineState *post_bright_pso;    // RGBA16F bloom target
-    ID3D12PipelineState *post_down_pso;      // RGBA16F bloom target
-    ID3D12PipelineState *post_blur_pso;      // RGBA16F bloom target
-    ID3D12PipelineState *post_godray_pso;    // quarter-res RGBA16F god-ray target
+    ID3D12PipelineState *post_bright_pso;    // R11G11B10F bloom target
+    ID3D12PipelineState *post_down_pso;      // R11G11B10F bloom target
+    ID3D12PipelineState *post_blur_pso;      // R11G11B10F bloom target
+    ID3D12PipelineState *post_godray_pso;    // quarter-res R11G11B10F god-ray target
     ID3D12PipelineState *post_composite_pso; // LDR intermediate (or sRGB target when FXAA off)
     ID3D12PipelineState *post_fxaa_pso;      // LDR intermediate SRV -> sRGB target (swapchain/still)
     ID3D12PipelineState *post_style_pso;     // stylised effect card: LDR intermediate SRV -> sRGB target
@@ -415,9 +417,9 @@ typedef struct VxApp {
     ID3D12RootSignature *ui_image_root_sig;
     ID3D12PipelineState *ui_image_pso;
     bool has_ui_image;
-    ID3D12Resource *ui_atlas;                                 // 1024x1024 R8G8B8A8_UNORM, PIXEL_SHADER_RESOURCE for life
-    uint8_t *ui_atlas_cpu;                                    // CPU-side RGBA8 mirror written by vx_text.c (4 MB)
-    ID3D12Resource *ui_atlas_upload[VX_SWAPCHAIN_BUFFERS];    // per-frame mapped UPLOAD staging buffers (4 MB each)
+    ID3D12Resource *ui_atlas;                                 // 1024x1024 R8_UNORM (swizzled 1,1,1,R), PIXEL_SHADER_RESOURCE for life
+    uint8_t *ui_atlas_cpu;                                    // CPU-side R8 coverage mirror written by vx_text.c (1 MB)
+    ID3D12Resource *ui_atlas_upload[VX_SWAPCHAIN_BUFFERS];    // per-frame mapped UPLOAD staging buffers (1 MB each)
     uint8_t *ui_atlas_mapped[VX_SWAPCHAIN_BUFFERS];
     ID3D12Resource *ui_vb;           // per-back-buffer UPLOAD vertex ring (VX_UI_SLOT_VERTICES each)
     uint8_t *ui_vb_mapped;
@@ -491,6 +493,7 @@ typedef struct VxApp {
 
     // --- Resource tables ---
     uint32_t live_mesh_count; // live VxMesh entries; reaching 0 releases PT caches/targets
+    uint32_t mesh_slot_hint;  // O(1) next-slot hint for vx_mesh_upload
     VxMesh meshes[VX_MAX_MESHES];
     VxTexArray texarrays[VX_MAX_TEXARRAYS];
 
@@ -505,6 +508,8 @@ typedef struct VxApp {
     bool shadow_active;         // between vx_shadow_begin and vx_shadow_end
     bool frame_shadow_valid;    // a shadow pass completed in this frame
     uint32_t world_bound_mode;  // 0=none, 1=opaque, 2=water, 3=blend
+    ID3D12Resource *bound_ib;   // currently bound IB resource in this pass (dedups IASetIndexBuffer)
+    uint64_t bound_ib_off;
     bool sky_drawn;             // Early-Z sky pass already recorded for this scene
     bool scene_need_bloom;      // bloom / halation / god-rays / star filter active this scene
     bool scene_need_godray;     // god-rays active and sun visible this scene

@@ -400,3 +400,184 @@ test "scan_chunk_root handles 26.x id and string palette entries" {
     assert count(blocks, "minecraft:granite") == 4096u64
     assert count(blocks, "minecraft:oak_stairs") == 4096u64
 }
+
+priv fn chunk_nbt_with_skippable() -> Vec<u8> {
+    let b: Vec<u8> = []
+    put_compound(mut b, "")
+    put_named_int(mut b, "DataVersion", 3465i32)
+
+    // Top-level Heightmaps compound
+    put_compound(mut b, "Heightmaps")
+    put_u8(mut b, nbt.TAG_LONG_ARRAY)
+    put_str(mut b, "WORLD_SURFACE")
+    put_u32(mut b, 4u32)
+    put_u64(mut b, 0x0123_4567_89AB_CDEFu64)
+    put_u64(mut b, 0xFEDC_BA98_7654_3210u64)
+    put_u64(mut b, 42u64)
+    put_u64(mut b, 99u64)
+    put_u8(mut b, nbt.TAG_END)
+
+    // Top-level structures compound
+    put_compound(mut b, "structures")
+    put_compound(mut b, "starts")
+    put_named_str(mut b, "minecraft:village", "INVALID")
+    put_u8(mut b, nbt.TAG_END)
+    put_u8(mut b, nbt.TAG_END)
+
+    // Top-level ticks & entities
+    put_list(mut b, "fluid_ticks", nbt.TAG_COMPOUND, 1u32)
+    put_named_int(mut b, "x", 1i32)
+    put_u8(mut b, nbt.TAG_END)
+    put_list(mut b, "block_ticks", nbt.TAG_END, 0u32)
+    put_list(mut b, "entities", nbt.TAG_COMPOUND, 1u32)
+    put_named_str(mut b, "id", "minecraft:sheep")
+    put_u8(mut b, nbt.TAG_END)
+
+    // Sections with SkyLight and BlockLight byte arrays
+    put_list(mut b, "sections", nbt.TAG_COMPOUND, 2u32)
+
+    // Section 0: Y=0, palette [stone, grass_block], 4-bit packed data + SkyLight + BlockLight
+    put_named_byte(mut b, "Y", 0i8)
+    put_u8(mut b, nbt.TAG_BYTE_ARRAY)
+    put_str(mut b, "SkyLight")
+    put_u32(mut b, 2048u32)
+    let sl: u64 = 0u64
+    while sl < 2048u64 {
+        put_u8(mut b, 0xFFu8)
+        sl += 1u64
+    }
+    put_u8(mut b, nbt.TAG_BYTE_ARRAY)
+    put_str(mut b, "BlockLight")
+    put_u32(mut b, 2048u32)
+    let bl: u64 = 0u64
+    while bl < 2048u64 {
+        put_u8(mut b, 0x0Fu8)
+        bl += 1u64
+    }
+    put_compound(mut b, "block_states")
+    put_list(mut b, "palette", nbt.TAG_COMPOUND, 2u32)
+    put_palette_entry(mut b, "minecraft:stone")
+    put_palette_entry(mut b, "minecraft:grass_block")
+    put_u8(mut b, nbt.TAG_LONG_ARRAY)
+    put_str(mut b, "data")
+    put_u32(mut b, 256u32)
+    let li: u64 = 0u64
+    while li < 256u64 {
+        if li < 128u64 {
+            put_u64(mut b, 0u64)
+        } else {
+            put_u64(mut b, 0x1111_1111_1111_1111u64)
+        }
+        li += 1u64
+    }
+    put_u8(mut b, nbt.TAG_END)
+    put_compound(mut b, "biomes")
+    put_list(mut b, "palette", nbt.TAG_STRING, 1u32)
+    put_str(mut b, "minecraft:plains")
+    put_u8(mut b, nbt.TAG_END)
+    put_u8(mut b, nbt.TAG_END)
+
+    // Section 1: Y=1, uniform air + SkyLight
+    put_named_byte(mut b, "Y", 1i8)
+    put_u8(mut b, nbt.TAG_BYTE_ARRAY)
+    put_str(mut b, "SkyLight")
+    put_u32(mut b, 2048u32)
+    let sl2: u64 = 0u64
+    while sl2 < 2048u64 {
+        put_u8(mut b, 0xAAu8)
+        sl2 += 1u64
+    }
+    put_compound(mut b, "block_states")
+    put_list(mut b, "palette", nbt.TAG_COMPOUND, 1u32)
+    put_palette_entry(mut b, "minecraft:air")
+    put_u8(mut b, nbt.TAG_END)
+    put_compound(mut b, "biomes")
+    put_list(mut b, "palette", nbt.TAG_STRING, 1u32)
+    put_str(mut b, "minecraft:forest")
+    put_u8(mut b, nbt.TAG_END)
+    put_u8(mut b, nbt.TAG_END)
+
+    put_u8(mut b, nbt.TAG_END)
+    b
+}
+
+test "decode_chunk_geometry matches decode_chunk for decode_sections while skipping non-geometry tags" {
+    let raw = chunk_nbt_with_skippable()
+    let zl = std.compress.deflate.deflate_zlib(raw)
+    let reg = region_with_chunk(zl, 2u8)
+    let loc = slot0_loc()
+
+    let full_root = decode_chunk(reg, loc, MAX_CHUNK_NBT_BYTES) catch {
+        _ => {
+            assert false
+            return
+        },
+    }
+    let geom_root = decode_chunk_geometry(reg, loc, MAX_CHUNK_NBT_BYTES) catch {
+        _ => {
+            assert false
+            return
+        },
+    }
+
+    // Skipped top-level tags are absent from the geometry root.
+    assert geom_root.get("Heightmaps") is .None
+    assert geom_root.get("structures") is .None
+    assert geom_root.get("fluid_ticks") is .None
+    assert geom_root.get("block_ticks") is .None
+    assert geom_root.get("entities") is .None
+
+    // Skipped per-section lighting arrays are absent from geometry sections.
+    if geom_root.get("sections") is .Some(sv) {
+        if sv is .List(secs) {
+            for sec in secs.items {
+                assert sec.compound_get("SkyLight") is .None
+                assert sec.compound_get("BlockLight") is .None
+            }
+        } else {
+            assert false
+        }
+    } else {
+        assert false
+    }
+
+    // decode_sections produces identical sections for both roots.
+    let full_secs = decode_sections(full_root)
+    let geom_secs = decode_sections(geom_root)
+    assert full_secs.len() == 2u64
+    assert geom_secs.len() == full_secs.len()
+    let i: u64 = 0u64
+    while i < full_secs.len() {
+        let a = full_secs.view_of()[i]
+        let b = geom_secs.view_of()[i]
+        assert a.y == b.y
+        assert a.uniform == b.uniform
+        assert a.uniform_index == b.uniform_index
+        assert a.palette.len() == b.palette.len()
+        let pi: u64 = 0u64
+        while pi < a.palette.len() {
+            assert a.palette.view_of()[pi] == b.palette.view_of()[pi]
+            pi += 1u64
+        }
+        assert a.cells.len() == b.cells.len()
+        let ci: u64 = 0u64
+        while ci < a.cells.len() {
+            assert a.cells.view_of()[ci] == b.cells.view_of()[ci]
+            ci += 1u64
+        }
+        assert a.biome_uniform == b.biome_uniform
+        assert a.biome_palette.len() == b.biome_palette.len()
+        let bpi: u64 = 0u64
+        while bpi < a.biome_palette.len() {
+            assert a.biome_palette.view_of()[bpi] == b.biome_palette.view_of()[bpi]
+            bpi += 1u64
+        }
+        assert a.biome_cells.len() == b.biome_cells.len()
+        let bci: u64 = 0u64
+        while bci < a.biome_cells.len() {
+            assert a.biome_cells.view_of()[bci] == b.biome_cells.view_of()[bci]
+            bci += 1u64
+        }
+        i += 1u64
+    }
+}

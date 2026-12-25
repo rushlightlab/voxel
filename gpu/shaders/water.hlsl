@@ -141,11 +141,8 @@ float3 apply_mist(float3 color, float3 world_pos) {
     return lerp(color, g_mist_color.rgb, f);
 }
 
-// Projects a world point through the camera view-proj into screen (u, v, ndc_z) (w <= 0 => behind camera).
-float3 world_to_uvz(float3 wp, out float w) {
-    float4 c = mul(g_view_proj, float4(wp, 1.0));
-    w = c.w;
-    if (c.w <= 1e-4) return float3(-1.0, -1.0, 1.0);
+// Converts a clip-space point (with c.w > 0) into screen (u, v, ndc_z).
+float3 clip_to_uvz(float4 c) {
     float inv_w = rcp(c.w);
     float2 ndc = c.xy * inv_w;
     return float3(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5, c.z * inv_w);
@@ -158,13 +155,14 @@ float3 scene_world_at(float2 uv, float depth) {
     return wph.xyz / wph.w;
 }
 
-// Screen-space reflection trace: world-space march along R growing the step each iteration,
-// projecting into screen space and comparing ray NDC z directly against the hardware depth
-// buffer (no inv_view_proj mat4 mul or length() calls inside the march/refinement loops).
-// Accepts hits behind the water surface within a depth thickness band, refines with 4 binary
-// steps, and fades at screen edges / far hits.
+// Screen-space reflection trace: projects the ray origin and direction into clip space ONCE
+// before the loop, then steps linearly in clip space (c = c0 + cd * t) across both the march
+// and 4-step binary refinement (0 mat4 muls inside the loops), comparing ray NDC z directly
+// against the hardware depth buffer.
 float4 ssr_trace(float3 origin, float3 R, float3 N, float surf_y, float surf_z, float2 screen) {
     float3 p0 = origin + N * 0.04;
+    float4 c0 = mul(g_view_proj, float4(p0, 1.0));
+    float4 cd = mul(g_view_proj, float4(R, 0.0));
     float t = 0.25;
     float prev_t = t;
     float prev_z = surf_z;
@@ -175,11 +173,10 @@ float4 ssr_trace(float3 origin, float3 R, float3 N, float surf_y, float surf_z, 
         t += step_t;
         step_t = step_t * 1.16 + 0.02;
         if (t > SSR_MAX_DIST) break;
-        float3 wp = p0 + R * t;
-        if (wp.y < surf_y - 0.20) break; // reflections never see submerged geometry
-        float w;
-        float3 uvz = world_to_uvz(wp, w);
-        if (w <= 1e-4) break;
+        if (p0.y + R.y * t < surf_y - 0.20) break; // reflections never see submerged geometry
+        float4 c = c0 + cd * t;
+        if (c.w <= 1e-4) break;
+        float3 uvz = clip_to_uvz(c);
         if (uvz.x < 0.0 || uvz.x > 1.0 || uvz.y < 0.0 || uvz.y > 1.0) break;
         if (uvz.z < 0.0 || uvz.z > 1.0) break;
         int2 px = int2(clamp(uvz.xy * screen, float2(0.0, 0.0), screen - float2(1.0, 1.0)));
@@ -202,10 +199,9 @@ float4 ssr_trace(float3 origin, float3 R, float3 N, float surf_y, float surf_z, 
     float hi = hit_t;
     [unroll] for (int j = 0; j < 4; j++) {
         float mid = 0.5 * (lo + hi);
-        float3 wp = p0 + R * mid;
-        float w;
-        float3 uvz = world_to_uvz(wp, w);
-        if (w <= 1e-4) { hi = mid; continue; }
+        float4 c = c0 + cd * mid;
+        if (c.w <= 1e-4) { hi = mid; continue; }
+        float3 uvz = clip_to_uvz(c);
         int2 px = int2(clamp(uvz.xy * screen, float2(0.0, 0.0), screen - float2(1.0, 1.0)));
         float sz = g_scene_depth.Load(int3(px, 0));
         if (sz >= 0.999999) { lo = mid; continue; }
@@ -215,9 +211,10 @@ float4 ssr_trace(float3 origin, float3 R, float3 N, float surf_y, float surf_z, 
             lo = mid;
         }
     }
-    float wf;
-    float3 fuvz = world_to_uvz(p0 + R * hi, wf);
-    if (wf <= 1e-4 || fuvz.x < 0.0 || fuvz.x > 1.0 || fuvz.y < 0.0 || fuvz.y > 1.0) return float4(0.0, 0.0, 0.0, 0.0);
+    float4 cf = c0 + cd * hi;
+    if (cf.w <= 1e-4) return float4(0.0, 0.0, 0.0, 0.0);
+    float3 fuvz = clip_to_uvz(cf);
+    if (fuvz.x < 0.0 || fuvz.x > 1.0 || fuvz.y < 0.0 || fuvz.y > 1.0) return float4(0.0, 0.0, 0.0, 0.0);
     float2 e2 = min(fuvz.xy, 1.0 - fuvz.xy);
     float edge = min(e2.x, e2.y);
     float edge_fade = smoothstep(0.0, 0.06, edge);

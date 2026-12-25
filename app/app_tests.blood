@@ -9188,19 +9188,24 @@ test "remesh bake fingerprint only changes with bake-affecting rule textures" {
     assert bake_fingerprint(rules4.view_of()) != bake_fingerprint(rules5.view_of())
 }
 
-test "light and translucent sort cache keys invalidate on eye, revision, state changes" {
+test "light and translucent sort cache keys invalidate on eye hysteresis, revision, state changes" {
     let e0: [f32; 3] = [1.0f32, 2.0f32, 3.0f32]
-    let e1: [f32; 3] = [1.0f32, 2.0f32, 3.5f32]
+    let e_small: [f32; 3] = [1.0f32, 2.0f32, 3.5f32] // dist2 = 0.25 <= 1.0 and <= 4.0
+    let e_mid: [f32; 3] = [1.0f32, 2.0f32, 4.5f32]   // dist2 = 2.25 > 1.0, <= 4.0
+    let e_far: [f32; 3] = [1.0f32, 2.0f32, 5.5f32]   // dist2 = 6.25 > 4.0
     assert light_cache_hit(true, 4u64, true, e0, 4u64, true, e0)
+    assert light_cache_hit(true, 4u64, true, e0, 4u64, true, e_small)
     assert !light_cache_hit(false, 4u64, true, e0, 4u64, true, e0)
     assert !light_cache_hit(true, 4u64, true, e0, 5u64, true, e0)
     assert !light_cache_hit(true, 4u64, true, e0, 4u64, false, e0)
-    assert !light_cache_hit(true, 4u64, true, e0, 4u64, true, e1)
+    assert !light_cache_hit(true, 4u64, true, e0, 4u64, true, e_mid)
     assert trans_sort_cache_hit(true, 7u64, 64.0f32, e0, 7u64, 64.0f32, e0)
+    assert trans_sort_cache_hit(true, 7u64, 64.0f32, e0, 7u64, 64.0f32, e_small)
+    assert trans_sort_cache_hit(true, 7u64, 64.0f32, e0, 7u64, 64.0f32, e_mid)
     assert !trans_sort_cache_hit(false, 7u64, 64.0f32, e0, 7u64, 64.0f32, e0)
     assert !trans_sort_cache_hit(true, 7u64, 64.0f32, e0, 8u64, 64.0f32, e0)
     assert !trans_sort_cache_hit(true, 7u64, 64.0f32, e0, 7u64, 65.0f32, e0)
-    assert !trans_sort_cache_hit(true, 7u64, 64.0f32, e0, 7u64, 64.0f32, e1)
+    assert !trans_sort_cache_hit(true, 7u64, 64.0f32, e0, 7u64, 64.0f32, e_far)
 }
 
 test "QuickLayout key reuses cached layout until size or state inputs change" {
@@ -9329,6 +9334,102 @@ test "minimap colours: texture average, biome tints, layer combine, fallback has
     assert minimap_effective_tint(0u8, tinted.view_of()) == 0u8
     assert minimap_effective_tint(1u8, tinted.view_of()) == 1u8
     assert minimap_effective_tint(2u8, tinted.view_of()) == 2u8
+}
+
+priv fn test_mm_quad_face(face: u8, tintindex: i32) -> mcdata.BakedQuad {
+    let q = test_mm_quad(tintindex)
+    q.face = face
+    q
+}
+
+test "minimap_state_colors picks +Y top face rather than averaging side/bottom faces" {
+    // Layer 0 = brown dirt (R=140, G=90, B=50), Layer 1 = white grass top (R=255, G=255, B=255),
+    // Layer 2 = snow top (R=240, G=245, B=250).
+    let dirt: u32 = 140u32 | (90u32 << 8u32) | (50u32 << 16u32)
+    let top_w: u32 = 0x00FFFFFFu32
+    let snow: u32 = 240u32 | (245u32 << 8u32) | (250u32 << 16u32)
+    let lcol: Vec<u32> = [dirt, top_w, snow]
+
+    // 1) Full-cube grass_block: 5 dirt faces (tintindex -1), 1 top face at quad index 1
+    //    (face == 1u8, layer 1, tintindex 0, tint_kind 0 = grass).
+    let grass = test_mm_state("minecraft:grass_block", false, 0u8)
+    grass.full_cube = true
+    grass.face_quad = [0u8, 1u8, 2u8, 3u8, 4u8, 5u8]
+    grass.quads.push(test_mm_quad_face(0u8, -1i32))
+    grass.quads.push(test_mm_quad_face(1u8, 0i32))
+    grass.quads.push(test_mm_quad_face(2u8, -1i32))
+    grass.quads.push(test_mm_quad_face(3u8, -1i32))
+    grass.quads.push(test_mm_quad_face(4u8, -1i32))
+    grass.quads.push(test_mm_quad_face(5u8, -1i32))
+    grass.layers.push(0u32)
+    grass.layers.push(1u32)
+    grass.layers.push(0u32)
+    grass.layers.push(0u32)
+    grass.layers.push(0u32)
+    grass.layers.push(0u32)
+
+    // 2) Full-cube snowy grass_block: untinted snow top (tintindex -1) + tinted side (tintindex 0)
+    //    must NOT tint the snow top!
+    let snowy = test_mm_state("minecraft:grass_block[snowy=true]", false, 0u8)
+    snowy.full_cube = true
+    snowy.face_quad = [0u8, 1u8, 2u8, 3u8, 4u8, 5u8]
+    snowy.quads.push(test_mm_quad_face(0u8, -1i32))
+    snowy.quads.push(test_mm_quad_face(1u8, -1i32))
+    snowy.quads.push(test_mm_quad_face(2u8, 0i32))
+    snowy.quads.push(test_mm_quad_face(3u8, -1i32))
+    snowy.quads.push(test_mm_quad_face(4u8, -1i32))
+    snowy.quads.push(test_mm_quad_face(5u8, -1i32))
+    snowy.layers.push(0u32)
+    snowy.layers.push(2u32)
+    snowy.layers.push(0u32)
+    snowy.layers.push(0u32)
+    snowy.layers.push(0u32)
+    snowy.layers.push(0u32)
+
+    // 3) Non-full-cube (e.g. slab) with brown side quads and a tinted +Y top quad:
+    //    picks only the +Y quad and applies grass tint.
+    let slab = test_mm_state("minecraft:grass_slab", false, 0u8)
+    slab.full_cube = false
+    slab.quads.push(test_mm_quad_face(2u8, -1i32))
+    slab.quads.push(test_mm_quad_face(3u8, -1i32))
+    slab.quads.push(test_mm_quad_face(1u8, 0i32))
+    slab.layers.push(0u32)
+    slab.layers.push(0u32)
+    slab.layers.push(1u32)
+
+    let entries: Vec<mesh.StateMesh> = [grass, snowy, slab]
+    let table = test_mm_table(entries)
+    let scol = minimap_state_colors(table, lcol.view_of())
+    assert scol.len() == 3u64
+    assert scol.view_of()[0u64] == minimap_tint(top_w, 0u8)
+    assert scol.view_of()[1u64] == snow
+    assert scol.view_of()[2u64] == minimap_tint(top_w, 0u8)
+}
+
+test "clip_segment_to_rect clips diorama outline segments cleanly to minimap rect" {
+    let mr = Rect.new(10.0f32, 20.0f32, 100.0f32, 80.0f32) // x in [10, 110], y in [20, 100]
+    // Completely inside: unchanged.
+    match clip_segment_to_rect(20.0f32, 30.0f32, 90.0f32, 80.0f32, mr) {
+        .Some(s) => assert near(s.0, 20.0f32) && near(s.1, 30.0f32) && near(s.2, 90.0f32) && near(s.3, 80.0f32),
+        .None => assert false,
+    }
+    // Completely outside (left, above, and diagonal miss): None.
+    assert clip_segment_to_rect(0.0f32, 30.0f32, 5.0f32, 90.0f32, mr).is_none()
+    assert clip_segment_to_rect(20.0f32, 0.0f32, 90.0f32, 10.0f32, mr).is_none()
+    assert clip_segment_to_rect(0.0f32, 15.0f32, 15.0f32, 0.0f32, mr).is_none()
+    // Crossing one edge (right edge at x = 110).
+    match clip_segment_to_rect(60.0f32, 50.0f32, 160.0f32, 50.0f32, mr) {
+        .Some(s) => assert near(s.0, 60.0f32) && near(s.1, 50.0f32) && near(s.2, 110.0f32) && near(s.3, 50.0f32),
+        .None => assert false,
+    }
+    // Diagonal crossing both left (x=10) and bottom (y=100): line y = x + 30.
+    // At x=10 -> y=40; at y=100 -> x=70.
+    match clip_segment_to_rect(-10.0f32, 20.0f32, 100.0f32, 130.0f32, mr) {
+        .Some(s) => assert near(s.0, 10.0f32) && near(s.1, 40.0f32) && near(s.2, 70.0f32) && near(s.3, 100.0f32),
+        .None => assert false,
+    }
+    // Degenerate zero-size rect always returns None.
+    assert clip_segment_to_rect(10.0f32, 20.0f32, 50.0f32, 50.0f32, Rect.new(10.0f32, 20.0f32, 0.0f32, 80.0f32)).is_none()
 }
 
 test "minimap_build: top-block scan, heights, empty pixels, mapping round trip, click clamping" {
