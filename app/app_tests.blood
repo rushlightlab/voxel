@@ -1928,6 +1928,58 @@ test "home focus target alternation spawn -> player" {
     assert q.home_idx == 0u64 && near(q.fly_pos[0u64], 1.5f32) && near(q.fly_pos[1u64], 61.6f32)
 }
 
+test "view-aware recenter: camera margin + wide Iso/Orbit footprint inside loaded square" {
+    // Iso 200 blocks high at 16:9: half_w = 177.78, half_h = 100. az 0 / elev 0 -> screen X is
+    // world Z (o), screen Y has no horizontal component at elev 0.
+    let (ex0, ez0) = camera_view_margin(CameraMode.Iso, 0.0f32, 0.0f32, 40.0f32, 200.0f32, 45.0f32, 16.0f32 / 9.0f32)
+    assert near(ex0, 0.0f32) && near(ez0, 177.7778f32)
+    // az 90 deg (pi/2 rad) / elev 0 -> screen X is world X.
+    let (ex90, ez90) = camera_view_margin(CameraMode.Iso, std.f32.PI * 0.5f32, 0.0f32, 40.0f32, 200.0f32, 45.0f32, 16.0f32 / 9.0f32)
+    assert near(ex90, 177.7778f32) && near(ez90, 0.0f32)
+    // Tilted elevation adds the vertical axis horizontal projection (azimuth is radians).
+    let (ex, ez) = camera_view_margin(CameraMode.Iso, 0.72f32, 30.0f32, 40.0f32, 200.0f32, 45.0f32, 16.0f32 / 9.0f32)
+    assert ex > 140.0f32 && ex < 170.0f32 && ez > 150.0f32 && ez < 180.0f32
+    // Fly has no view margin; Orbit scales with distance * tan(fov/2).
+    let (fx, fz) = camera_view_margin(CameraMode.Fly, 0.72f32, 30.0f32, 40.0f32, 200.0f32, 45.0f32, 1.777f32)
+    assert near(fx, 0.0f32) && near(fz, 0.0f32)
+    let (ox, oz) = camera_view_margin(CameraMode.Orbit, 0.0f32, 0.0f32, 40.0f32, 200.0f32, 45.0f32, 16.0f32 / 9.0f32)
+    assert near(ox, 0.0f32) && near(oz, 40.0f32 * std.f32.tan(deg_rad(22.5f32)) * 16.0f32 / 9.0f32)
+
+    // Radius 16, Iso 200 @ 16:9: region center chunk (0,0) -> world center (8, *, 8).
+    // With margins ~155/167 the allowed focus offset is ~77/65 blocks (edge 264 - margin - 32).
+    let (mx, mz) = camera_view_margin(CameraMode.Iso, 0.72f32, 30.0f32, 40.0f32, 200.0f32, 45.0f32, 16.0f32 / 9.0f32)
+    assert recenter_chunk_view([8.0f32 + 60.0f32, 70.0f32, 8.0f32 + 60.0f32], 0i32, 0i32, 16i64, mx, mz).is_none()
+    match recenter_chunk_view([8.0f32 + 90.0f32, 70.0f32, 8.0f32], 0i32, 0i32, 16i64, mx, mz) {
+        .Some(nc) => assert nc.0 == 6i32 && nc.1 == 0i32,
+        .None => assert false,
+    }
+    match recenter_chunk_view([8.0f32, 70.0f32, 8.0f32 + 75.0f32], 0i32, 0i32, 16i64, mx, mz) {
+        .Some(nc) => assert nc.0 == 0i32 && nc.1 == 5i32,
+        .None => assert false,
+    }
+    // The old plain threshold would have allowed 232 blocks of drift; the wide Iso view cuts
+    // off long before that (e.g. focus 150 blocks from center is now re-centered).
+    match recenter_chunk_view([8.0f32 + 150.0f32, 70.0f32, 8.0f32], 0i32, 0i32, 16i64, mx, mz) {
+        .Some(_) => assert true,
+        .None => assert false,
+    }
+    // Exact runtime values (CardyCraft radius 16, Iso 200, 1280x720, az 0.72 rad, elev 38 deg):
+    let (exr, ezr) = camera_view_margin(CameraMode.Iso, 0.72f32, 38.0f32, 40.0f32, 200.0f32, 45.0f32, 1280.0f32 / 720.0f32)
+    assert exr > 150.0f32 && exr < 175.0f32 && ezr > 160.0f32 && ezr < 190.0f32
+    match recenter_chunk_view([592.0f32, 126.0f32, 904.0f32], 31i32, 56i32, 16i64, exr, ezr) {
+        .Some(nc) => assert nc.0 == 37i32 && nc.1 == 56i32,
+        .None => assert false,
+    }
+    // Same chunk guard: focus inside the center chunk never reloads (no reload loop at small radii).
+    assert recenter_chunk_view([8.0f32 + 5.0f32, 70.0f32, 8.0f32 + 7.0f32], 0i32, 0i32, 4i64, mx, mz).is_none()
+    // Zero margins behave like the plain threshold: radius 4 edge 72 -> allow 40 blocks.
+    assert recenter_chunk_view([504.0f32 + 39.0f32, 64.0f32, 904.0f32], 31i32, 56i32, 4i64, 0.0f32, 0.0f32).is_none()
+    match recenter_chunk_view([504.0f32 + 45.0f32, 64.0f32, 904.0f32], 31i32, 56i32, 4i64, 0.0f32, 0.0f32) {
+        .Some(nc) => assert nc.0 == 34i32 && nc.1 == 56i32,
+        .None => assert false,
+    }
+}
+
 test "region recenter threshold: inside vs outside and chunk guard" {
     assert near(recenter_threshold(4i64), 40.0f32)
     assert near(recenter_threshold(5i64), 56.0f32)
@@ -1936,29 +1988,29 @@ test "region recenter threshold: inside vs outside and chunk guard" {
     assert near(recenter_threshold(0i64), 8.0f32)
     // Region center chunk (31, 56) -> world center (504, *, 904).
     let c: [f32; 3] = [504.0f32, 64.0f32, 904.0f32]
-    assert recenter_chunk(c, 31i32, 56i32, 4i64).is_none()
-    assert recenter_chunk([504.0f32 + 39.0f32, 64.0f32, 904.0f32], 31i32, 56i32, 4i64).is_none()
-    assert recenter_chunk([504.0f32 - 39.0f32, 64.0f32, 904.0f32], 31i32, 56i32, 4i64).is_none()
+    assert recenter_chunk_view(c, 31i32, 56i32, 4i64, 0.0f32, 0.0f32).is_none()
+    assert recenter_chunk_view([504.0f32 + 39.0f32, 64.0f32, 904.0f32], 31i32, 56i32, 4i64, 0.0f32, 0.0f32).is_none()
+    assert recenter_chunk_view([504.0f32 - 39.0f32, 64.0f32, 904.0f32], 31i32, 56i32, 4i64, 0.0f32, 0.0f32).is_none()
     // Y is ignored for the horizontal threshold.
-    assert recenter_chunk([504.0f32, 9000.0f32, 904.0f32 - 39.5f32], 31i32, 56i32, 4i64).is_none()
-    match recenter_chunk([504.0f32 + 45.0f32, 64.0f32, 904.0f32], 31i32, 56i32, 4i64) {
+    assert recenter_chunk_view([504.0f32, 9000.0f32, 904.0f32 - 39.5f32], 31i32, 56i32, 4i64, 0.0f32, 0.0f32).is_none()
+    match recenter_chunk_view([504.0f32 + 45.0f32, 64.0f32, 904.0f32], 31i32, 56i32, 4i64, 0.0f32, 0.0f32) {
         .Some(nc) => assert nc.0 == 34i32 && nc.1 == 56i32,
         .None => assert false,
     }
-    match recenter_chunk([504.0f32, 64.0f32, 904.0f32 - 45.0f32], 31i32, 56i32, 4i64) {
+    match recenter_chunk_view([504.0f32, 64.0f32, 904.0f32 - 45.0f32], 31i32, 56i32, 4i64, 0.0f32, 0.0f32) {
         .Some(nc) => assert nc.0 == 31i32 && nc.1 == 53i32,
         .None => assert false,
     }
     // Radius 5 has a wider threshold (56 blocks).
-    assert recenter_chunk([504.0f32 + 50.0f32, 64.0f32, 904.0f32], 31i32, 56i32, 5i64).is_none()
-    match recenter_chunk([504.0f32 + 60.0f32, 64.0f32, 904.0f32], 31i32, 56i32, 5i64) {
+    assert recenter_chunk_view([504.0f32 + 50.0f32, 64.0f32, 904.0f32], 31i32, 56i32, 5i64, 0.0f32, 0.0f32).is_none()
+    match recenter_chunk_view([504.0f32 + 60.0f32, 64.0f32, 904.0f32], 31i32, 56i32, 5i64, 0.0f32, 0.0f32) {
         .Some(nc) => assert nc.0 == 35i32 && nc.1 == 56i32,
         .None => assert false,
     }
     // Radius 0: threshold 8 blocks, but a focus still inside the same chunk never reloads
     // (dx=5, dz=7 -> 8.6 blocks away, still chunk 31,56).
-    assert recenter_chunk([504.0f32 + 5.0f32, 64.0f32, 904.0f32 + 7.0f32], 31i32, 56i32, 0i64).is_none()
-    match recenter_chunk([504.0f32 + 25.0f32, 64.0f32, 904.0f32], 31i32, 56i32, 0i64) {
+    assert recenter_chunk_view([504.0f32 + 5.0f32, 64.0f32, 904.0f32 + 7.0f32], 31i32, 56i32, 0i64, 0.0f32, 0.0f32).is_none()
+    match recenter_chunk_view([504.0f32 + 25.0f32, 64.0f32, 904.0f32], 31i32, 56i32, 0i64, 0.0f32, 0.0f32) {
         .Some(nc) => assert nc.0 == 33i32 && nc.1 == 56i32,
         .None => assert false,
     }

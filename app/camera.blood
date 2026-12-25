@@ -507,16 +507,60 @@ pub fn recenter_threshold(radius: i64) -> f32 {
     if t < 8.0f32 { 8.0f32 } else { t }
 }
 
-/// Region re-center decision: when the focus point is farther horizontally from the current
-/// region center than `recenter_threshold(radius)` AND its chunk differs from the current
-/// region center chunk, returns the new center chunk `(cx, cz)`. Otherwise `.None`.
-pub fn recenter_chunk(focus: [f32; 3], cur_cx: i32, cur_cz: i32, radius: i64) -> Option<(i32, i32)> {
+priv fn margin_abs(v: f32) -> f32 {
+    if v < 0.0f32 { -v } else { v }
+}
+
+/// Horizontal XZ half-extents (`x`, `z`) of the area the current view can see around the
+/// camera focus (the streaming point), in blocks. Iso is the orthographic frame (`iso_size`
+/// high, `iso_size * aspect` wide); Orbit is the perspective frame projected at the pivot
+/// distance (`distance * tan(fov/2)` half-height); Fly returns zeros (streaming keeps the
+/// plain threshold). `azimuth` is in radians (camera convention, e.g. 0.72 = 41.25 deg) and
+/// `elevation_deg` in degrees. The loaded region is axis-aligned, so the right/up basis
+/// vectors are projected onto world X/Z: `ex = half_w*|sin az| + half_h*sin(el)*|cos az|`,
+/// `ez = half_w*|cos az| + half_h*sin(el)*|sin az|`. Used by `recenter_chunk_view` so wide
+/// Iso/Orbit shots re-center the loaded chunks before their edge enters the frame.
+pub fn camera_view_margin(
+    mode: CameraMode, azimuth: f32, elevation_deg: f32, distance: f32, iso_size: f32,
+    fov_deg: f32, aspect: f32,
+) -> (f32, f32) {
+    if mode is .Fly { return (0.0f32, 0.0f32) }
+    let asp: f32 = if aspect > 0.05f32 { aspect } else { 1.0f32 }
+    let half_h: f32 = if mode is .Iso {
+        if iso_size > 0.0f32 { iso_size * 0.5f32 } else { 0.0f32 }
+    } else {
+        let d: f32 = if distance < 1.0f32 { 1.0f32 } else { distance }
+        d * std.f32.tan(fov_rad_from_deg(fov_deg) * 0.5f32)
+    }
+    let half_w: f32 = half_h * asp
+    let az: f32 = azimuth
+    let el: f32 = deg_rad(elevation_deg)
+    let sa: f32 = margin_abs(std.f32.sin(az))
+    let ca: f32 = margin_abs(std.f32.cos(az))
+    let se: f32 = margin_abs(std.f32.sin(el))
+    let ex: f32 = half_w * sa + half_h * se * ca
+    let ez: f32 = half_w * ca + half_h * se * sa
+    (ex, ez)
+}
+
+/// View-aware region re-center: keeps the active view footprint (`±margin_x`, `±margin_z`
+/// around focus) inside the loaded square (half-extent `radius*16 + 8` blocks from the region
+/// center chunk center) with a 32-block buffer. Re-centers on the focus chunk when the limit
+/// is exceeded and the chunk differs from the current center chunk. With zero margins this
+/// reduces to the plain `radius*16 - 24` (floor 8) per-axis threshold (`recenter_threshold`).
+pub fn recenter_chunk_view(
+    focus: [f32; 3], cur_cx: i32, cur_cz: i32, radius: i64, margin_x: f32, margin_z: f32,
+) -> Option<(i32, i32)> {
     let cxw: f32 = (cur_cx * 16i32 + 8i32).to_f32()
     let czw: f32 = (cur_cz * 16i32 + 8i32).to_f32()
-    let dx: f32 = focus[0u64] - cxw
-    let dz: f32 = focus[2u64] - czw
     let th: f32 = recenter_threshold(radius)
-    if dx * dx + dz * dz <= th * th { return .None }
+    let allow_x0: f32 = th - margin_abs(margin_x)
+    let allow_z0: f32 = th - margin_abs(margin_z)
+    let allow_x: f32 = if allow_x0 < 8.0f32 { 8.0f32 } else { allow_x0 }
+    let allow_z: f32 = if allow_z0 < 8.0f32 { 8.0f32 } else { allow_z0 }
+    let dx: f32 = margin_abs(focus[0u64] - cxw)
+    let dz: f32 = margin_abs(focus[2u64] - czw)
+    if dx <= allow_x && dz <= allow_z { return .None }
     let ncx: i32 = floor_div16(floor_to_i32(focus[0u64].to_f64()))
     let ncz: i32 = floor_div16(floor_to_i32(focus[2u64].to_f64()))
     if ncx == cur_cx && ncz == cur_cz { return .None }

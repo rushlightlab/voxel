@@ -412,8 +412,10 @@ priv fn usage() -> str {
     s.push("            Ctrl+Shift+F cycle Find-a-shot candidates, Find a shot chip click = next shot,\n")
     s.push("            Esc release mouse / cancel a Materials pick; Studio: wheel over the panel scrolls,\n")
     s.push("            double-click a slider resets; Studio -> Materials (M) edits material rules live\n")
-    s.push("  world streaming: the region (radius chunks) reloads around the camera focus when it\n")
-    s.push("            moves past (radius*16 - 24) blocks from the region center chunk\n")
+    s.push("  world streaming: the region (radius chunks, 2r+1 square around the camera focus) reloads\n")
+    s.push("            around the focus chunk when the view (wide Iso/Orbit frame included) would\n")
+    s.push("            reach the loaded edge; --center/--center-chunk pick the initial region,\n")
+    s.push("            Studio World -> Reload region re-centers on the current focus, minimap click moves it\n")
     s.push("  world picker: click the top-bar world chip (Quick or Studio) or Studio -> World\n")
     s.push("            'Open world…' to pick another folder and load it live; home screen 'Open .mcworld…'\n")
     s.push("            picks a Bedrock .mcworld file; drop a world folder/.mcworld on the window;\n")
@@ -6719,7 +6721,15 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                     floor_div16(floor_to_i32(focus[2u64].to_f64())),
                 ))
             } else {
-                recenter_chunk(focus, region_cx, region_cz, radius)
+                // View-aware re-center: a wide Iso (or zoomed-out Orbit) frame reaches far past
+                // the pivot, so keep its horizontal footprint + buffer inside the loaded square
+                // instead of only the old radius*16-24 focus threshold (which left as little as
+                // 32 blocks of margin and cut the region edge into wide shots).
+                let aspect: f32 = if cur_h > 0u32 { cur_w.to_f32() / cur_h.to_f32() } else { 1.0f32 }
+                let (vmx, vmz) = camera_view_margin(
+                    q.camera_mode, q.azimuth, q.elevation_deg, q.distance, q.iso_size, q.fov_deg, aspect,
+                )
+                recenter_chunk_view(focus, region_cx, region_cz, radius, vmx, vmz)
             }
             let target_radius: i64 = if radius_changed { want_radius } else { radius }
             match reload_to {

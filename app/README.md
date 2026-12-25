@@ -131,10 +131,20 @@ Per-chunk draw entries prebuild model matrix + conservative AABB (chunk origin 1
 `MeshBuffers.min_y..max_y` / `trans_min_y..trans_max_y` block Y) at load/remesh; the live
 camera/shadow frustums, still camera frustums and translucent sort order are cached/invalidated
 by region revision + eye (+ pivot Y / lights state), so lights and translucent sorting skip
-unchanged frames. Streaming reloads the square `radius` when horizontal distance to the center
-exceeds `radius*16 - 24` (floor 8) and the chunk changes; changing the persisted radius (Studio
-Camera -> View distance, 1..16 chunks default 4; or `--radius`) reloads around the focus chunk at
-the new radius (deferred until the slider drag ends); rule/clip changes remesh without
+unchanged frames. The loaded region is the (2r+1) x (2r+1) chunk square around the camera focus
+chunk (Fly position, else Orbit/Iso pivot; startup pivot = spawn/player or `--center` /
+`--center-chunk`), NOT fixed at 0,0. Streaming re-centers on the focus chunk whenever the active
+view footprint would reach the loaded edge: `camera_view_margin` projects the Iso ortho frame
+(`iso_size` x `iso_size*aspect`) or Orbit perspective frame (`distance*tan(fov/2)`) onto world
+X/Z, and `recenter_chunk_view` keeps that footprint + a 32-block buffer inside the square
+(half-extent `radius*16 + 8` from the region chunk center); Fly margin is zero, which reduces to
+the old `radius*16 - 24` (floor 8) threshold. Wide Iso zoom-outs and panning therefore reload
+before the chunk boundary enters the frame (the focused chunk center stays within 8 blocks of the
+region center, so Iso up to 200 blocks high fits at radius 16). Changing the persisted radius
+(Studio Camera -> View distance, 1..16 chunks default 4; or `--radius`) reloads around the focus
+chunk at the new radius (deferred until the slider drag ends); Studio World -> Reload region
+force-reloads around the current focus chunk; minimap click/drag moves the focus and streams;
+rule/clip changes remesh without
 re-decode, and a remesh whose bake fingerprint (`extra_material_textures` order) is unchanged
 keeps the baked mesh table + GPU texture array (clip-only or class/tint/light rule edits only
 re-scan, re-mesh and re-upload meshes). Live switch: `prepare_world` -> `commit_world`
