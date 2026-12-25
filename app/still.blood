@@ -1,4 +1,4 @@
-/// `app.still`: still-render composition and export for the Quick mode "Render 4K" button, F9
+/// `app.still`: still-render composition and export for the Quick mode "Render" button, F9
 /// and the CLI `--render` path. Pure layout/naming/projection helpers live here so they are
 /// unit-tested without a GPU; `build_still_overlay` emits the overlay-only `gpu.UiBatch`
 /// (frame guide, credits text, placeholder mark) and the logo image quads, and

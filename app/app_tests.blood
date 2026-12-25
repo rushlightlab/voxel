@@ -3394,6 +3394,28 @@ test "recipes: apply_recipe sets look/filter/fx/aspect/template/camera/fov/DOF a
     assert !recipe_active(q, 1u64)
 }
 
+test "recipes from Fly frame around the current view instead of a stale pivot" {
+    let q = QuickState.new()
+    q.pivot_base_y = 70.0f32
+    q.set_camera_mode(CameraMode.Fly)
+    q.fly_pos = [100.0f32, 80.0f32, 200.0f32]
+    q.fly_yaw = 0.0f32
+    q.fly_pitch = 0.0f32
+    q.pivot = [0.0f32, 70.0f32, 0.0f32]
+    q.apply_recipe(0u64) // Diorama Card: distance 68 -> look-ahead clamp(27.2, 16, 36) = 27.2
+    assert q.camera_mode is .Orbit
+    assert near(q.pivot[0u64], 127.2f32) && near(q.pivot[1u64], 80.0f32) && near(q.pivot[2u64], 200.0f32)
+    assert q.clip_enabled && q.clip_center_on_pivot
+    // The old Fly pose stays intact (no snap back to an orbit around the stale origin pivot).
+    assert near(q.fly_pos[0u64], 100.0f32) && near(q.fly_pos[1u64], 80.0f32) && near(q.fly_pos[2u64], 200.0f32)
+    // Orbit recipes keep an existing Orbit pivot untouched.
+    let q2 = QuickState.new()
+    q2.pivot = [12.0f32, 64.0f32, -8.0f32]
+    q2.apply_recipe(1u64)
+    assert q2.camera_mode is .Orbit
+    assert near(q2.pivot[0u64], 12.0f32) && near(q2.pivot[2u64], -8.0f32)
+}
+
 test "find a shot: block_is_interesting classifies build blocks vs natural terrain" {
     // Interesting build blocks (true).
     assert block_is_interesting("minecraft:white_concrete")

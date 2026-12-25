@@ -1,5 +1,5 @@
 /// `app.quick_mode`: Quick mode (the default Voxel screen):
-/// slim top bar (mark, wordmark, world chip, look preset chip, Quick/Studio, Render 4K, ⋯),
+/// slim top bar (mark, wordmark, world chip, look preset chip, Quick/Studio, Render, ⋯),
 /// two quiet canvas chips, live frame guide for 1:1 crops, one anchored bottom dock (recipe,
 /// Light slider, filter, aspect, + Effect, Logo) and a 28px status bar. Also owns the
 /// time-of-day/preset light rigs (mapped onto gpu.SceneParams) and the orbit camera state.
@@ -2336,12 +2336,28 @@ pub fn recipe_active(q: QuickState, idx: u64) -> bool {
 
 /// Applies a recipe bundle: resets the look (which clears filter/FX/time/tweaks), then sets the
 /// recipe's filter, FX layer, aspect, still template, time override, orbit framing, FOV and
-/// its DOF/tilt-shift/water/particle/flare tweaks. Does not change the camera mode (a Fly pose
-/// is re-derived from the recipe orbit so the view matches). One-shot bundle: later manual
-/// look/filter edits leave the remaining recipe bits alone.
+/// its DOF/tilt-shift/water/particle/flare tweaks. Framing stays around the current view: in
+/// Fly mode the recipe switches to Orbit with the pivot placed ahead of the camera along its
+/// view ray (so the framing and any diorama clip land where the user was looking, instead of
+/// jumping back to a stale pivot). One-shot bundle: later manual look/filter edits leave the
+/// remaining recipe bits alone.
 pub fn QuickState.apply_recipe(mut q: QuickState, idx: u64) {
     let i: u64 = idx % recipe_count()
     let r = recipe_spec(i)
+    if q.camera_mode is .Fly {
+        // Take over from Fly where the user is looking: pivot ahead along the view ray.
+        let f = fly_forward(q.fly_yaw, q.fly_pitch)
+        let look_ahead: f32 = r.distance * 0.4f32
+        if look_ahead < 16.0f32 { look_ahead = 16.0f32 }
+        if look_ahead > 36.0f32 { look_ahead = 36.0f32 }
+        let ahead: [f32; 3] = [
+            q.fly_pos[0u64] + f[0u64] * look_ahead,
+            q.fly_pos[1u64] + f[1u64] * look_ahead,
+            q.fly_pos[2u64] + f[2u64] * look_ahead,
+        ]
+        q.pivot = clamp_pivot_y(ahead, q.pivot_base_y)
+        q.camera_mode = CameraMode.Orbit
+    }
     q.recipe_idx = i
     q.recipe_applied = true
     q.set_look(r.look_id)
@@ -2407,12 +2423,6 @@ pub fn QuickState.apply_recipe(mut q: QuickState, idx: u64) {
     q.clip_center_on_pivot = true
     q.clip_dirty = true
     q.refresh_clip_label()
-    if q.camera_mode is .Fly {
-        let (pos, yaw, pitch) = fly_from_orbit(q.pivot, q.azimuth, q.elevation_deg, q.distance)
-        q.fly_pos = pos
-        q.fly_yaw = yaw
-        q.fly_pitch = pitch
-    }
     q.settings_rev += 1u64
 }
 
@@ -2947,7 +2957,7 @@ pub struct QuickState {
     pub mouse_x: f32,
     pub mouse_y: f32,
     pub has_mouse: bool,
-    /// Set by the Render 4K button click (and drained by the app loop, which renders the still).
+    /// Set by the Render button click (and drained by the app loop, which renders the still).
     pub render_requested: bool,
     /// Transient status-bar toast for the latest still save (text, ok/error color, seconds left).
     pub toast_text: str,
@@ -3478,7 +3488,7 @@ pub fn QuickState.toast_visible(q: QuickState) -> bool {
     q.toast_secs > 0.0f32 && q.toast_text.len() > 0u64
 }
 
-/// Drains the Render 4K click request (true once per click).
+/// Drains the Render click request (true once per click).
 pub fn QuickState.take_render_request(mut q: QuickState) -> bool {
     let was: bool = q.render_requested
     q.render_requested = false
@@ -4030,7 +4040,7 @@ pub fn look_chip_label(q: QuickState) -> str {
 // Interaction (events + per-frame tick)
 // ---------------------------------------------------------------------------
 
-/// Requests one in-app still (Render 4K / Render still / F9): press flash + render flag drained
+/// Requests one in-app still (Render / Render still / F9): press flash + render flag drained
 /// by the app loop after the frame.
 pub fn QuickState.request_render(mut q: QuickState) {
     q.render_flash = 0.45f32
@@ -4425,7 +4435,7 @@ pub fn draw_frame_guide(
 }
 
 /// Top bar (48 px, surface1 + bottom hairline): mark, wordmark, world chip, look chip,
-/// Quick | Studio switch (active item = q.studio), Render 4K primary button, overflow glyph.
+/// Quick | Studio switch (active item = q.studio), Render primary button, overflow glyph.
 pub fn draw_topbar(
     app: gpu.App, th: Theme, mut b: gpu.UiBatch, q: QuickState, lo: QuickLayout,
 ) needs { std.mem.Arena, gpu.Vx } {
@@ -4443,10 +4453,10 @@ pub fn draw_topbar(
     let look_lbl: str = look_chip_label(q)
     chip(app, th, mut b, lo.look_chip.x, lo.look_chip.y, lo.look_chip.w, lo.look_chip.h, look_lbl, ChipState { hovered: hovered(q, lo.look_chip), active: true })
 
-    // Quick / Studio plain text switch, Render 4K primary button, overflow.
+    // Quick / Studio plain text switch, Render primary button, overflow.
     plain_text_toggle(app, th, mut b, lo.quick_toggle.x, lo.quick_toggle.y, lo.quick_toggle.w, lo.quick_toggle.h, "Quick", ToggleState { hovered: hovered(q, lo.quick_toggle), active: !q.studio })
     plain_text_toggle(app, th, mut b, lo.studio_toggle.x, lo.studio_toggle.y, lo.studio_toggle.w, lo.studio_toggle.h, "Studio", ToggleState { hovered: hovered(q, lo.studio_toggle), active: q.studio })
-    primary_button(app, th, mut b, lo.render_btn.x, lo.render_btn.y, lo.render_btn.w, lo.render_btn.h, "Render 4K", PressState { hovered: hovered(q, lo.render_btn), pressed: q.render_flash > 0.0f32 })
+    primary_button(app, th, mut b, lo.render_btn.x, lo.render_btn.y, lo.render_btn.w, lo.render_btn.h, "Render", PressState { hovered: hovered(q, lo.render_btn), pressed: q.render_flash > 0.0f32 })
     let ov_fg: u32 = if hovered(q, lo.overflow) { th.text1 } else { th.text2 }
     ui_text_centered(app, mut b, lo.overflow.x, lo.overflow.y, lo.overflow.w, lo.overflow.h, "⋯", 15.0f32, gpu.TEXT_MEDIUM, ov_fg)
 }

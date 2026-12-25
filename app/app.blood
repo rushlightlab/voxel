@@ -6175,7 +6175,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                         q.orbit_drag = false
                         q.dragging_slider = false
                     } else if world_mode && vk == KEY_F9 && !repeat {
-                        // F9 renders a still of the current view (same as the Render 4K button).
+                        // F9 renders a still of the current view (same as the Render button).
                         q.render_requested = true
                     }
                 }
@@ -7053,7 +7053,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         frames_done += 1u64
         title_frames += 1u64
 
-        // --- Still render: Render 4K button click / F9 (in-app, toast + Pictures\Voxel) or
+        // --- Still render: Render button click / F9 (in-app, toast + Pictures\Voxel) or
         //     --render (CLI: fixed output path, then exit). Runs offscreen between frames with
         //     the current camera/look/time; overlay = frame guide + credits + logo only. Format
         //     (PNG/JPG/WebP), JPG quality, accumulation samples and the transparent matte come
