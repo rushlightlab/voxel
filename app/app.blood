@@ -6114,6 +6114,10 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         }
         shot_job_dir = render_all_dir_arg.clone()
         shot_job_cli = true
+        // Snapshot the pre-job state so the CLI queue restores it after the last shot (never
+        // leaves the last shot's look/camera/clip in `q` -> settings.json stays untouched).
+        shot_job_snap = shot_from_state(q, "__snapshot__")
+        shot_job_snap_valid = true
     }
     // Camera path animation export (M18): CLI --anim / --video share the in-app queue
     // (`q.anim_active`) and `anim_render_next`; one frame per UI loop iteration so the window
@@ -7383,6 +7387,13 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 let done_line: str = "shots done: ${okn} files in ${done_ms} ms (${shot_job_dir})\n"
                 let _ = write_out(done_line)
                 if shot_job_cli {
+                    if shot_job_snap_valid {
+                        let _sr_ok: bool = shot_apply(mut q, shot_job_snap)
+                        shot_job_snap_valid = false
+                        // Restoring the snapshot bumps settings_rev via shot_apply; treat the
+                        // restored state as already saved so nothing is written on exit.
+                        last_settings_rev = q.settings_rev
+                    }
                     if failn > 0u64 {
                         fail_msg = "shot render failed"
                         exit_code = 5u8
@@ -7628,7 +7639,10 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             }
         }
         // Persist settings.json as soon as a Studio/Quick control changes a persisted setting.
-        if !no_settings && q.settings_rev != last_settings_rev {
+        // Skip while a CLI shot queue is applying shots (its state is temporary; never persist
+        // a rendered shot's look/frame into the user's settings.json).
+        let persist_now: bool = !no_settings && !(shot_job_cli && shot_jobs.len() > 0u64)
+        if persist_now && q.settings_rev != last_settings_rev {
             let snap: AppSettings = q.to_settings()
             let _ = save_app_settings(settings_path, snap)
             last_settings_rev = q.settings_rev
