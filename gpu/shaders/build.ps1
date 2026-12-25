@@ -1,6 +1,7 @@
 # Compiles the Voxel shaders (first_light.hlsl -> native/first_light_dxil.inc, world.hlsl ->
 # native/world_dxil.inc, sky.hlsl -> native/sky_dxil.inc, shadow.hlsl ->
-# native/shadow_dxil.inc, ui2d.hlsl -> native/ui2d_dxil.inc, water.hlsl ->
+# native/shadow_dxil.inc, ui2d.hlsl -> native/ui2d_dxil.inc, ui_image.hlsl ->
+# native/ui_image_dxil.inc, water.hlsl ->
 # native/water_dxil.inc, fx.hlsl -> native/fx_dxil.inc, post.hlsl -> native/post_dxil.inc) to
 # signed Shader Model 6.0 DXIL
 # with dxc. The generated .inc files
@@ -100,6 +101,13 @@ $targets = @(
         Specs = @(
             @{ Entry = 'ui2d_vs'; Profile = 'vs_6_0' },
             @{ Entry = 'ui2d_ps'; Profile = 'ps_6_0' }
+        )
+    },
+    @{
+        Src = 'ui_image.hlsl'; Inc = 'ui_image_dxil.inc'
+        Specs = @(
+            @{ Entry = 'ui_image_vs'; Profile = 'vs_6_0' },
+            @{ Entry = 'ui_image_ps'; Profile = 'ps_6_0' }
         )
     },
     @{

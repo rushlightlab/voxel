@@ -9,6 +9,7 @@
 #include "sky_dxil.inc"
 #include "shadow_dxil.inc"
 #include "ui2d_dxil.inc"
+#include "ui_image_dxil.inc"
 #include "water_dxil.inc"
 #include "fx_dxil.inc"
 #include "post_dxil.inc"
@@ -149,12 +150,13 @@ _Static_assert(VX_RTV_GODRAY_SLOT == VX_SWAPCHAIN_BUFFERS + 6u, "god-ray RTV slo
 _Static_assert(VX_RTV_LDR_SLOT == VX_SWAPCHAIN_BUFFERS + 7u, "LDR RTV slot follows the god-ray slot");
 _Static_assert(VX_RTV_LDR_STYLED_SLOT == VX_SWAPCHAIN_BUFFERS + 8u, "styled LDR RTV slot follows the LDR slot");
 _Static_assert(VX_RTV_LDR_STYLED_UNORM_SLOT == VX_SWAPCHAIN_BUFFERS + 9u, "custom-card UNORM RTV follows the styled LDR slot");
-_Static_assert(VX_SRV_UI_IMAGE_SLOT + 1u == VX_SRV_GODRAY_SLOT, "god-ray SRV slot follows the still image slot");
+_Static_assert(VX_SRV_STILL_IMAGE_SLOT + 1u == VX_SRV_GODRAY_SLOT, "god-ray SRV slot follows the still image slot");
 _Static_assert(VX_SRV_GODRAY_SLOT + 1u == VX_SRV_LDR_COLOR_SLOT, "LDR SRV slot follows the god-ray slot");
 _Static_assert(VX_SRV_LDR_COLOR_SLOT + 1u == VX_SRV_LDR_STYLED_SLOT, "styled LDR SRV slot follows the LDR slot");
 _Static_assert(VX_SRV_LDR_STYLED_SLOT + 1u == VX_SRV_LUT_SLOT, "LUT SRV slot follows the styled LDR slot");
 _Static_assert(VX_SRV_LUT_SLOT + 1u == VX_SRV_OVERLAY_SLOT, "overlay image SRV slot follows the LUT slot");
-_Static_assert(VX_SRV_OVERLAY_SLOT + 1u == VX_SRV_HEAP_CAP, "SRV heap ends with the overlay image slot");
+_Static_assert(VX_SRV_OVERLAY_SLOT + 1u == VX_SRV_UI_IMAGE_SLOT, "live UI image SRV slot follows the overlay slot");
+_Static_assert(VX_SRV_UI_IMAGE_SLOT + 1u == VX_SRV_HEAP_CAP, "SRV heap ends with the live UI image slot");
 
 static uint32_t overlay_rtv_slot(VxApp *a);
 static void ui_upload_dirty_atlas(VxApp *a);
@@ -170,6 +172,7 @@ static bool upload_begin(VxApp *a);
 static bool upload_end(VxApp *a);
 static bool lut_make_dummy(VxApp *a);
 static bool overlay_make_dummy(VxApp *a);
+static bool ui_image_make_dummy(VxApp *a);
 static void barrier_transition(ID3D12GraphicsCommandList *cmd, ID3D12Resource *res, D3D12_RESOURCE_STATES before,
                                D3D12_RESOURCE_STATES after);
 
@@ -1395,6 +1398,126 @@ static bool create_ui_pipeline(VxApp *a) {
         vx_log("ui CreateGraphicsPipelineState failed (0x%08lX)", (unsigned long)hr);
         COM_RELEASE(a->ui_pso);
         COM_RELEASE(a->ui_root_sig);
+        return false;
+    }
+    return true;
+}
+
+// Live 2D UI image PSO: one textured pixel-space quad generated from SV_VertexID (6 triangle-list
+// vertices, no vertex buffer / input layout). Root constants b0 = 8 dwords (rect x, y, w, h;
+// opacity, viewport_w, viewport_h, unused), descriptor table t0 = live UI image SRV (slot 79),
+// static linear clamp sampler s0. Same premultiplied alpha blend (ONE / INV_SRC_ALPHA),
+// rasterizer and depth-off state as the UI PSO; sRGB RTV (B8G8R8A8_UNORM_SRGB).
+static bool create_ui_image_pipeline(VxApp *a) {
+    D3D12_ROOT_PARAMETER params[2];
+    memset(params, 0, sizeof(params));
+    params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    params[0].Constants.ShaderRegister = 0u;
+    params[0].Constants.RegisterSpace = 0u;
+    params[0].Constants.Num32BitValues = 8u;
+    params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+
+    D3D12_DESCRIPTOR_RANGE range;
+    memset(&range, 0, sizeof(range));
+    range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+    range.NumDescriptors = 1u;
+    range.BaseShaderRegister = 0u; // t0
+    range.RegisterSpace = 0u;
+    range.OffsetInDescriptorsFromTableStart = 0u;
+    params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    params[1].DescriptorTable.NumDescriptorRanges = 1u;
+    params[1].DescriptorTable.pDescriptorRanges = &range;
+    params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+
+    D3D12_STATIC_SAMPLER_DESC smp;
+    memset(&smp, 0, sizeof(smp));
+    smp.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+    smp.AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    smp.AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    smp.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    smp.MipLODBias = 0.0f;
+    smp.MaxAnisotropy = 1u;
+    smp.ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
+    smp.BorderColor = D3D12_STATIC_BORDER_COLOR_TRANSPARENT_BLACK;
+    smp.MinLOD = 0.0f;
+    smp.MaxLOD = D3D12_FLOAT32_MAX;
+    smp.ShaderRegister = 0u;
+    smp.RegisterSpace = 0u;
+    smp.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+
+    D3D12_ROOT_SIGNATURE_DESC rsd;
+    memset(&rsd, 0, sizeof(rsd));
+    rsd.NumParameters = 2u;
+    rsd.pParameters = params;
+    rsd.NumStaticSamplers = 1u;
+    rsd.pStaticSamplers = &smp;
+    rsd.Flags = D3D12_ROOT_SIGNATURE_FLAG_NONE;
+
+    ID3DBlob *sig = NULL;
+    ID3DBlob *err = NULL;
+    HRESULT hr = D3D12SerializeRootSignature(&rsd, D3D_ROOT_SIGNATURE_VERSION_1_0, &sig, &err);
+    if (FAILED(hr) || !sig) {
+        vx_log("ui image root signature serialize failed (0x%08lX): %s", (unsigned long)hr,
+               (err && ID3D10Blob_GetBufferPointer(err)) ? (const char *)ID3D10Blob_GetBufferPointer(err) : "");
+        COM_RELEASE(err);
+        return false;
+    }
+    COM_RELEASE(err);
+    hr = ID3D12Device_CreateRootSignature(a->device, 0u, ID3D10Blob_GetBufferPointer(sig),
+                                          ID3D10Blob_GetBufferSize(sig), &IID_ID3D12RootSignature,
+                                          (void **)&a->ui_image_root_sig);
+    COM_RELEASE(sig);
+    if (FAILED(hr) || !a->ui_image_root_sig) {
+        vx_log("ui image CreateRootSignature failed (0x%08lX)", (unsigned long)hr);
+        COM_RELEASE(a->ui_image_root_sig);
+        return false;
+    }
+
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC d;
+    memset(&d, 0, sizeof(d));
+    d.pRootSignature = a->ui_image_root_sig;
+    d.VS.pShaderBytecode = vx_dxil_ui_image_vs;
+    d.VS.BytecodeLength = sizeof(vx_dxil_ui_image_vs);
+    d.PS.pShaderBytecode = vx_dxil_ui_image_ps;
+    d.PS.BytecodeLength = sizeof(vx_dxil_ui_image_ps);
+    d.InputLayout.pInputElementDescs = NULL;
+    d.InputLayout.NumElements = 0u;
+    d.BlendState.AlphaToCoverageEnable = FALSE;
+    d.BlendState.IndependentBlendEnable = FALSE;
+    d.BlendState.RenderTarget[0].BlendEnable = TRUE;
+    d.BlendState.RenderTarget[0].LogicOpEnable = FALSE;
+    d.BlendState.RenderTarget[0].SrcBlend = D3D12_BLEND_ONE; // PS outputs premultiplied alpha
+    d.BlendState.RenderTarget[0].DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
+    d.BlendState.RenderTarget[0].BlendOp = D3D12_BLEND_OP_ADD;
+    d.BlendState.RenderTarget[0].SrcBlendAlpha = D3D12_BLEND_ONE;
+    d.BlendState.RenderTarget[0].DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
+    d.BlendState.RenderTarget[0].BlendOpAlpha = D3D12_BLEND_OP_ADD;
+    d.BlendState.RenderTarget[0].LogicOp = D3D12_LOGIC_OP_NOOP;
+    d.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+    d.SampleMask = UINT_MAX;
+    d.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+    d.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+    d.RasterizerState.FrontCounterClockwise = FALSE;
+    d.RasterizerState.DepthClipEnable = FALSE;
+    d.RasterizerState.MultisampleEnable = FALSE;
+    d.RasterizerState.AntialiasedLineEnable = FALSE;
+    d.DepthStencilState.DepthEnable = FALSE;
+    d.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+    d.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS;
+    d.DepthStencilState.StencilEnable = FALSE;
+    d.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    d.NumRenderTargets = 1u;
+    d.RTVFormats[0] = DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+    d.DSVFormat = DXGI_FORMAT_UNKNOWN;
+    d.SampleDesc.Count = 1u;
+    d.SampleDesc.Quality = 0u;
+
+    hr = ID3D12Device_CreateGraphicsPipelineState(a->device, &d, &IID_ID3D12PipelineState,
+                                                  (void **)&a->ui_image_pso);
+    if (FAILED(hr) || !a->ui_image_pso) {
+        vx_log("ui image CreateGraphicsPipelineState failed (0x%08lX)", (unsigned long)hr);
+        COM_RELEASE(a->ui_image_pso);
+        COM_RELEASE(a->ui_image_root_sig);
         return false;
     }
     return true;
@@ -2781,6 +2904,8 @@ static bool init_gpu(VxApp *a, int32_t adapter_index, uint32_t flags) {
     if (a->srv_heap && !lut_make_dummy(a)) vx_log("dummy LUT upload failed; %s", g_last_error);
     // Initial overlay image binding: 1x1 transparent dummy at SRV slot 78 (post composite t6).
     if (a->srv_heap && !overlay_make_dummy(a)) vx_log("dummy overlay upload failed; %s", g_last_error);
+    // Initial live UI image binding: 1x1 transparent dummy at SRV slot 79 (ui_image PSO t0).
+    if (a->srv_heap && !ui_image_make_dummy(a)) vx_log("dummy UI image upload failed; %s", g_last_error);
 
     if (create_ui_pipeline(a) && create_ui_resources(a)) {
         a->has_ui = true;
@@ -2789,6 +2914,14 @@ static bool init_gpu(VxApp *a, int32_t adapter_index, uint32_t flags) {
         COM_RELEASE(a->ui_root_sig);
         a->has_ui = false;
         vx_log("UI pipeline unavailable; 2D UI draws are disabled");
+    }
+    if (create_ui_image_pipeline(a)) {
+        a->has_ui_image = true;
+    } else {
+        COM_RELEASE(a->ui_image_pso);
+        COM_RELEASE(a->ui_image_root_sig);
+        a->has_ui_image = false;
+        vx_log("UI image pipeline unavailable; live 2D UI image draws are disabled");
     }
 
     // Per-frame scene constants: mapped UPLOAD-heap buffer, one 256-byte slot per back buffer.
@@ -4195,6 +4328,151 @@ bool vx_clear_overlay_image(uint64_t handle) {
     return overlay_make_dummy(a);
 }
 
+// ---------------------------------------------------------------------------
+// Live 2D UI image (SRV slot 79, ui_image PSO t0): RGBA8 UNORM, raw display bytes, straight alpha
+// ---------------------------------------------------------------------------
+
+static void create_ui_image_srv(VxApp *a, ID3D12Resource *res) {
+    if (!a || !a->device || !a->srv_heap || !res) return;
+    D3D12_SHADER_RESOURCE_VIEW_DESC srv;
+    memset(&srv, 0, sizeof(srv));
+    srv.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    srv.Texture2D.MostDetailedMip = 0u;
+    srv.Texture2D.MipLevels = 1u;
+    srv.Texture2D.PlaneSlice = 0u;
+    srv.Texture2D.ResourceMinLODClamp = 0.0f;
+    ID3D12Device_CreateShaderResourceView(a->device, res, &srv, srv_cpu_handle(a, VX_SRV_UI_IMAGE_SLOT));
+}
+
+// Creates a `w` x `h` R8G8B8A8_UNORM texture (raw display bytes, straight alpha), stages `rgba`
+// (tightly packed, top-down) through a 256-byte-row-pitch UPLOAD buffer, copies on the upload
+// command list, transitions to PIXEL_SHADER_RESOURCE, rebinds SRV slot 79 and releases the
+// previous UI image texture. On any failure the previous image stays bound.
+static bool ui_image_upload_raw(VxApp *a, uint32_t w, uint32_t h, const uint8_t *rgba) {
+    if (!a || !a->device || !a->srv_heap || w == 0u || h == 0u || !rgba) {
+        vx_set_error("vx_set_ui_image: invalid app handle or texture size");
+        return false;
+    }
+    uint64_t row = align_up_u64((uint64_t)w * 4u, 256u);
+    uint64_t total = row * (uint64_t)h;
+    ID3D12Resource *staging = create_buffer_resource(a->device, D3D12_HEAP_TYPE_UPLOAD,
+                                                     D3D12_RESOURCE_STATE_GENERIC_READ, total);
+    if (!staging) {
+        vx_set_error("vx_set_ui_image: staging buffer allocation failed");
+        return false;
+    }
+    void *mapped = NULL;
+    if (FAILED(ID3D12Resource_Map(staging, 0u, NULL, &mapped)) || !mapped) {
+        vx_set_error("vx_set_ui_image: Map(staging) failed");
+        COM_RELEASE(staging);
+        return false;
+    }
+    for (uint32_t y = 0u; y < h; y++) {
+        memcpy((uint8_t *)mapped + (size_t)y * (size_t)row, rgba + (size_t)y * (size_t)w * 4u,
+               (size_t)w * 4u);
+    }
+    ID3D12Resource_Unmap(staging, 0u, NULL);
+
+    D3D12_HEAP_PROPERTIES hp;
+    memset(&hp, 0, sizeof(hp));
+    hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+    hp.CreationNodeMask = 1u;
+    hp.VisibleNodeMask = 1u;
+    D3D12_RESOURCE_DESC td;
+    memset(&td, 0, sizeof(td));
+    td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    td.Width = w;
+    td.Height = h;
+    td.DepthOrArraySize = 1u;
+    td.MipLevels = 1u;
+    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    td.SampleDesc.Count = 1u;
+    td.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+    td.Flags = D3D12_RESOURCE_FLAG_NONE;
+    ID3D12Resource *res = NULL;
+    HRESULT hr = ID3D12Device_CreateCommittedResource(a->device, &hp, D3D12_HEAP_FLAG_NONE, &td,
+                                                      D3D12_RESOURCE_STATE_COPY_DEST, NULL,
+                                                      &IID_ID3D12Resource, (void **)&res);
+    if (FAILED(hr) || !res) {
+        vx_set_error("vx_set_ui_image: CreateCommittedResource failed (0x%08lX)", (unsigned long)hr);
+        COM_RELEASE(res);
+        COM_RELEASE(staging);
+        return false;
+    }
+    if (!upload_begin(a)) {
+        COM_RELEASE(res);
+        COM_RELEASE(staging);
+        return false;
+    }
+    D3D12_TEXTURE_COPY_LOCATION src;
+    memset(&src, 0, sizeof(src));
+    src.pResource = staging;
+    src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    src.PlacedFootprint.Offset = 0u;
+    src.PlacedFootprint.Footprint.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    src.PlacedFootprint.Footprint.Width = w;
+    src.PlacedFootprint.Footprint.Height = h;
+    src.PlacedFootprint.Footprint.Depth = 1u;
+    src.PlacedFootprint.Footprint.RowPitch = (UINT)row;
+    D3D12_TEXTURE_COPY_LOCATION dst;
+    memset(&dst, 0, sizeof(dst));
+    dst.pResource = res;
+    dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    dst.SubresourceIndex = 0u;
+    ID3D12GraphicsCommandList_CopyTextureRegion(a->upload_cmd, &dst, 0u, 0u, 0u, &src, NULL);
+    barrier_transition(a->upload_cmd, res, D3D12_RESOURCE_STATE_COPY_DEST,
+                       D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    bool ok = upload_end(a);
+    COM_RELEASE(staging);
+    if (!ok) {
+        COM_RELEASE(res);
+        return false;
+    }
+    ID3D12Resource *old = a->ui_image_tex;
+    a->ui_image_tex = res;
+    create_ui_image_srv(a, res);
+    COM_RELEASE(old);
+    return true;
+}
+
+// Uploads the 1x1 fully transparent dummy UI image used as the initial SRV 79 binding (t0 is
+// always bound; premultiplied source 0 leaves the destination unchanged).
+static bool ui_image_make_dummy(VxApp *a) {
+    const uint8_t clear[4] = { 0u, 0u, 0u, 0u };
+    return ui_image_upload_raw(a, 1u, 1u, clear);
+}
+
+bool vx_set_ui_image(uint64_t handle, const uint8_t *rgba, size_t rgba_len, uint32_t w, uint32_t h) {
+    g_last_error[0] = '\0';
+    VxApp *a = app_from_handle(handle);
+    if (!a || !a->device) {
+        vx_set_error("vx_set_ui_image: invalid app handle");
+        return false;
+    }
+    if (a->in_frame) {
+        vx_set_error("vx_set_ui_image: must be called between frames");
+        return false;
+    }
+    if (a->upload_batching) {
+        vx_set_error("vx_set_ui_image: cannot upload while an upload batch is open");
+        return false;
+    }
+    if (w == 0u || h == 0u || w > VX_UI_IMAGE_MAX_EDGE || h > VX_UI_IMAGE_MAX_EDGE) {
+        vx_set_error("vx_set_ui_image: texture size %ux%u out of range (1..%u per side)", w, h,
+                     (unsigned)VX_UI_IMAGE_MAX_EDGE);
+        return false;
+    }
+    uint64_t need = (uint64_t)w * (uint64_t)h * 4u;
+    if (!rgba || (uint64_t)rgba_len != need) {
+        vx_set_error("vx_set_ui_image: rgba buffer must be exactly %llu bytes (w*h*4)",
+                     (unsigned long long)need);
+        return false;
+    }
+    return ui_image_upload_raw(a, w, h, rgba);
+}
+
 // Custom effect-card root signature (created lazily on the first register): root constants b0 =
 // 24 DWORDs (6 float4: g_res, g_time_amt, g_p0, g_p1, g_col, g_extra), one 1-SRV descriptor
 // table t0 (pixel visibility: the graded LDR intermediate) and one static linear clamp sampler
@@ -4428,6 +4706,7 @@ static void release_app(VxApp *a) {
     COM_RELEASE(a->custom_root_sig);
     COM_RELEASE(a->lut_tex);
     COM_RELEASE(a->overlay_tex);
+    COM_RELEASE(a->ui_image_tex);
     COM_RELEASE(a->sky_pso);
     COM_RELEASE(a->sky_root_sig);
     COM_RELEASE(a->shadow_pso);
@@ -4464,6 +4743,8 @@ static void release_app(VxApp *a) {
     COM_RELEASE(a->ui_ib);
     COM_RELEASE(a->ui_pso);
     COM_RELEASE(a->ui_root_sig);
+    COM_RELEASE(a->ui_image_pso);
+    COM_RELEASE(a->ui_image_root_sig);
     COM_RELEASE(a->srv_heap);
     COM_RELEASE(a->rtv_heap);
     COM_RELEASE(a->swapchain);
@@ -6063,7 +6344,7 @@ static void ui_upload_dirty_atlas(VxApp *a) {
 // Copies one UI vertex batch into `ring_slot` of the mapped vertex ring and draws it with the
 // UI PSO on the currently bound overlay RTV (viewport = a->width x a->height, so still renders
 // use the still size), sampling SRV heap slot `srv_slot`: VX_SRV_UI_SLOT = the glyph/fill atlas,
-// VX_SRV_UI_IMAGE_SLOT = a still's logo image (full 0..1 UV, sRGB texture).
+// VX_SRV_STILL_IMAGE_SLOT = a still's logo image (full 0..1 UV, sRGB texture).
 static bool ui_draw_batch(VxApp *a, uint32_t ring_slot, const VxUiVertex *verts, size_t vertex_count,
                           uint32_t srv_slot) {
     if (!a || !a->cmd || !a->ui_pso || !a->ui_root_sig || !a->ui_vb || !a->ui_ib || !a->ui_vb_mapped) return false;
@@ -6152,6 +6433,50 @@ bool vx_ui_draw(uint64_t handle, const VxUiVertex *verts, size_t vertex_count) {
     return true;
 }
 
+bool vx_ui_image_draw(uint64_t handle, float x, float y, float w, float h, float opacity) {
+    g_last_error[0] = '\0';
+    VxApp *a = app_from_handle(handle);
+    if (!a || !a->in_frame || !a->cmd || a->still_active) {
+        vx_set_error("vx_ui_image_draw: no frame is open");
+        return false;
+    }
+    // Empty / non-finite rect: nothing to draw (success, no pass change).
+    if (!isfinite(x) || !isfinite(y) || !isfinite(w) || !isfinite(h) || !(w > 0.0f) || !(h > 0.0f)) {
+        return true;
+    }
+    if (!(opacity > 0.0f)) return true; // opacity <= 0 (or NaN): nothing to draw
+    if (opacity > 1.0f) opacity = 1.0f;
+    // Missing pipeline / texture: draw nothing gracefully (the dummy makes this a no-op normally).
+    if (!a->has_ui_image || !a->ui_image_pso || !a->ui_image_root_sig || !a->ui_image_tex || !a->srv_heap) {
+        return true;
+    }
+    // UI images draw on the swapchain overlay pass (after post); a still-open scene finishes first.
+    if (a->scene_active || a->scene_pass_started) finish_scene(a);
+    if (!begin_overlay_pass(a, true)) return false;
+    ID3D12GraphicsCommandList *cmd = a->cmd;
+    set_viewport(a, a->width, a->height);
+    a->world_bound_mode = 0u; // ui_image PSO/root signature switch
+    ID3D12GraphicsCommandList_SetPipelineState(cmd, a->ui_image_pso);
+    ID3D12GraphicsCommandList_SetGraphicsRootSignature(cmd, a->ui_image_root_sig);
+    ID3D12DescriptorHeap *heaps[1] = { a->srv_heap };
+    ID3D12GraphicsCommandList_SetDescriptorHeaps(cmd, 1u, heaps);
+    float rc[8];
+    rc[0] = x;
+    rc[1] = y;
+    rc[2] = w;
+    rc[3] = h;
+    rc[4] = opacity;
+    rc[5] = (float)(a->width > 0u ? a->width : 1u);
+    rc[6] = (float)(a->height > 0u ? a->height : 1u);
+    rc[7] = 0.0f;
+    ID3D12GraphicsCommandList_SetGraphicsRoot32BitConstants(cmd, 0u, 8u, rc, 0u);
+    ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(cmd, 1u, srv_gpu_handle(a, VX_SRV_UI_IMAGE_SLOT));
+    ID3D12GraphicsCommandList_IASetPrimitiveTopology(cmd, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ID3D12GraphicsCommandList_DrawInstanced(cmd, 6u, 1u, 0u, 0u);
+    a->frame_drew = true;
+    return true;
+}
+
 // ---------------------------------------------------------------------------
 // Offscreen still renderer (vx_still_render): one complete frame at width x height using the
 // live pass chain, temporary offscreen targets, synchronous readback to tightly packed RGBA8.
@@ -6216,7 +6541,7 @@ static ID3D12Resource *create_still_target(VxApp *a, uint32_t w, uint32_t h) {
 }
 
 // Creates the temporary RGBA8 sRGB logo texture (initial COPY_DEST) and its SRV in
-// VX_SRV_UI_IMAGE_SLOT. Returns NULL on failure (error set).
+// VX_SRV_STILL_IMAGE_SLOT. Returns NULL on failure (error set).
 static ID3D12Resource *create_still_image(VxApp *a, uint32_t w, uint32_t h) {
     D3D12_HEAP_PROPERTIES hp;
     memset(&hp, 0, sizeof(hp));
@@ -6253,7 +6578,7 @@ static ID3D12Resource *create_still_image(VxApp *a, uint32_t w, uint32_t h) {
     srv.Texture2D.MipLevels = 1u;
     srv.Texture2D.PlaneSlice = 0u;
     srv.Texture2D.ResourceMinLODClamp = 0.0f;
-    ID3D12Device_CreateShaderResourceView(a->device, res, &srv, srv_cpu_handle(a, VX_SRV_UI_IMAGE_SLOT));
+    ID3D12Device_CreateShaderResourceView(a->device, res, &srv, srv_cpu_handle(a, VX_SRV_STILL_IMAGE_SLOT));
     return res;
 }
 
@@ -7706,7 +8031,7 @@ uint64_t vx_still_render(uint64_t handle, uint64_t tex_id, uint32_t width, uint3
             }
             if (ok && image_quad_count > 0u) {
                 if (!a->overlay_pass_started ||
-                    !ui_draw_batch(a, 1u, image_quads, image_quad_count, VX_SRV_UI_IMAGE_SLOT)) {
+                    !ui_draw_batch(a, 1u, image_quads, image_quad_count, VX_SRV_STILL_IMAGE_SLOT)) {
                     vx_set_error("vx_still_render: logo image draw failed");
                     ok = false;
                 }

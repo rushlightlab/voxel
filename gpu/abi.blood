@@ -272,6 +272,10 @@ pub extern service Vx {
     // User overlay image: RGBA8 straight alpha, raw sRGB display bytes, SRV 78 -> composite t6.
     fn set_overlay_image(handle: u64, rgba: [u8], w: u32, h: u32) -> bool = "vx_set_overlay_image"
     fn clear_overlay_image(handle: u64) -> bool = "vx_clear_overlay_image"
+    // Live 2D UI image: RGBA8 straight alpha, raw display bytes, SRV 79 -> ui_image PSO t0;
+    // uploaded between frames, drawn as a pixel-space quad inside a frame on the overlay pass.
+    fn ui_image_set(handle: u64, rgba: [u8], w: u32, h: u32) -> bool = "vx_set_ui_image"
+    fn ui_image_draw(handle: u64, x: f32, y: f32, w: f32, h: f32, opacity: f32) -> bool = "vx_ui_image_draw"
     // Shell helpers: open a folder in Explorer; copy PNG file bytes to the clipboard ("PNG" format).
     fn open_folder(path: std.ffi.CStr) -> bool = "vx_open_folder"
     fn clipboard_copy_png(bytes: [u8]) -> bool = "vx_clipboard_copy_png"

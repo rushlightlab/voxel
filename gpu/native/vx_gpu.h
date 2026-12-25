@@ -76,6 +76,8 @@ extern "C" {
 #define VX_MAX_UI_VERTICES 16384u
 // UI atlas edge length in texels (RGBA8 UNORM; white RGB + coverage alpha; (0,0) is opaque white).
 #define VX_UI_ATLAS_DIM 1024u
+// Live 2D UI image: largest width/height accepted by vx_set_ui_image (pixels per side).
+#define VX_UI_IMAGE_MAX_EDGE 2048u
 
 // VxStats.present_mode values.
 #define VX_PRESENT_VSYNC 0u
@@ -603,6 +605,31 @@ uint32_t vx_text_emit_n(uint64_t handle, float x, float y, const char *text_utf8
                         float size_px, uint32_t weight, uint32_t rgba, VxUiVertex *out, uint32_t cap);
 uint64_t vx_text_measure_n(uint64_t handle, const char *text_utf8, size_t text_len, float size_px,
                            uint32_t weight);
+
+/// Uploads the live 2D UI image: `rgba` is `w * h * 4` tightly packed RGBA8 bytes (top-down,
+/// straight alpha) whose raw bytes are display-sRGB colours (an R8G8B8A8_UNORM texture, NOT an
+/// _SRGB format: ui_image.hlsl decodes the bytes to linear before writing the sRGB overlay
+/// target, so the bitmap's bytes land on screen unchanged at opacity 1 / alpha 1). `w`/`h` must
+/// be 1..VX_UI_IMAGE_MAX_EDGE (2048). Replaces the previous image (releases its texture) and
+/// rebinds SRV heap slot 79 (VX_SRV_UI_IMAGE_SLOT). Must be called between frames: rejected
+/// while a frame is open, while an upload batch (vx_upload_begin) is open, or while
+/// vx_still_render is running. Blocks on a fence. Returns false and sets vx_last_error() on bad
+/// input or allocation failure (the previous image stays bound on failure).
+bool vx_set_ui_image(uint64_t handle, const uint8_t *rgba, size_t rgba_len, uint32_t w, uint32_t h);
+
+/// Draws the live UI image as one textured quad in pixel coordinates: top-left `(x, y)`, size
+/// `w` x `h` (physical pixels, origin top-left, +y down, clipped naturally by the viewport).
+/// `w <= 0`, `h <= 0` or a non-finite rect is a no-op returning true; `opacity` is clamped 0..1
+/// (0 or less draws nothing). Samples the full texture (uv 0..1) with a linear clamp sampler and
+/// premultiplied-alpha blend (ONE / INV_SRC_ALPHA), depth off, on the overlay pass on top of
+/// everything drawn so far this frame. Must be called inside a frame between vx_frame_begin and
+/// vx_frame_end (not during vx_still_render); if a scene is still open it is finished first (the
+/// post chain runs), then the quad is recorded immediately. Multiple calls draw in call order and
+/// interleave freely with vx_ui_draw (each call rebinds its PSO/root state). Until an image is
+/// uploaded the 1x1 transparent dummy is sampled (no visible change); a missing UI-image pipeline
+/// or texture is a silent no-op returning true. Returns false on an invalid handle or outside a
+/// frame (no frame open).
+bool vx_ui_image_draw(uint64_t handle, float x, float y, float w, float h, float opacity);
 
 /// Relative mouse mode for drag-look: when `on` is true the cursor is hidden, captured and
 /// clipped/recentered to the client area; mouse movement then accumulates relative deltas

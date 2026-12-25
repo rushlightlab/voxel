@@ -89,6 +89,8 @@ pub const STILL_MAX_EDGE: u32 = 8192u32
 pub const UI_MAX_VERTICES: u32 = 16384u32
 /// Edge length of the UI atlas in texels (VX_UI_ATLAS_DIM).
 pub const UI_ATLAS_DIM: u32 = 1024u32
+/// Largest width/height accepted by `App.set_ui_image` (pixels per side, VX_UI_IMAGE_MAX_EDGE).
+pub const UI_IMAGE_MAX_EDGE: u32 = 2048u32
 /// UV of the center of the opaque white atlas texel (0,0): solid fills sample it.
 pub const UI_WHITE_UV: f32 = 0.00048828125f32
 /// Text weights accepted by `App.text_size` / `App.batch_text` (snap to nearest of the three).
@@ -1580,6 +1582,28 @@ pub fn App.ui_draw(a: App, batch: UiBatch) -> bool needs { Vx } {
     // UiVertex is @repr(C) and matches VxUiVertex byte-for-byte: draw the batch's vertex slice
     // directly (no per-frame scratch Vec, no copy).
     Vx.ui_draw(a.handle, batch.verts.view_of()[0u64..m])
+}
+
+/// Uploads the live 2D UI image: `rgba` is `w * h * 4` tightly packed RGBA8 bytes (top-down,
+/// straight alpha) holding display-sRGB colours (an R8G8B8A8_UNORM texture; the shader decodes
+/// the bytes to linear so they land on screen unchanged at opacity 1). `w`/`h` must be
+/// 1..`UI_IMAGE_MAX_EDGE` (2048). Replaces the previous image and rebinds SRV slot 79. Call
+/// between frames (rejected inside a frame or while an upload batch is open; blocks on a fence).
+/// Returns false on bad input/allocation failure (`gpu.last_error()`); the previous image stays.
+pub fn App.set_ui_image(a: App, rgba: [u8], w: u32, h: u32) -> bool needs { Vx } {
+    Vx.ui_image_set(a.handle, rgba, w, h)
+}
+
+/// Draws the live UI image as one textured quad on the overlay pass on top of everything drawn
+/// so far this frame: top-left `(x, y)`, size `w` x `h` in pixels (top-left origin, +y down,
+/// physical pixels), `opacity` clamped 0..1. Samples the full texture (uv 0..1, linear clamp),
+/// premultiplied alpha blend, depth off. `w <= 0`, `h <= 0`, a non-finite rect or opacity <= 0
+/// is a no-op returning true; no uploaded image samples a 1x1 transparent dummy (no visible
+/// change). Must be called between `frame_begin` and `frame_end` (not during `still_render`); a
+/// still-open scene is finished first. Multiple calls draw in call order and interleave freely
+/// with `App.ui_draw`. Returns false on an invalid handle or outside a frame (`gpu.last_error()`).
+pub fn App.ui_image_draw(a: App, x: f32, y: f32, w: f32, h: f32, opacity: f32) -> bool needs { Vx } {
+    Vx.ui_image_draw(a.handle, x, y, w, h, opacity)
 }
 
 /// Measures one line of text at `size_px` and `weight` (TEXT_REGULAR / TEXT_MEDIUM /

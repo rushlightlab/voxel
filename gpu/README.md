@@ -18,7 +18,7 @@ compiles 0 shaders (custom `.vxshader` cards compile at app level).
 | `native/vx_gpu.c` | DXGI/D3D12 init, targets, pipelines, heaps, tables, uploads, frame loop, still renderer, DXR driver. |
 | `native/vx_text.c` | DirectWrite: Geist 400/500/600 (+ Segoe UI / Symbol), 4 subpixel bins, 1024x1024 RGBA8 atlas, 8192-entry cache. |
 | `native/vx_dwrite.h` | C23 DirectWrite COM vtables + IIDs. |
-| `native/*_dxil.inc` | Checked-in DXIL: `first_light`, `world`, `sky`, `shadow`, `ui2d`, `water`, `fx`, `post`, `pathtrace_resolve`, `pt_denoise`, `pathtrace`. |
+| `native/*_dxil.inc` | Checked-in DXIL: `first_light`, `world`, `sky`, `shadow`, `ui2d`, `ui_image`, `water`, `fx`, `post`, `pathtrace_resolve`, `pt_denoise`, `pathtrace`. |
 | `shaders/build.ps1` | Offline dxc build (`-I gpu/shaders`) -> rewrites all `native/*_dxil.inc`. |
 | `shaders/scene_common.hlsli` | Shared scene shader block: `VX_SCENE_COMMON_CB_FIELDS` (the 34-float4 / 544 B scene cbuffer prefix of `VxSceneGpu`) + `srgb_to_linear`, `mist_hash`, `mist_noise`, `caustic_pattern`, optional `shadow_visibility` (`VX_SHADOW_COMMON`). Included by `world`/`water`/`sky`/`post`. |
 | `shaders/first_light.hlsl` | Fullscreen aurora gradient (demo / home backdrop); `b0` = time, w, h, aspect. |
@@ -29,6 +29,7 @@ compiles 0 shaders (custom `.vxshader` cards compile at app level).
 | `shaders/fx.hlsl` | FX billboards: closed-form sparks/orbs, 52 root dwords, additive HDR, alpha 0. |
 | `shaders/post.hlsl` | `post_vs/custom_vs/bright_ps/down_ps/blur_ps/godray_ps/composite_ps/fxaa_ps/style_ps` (post + finishing chain). Includes `scene_common.hlsli` + the 11-float4 post tail. |
 | `shaders/ui2d.hlsl` | 2D UI batch: pixel -> NDC, sRGB vertex color x texture, premultiplied alpha. |
+| `shaders/ui_image.hlsl` | Live 2D UI image quad (`ui_image_vs/ps`): `SV_VertexID` quad from pixel rect -> NDC, `b0` 8 dwords (rect x,y,w,h + opacity, vp_w, vp_h, pad), `t0` R8G8B8A8_UNORM display bytes, static linear clamp `s0`; PS decodes sRGB -> linear and outputs premultiplied alpha. |
 | `shaders/pathtrace.hlsl` | DXR `lib_6_3`: iterative RayGen path loop + sample batching (payload 72 B, recursion 2), Miss (full primary sky/clouds/mist, cheap indirect sky), fast-path AnyHit (cutout/translucent shadows), ClosestHit hit decode + sample-0 guides, stochastic light NEE, 1/PI-calibrated diffuse, GGX metal bounce, dielectric water/glass. |
 | `shaders/pt_denoise.hlsl` | A-trous denoiser `cs_6_0`: 5x5 B3-spline, 5 passes (steps 1/2/4/8/16), normal/depth/albedo/luma/coverage edge stops, albedo demod/remod. |
 | `shaders/pathtrace_resolve.hlsl` | Resolve VS/PS: accumulated/samples or denoised -> still RGBA16F. |
@@ -48,7 +49,10 @@ compiles 0 shaders (custom `.vxshader` cards compile at app level).
   `R8G8B8A8_UNORM_SRGB`; vertex tint RGB sRGB-encoded, decoded `pow(t, 2.2)`; `SceneParams`
   colors linear HDR; composite writes display-linear to an `_SRGB` RTV (single encode).
 - **UI:** pixel coords, top-left origin, +y down, physical pixels 1:1; `UiVertex.rgba` RGB sRGB,
-  A linear coverage; PS outputs premultiplied alpha.
+  A linear coverage; PS outputs premultiplied alpha. **Live UI image:** RGBA8 straight alpha,
+  raw display-sRGB bytes stored in an `R8G8B8A8_UNORM` (not `_SRGB`) texture; `ui_image_ps`
+  decodes sRGB -> linear before writing the sRGB RTV, so opaque texel bytes appear unchanged on
+  screen at opacity 1 (alpha 0 = transparent, blended in linear space).
 
 ## Resources & formats
 
@@ -78,10 +82,12 @@ Sampler `s0`: 8x anisotropic, WRAP UV / CLAMP W.
 
 ### Targets and slot maps
 
-- **SRV heap 79:** `0` shadow; `1..64` arrays; `65` UI atlas; `66` scene copy; `67` scene depth
+- **SRV heap 80:** `0` shadow; `1..64` arrays; `65` UI atlas; `66` scene copy; `67` scene depth
   (`R32_FLOAT`); `68` HDR scene; `69/70` bloom half A/B; `71/72` bloom quarter A/B; `73` still
-  logo; `74` god rays; `75` LDR intermediate (UNORM); `76` styled LDR (UNORM); `77` LUT strip
-  (1x1 white dummy); `78` overlay image (raw sRGB, 1x1 transparent dummy).
+  logo (`VX_SRV_STILL_IMAGE_SLOT`); `74` god rays; `75` LDR intermediate (UNORM); `76` styled LDR
+  (UNORM); `77` LUT strip (1x1 white dummy); `78` overlay image (raw sRGB, 1x1 transparent
+  dummy); `79` live 2D UI image (`VX_SRV_UI_IMAGE_SLOT`, R8G8B8A8_UNORM, 1x1 transparent dummy
+  until `vx_set_ui_image`).
 - **RTV 13:** `0..2` swapchain; `3` HDR scene; `4..7` bloom ping-pong; `8` still output; `9` god
   rays; `10` LDR intermediate `_SRGB`; `11` styled LDR `_SRGB`; `12` styled LDR UNORM (custom
   cards). **DSV 3:** `0` depth writable, `1` shadow map, `2` depth read-only.
@@ -210,6 +216,23 @@ Gradient-only: `frame_begin -> draw -> frame_end`; no shadow pass forces `shadow
   round(h*64)<<32`; `_n` byte-range variants; `App.batch_text` <= 64 glyphs. Events `CLOSE=1`,
   `RESIZE=2`, `KEY_DOWN=3`, `KEY_UP=4`, `MOUSE_MOVE=5`, `MOUSE_DOWN=6`, `MOUSE_UP=7`, `FOCUS=8`,
   `MOUSE_WHEEL=9`, `CHAR=10`; relative capture; drag-drop; picker hooks.
+  - **Live UI image:** `vx_set_ui_image(handle, rgba, len, w, h)` (between frames; 1..2048 per
+    side, `len == w*h*4`, RGBA8 top-down straight alpha, 256-aligned staging pitch) creates a
+    DEFAULT-heap R8G8B8A8_UNORM texture, copies it on the upload path (blocks on a fence, rejected
+    inside a frame / open upload batch), transitions to PIXEL_SHADER_RESOURCE, rebinds SRV 79 and
+    releases the old texture (on failure the previous image stays bound). Init uploads a 1x1
+    transparent dummy. `vx_ui_image_draw(handle, x, y, w, h, opacity)` (inside a frame, not in
+    stills) finishes any open scene (post runs), opens/uses the overlay pass, then immediately
+    records one `DrawInstanced(6,1)` quad with `ui_image` PSO (`ui_image_root_sig`: `b0` 8 dwords
+    = rect x,y,w,h + opacity, viewport_w, viewport_h, unused; `t0` table = SRV 79; static linear
+    clamp `s0`; no input layout; premultiplied ONE/INV_SRC_ALPHA blend, depth off, no cull; sRGB
+    RTV). Pixel rect -> NDC in the VS from `SV_VertexID` (TL,TR,BR,TL,BR,BL, full 0..1 UV);
+    PS `srgb_to_linear(sample.rgb) * a`, `a = sample.a * opacity` output premultiplied. Multiple
+    calls draw in call order and interleave with `vx_ui_draw` (each rebinds PSO/root state);
+    `w<=0`, `h<=0`, non-finite rect or `opacity<=0` is a no-op returning true; opacity clamped
+    0..1; missing pipeline/texture is a silent no-op returning true; dummy transparent image leaves
+    the target unchanged. PSO/root sig created at init (failure disables only UI image draws) and
+    released on destroy.
 - **Still (`vx_still_render`):** synchronous, 1..8192 per side, returns `w*h*4` or 0: shadow
   (`opaque`) -> HDR scene (sky + opaque) -> translucent sorted back-to-front by AABB centre
   distance to `camera_pos` -> raster FX emitters at `time_seconds` -> post (RTV 8) -> overlay +
@@ -297,7 +320,7 @@ always non-NULL.
 | Meshes/textures | `vx_upload_begin`, `vx_upload_end`, `vx_mesh_upload`, `vx_mesh_destroy`, `vx_texarray_create`, `vx_texarray_destroy` |
 | Lights/FX | `vx_set_lights`, `vx_set_fx_emitters`, `vx_fx_draw` |
 | LUT/style/overlay | `vx_style_register_custom`, `vx_style_clear_custom`, `vx_set_lut`, `vx_clear_lut`, `vx_set_overlay_image`, `vx_clear_overlay_image` |
-| UI/text/mouse | `vx_ui_draw`, `vx_text_emit`, `vx_text_measure`, `vx_text_emit_n`, `vx_text_measure_n`, `vx_set_mouse_capture`, `vx_mouse_delta` |
+| UI/text/mouse | `vx_ui_draw`, `vx_set_ui_image`, `vx_ui_image_draw`, `vx_text_emit`, `vx_text_measure`, `vx_text_emit_n`, `vx_text_measure_n`, `vx_set_mouse_capture`, `vx_mouse_delta` |
 | Still | `vx_still_render` |
 | Shell/system | `vx_open_folder`, `vx_clipboard_copy_png`, `vx_open_folder_dialog`, `vx_open_file_dialog`, `vx_system_light_theme`, `vx_take_dropped_path` |
 
@@ -306,8 +329,8 @@ always non-NULL.
   `DEFAULT=4`); swapchain FLIP_DISCARD, 3 buffers, waitable frame latency, vsync or tearing.
   Limits: `VX_MAX_LIGHTS=64`, `VX_MAX_FX_EMITTERS=16`, `VX_FX_MAX_PARTICLES=4096`,
   `VX_FX_MAX_PER_EMITTER=1024`, `VX_MAX_MESHES=4096`, `VX_MAX_TEXARRAYS=64`,
-  `VX_MAX_UI_VERTICES=16384`, `VX_UI_ATLAS_DIM=1024`, `VX_SHADOW_MAP_SIZE=2048`,
-  `VX_STILL_MAX_EDGE=8192`, `VX_MAX_CUSTOM_STYLES=16`, LUT 2..64.
+  `VX_MAX_UI_VERTICES=16384`, `VX_UI_ATLAS_DIM=1024`, `VX_UI_IMAGE_MAX_EDGE=2048`,
+  `VX_SHADOW_MAP_SIZE=2048`, `VX_STILL_MAX_EDGE=8192`, `VX_MAX_CUSTOM_STYLES=16`, LUT 2..64.
 - **Structs:** `VxAdapterInfo` 144 B (name[128]@16); `VxEvent` 32 B (`kind,flags,a,b,x,y,w,h`);
   `VxStats` 164 B (adapter_name[128], width, height, frame_count, device_removed_count,
   present_mode, flags, dxr_tier, last_frame_cpu_ms, last_frame_gpu_ms=0); `VxLight` 32 B;
@@ -319,10 +342,11 @@ always non-NULL.
   `VX_FRAME_OK=1`, `VX_FRAME_DEVICE_REMOVED=2`, count bits 32..63.
 - **ABI rules:** `_Static_assert`s in `vx_gpu.c` match `@repr(C)` in `abi.blood`. Atomic:
   `VxSceneParams` 688 B, `VxSceneGpu` 720 B in 768 B 256-aligned slot, `VxPtGpu` 352 B,
-  `VxPtMeshRecord` 64 B, `VxUiVertex` 20 B, `VxWorldVertex` 32 B; SRV 0..78, RTV 0..12, DSV 0..2;
+  `VxPtMeshRecord` 64 B, `VxUiVertex` 20 B, `VxWorldVertex` 32 B; SRV 0..79, RTV 0..12, DSV 0..2;
   swapchain `B8G8R8A8_UNORM`+`_SRGB`, HDR `R16G16B16A16_FLOAT`, depth `D32_FLOAT`, albedo
-  `R8G8B8A8_UNORM_SRGB`, LUT/overlay/styled `R8G8B8A8_UNORM`/`B8G8R8A8_UNORM`; colours linear HDR
-  except `style_rgb`, `shadow_tint`, `highlight_tint`, overlay controls.
+  `R8G8B8A8_UNORM_SRGB`, LUT/overlay/live UI image/styled `R8G8B8A8_UNORM`/`B8G8R8A8_UNORM`;
+  colours linear HDR except `style_rgb`, `shadow_tint`, `highlight_tint`, overlay controls and the
+  live UI image's raw display-sRGB bytes.
 - **Behavior:** errors set `vx_last_error()`; device removal sets frame bit 1 +
   `device_removed_count` (no recovery); uploads/destroys rejected during a frame, destroys wait
   GPU idle; 16-bit generation ids; pipeline failure degrades (gradient clear, world/post scene
@@ -369,7 +393,12 @@ always non-NULL.
   by value to `scene_begin` / `still_render`; `SceneParams` keeps its public field set without
   ABI padding fields so app-side struct literals stay source-compatible).
 - `register_custom_style(slot, dxil)` / `clear_custom_styles`, `set_lut(rgba, size)` /
-  `clear_lut`, `set_overlay_image(rgba:[u8], w, h)` / `clear_overlay_image`; `StillDraw`,
+  `clear_lut`, `set_overlay_image(rgba:[u8], w, h)` / `clear_overlay_image`,
+  `set_ui_image(rgba:[u8], w, h) -> bool` (between frames, 1..2048 per side, `rgba.len() ==
+  w*h*4`; replaces the live UI image at SRV 79; false + `last_error()` on failure, previous image
+  stays), `ui_image_draw(x, y, w, h, opacity) -> bool` (inside a frame, not stills; pixel rect
+  top-left origin, premultiplied alpha over the overlay pass; no-op true for empty rect or
+  opacity <= 0, transparent dummy until uploaded); `StillDraw`,
   `StillInput`, `still_render(tex, input) -> Result<Vec<u8>, GpuError>`;
   `scene_params_variant(p, vp, backdrop)`; presets `SceneParams.golden_hour/noon/overcast(...)`,
   `golden_hour_sun_dir/noon_sun_dir/overcast_sun_dir`; `WorldVertex.new/with_flags`, `tint_rgba`,
@@ -381,7 +410,8 @@ always non-NULL.
   `FX_*`, `PT_*`, `STILL_MAX_EDGE`, `UI_*`, `TEXT_*`, `MOUSE_*`, `VERTEX_*`, `MAX_LIGHTS`,
   `SHADOW_MAP_SIZE`, `TINT_WHITE`, `PARTICLE_*`, `BACKDROP_*`, `STUDIO_WHITE_RGB`,
   `LEAK_PHASE_DEFAULT`, `OVERLAY_*`, `LENS_DIRT_MAX`, `STYLE_*`, `SPLIT_NEUTRAL`,
-  `CUSTOM_STYLE_MAX_SLOTS`, `LUT_MIN_SIZE`, `LUT_MAX_SIZE`). `GpuError`: `CreateFailed`,
+  `CUSTOM_STYLE_MAX_SLOTS`, `LUT_MIN_SIZE`, `LUT_MAX_SIZE`, `UI_IMAGE_MAX_EDGE=2048`).
+  `GpuError`: `CreateFailed`,
   `UploadFailed`, `StillFailed`, `LightFailed`, `StyleFailed`, `FxFailed`.
 
 ## Shader rebuild
@@ -392,9 +422,10 @@ pwsh -File gpu/shaders/build.ps1
 ```
 
 Locates dxc from `DXC`, `PATH`, or Windows Kits `bin\<ver>\x64\dxc.exe` (the app's runtime
-`.vxshader` compile uses `VOXEL_DXC`; this script reads `DXC`). Compiles all 11 sources
-(`post.hlsl` entries `post_vs`, `custom_vs`, `bright_ps`, `down_ps`, `blur_ps`, `godray_ps`,
-`composite_ps`, `fxaa_ps`, `style_ps`; `pt_denoise` `cs_6_0`; `pathtrace` `lib_6_3`) with `-O3
+`.vxshader` compile uses `VOXEL_DXC`; this script reads `DXC`). Compiles all 12 sources
+(`ui_image.hlsl` entries `ui_image_vs`/`ui_image_ps`; `post.hlsl` entries `post_vs`, `custom_vs`,
+`bright_ps`, `down_ps`, `blur_ps`, `godray_ps`, `composite_ps`, `fxaa_ps`, `style_ps`;
+`pt_denoise` `cs_6_0`; `pathtrace` `lib_6_3`) with `-O3
 -WX -Qstrip_debug -Qstrip_reflect -I gpu/shaders` (so `#include "scene_common.hlsli"`
 resolves), validates DXBC magic, rewrites all `native/*_dxil.inc` (LF; header records the source
 SHA-256 and a combined hash of all `shaders/*.hlsli` includes); commit regenerated `.inc`.
@@ -433,6 +464,7 @@ SHA-256 and a combined hash of all `shaders/*.hlsli` includes); commit regenerat
   recovery; 8-bit swapchain only; vsync via DXGI without runtime toggle; one app per device
   (`VX_MAX_APPS = 8`).
 - **UI/output:** 1024² atlas, 16384 verts/draw, no scissor/rotation/gradients, CPU rounded
-  corners, no kerning/shaping/bidi, physical pixels only, `last_frame_gpu_ms` reserved; still
+  corners, no kerning/shaping/bidi, physical pixels only, `last_frame_gpu_ms` reserved; one live
+  UI image (2048² max, full re-upload per change, not drawn by `vx_still_render`); still
   targets per call, 8-bit RGBA readback, 8192 max edge. No EXR/16-bit, AgX, TAA, LabPBR/normal
   maps, planar water mirror or live PT viewport.

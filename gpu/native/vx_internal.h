@@ -41,7 +41,7 @@
 #define VX_SWAPCHAIN_BUFFERS 3u
 #define VX_NAME_CAP 128u
 #define VX_ERROR_CAP 512u
-#define VX_SRV_HEAP_CAP 79u        // 0 shadow, 1..64 tex arrays, 65 UI, 66..72 HDR/post, 73 still image, 74 god rays, 75 LDR (FXAA/style src), 76 styled LDR (FXAA src), 77 LUT strip, 78 overlay image
+#define VX_SRV_HEAP_CAP 80u        // 0 shadow, 1..64 tex arrays, 65 UI, 66..72 HDR/post, 73 still image, 74 god rays, 75 LDR (FXAA/style src), 76 styled LDR (FXAA src), 77 LUT strip, 78 overlay image, 79 live UI image
 #define VX_SRV_SHADOW_SLOT 0u      // fixed SRV slot of the sun shadow map
 #define VX_SRV_TEXARRAY_BASE 1u    // texture array table slot i -> SRV slot 1 + i
 #define VX_SRV_UI_SLOT 65u         // fixed SRV slot of the 2D UI glyph/fill atlas
@@ -52,13 +52,15 @@
 #define VX_SRV_BLOOM_HALF_B_SLOT 70u
 #define VX_SRV_BLOOM_QUARTER_A_SLOT 71u
 #define VX_SRV_BLOOM_QUARTER_B_SLOT 72u
-#define VX_SRV_UI_IMAGE_SLOT 73u   // still logo image bound to the UI PSO while drawing image quads
+#define VX_SRV_STILL_IMAGE_SLOT 73u // still logo image bound to the UI PSO while drawing image quads
 #define VX_SRV_GODRAY_SLOT 74u     // quarter-res RGBA16F god-ray target (post composite t4)
 #define VX_SRV_LDR_COLOR_SLOT 75u  // B8G8R8A8_UNORM LDR intermediate (sRGB bytes, FXAA/style t0)
 #define VX_SRV_LDR_STYLED_SLOT 76u // B8G8R8A8_UNORM post-style LDR target (sRGB bytes, FXAA t0 when styled)
 #define VX_SRV_LUT_SLOT 77u        // 3D LUT strip (N x N*N R8G8B8A8_UNORM, post composite t5; 1x1 dummy until vx_set_lut)
 #define VX_SRV_OVERLAY_SLOT 78u    // user overlay image (RGBA8 UNORM, raw sRGB bytes, post composite t6; 1x1
                                    // transparent dummy until vx_set_overlay_image)
+#define VX_SRV_UI_IMAGE_SLOT 79u   // live 2D UI image (RGBA8 UNORM, raw display bytes, ui_image PSO t0; 1x1
+                                   // transparent dummy until vx_set_ui_image)
 // RTV heap: slots 0..2 = swapchain back buffers, 3 = HDR scene, 4..7 = bloom ping-pong targets,
 // 8 = temporary offscreen still output target (B8G8R8A8_UNORM_SRGB, used while still_active),
 // 9 = quarter-res god-ray target (RGBA16F), 10 = LDR intermediate (B8G8R8A8_UNORM_SRGB view of
@@ -313,6 +315,8 @@ typedef struct VxApp {
     ID3D12Resource *lut_tex;     // N x N*N R8G8B8A8_UNORM 3D LUT strip (SRV 77; 1x1 dummy until vx_set_lut)
     ID3D12Resource *overlay_tex; // W x H R8G8B8A8_UNORM user overlay image (SRV 78; 1x1 transparent dummy until
                                  // vx_set_overlay_image)
+    ID3D12Resource *ui_image_tex; // W x H R8G8B8A8_UNORM live 2D UI image (SRV 79; 1x1 transparent dummy until
+                                  // vx_set_ui_image)
     ID3D12Resource *bloom_half[2];
     ID3D12Resource *bloom_quarter[2];
     ID3D12Resource *godray_target; // quarter-res RGBA16F god-ray target (RTV 9, SRV 74)
@@ -396,6 +400,11 @@ typedef struct VxApp {
     ID3D12RootSignature *ui_root_sig;
     ID3D12PipelineState *ui_pso;
     bool has_ui;
+    // Live 2D UI image quad (own root sig: b0 root constants 8 dwords, t0 SRV table, static linear
+    // clamp sampler s0; one PSO: sRGB RTV, premultiplied alpha blend, depth off, no vertex input).
+    ID3D12RootSignature *ui_image_root_sig;
+    ID3D12PipelineState *ui_image_pso;
+    bool has_ui_image;
     ID3D12Resource *ui_atlas;                                 // 1024x1024 R8G8B8A8_UNORM, PIXEL_SHADER_RESOURCE for life
     uint8_t *ui_atlas_cpu;                                    // CPU-side RGBA8 mirror written by vx_text.c (4 MB)
     ID3D12Resource *ui_atlas_upload[VX_SWAPCHAIN_BUFFERS];    // per-frame mapped UPLOAD staging buffers (4 MB each)
