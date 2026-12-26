@@ -362,60 +362,16 @@ modern bake falls back to the magenta checker.
   rescale tests, and a real-jar oak_log/furnace/stairs orientation test in
   `mcdata_tests.blood`).
 
-## Validation against a real client jar
+## Validation against a local client jar
 
-`mcdata_tests.blood` includes an optional test that runs when
-`C:\Users\Abraham\AppData\Roaming\.minecraft\versions\1.20.4\1.20.4.jar` (or its WSL path) exists
-and skips silently otherwise. On the local 1.20.4 jar it reports:
+`mcdata_tests.blood` includes an optional test that runs when a local Minecraft client jar is
+present under `%APPDATA%\.minecraft\versions\` and skips silently otherwise.
 
-- 1,060 blockstate files parsed (all JSON valid)
-- 5,856 variant keys resolved (all matched; dedup to 5,856 unique registry states)
-- 70 multipart blockstates, 638 multipart apply models
-- 6,494 models baked, 0 missing models, 64,671 quads total
-
-`mcdata_tests.blood`, `tint_tests.blood`, `emissive_tests.blood` and `legacy_assets_tests.blood`
-have 35 tests in total. `mcdata_tests.blood` covers
-pack stacking, zip/folder/memory sources, registry interning, variant defaults/fallbacks,
+`mcdata_tests.blood`, `tint_tests.blood`, `emissive_tests.blood`, and `legacy_assets_tests.blood`
+cover pack stacking, zip/folder/memory sources, registry interning, variant defaults/fallbacks,
 multipart AND/OR/string/list forms, parent chains and texture variable substitution,
 cube/cube_column models, default UVs for all six faces, explicit UV flips and UV rotation,
 element rotation positions/normals and 22.5°/45° rescale, blockstate variant/multipart
 `x`/`y`/`z` rotations, `uvlock` UV expectations, cullface/tintindex, cycle/depth guards,
-terminal/missing parents, multipart union baking, texture helpers, and the optional real-jar
-sweep.
-`tint_tests.blood` covers synthetic gradient colormaps (x/y mapping, truncation, clamping,
-defaults and unknown-biome fallback), biome JSON parsing and effects colors, water overrides and
-color packing, missing/corrupt colormap fallback, `list_assets`/`list_paths` over memory/zip/
-folder sources, and real-jar tint checks (64 biomes, colormap colors, overrides).
-
-## Known gaps / decisions
-
-- **Not applied:** weighted variant weights (first entry always); model `display`,
-  `ambientocclusion`, `shade`; blockstate variant `x`/`y`/`z`/`uvlock` are applied at bake time
-  but `resolve_models` still returns only model refs; parent `elements` are inherited only when
-  the child omits `elements`.
-- **Blockstate variant matching** is exact on the canonical sorted property string, with fallback
-  to `""` then `block/<name>`; it does not try subset matching for extra properties.
-- **Unresolved texture variables** stay as `#name` in `BakedQuad.texture`; callers should treat
-  names starting with `#` as missing textures.
-- **Face winding / UV rotation** conventions are our own documented choice above (clockwise UV
-  rotation); verify against vanilla screenshots when the renderer is online.
-- **Tint gaps / decisions:** `mangrove_swamp` water override keeps the project-specified
-  `0x3A7F7C`; the 1.20.4 jar's biome JSON has `0x3A7A6A` (`effects.water_color` = 3832426). All
-  other table entries match the jar JSON. Dark-forest grass/foliage color modifiers and
-  biome-specific grass colormap shifts are not implemented; biome JSON `effects.grass_color` /
-  `effects.foliage_color` cover badlands, cherry grove and swamp/mangrove foliage. Only
-  `data/minecraft/worldgen/biome/*.json` is scanned (modded namespaces/subfolders are ignored).
-  `Pack.list_paths` on a `Folder` source walks the matching directory on disk, so folder listing
-  needs `std.sys.Fs` like all pack reads.
-- **Not included yet (later mcdata work):** texture array layout inclusion of colormaps, `.mcmeta`
-  animation metadata, block tags, special render types (cross/liquid/pane/fence/etc. where JSON
-  models are insufficient), PBR map discovery, `pack.mcmeta` format/version reporting, and the
-  on-disk bake cache.
-- **Pack lookup needs `std.sys.Fs`** even for memory/zip-only stacks because `Pack` may contain a
-  folder source. Callers provide `std.sys.SystemFs`; unit tests use `test_caps: [.Fs, .Env]`.
-- **Toolchain note:** Blood 0.0.19 on WSL over `/mnt/c` reports every drvfs file as executable
-  (0555/0777), so materialized `.blood/pkgs/<hash>` mounts hash differently from the lock's
-  non-executable git tree. Windows native works directly; on WSL, either run with a package mount
-  on a Linux filesystem (bind mount) or copy the checkout to ext4. `blood check` (read-only cache
-  path) works on `/mnt/c` when no stale mount is present. The repo `package.lock` pins both `zip`
-  and `abi` (the latter via `gpu`).
+terminal/missing parents, multipart union baking, texture helpers, colormaps/biomes, legacy
+synthesis, and the optional local-jar sweep.

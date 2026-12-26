@@ -22,10 +22,11 @@ paths) carry `@cold` to reduce hot-loop I-cache pressure.
 | `package.blood` | Entry `app.main`; deps `gpu` (`allow_ffi`), `anvil`, `bedrock`, `mcdata`, `mesh`, `image`. |
 | `app.blood` | CLI/`--help`, window/adapters, world pipeline (`prepare_world` Java/Bedrock, `commit_world`, `load_region`, `load_region_bedrock`, `RegionState`, `remesh_region`), render loop, lights (512 candidates, nearest 64), still/anim/batch/DXR drivers, home/demo. |
 | `quick_mode.blood` | `QuickState`, 22 `LightRig` looks, 6 `FrameAspect`s, 7 recipes, Find-a-shot, mood suggestion, filter/FX/style/LUT/grade/branding/overlay/shot state, `QuickLayout`, draw/events. |
-| `studio.blood` | Studio shell: 8 tabs, `StudioRows`, per-tab row builders (`build_world_rows` … `build_materials_rows`), `LookTweaks`, widgets, controls, text fields, draw/events. |
+| `studio.blood` | Studio shell: 9 tabs, `StudioRows`, per-tab row builders (`build_world_rows` … `build_materials_rows`, `build_gallery_rows`), `LookTweaks`, widgets, controls, text fields, draw/events. |
+| `gallery.blood` | Studio → Gallery render viewer: output-folder scan (`GalleryEntry`: name/meta/note/size/mtime, newest first), preview decode + Lanczos downscale (`gallery_load_preview`, max 1600 px) for the shared UI image slot, inline canvas preview layout/draw, full-screen lightbox viewer layout/draw, selection/step/click handling, file rename/delete (`gallery_rename_file`, `gallery_delete_file`) and note metadata (`gallery.json` sidecar encode/decode/load/save). |
 | `still.blood` | Templates, layout, aspect sizes, `still_view_proj`, naming, `StillFormat`, Halton accumulation, logo, overlay batch, encode. |
 | `settings.blood` | `AppSettings`, normalization, `choose_start_mode`, recents, theme resolve, JSON load/save. |
-| `materials.blood` | `MaterialRule` (glob, scope, class, texture, tint, light), `materials.json`, flood-fill (100k cap), override compile, scans, inventory, DDA pick, `--mat` parser, Studio helpers. |
+| `materials.blood` | `MaterialRule` (glob, scope, class, texture, tint, light), `materials.json`, flood-fill (100k cap), override compile, scans, inventory, shape-aware voxel DDA pick (baked model quads for partial blocks, exact hit point + normal), `--mat` parser, Studio helpers. |
 | `overlay.blood` | Blend/fit enums, clamps, `OverlayImage` (max edge 2048), overlay parser, `TEXT_FIELD_*` (96 B), UTF-8 editing, image filter. |
 | `shotlist.blood` | `NamedShot`, `ShotKey`, `NamedShotFile` v1, names/upsert, `shots.json` + `VOXEL_SHOTS_PATH`, capture/apply, settings layer, Studio helpers. |
 | `shots.blood` | Find-a-shot scout: block weights, chunk clusters, NMS, clearance, `scan_shots_into`. |
@@ -33,14 +34,13 @@ paths) carry `@cold` to reduce hot-loop I-cache pressure.
 | `fx.blood` | FX emitters: kinds, 7 presets, 8 colours, clamps, GPU mapping, placement, list editing, parser, settings codec. |
 | `filters.blood` | 10 camera filters and merge `apply_filter`. |
 | `clip.blood` | Diorama `ClipRegion` (cylinder/box, Y range), bounds, `clip_to_mesh`, parsers, defaults (r=26, -14/+34). |
-| `minimap.blood` | Studio → World region minimap: `Minimap` (RGBA8 image + surface heights + world mapping), top-block scan per pixel, texture/state colour averages + biome tints, world↔pixel↔screen mapping/height lookup, click/drag camera teleport target (`minimap_move_to_world`). |
+| `minimap.blood` | Studio → World interactive minimap: `Minimap` viewport raster (RGBA8 + heights + world mapping), `MapCache`/`MapTile` chunk column cache, `minimap_build_view`, zoom/pan/fit/center helpers, top-block scan, texture/state colour averages + biome tints, world↔pixel↔screen mapping/height lookup, click-to-jump (`minimap_move_to_world`, `minimap_drag_release`). |
 | `camera.blood` | `CameraMode` (Orbit/Fly/Iso), pan/zoom/fly math, projections, pick ray, key helpers. |
 | `timeline.blood` | `CameraPath` (Catmull-Rom), easing, sampling, playback, path parser, animation plan, ffmpeg lookup. |
 | `home.blood` | Home card layout/draw/events (`Open folder…`, `Open .mcworld…`, demo, recents), recent helpers. |
 | `theme.blood` | Dark/light tokens (original UI design drafts), RGBA packing. |
-| `ui.blood` | 2D primitives over `gpu.UiBatch` + widgets (`chip`, `primary_button`, `slider`, `hit`). |
+| `ui.blood` | 2D primitives over `gpu.UiBatch` + widgets (`chip`, `primary_button`, `slider`, `hit`) + built-in Lucide icons (`ICON_*` ids, `ui_icon`, `ui_icon_centered`, `ui_icon_in_rect`). |
 | `app_tests.blood` | Pure-logic tests for `blood test`, including `@budget(max_heap_allocs: 0)` hot-helper guards. |
-| `app_bench.blood` | Public `bench_*` microbenchmarks (`blood bench`): frustum cull, filter lookup, candidate cap, light selection. |
 | `luts/` | Sample 17³ `.cube`: `bleach_cool`, `teal_orange`, `warm_film`. |
 | `overlays/` | `sample_vignette.png` (1024x576). |
 | `vxshader_samples/` | `dream_glow`, `lomo_frame`, `neon_heat` `.vxshader` cards. |
@@ -51,7 +51,7 @@ paths) carry `@cold` to reduce hot-loop I-cache pressure.
 material/clip failure, 5 still/anim/video failure.
 
 ```
---world DIR|FILE.mcworld --jar PATH --legacy-assets auto|on|off --radius N (0..16; default settings radius, else 4) --demo mesh|gradient
+--world DIR|FILE.mcworld --jar PATH --legacy-assets auto|on|off --radius N (0..40; default settings radius, else 16) --demo mesh|gradient
 --adapter N --w N (1280) --h N (720) --frames N --tearing --theme system|dark|light
 --studio --home --no-settings --headless --clock S --help
 --preset ID --suggest on|off --filter ID --recipe ID --shot N --elev DEG (-5..85, 38)
@@ -106,10 +106,11 @@ material/clip failure, 5 still/anim/video failure.
   intensity/radius/off; appends after `materials.json`; connected flood-fill at load, missing ->
   exit 2). `--clock S` fixes animation clock; `--path-keys` `t|ex,ey,ez|tx,ty,tz[|fov];...` (<= 32
   keys, fov 45); `--path-duration`/`--seconds` rescales keys (default last key or 12 s).
-- **Keys:** Ctrl+1/2 Quick/Studio; Tab/C camera; RMB orbit/look; Shift+RMB/MMB pan; wheel zoom/
-  speed; Fly WASD+Q/E (Shift x4, Ctrl x0.25); Home spawn/player; `[`/`]` time -/+1 h; H UI;
-  F9 still; K/Shift+K add/remove path key; L play/pause; Ctrl+Shift+F Find-a-shot; Ctrl+C PNG;
-  Esc cancel; text fields suppress shortcuts.
+- **Keys:** Ctrl+1/2 Quick/Studio; Ctrl+B collapse/expand Studio sidebar; Tab/C camera; RMB orbit/
+  look; Shift+RMB/MMB pan; wheel zoom/speed; Fly WASD+Q/E (Shift x4, Ctrl x0.25; suppressed while
+  a text field is focused); Home spawn/player; `[`/`]` time -/+1 h; H UI; F9 still; K/Shift+K
+  add/remove path key; L play/pause; Ctrl+Shift+F Find-a-shot; Ctrl+C PNG; Esc cancel; text
+  fields suppress shortcuts and camera movement keys.
 
 ## Runtime architecture
 
@@ -133,7 +134,8 @@ camera/shadow frustums, still camera frustums and translucent sort order are cac
 by region revision + eye (+ pivot Y / lights state), so lights and translucent sorting skip
 unchanged frames. Region meshing/uploads run in 64-chunk waves (`par_map` slice -> upload batch
 -> drop wave `MeshBuffers`), capping transient CPU/staging memory instead of materializing all
-chunks at once (radius 16 peak WS ~2.1 GB -> ~0.54 GB); section cells are `u16` (8 KiB instead of
+chunks at once (radius 16 peak WS ~2.1 GB -> ~0.54 GB; radius 40 has 6,561 chunks, so the wave
+cap and live-mesh table `VX_MAX_MESHES = 16384` keep it bounded); section cells are `u16` (8 KiB instead of
 16 KiB per non-uniform section), texture baking is parallel (`bake_registry_with_textures_par`),
 and the live sun shadow map is reused while `(mesh_revision, light_vp)` is unchanged. The loaded region is the (2r+1) x (2r+1) chunk square around the camera focus
 chunk (Fly position, else Orbit/Iso pivot; startup pivot = spawn/player or `--center` /
@@ -144,8 +146,8 @@ X/Z, and `recenter_chunk_view` keeps that footprint + a 32-block buffer inside t
 (half-extent `radius*16 + 8` from the region chunk center); Fly margin is zero, which reduces to
 the old `radius*16 - 24` (floor 8) threshold. Wide Iso zoom-outs and panning therefore reload
 before the chunk boundary enters the frame (the focused chunk center stays within 8 blocks of the
-region center, so Iso up to 200 blocks high fits at radius 16). Changing the persisted radius
-(Studio Camera -> View distance, 1..16 chunks default 4; or `--radius`) reloads around the focus
+region center, so Iso up to 200 blocks high fits at any radius). Changing the persisted radius
+(Studio Camera -> View distance, 1..40 chunks default 16; or `--radius`) reloads around the focus
 chunk at the new radius (deferred until the slider drag ends); Studio World -> Reload region
 force-reloads around the current focus chunk; minimap click/drag moves the focus and streams;
 rule/clip changes remesh without
@@ -167,38 +169,85 @@ identically. The load report adds `world format: Bedrock (...)`, `bedrock index:
 `bedrock region: ...` lines; legacy-terrain chunks are reported as not supported. Studio World
 tab shows `name · Bedrock <version>` plus the shared region stats.
 
-**Minimap (Studio → World).** `app/minimap.blood` builds a square top-down map lazily: only while the Studio World tab is
-visible and the decoded chunk set changed (`rs.region_rev`, bumped on region load/reload — NOT on
-clip/material remeshes, which do not change block data):
-bounds = `chunk_coords` min/max chunks × 16 blocks, edge = `min(span, 320)` px (r4 144 px,
-r8 272 px, r16 320 px, `step` = blocks/px), so north (-Z) is at the top and west (-X) at the
-left. Each pixel samples world XZ at its centre, looks up the chunk (`ChunkSet.chunk_view`) and
-scans its sections top-down for the highest non-air block (`cells[y*256 + z*16 + x]`, uniform
-sections use `uniform_state`), storing surface top Y (`world_y + 1`) and colour; empty columns
-are transparent with the `MINIMAP_NO_HEIGHT` sentinel. Colours: after each texture bake (before
-the CPU RGBA bytes are released) every 16x16 layer is averaged over texels with alpha ≥ 128,
-then each block state averages its layers and applies the grass/foliage/water tint only when a
-baked quad has `tintindex >= 0` (`minimap_effective_tint`), palette-tinted states without
-texture layers fall back to a name hash colour; a ±22 % left/up height-difference hillshade adds
-relief. `layer_colors`/`state_colors` live in `RegionState` and survive remeshes that reuse the
-bake. The app loop rebuilds the map (chunk lookup cached across each pixel row, `state_colors`
-air check, nested-loop hillshade) and uploads it with `App.set_ui_image` between frames (never
-inside a frame or upload batch), then drops the CPU RGBA mirror (the overlay only needs the GPU
-texture + w/h), logging `minimap: WxH px (step blocks/px), build N ms, upload M ms`. The second
-overlay batch (markers/frame/hint/coords) is skipped entirely on non-World Studio tabs, and
-`draw_studio` returns the minimap map rect so the overlay never rebuilds the row list. Studio → World shows a **Minimap** section at the top (open by default, 264 px square
-image + hint "Click or drag to move camera" + camera mode + cached camera/focus coords). Drawing
-is three-pass for correct layering: main `UiBatch` (panel/rows) → `App.ui_draw` →
-`App.ui_image_draw` (the live map, drawn immediately) → small reusable overlay `UiBatch` with
-frame, diorama clip outline (circle/rect from `q.clip_region()`), spawn/player/pivot dots, camera
-view line/amber arrow (Fly `fly_pos`+yaw; Orbit/Iso orbit eye → pivot) and hint/coords. Click or
-drag inside the map (`RK_MINIMAP` / `CID_MINIMAP`, stored in `studio_drag_id` with the map rect
-in `studio_drag_track`) maps the pointer to world XZ and the pixel's surface height:
-Orbit/Iso set `pivot = clamp_pivot_y([wx, surface or current Y, wz])`; Fly sets
-`fly_pos = [wx, surface + 8 or current Y, wz]` (yaw/pitch kept) and moves `pivot` to the surface
-so a clip centered on the pivot follows. The clip remesh is deferred while `studio_drag_id` is
-set and runs once on release; far clicks trigger the normal streaming reload around the new
-focus.
+**Minimap (Studio → World).** `app/minimap.blood` provides an interactive viewport map (264 px
+square, `MINIMAP_VIEW_PX`) with independent pan/zoom and streaming coverage:
+- **View state** on `QuickState`: `mm_view_x/z` (world center), `mm_bpp` (blocks per screen pixel,
+  0.25..4.0; default fits the loaded region via `minimap_bpp_fit`), `mm_home_x/z/half` (loaded
+  region bounds reported by the app loop), `mm_fit_pending`, `mm_dirty`, `mm_pending_chunks`,
+  `mm_loaded_chunks` and cached `mm_zoom_txt`. `minimap_set_zoom` anchors the world point under
+  the cursor; `minimap_step_zoom` zooms at the map center; `minimap_fit_home` /
+  `minimap_center_on_camera` reset view or center on the camera focus.
+- **Tile cache** (`MapCache`): compact `MapTile`s per 16×16 chunk (`colors[256]` packed
+  `0x00RRGGBB` top colour + `heights[256]` `i16` top Y, state pending/ready/missing, cap 4096).
+  Colours come from the baked `state_colors` table (16×16 texture averages × grass/foliage/water
+  tints, `+Y` top face preferred, name-hash fallback; ±22 % hillshade per view raster).
+- **Seeding + streaming**: visible chunks are seeded from the loaded `rs.set` for free; chunks
+  panned into beyond it are queued (priority by distance to view center, 16..40 chunk ring) and
+  decoded from the world's region files in parallel waves of 8 chunks/frame (`map_decode_wave`,
+  `map_region_get` caches up to 4 raw region files; new states in a map-only registry are
+  coloured by name lookup). Waves pause while dragging so panning stays smooth; a "Loading map…"
+  badge shows while tiles are pending and uncovered area renders as dark uncharted pixels.
+- **Interaction**: drag = pan the map view (6 px click threshold); release without moving =
+  **click-to-load**: jump camera to that world XZ/surface height (`minimap_drag_release`; Orbit/Iso
+  pivot or Fly `fly_pos` + pivot, see `minimap_move_to_world`) **and** recenter the loaded 3D
+  region on the clicked chunk — when that chunk differs from `q.region_cx/cz` it sets
+  `q.reload_requested` so the streaming block force-reloads around the clicked focus chunk (even
+  for clicks inside the current loaded square) and shows a "Centering region at chunk (cx, cz)"
+  status toast. Wheel over the map zooms at the cursor; overlay buttons `-` `+` `Fit` `◎` zoom
+  out/in, refit the loaded region or center on the camera; a hover reticle marks the click point.
+- **Expanded modal**: the `⤢` button on the panel map (or `M` on the World tab) opens
+  `q.mm_expanded`: a centered card (scrim + header/zoom/close in the main batch, live map image +
+  world layers + controls + footer in the overlay batch) with a square raster edge
+  `minimap_expanded_edge(w, h)` (360..720 px, shared with the app loop so pixels stay 1:1).
+  Opening rescales `mm_bpp` to preserve the visible world span; closing (×, Esc, click outside,
+  tab switch, Quick mode) restores the saved panel zoom. The footer shows a cached hovered-world
+  coordinate readout (`minimap_refresh_cursor_txt`); pan/click-jump/wheel-zoom work identically
+  (expanded drag pans are throttled to ~20 Hz, final frame always rebuilds).
+- **Drawing** is three-pass: main `UiBatch` (panel/rows) → `App.ui_draw` → `App.ui_image_draw`
+  (viewport raster uploaded with `App.set_ui_image` between frames; CPU RGBA mirror dropped after
+  upload) → reusable overlay `UiBatch` (`draw_studio_minimap_overlay`) with frame, loaded-region
+  outline, diorama clip outline, spawn/player/pivot dots, camera marker (accent dot + short
+  forward shaft + arrowhead at the end, clamped 20 px inside the map edge) computed by
+  `minimap_camera_view` from the same forward vector as the rendered frame: north-up map (+X east
+  right, +Z south down); Fly uses horizontal `fly_forward(fly_yaw)`, Orbit/Iso point from the eye
+  toward the pivot, an active camera-path preview uses the sampled eye -> target; buttons,
+  loading badge and hint/zoom + focus coordinate lines. `draw_studio` returns the map rect; the
+  overlay batch is
+  cleared every frame before both the minimap overlay and the floating tooltips/popover
+  (`draw_studio_overlays`) are drawn. Logs `minimap: WxH px (bpp blocks/px), N ms, M tiles`.
+
+**Gallery (Studio → Gallery, tab 8; digit shortcut 9).** `app/gallery.blood`:
+- `gallery_rescan` lists the effective output folder (`q.out_dir` or `default_out_dir()` =
+  `Pictures\Voxel`) for `.png/.jpg/.jpeg/.webp`, stats each file, sorts newest-first (cap 120),
+  preformats row name + meta (`PNG · 10.4 MB · 2026-12-25 20:20`) and keeps the selection.
+  Rescans on first open, `Refresh`, output-folder change and after a new in-app still save
+  (`q.last_saved_path` changes while the tab/viewer is visible).
+- The app loop decodes the selected image via `image.decode`, Lanczos-downscales to 1600 px max
+  edge and uploads through `App.set_ui_image` (between frames), storing preview/orig dimensions;
+  uploading sets `q.mm_dirty` and a minimap upload clears `q.gallery_preview_ok` because both share
+  the single UI image slot (the next gallery view re-uploads the preview).
+- **Gallery tab**: sidebar `Preview` section (selected name, dimensions, file meta, `Open
+  full-screen viewer`, `‹ Prev` / `Next ›`), a collapsible `Edit render` section (collapsed by
+  default so the render list stays above the fold) and the `Renders` list (`Refresh` / `Open folder`,
+  selectable rows; a row with a note grows to show it). The canvas area right of the panel is an
+  opaque `surface0` backdrop showing the selected render letterboxed with caption (`name` left,
+  optional `· note`, `index / N · W × H` right). Canvas last-shot chips are skipped on this tab;
+  clicking the preview opens the lightbox.
+- **Edit render**: the `Name (without extension)` field edits the file stem (`Rename` button or
+  Enter validates the name, renames the image on disk keeping its extension, moves its note entry
+  and refreshes the preview/selection; invalid or duplicate names toast an error). The `Note / title`
+  field (`Save note` or Enter, empty clears) stores a per-file note in the sidecar
+  `%LOCALAPPDATA%\Voxel\gallery.json` (`VOXEL_GALLERY_META` overrides the path; JSON
+  `{"version":1,"notes":[{"name","note"}]}`, only non-empty notes written). `Delete render` is a
+  two-step confirm (`Confirm delete?` for 6 s, `q.gallery_confirm_delete`): the second click removes
+  the file from disk, drops its note and rescans. Selecting another render refreshes both fields and
+  cancels any armed delete; actions are flagged on `QuickState` (`gallery_rename_requested`,
+  `gallery_note_commit`, `gallery_delete_requested`) and performed by the app loop between frames.
+- **Full-screen viewer** (`q.gallery_viewer`): opaque `surface0` backdrop, filename header,
+  close button, prev/next buttons, footer index + dimensions + meta + key hints; image letterboxed
+  in `gallery_viewer_content`; Left/Right arrows, mouse wheel, and the arrow buttons browse renders;
+  Esc, close, clicking outside the image, tab switch, or leaving Studio closes it. Wheel over the
+  inline preview also browses renders instead of zooming the camera.
 
 **Frame loop.** Per frame: events/layout (one cached `QuickLayout` shared by hit-testing and
 draw, recomputed only when size or layout state changes) -> camera tick + path
@@ -216,7 +265,10 @@ Studio Camera -> Distance slider), elev -5..85°, pan pivot Y
 clamp ±60, near 0.1/far 500, FOV 25..80 (45); Fly: pitch ±89°, speed 2..120 (20; Shift x4, Ctrl
 x0.25; wheel over viewport or Fly speed slider); Iso: ortho height 60 (20..200, wheel or Iso size
 slider), eye 320 back, near 1/far 900 (shading/fog use orbit eye). View distance / streaming
-radius 1..16 chunks (default 4) lives in Studio Camera -> View distance and settings.json.
+radius 1..40 chunks (default 16) lives in Studio Camera -> View distance and settings.json.
+Orbit/Fly far plane is 2000 blocks and Iso far 2000 (eye 320 behind pivot) so the largest loaded
+region stays visible; the shadow light eye scales with the ortho half-extent (min 260/far 520)
+and the 2048 shadow map covers the whole region at the cost of softer texels at high radii.
 Mode switches keep view; Home cycles spawn/player; path keys capture orbit eye/pivot, Fly eye+24,
 or iso eye. Live loop does no per-frame arena/heap allocation (hoisted buffers, cached strings,
 `vx_text_*_n`, reused region buffers, dirty-flag uploads).
@@ -225,12 +277,12 @@ or iso eye. Live loop does no per-frame arena/heap allocation (hoisted buffers, 
 Render still), canvas chips (camera, Find a shot, mood; camera hint dims after first interaction),
 frame guide (non-16:9 dim/3 % hairline/credits+mark placeholders), 44 px dock (recipe, Time of day,
 filter, aspect, FX, Logo; auto-hides after 6 s idle), 28 px status bar; H hides UI. Studio: 48 px
-rail (2-letter marks, 1–8 shortcuts, hover tooltips, collapse button) + 320 px panel over the
-world, 8 tabs; `StudioRows` (max 160) is shared by drawing and hit-testing; sticky section
-headers, section-jump buttons in the panel header, visible scrollbar, wheel fine-step on sliders;
+rail (Lucide icons, 1–9 shortcuts, hover tooltips, collapse button) + 320 px panel over the
+world, 9 tabs; `StudioRows` (max 160) is shared by drawing and hit-testing; sticky section
+headers, visible scrollbar, wheel fine-step on sliders;
 amber is reserved for primary actions while neutral `selection_border` marks selections; panel/rail
-consume left clicks; focused text fields suppress shortcuts. Tabs: **World** minimap (click/drag to move
-camera)/info/reload/home/open-world/recents/Find-a-shot; **Look** highlighted mood-suggestion card,
+consume left clicks; focused text fields suppress shortcuts. Tabs: **World** interactive minimap
+(drag pan, click jump, wheel zoom, Fit/Center buttons)/info/reload/home/open-world/recents/Find-a-shot; **Look** highlighted mood-suggestion card,
 22-preset grid with mood swatches (12+10), recipes, sliders, reset;
 **Camera** mode/FOV/angles (Orbit also Distance, all modes View distance/radius), path editor (keys, play, easing, duration 2..120 s, preview, FPS
 12/24/30/60, render anim), clip, DOF, home/reset; **Finishing** stack overview, card, LUT,
@@ -239,7 +291,9 @@ credits/mark fields, logo, sizes/opacity; **Render** shots list, size presets, t
 format/samples/transparent/renderer, PT controls, render still/batch, copy last still, open
 folder + cost vs 1080p; **Settings** appearance/theme, info, folder shortcuts, two-step reset
 (keeps Studio mode, recents, tab); **Materials** searchable inventory with grouped counts, editor,
-scope + pick, rules, clear.
+scope + pick, rules, clear; **Gallery** render list + inline preview over the canvas + full-screen
+viewer (Prev/Next, arrow keys, wheel) + collapsible `Edit render` (rename file, note/title, two-step
+delete).
 
 **Home.** 560 px card: Open folder…, Open .mcworld… (native `*.mcworld` file picker;
 `VOXEL_TEST_FILE_PICK` hook), demo, inline error, 5 of 8 recents, assets/version; Enter opens
@@ -290,7 +344,11 @@ unsharp x0.55; clarity 8-tap ring x0.30 on linear HDR.
 **FX/lens dirt/overlay.** FX layer off/flare/leak/star/all (floors above; flare/star HDR, leaks
 display-space). 3D emitters: Sparks/Orbs, 7 presets, 8 colours; 16 emitters, 4096 particles (1024
 each); radius 0.2..8, count 8..512, size 0.05..1.5, speed 0..10, gravity -10..4, lifetime
-0.3..8, wander/twinkle/streak 0..1, intensity 0.5..20; click-to-place DDA pick; time+seed
+0.3..8, wander/twinkle/streak 0..1, intensity 0.5..20; click-to-place shape-aware DDA pick
+(full cubes hit at the cell face, partial blocks — fences, lanterns, slabs, stairs, panes, snow
+layers, plants — test their baked model quads so empty cell space passes through to the block
+behind; placement sits at the exact surface hit + 0.08 block outward normal offset so emitters
+are not buried in the block cell); time+seed
 deterministic; raster only; persisted. Lens dirt 0..1.2 (smudges+dust+scratches lit by luma,
 x0.62 after grain). Overlay image (max edge 2048) after lens dirt: contain/cover/stretch,
 aspect-aware, 6 blend modes by src alpha x opacity; coverage alpha kept.
@@ -345,7 +403,7 @@ Details: [gpu/README.md](../gpu/README.md).
 | `%LOCALAPPDATA%\Voxel\luts\` | `.cube` LUTs (`--lut-dir`). |
 | `%USERPROFILE%\Pictures\Voxel\` | Default output (`--out` / settings `out_dir`). |
 
-**Settings fields.** `theme`, `studio_on`, `radius` (view distance 1..16 chunks, default 4), `look`,
+**Settings fields.** `theme`, `studio_on`, `radius` (view distance 1..40 chunks, default 16), `look`,
 `filter`, `fx_layer`, `aspect`, `template`, `still_w/h`, `out_dir`, `samples`, `format`,
 `quality`, `transparent`, `renderer`, `pt_samples`, `pt_bounces`, `pt_denoise`, clip (`clip_*`:
 off, cylinder, r 26, 28x22, -14/+34), style (`style_kind` 0, `style_amount` 0.8, `style_param`
@@ -404,8 +462,6 @@ Shot-render flags cannot combine with `--render`/`--batch`/`--anim`/`--video`/`-
 - `blood test app` includes `@budget(max_heap_allocs: 0)` wrappers around the per-frame hot pure
   helpers (`frustum_intersects_aabb`, `filter_at`, `push_candidate_capped`,
   `select_lights_into` with preallocated buffers), so any accidental heap allocation traps.
-- `blood bench -k bench_frustum` (or `-k bench_filter_at`, `-k bench_push_candidate_capped`,
-  `-k bench_light_select_into`) runs the app microbenchmarks in `app_bench.blood`.
 - `blood profile app.main --static --release` reports per-function static code sizes; Studio row
   builders and cold helpers should stay individually small.
 - Deterministic stills: `--no-settings --headless --clock 2.0`; windowed vs headless byte-
@@ -415,42 +471,3 @@ Shot-render flags cannot combine with `--render`/`--batch`/`--anim`/`--video`/`-
   `VOXEL_SHADERS`, `VOXEL_DXC`, `VOXEL_FFMPEG`.
 - Practices: 20 s idle private-byte sampling (flat within ~1-2 MB); SHA-256 still hashes at fixed
   clock to confirm no-feature state stays byte-identical.
-
-## Known gaps
-
-- **World/PT:** no entities/block entities (signs/skulls/banners); no LabPBR maps; legacy
-  synthesis simplified (fences/panes/stairs, full-cube water/lava, first frame, magenta unmapped
-  blocks); PT stills only, no DOF/tilt-shift, micro-PBR, caustics/Beer-Lambert/refraction,
-  underwater fog, cloud shadows or FX emitters in PT; flare occlusion reads empty depth; no
-  OIDN/temporal denoise, EXR/16-bit, AgX or TAA beyond FXAA + accumulation; screen-space water,
-  particles after DOF, no rain/wetness, aurora, moon phases, 360 panoramas, distant LOD.
-- **Bedrock:** renders via Java assets and the alias mapping (no Bedrock resource-pack /
-  `models/*.geo.json` baker); addon blocks without a Java counterpart (e.g. `sf_afm:*`) show as
-  missing-model fallback cubes and are counted; LegacyTerrain (0x30) old worlds / chunks are
-  skipped with a report (Metro Industria's 8,678 legacy chunks; 31 modern chunks still render);
-  runtime-id palettes map to air; only overworld (dim 0) chunks render (Nether/End indexed but
-  not loaded); biomes are uniform per chunk from the dominant surface id (classic ids 0..50,
-  others -> plains); `direction`/`weirdo_direction` mappings are documented approximations;
-  Bedrock resource packs in `.mcworld` are ignored.
-- **Finishing/FX:** single card; custom cards session-only in settings, max 16, no includes/hot
-  reload, unsandboxed HLSL; one 3D LUT; split toning two tints; single sharpen/clarity strength;
-  lens dirt one procedural layer (no per-rig defaults/mask); overlay one screen-space layer with
-  fixed fit (no transform/world-plane/multi-layer stack); Finishing stack fixed order, on/off
-  only; no before/after, freehand masks or text selection/clipboard/caret; placeholders hidden
-  in Clean/Cinema; emitters raster-only (no collision/lighting/shapes/gizmo, 8 rows shown).
-- **Camera/UI/world:** paths lack per-key easing/roll, delete-one/scrub, persistence and async
-  encode (external ffmpeg); lights/shadow/streaming pivot-anchored; no bookmarks, mini-map,
-  dimensions switcher, keymap editor, diagnostics HUD, adapter selector (`--adapter N`),
-  output-folder picker, camera-filter hover cards or Walk/fullscreen/compare; sync streaming/
-  switching; recents lack thumbnails/per-world settings/remove/close-home (5 of 8 shown); no
-  popovers/tooltips/undo/redo/Tab cycling; physical pixels only; no thumbnails; drag-drop
-  untested; modal pickers block UI.
-- **Materials/clip:** rules global; emissive gain global; no brush; box pick two clicks;
-  connected cap 100k; no undo/named presets; bad JSON enum disables file; clip hard cuts only,
-  single region, center not persisted, slider applies on mouse-up; Find-a-shot/Materials refresh
-  only at load with active clip.
-- **Shots/stills:** no per-shot material sets, thumbnails, drag reorder, rename UI, cross-world
-  render-all, animation/video shots, paging past 16 rows, multi-select/undo; samples count-based;
-  WebP lossless only; batch overwrites; clipboard last PNG only; transparent glows add no
-  coverage; hidden headless window; no resource-pack download, bake cache, entity/weather
-  simulation or MCP server.

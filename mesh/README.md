@@ -5,7 +5,7 @@ Texture array bank (PNG decode via `image`) and chunk/section meshing into
 culling, AO, biome tints, material overrides, diorama clip and greedy face merging for plain
 opaque full-cube blocks.
 
-## Baking API (Slice 2C)
+## Baking API
 
 - `bake_registry(pack, registry)` / `bake_registry_with_textures(pack, registry, extra)` keep
   their existing signatures and bake through one shared `mcdata.BakeCache` (cached raw
@@ -42,7 +42,7 @@ Opaque quads flip their triangulation diagonal (`0-1-3, 1-2-3` instead of `0-1-2
 `ao[0] + ao[2] < ao[1] + ao[3]`, avoiding anisotropic interpolation artifacts. Vertex
 positions/order, normals and winding are unchanged; only the six indices are reordered.
 
-## Greedy meshing (Slice 3F)
+## Greedy meshing
 
 Plain opaque full-cube states (`StateMesh.greedy = opaque && !cutout`, bit 3 of `state_info`)
 are merged by face direction on the base path (no material overrides and no diorama clip;

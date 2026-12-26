@@ -1,0 +1,108 @@
+name: Windows CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  BLOOD_VERSION: "0.0.22"
+
+jobs:
+  build-and-test:
+    name: Build, test & package (Windows x64)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure Visual Studio x64 environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ver = $env:BLOOD_VERSION
+          $zipName = "blood-$ver-windows-x86_64.zip"
+          $baseUrl = "https://github.com/anomalyco/blood/releases/download/v$ver"
+          $tmpDir = Join-Path $env:RUNNER_TEMP "blood-dl"
+          New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
+
+          $zipPath = Join-Path $tmpDir $zipName
+          $sumsPath = Join-Path $tmpDir "SHA256SUMS.txt"
+          Invoke-WebRequest -Uri "$baseUrl/$zipName" -OutFile $zipPath
+          Invoke-WebRequest -Uri "$baseUrl/SHA256SUMS.txt" -OutFile $sumsPath
+
+          $expectedLine = (Get-Content $sumsPath | Where-Object { $_ -match "\s+\*?$([regex]::Escape($zipName))$" } | Select-Object -First 1)
+          if (-not $expectedLine) { throw "SHA-256 entry for $zipName not found in SHA256SUMS.txt" }
+          $expectedHash = ($expectedLine -split '\s+')[0].ToLowerInvariant()
+          $actualHash = (Get-FileHash -Algorithm SHA256 -Path $zipPath).Hash.ToLowerInvariant()
+          if ($actualHash -ne $expectedHash) {
+            throw "SHA-256 mismatch for $zipName: expected $expectedHash, got $actualHash"
+          }
+
+          $installDir = Join-Path $env:LOCALAPPDATA "Programs\Blood"
+          if (Test-Path $installDir) { Remove-Item -Recurse -Force $installDir }
+          Expand-Archive -Path $zipPath -DestinationPath $installDir -Force
+
+          $bloodBin = Join-Path $installDir "bin"
+          if (-not (Test-Path (Join-Path $bloodBin "blood.exe"))) {
+            $found = Get-ChildItem -Path $installDir -Filter "blood.exe" -Recurse | Select-Object -First 1
+            if (-not $found) { throw "blood.exe not found after extracting $zipName" }
+            $bloodBin = $found.DirectoryName
+          }
+          Add-Content -Path $env:GITHUB_PATH -Value $bloodBin
+
+          $clang = Get-Command clang.exe -ErrorAction SilentlyContinue
+          if (-not $clang) { throw "clang.exe not found on runner PATH" }
+          Add-Content -Path $env:GITHUB_ENV -Value "BLOOD_CC=$($clang.Source)"
+
+      - name: Verify toolchain
+        run: |
+          blood --version
+          & $env:BLOOD_CC --version | Select-Object -First 1
+
+      - name: Load workspace packages
+        run: blood load .
+
+      - name: Type & borrow check
+        run: blood check
+
+      - name: Static lint
+        run: blood lint nbt anvil mcdata mesh gpu app bedrock tools/scan tools/bedscan
+
+      - name: Run unit tests
+        run: blood test
+
+      - name: Build release binary & Windows packages
+        run: pwsh -NoProfile -File tools\package.ps1 -Version "0.1.0-ci"
+
+      - name: Smoke test voxel.exe CLI
+        run: |
+          & target\voxel.exe --help | Select-Object -First 20
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload Windows build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: voxel-windows-x64
+          path: |
+            dist/Voxel-*-win64-setup.exe
+            dist/Voxel-*-win64-portable.zip
+          if-no-files-found: error
+          retention-days: 14

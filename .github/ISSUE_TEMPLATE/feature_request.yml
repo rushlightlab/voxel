@@ -1,0 +1,34 @@
+name: Feature Request
+description: Suggest a new feature, rendering option, or workflow improvement
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Have an idea to make Voxel better? Share what you'd like to do and why it helps your renders.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem or workflow does this help with?
+      description: Describe what you are trying to achieve when rendering worlds.
+      placeholder: "When I'm setting up a render, I'd like to..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the feature, UI control, or CLI flag you have in mind.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives or references
+      description: Any workarounds you've tried or reference ideas from other 3D/rendering tools.
+    validations:
+      required: false
