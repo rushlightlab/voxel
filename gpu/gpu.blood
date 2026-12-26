@@ -1645,6 +1645,23 @@ pub fn App.batch_text(
     }
 }
 
+/// Emits one built-in UI icon (4 vertices) at top-left `(x, y)` with edge `size_px`, tinted by
+/// `rgba`. `icon` is one of the `ICON_*` ids in `app.ui` (generated Lucide masks in the shared
+/// UI atlas). Works even when DirectWrite text failed to initialize.
+pub fn App.batch_icon(
+    a: App, mut batch: UiBatch, x: f32, y: f32, size_px: f32, icon: u32, rgba: u32,
+) needs { Vx } {
+    if size_px <= 0.0f32 { return }
+    let zero = UiVertex { x: 0.0f32, y: 0.0f32, u: 0.0f32, v: 0.0f32, rgba: 0u32 }
+    let scratch: [UiVertex; 4] = [zero; 4]
+    let n = Vx.icon_emit(a.handle, x, y, size_px, icon, rgba, mut scratch, 4u32)
+    let i: u64 = 0u64
+    while i < n.to_u64() {
+        batch.verts.push(scratch[i])
+        i += 1u64
+    }
+}
+
 /// Turns relative mouse mode on/off: when on, the cursor is hidden, captured, clipped and
 /// recentered to the client area and movement is reported by `App.mouse_delta` instead of
 /// `Event.MouseMove`; when off, capture/clip are released and the cursor restored. Focus loss
@@ -1786,6 +1803,57 @@ pub fn App.destroy(mut a: App) needs { Vx } {
 /// Last native error message (empty string when none).
 pub fn last_error() -> str needs { Vx } {
     Vx.last_error().to_str() catch { std.Malformed { .. } => { "error message is not valid UTF-8" } }
+}
+
+// Background GitHub Releases updater constants & wrapper.
+pub const UPDATE_IDLE: u32 = 0u32;
+pub const UPDATE_CHECKING: u32 = 1u32;
+pub const UPDATE_UP_TO_DATE: u32 = 2u32;
+pub const UPDATE_AVAILABLE: u32 = 3u32;
+pub const UPDATE_DOWNLOADING: u32 = 4u32;
+pub const UPDATE_READY: u32 = 5u32;
+pub const UPDATE_ERROR: u32 = 6u32;
+
+pub struct UpdateStatus {
+    pub state: u32,
+    pub latest_ver: str,
+    pub error: str,
+    pub progress_pct: u32,
+}
+
+priv fn fixed_cstr(buf: [u8]) -> str {
+    let n: u64 = 0u64
+    while n < buf.len() && buf[n] != 0u8 {
+        n += 1u64
+    }
+    if n == 0u64 { return "" }
+    std.bytes.to_str(buf[0u64..n]) catch { std.Malformed { .. } => "<invalid utf-8>" }
+}
+
+/// Starts a background check against GitHub Releases for `repo` (e.g. `"rushlightlab/voxel"`).
+pub fn update_check(repo: str, current_ver: str, silent_errors: bool) -> bool needs { std.mem.Arena, Vx } {
+    let r = std.ffi.CStr.from_str(repo) catch { std.Malformed { .. } => { return false } }
+    let v = std.ffi.CStr.from_str(current_ver) catch { std.Malformed { .. } => { return false } }
+    Vx.update_check(r, v, silent_errors)
+}
+
+/// Starts downloading, SHA-256 verifying, and launching the silent installer for the available update.
+pub fn update_install() -> bool needs { Vx } {
+    Vx.update_install()
+}
+
+/// Polls the current background updater state without blocking.
+pub fn update_poll() -> UpdateStatus needs { Vx } {
+    let vbuf: [u8; 64] = [0u8; 64]
+    let ebuf: [u8; 256] = [0u8; 256]
+    let prog: [u32; 1] = [0u32; 1]
+    let st = Vx.update_poll(mut vbuf, 64u64, mut ebuf, 256u64, mut prog)
+    UpdateStatus {
+        state: st,
+        latest_ver: fixed_cstr(vbuf),
+        error: fixed_cstr(ebuf),
+        progress_pct: prog[0u64],
+    }
 }
 
 /// Encodes a linear 0..=1 multiplier as an sRGB-encoded byte (inverse of the PS pow 2.2 decode).

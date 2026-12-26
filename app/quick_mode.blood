@@ -3217,6 +3217,91 @@ pub struct QuickState {
     pub mm_coord_txt: str,
     pub mm_coord_key: [f32; 3],
     pub mm_coord_valid: bool,
+    // --- Interactive minimap viewport (app/minimap.blood, app/studio.blood) ---
+    /// World XZ center of the map view and zoom in world blocks per screen pixel (independent
+    /// of the camera).
+    pub mm_view_x: f32,
+    pub mm_view_z: f32,
+    pub mm_bpp: f32,
+    /// True until the first loaded region fits the map view (initial open / new world).
+    pub mm_fit_pending: bool,
+    /// Loaded-region bounds reported by the app loop: center XZ and half span in blocks.
+    pub mm_home_x: f32,
+    pub mm_home_z: f32,
+    pub mm_home_half: f32,
+    pub mm_home_valid: bool,
+    /// Set when the view or tile cache changed and the viewport raster must rebuild/upload.
+    pub mm_dirty: bool,
+    /// Tiles queued for region-file decode (0 = map area fully resolved) and total cached tiles.
+    pub mm_pending_chunks: u64,
+    pub mm_loaded_chunks: u64,
+    /// Map drag state: press origin, view center at press, moved flag (distinguishes pan from
+    /// click-to-jump) and the world click target sampled on press.
+    pub mm_drag_start_mx: f32,
+    pub mm_drag_start_my: f32,
+    pub mm_drag_start_x: f32,
+    pub mm_drag_start_z: f32,
+    pub mm_drag_moved: bool,
+    pub mm_click_wx: f32,
+    pub mm_click_wz: f32,
+    pub mm_click_has_y: bool,
+    pub mm_click_y: f32,
+    /// Cached zoom readout ("2.00 b/px"), rebuilt only when the zoom changes.
+    pub mm_zoom_txt: str,
+    /// Expanded (modal) map view: world-span-preserving toggle, saved panel zoom restored on
+    /// close, and a cached cursor world-coordinate readout for the expanded footer.
+    pub mm_expanded: bool,
+    pub mm_panel_bpp: f32,
+    pub mm_cursor_txt: str,
+    pub mm_cursor_ix: i32,
+    pub mm_cursor_iz: i32,
+    pub mm_cursor_valid: bool,
+    pub mm_cursor_on: bool,
+    // --- Render gallery (app/gallery.blood; Studio → Gallery tab + full-screen viewer) ---
+    /// Rendered images in the output folder, newest first (rescan on tab open / Refresh / new saves).
+    pub gallery_entries: Vec<GalleryEntry>,
+    pub gallery_sel: i64,
+    pub gallery_scanned: bool,
+    pub gallery_reload_requested: bool,
+    pub gallery_scan_txt: str,
+    /// Set when the selected image must be decoded + uploaded to the shared UI image texture.
+    pub gallery_load_requested: bool,
+    pub gallery_preview_w: u32,
+    pub gallery_preview_h: u32,
+    pub gallery_orig_w: u32,
+    pub gallery_orig_h: u32,
+    pub gallery_preview_ok: bool,
+    pub gallery_uploaded_idx: i64,
+    pub gallery_error: str,
+    /// Full-screen lightbox viewer open (arrow keys / wheel / Prev-Next browse).
+    pub gallery_viewer: bool,
+    /// Inline edit fields for the selected render: file name (stem without extension) and note /
+    /// title metadata (persisted in gallery.json), plus commit / confirm flags drained by the
+    /// app loop (filesystem work).
+    pub gallery_name_text: str,
+    pub gallery_name_disp: str,
+    pub gallery_note_text: str,
+    pub gallery_note_disp: str,
+    pub gallery_confirm_delete: f32,
+    pub gallery_delete_requested: bool,
+    pub gallery_rename_requested: bool,
+    pub gallery_note_commit: bool,
+    /// Note metadata by image file name, persisted in `%LOCALAPPDATA%\Voxel\gallery.json`.
+    pub gallery_notes: Map<str, str>,
+    pub gallery_notes_loaded: bool,
+    pub gallery_notes_dirty: bool,
+    // --- Background GitHub Releases updater (gpu.update_*) ---
+    pub update_state: u32,
+    pub update_latest: str,
+    pub update_error: str,
+    pub update_progress: u32,
+    pub update_notified: bool,
+    pub update_check_requested: bool,
+    pub update_install_requested: bool,
+    // --- Render lock overlay (blocks camera/UI input while an in-app still is rendering) ---
+    pub render_busy: bool,
+    pub render_busy_title: str,
+    pub render_busy_sub: str,
 }
 
 pub fn QuickState.new() -> QuickState {
@@ -3463,6 +3548,69 @@ pub fn QuickState.new() -> QuickState {
         mm_coord_txt: "",
         mm_coord_key: [0.0f32, 0.0f32, 0.0f32],
         mm_coord_valid: false,
+        mm_view_x: 0.0f32,
+        mm_view_z: 0.0f32,
+        mm_bpp: 1.0f32,
+        mm_fit_pending: true,
+        mm_home_x: 0.0f32,
+        mm_home_z: 0.0f32,
+        mm_home_half: 0.0f32,
+        mm_home_valid: false,
+        mm_dirty: true,
+        mm_pending_chunks: 0u64,
+        mm_loaded_chunks: 0u64,
+        mm_drag_start_mx: 0.0f32,
+        mm_drag_start_my: 0.0f32,
+        mm_drag_start_x: 0.0f32,
+        mm_drag_start_z: 0.0f32,
+        mm_drag_moved: false,
+        mm_click_wx: 0.0f32,
+        mm_click_wz: 0.0f32,
+        mm_click_has_y: false,
+        mm_click_y: 0.0f32,
+        mm_zoom_txt: "1.00 b/px",
+        mm_expanded: false,
+        mm_panel_bpp: 1.0f32,
+        mm_cursor_txt: "",
+        mm_cursor_ix: 0i32,
+        mm_cursor_iz: 0i32,
+        mm_cursor_valid: false,
+        mm_cursor_on: false,
+        gallery_entries: Vec.new<GalleryEntry>(),
+        gallery_sel: -1i64,
+        gallery_scanned: false,
+        gallery_reload_requested: false,
+        gallery_scan_txt: "none",
+        gallery_load_requested: false,
+        gallery_preview_w: 0u32,
+        gallery_preview_h: 0u32,
+        gallery_orig_w: 0u32,
+        gallery_orig_h: 0u32,
+        gallery_preview_ok: false,
+        gallery_uploaded_idx: -1i64,
+        gallery_error: "",
+        gallery_viewer: false,
+        gallery_name_text: "",
+        gallery_name_disp: "",
+        gallery_note_text: "",
+        gallery_note_disp: "",
+        gallery_confirm_delete: 0.0f32,
+        gallery_delete_requested: false,
+        gallery_rename_requested: false,
+        gallery_note_commit: false,
+        gallery_notes: Map.new<str, str>(),
+        gallery_notes_loaded: false,
+        gallery_notes_dirty: false,
+        update_state: gpu.UPDATE_IDLE,
+        update_latest: "",
+        update_error: "",
+        update_progress: 0u32,
+        update_notified: false,
+        update_check_requested: false,
+        update_install_requested: false,
+        render_busy: false,
+        render_busy_title: "",
+        render_busy_sub: "",
     }
 }
 
@@ -3827,6 +3975,7 @@ pub struct QuickLayout {
     pub quick_toggle: Rect,
     pub studio_toggle: Rect,
     pub help_btn: Rect,
+    pub update_btn: Rect,
     pub help_popover: Rect,
     pub render_btn: Rect,
     pub canvas: Rect,
@@ -3853,10 +4002,8 @@ pub struct QuickLayout {
     pub rail: Rect,
     pub panel: Rect,
     pub panel_view: Rect,
-    /// Rail collapse button + panel header section-jump buttons (Studio only).
+    /// Rail collapse button (Studio only).
     pub rail_collapse_btn: Rect,
-    pub panel_header_prev: Rect,
-    pub panel_header_next: Rect,
 }
 
 /// Computes the full Quick-mode layout for a client area of `w` x `h` pixels. Chip widths are
@@ -3887,7 +4034,14 @@ pub fn QuickLayout.compute(app: gpu.App, q: QuickState, w: f32, h: f32) -> Quick
     let studio_toggle = Rect.new(render_btn.x - 18.0f32 - toggle_w, 0.0f32, toggle_w, TOPBAR_H)
     let quick_toggle = Rect.new(studio_toggle.x - toggle_w - 2.0f32, 0.0f32, toggle_w, TOPBAR_H)
     let help_btn = Rect.new(quick_toggle.x - 14.0f32 - 24.0f32, 12.0f32, 24.0f32, 24.0f32)
-    let help_popover = Rect.new(help_btn.x - 328.0f32, TOPBAR_H + 8.0f32, 340.0f32, 352.0f32)
+    let upd_lbl: str = update_pill_label(q)
+    let update_btn: Rect = if upd_lbl.len() > 0u64 {
+        let uw: f32 = chip_width(app, upd_lbl)
+        Rect.new(help_btn.x - 10.0f32 - uw, 10.0f32, uw, 28.0f32)
+    } else {
+        Rect.new(0.0f32, 0.0f32, 0.0f32, 0.0f32)
+    }
+    let help_popover = Rect.new(help_btn.x - 328.0f32, TOPBAR_H + 8.0f32, 340.0f32, 440.0f32)
 
     // --- Canvas chips ---
     let orbit_label: str = camera_chip_label(q.camera_mode, q.fly_speed)
@@ -3901,9 +4055,6 @@ pub fn QuickLayout.compute(app: gpu.App, q: QuickState, w: f32, h: f32) -> Quick
     let view_h: f32 = if canvas_h - STUDIO_HEADER_H > 0.0f32 { canvas_h - STUDIO_HEADER_H } else { 0.0f32 }
     let panel_view = Rect.new(panel.x, panel.y + STUDIO_HEADER_H, panel.w, view_h)
     let rail_collapse_btn = Rect.new(8.0f32, rail.y + 8.0f32 + STUDIO_TAB_COUNT.to_f32() * 48.0f32 + 8.0f32, 32.0f32, 28.0f32)
-    let hdr_y: f32 = panel.y + (STUDIO_HEADER_H - 22.0f32) * 0.5f32
-    let panel_header_prev = Rect.new(panel.right() - 52.0f32, hdr_y, 22.0f32, 22.0f32)
-    let panel_header_next = Rect.new(panel.right() - 26.0f32, hdr_y, 22.0f32, 22.0f32)
     let orbit_x: f32 = if q.studio {
         (if q.studio_panel_collapsed { rail.right() } else { panel.right() }) + 12.0f32
     } else { 16.0f32 }
@@ -3912,10 +4063,12 @@ pub fn QuickLayout.compute(app: gpu.App, q: QuickState, w: f32, h: f32) -> Quick
     let shot_w: f32 = chip_width(app, shot_label)
     let shot_chip = Rect.new(w - 16.0f32 - shot_w, TOPBAR_H + 12.0f32, shot_w, CHIP_H)
     // World-mood suggestion chip: top-left under the camera HUD chip (below the path HUD chip
-    // when the camera path has keys). Zero width when no suggestion is live.
+    // when the camera path has keys). Once the camera hint is dismissed (`hint_dim`), both the
+    // path chip and the suggestion chip move up into the freed top slot so no empty gap remains.
     let sugg_w: f32 = if q.suggestion_active { chip_width(app, q.suggestion_txt) + 12.0f32 } else { 0.0f32 }
+    let hud_y: f32 = if q.hint_dim { orbit_chip.y } else { orbit_chip.y + orbit_chip.h + 8.0f32 }
     let sugg_dy: f32 = if q.path.keys.len() > 0u64 { 36.0f32 } else { 0.0f32 }
-    let suggest_chip = Rect.new(orbit_x, orbit_chip.y + orbit_chip.h + 8.0f32 + sugg_dy, sugg_w, CHIP_H)
+    let suggest_chip = Rect.new(orbit_x, hud_y + sugg_dy, sugg_w, CHIP_H)
 
     // --- Bottom dock, measured content row ---
     let recipe_lbl: str = recipe_label(q.recipe_idx)
@@ -3974,6 +4127,7 @@ pub fn QuickLayout.compute(app: gpu.App, q: QuickState, w: f32, h: f32) -> Quick
         quick_toggle: quick_toggle,
         studio_toggle: studio_toggle,
         help_btn: help_btn,
+        update_btn: update_btn,
         help_popover: help_popover,
         render_btn: render_btn,
         canvas: canvas,
@@ -3997,8 +4151,6 @@ pub fn QuickLayout.compute(app: gpu.App, q: QuickState, w: f32, h: f32) -> Quick
         panel: panel,
         panel_view: panel_view,
         rail_collapse_btn: rail_collapse_btn,
-        panel_header_prev: panel_header_prev,
-        panel_header_next: panel_header_next,
     }
 }
 
@@ -4016,6 +4168,7 @@ pub struct LayoutKey {
     pub fly_speed: f32,
     pub studio: bool,
     pub panel_collapsed: bool,
+    pub hint_dim: bool,
     pub shot_chip_txt: str,
     pub suggestion_active: bool,
     pub suggestion_txt: str,
@@ -4024,6 +4177,24 @@ pub struct LayoutKey {
     pub filter_idx: u64,
     pub aspect: FrameAspect,
     pub fx_layer: u64,
+    pub update_state: u32,
+    pub update_progress: u32,
+}
+
+/// Label for the top-bar update pill (empty when no update is available/active).
+pub fn update_pill_label(q: QuickState) -> str {
+    if q.update_state == gpu.UPDATE_AVAILABLE {
+        if q.update_latest.len() > 0u64 { return "Update v${q.update_latest}" }
+        return "Update available"
+    }
+    if q.update_state == gpu.UPDATE_DOWNLOADING {
+        if q.update_progress > 0u32 { return "Updating ${q.update_progress}%" }
+        return "Updating…"
+    }
+    if q.update_state == gpu.UPDATE_READY {
+        return "Restarting…"
+    }
+    ""
 }
 
 /// Snapshots the current layout inputs (cheap handle copies; no text measurement).
@@ -4032,10 +4203,12 @@ pub fn layout_key_of(q: QuickState, w: f32, h: f32) -> LayoutKey {
         w: w, h: h, world_label: q.world_label.clone(), look_custom: q.time_mode_custom,
         look_id: q.look_id.clone(), time_hours: q.time_hours, camera_mode: q.camera_mode,
         fly_speed: q.fly_speed, studio: q.studio, panel_collapsed: q.studio_panel_collapsed,
+        hint_dim: q.hint_dim,
         shot_chip_txt: q.shot_chip_txt.clone(),
         suggestion_active: q.suggestion_active, suggestion_txt: q.suggestion_txt.clone(),
         path_keys: q.path.keys.len(), recipe_idx: q.recipe_idx,
         filter_idx: q.filter_idx, aspect: q.aspect, fx_layer: q.fx_layer,
+        update_state: q.update_state, update_progress: q.update_progress,
     }
 }
 
@@ -4047,10 +4220,12 @@ pub fn layout_key_matches(q: QuickState, key: LayoutKey, w: f32, h: f32) -> bool
         && q.time_hours == key.time_hours && q.camera_mode == key.camera_mode
         && q.fly_speed == key.fly_speed && q.studio == key.studio
         && q.studio_panel_collapsed == key.panel_collapsed
+        && q.hint_dim == key.hint_dim
         && q.shot_chip_txt == key.shot_chip_txt && q.suggestion_active == key.suggestion_active
         && q.suggestion_txt == key.suggestion_txt && q.path.keys.len() == key.path_keys
         && q.recipe_idx == key.recipe_idx && q.filter_idx == key.filter_idx
         && q.aspect == key.aspect && q.fx_layer == key.fx_layer
+        && q.update_state == key.update_state && q.update_progress == key.update_progress
 }
 
 /// Ensures `cache` / `key` hold the up-to-date layout for `(q, w, h)`, recomputing only on a
@@ -4101,16 +4276,36 @@ pub fn look_chip_label(q: QuickState) -> str {
 // Interaction (events + per-frame tick)
 // ---------------------------------------------------------------------------
 
-/// Requests one in-app still (Render / Render still / F9): press flash + render flag drained
-/// by the app loop after the frame.
+/// Requests one in-app still (Render / Render still / F9): activates the render-lock overlay
+/// so controls/camera stay frozen while the GPU renders, and sets the render flag drained by
+/// the app loop right after the lock overlay frame is presented.
 pub fn QuickState.request_render(mut q: QuickState) {
+    if q.render_busy { return }
+    let (sw, sh) = still_target_size(q.aspect, q.still_w > 0u32 && q.still_h > 0u32, q.still_w, q.still_h)
     q.render_flash = 0.45f32
     q.render_requested = true
+    q.render_busy = true
+    q.render_busy_title = "Rendering ${sw} × ${sh}…"
+    q.render_busy_sub = if q.renderer is .PathTrace {
+        "Path tracing (${q.pt_samples} spp) · Controls locked"
+    } else if q.samples > 1u32 {
+        "Raster (${q.samples}× samples) · Controls locked"
+    } else {
+        "Please wait · Controls locked"
+    }
+    keys_clear(mut q.keys)
+    q.dragging_slider = false
+    q.studio_drag_id = 0u32
+    q.orbit_drag = false
 }
 
 /// Enters/leaves Studio mode (`Quick | Studio` toggle, Ctrl+1 / Ctrl+2, `--studio`).
 pub fn QuickState.set_studio(mut q: QuickState, on: bool) {
     if q.studio != on {
+        if !on {
+            minimap_close_expanded(mut q)
+            q.gallery_viewer = false
+        }
         q.studio = on
         q.dock_idle = 0.0f32
         q.studio_drag_id = 0u32
@@ -4126,17 +4321,32 @@ pub fn QuickState.set_studio(mut q: QuickState, on: bool) {
 pub fn QuickState.on_event(
     mut q: QuickState, app: gpu.App, ev: gpu.Event, lo: QuickLayout,
 ) needs { std.mem.Arena, gpu.Vx, std.sys.Clock } {
+    // Lock all input while a still render is in progress so nothing moves the camera or queues
+    // duplicate renders on slower GPUs / 8K / path-traced stills.
+    if q.render_busy { return }
     match ev {
         gpu.Event.KeyDown { vk, repeat } => {
-            key_set(mut q.keys, vk, true)
+            // Text fields own the keyboard while focused: keys never enter the held-key mask,
+            // so typing WASD/QE in an input cannot drive the Fly camera.
+            if q.text_focus == TEXT_FIELD_NONE { key_set(mut q.keys, vk, true) }
             if q.text_focus != TEXT_FIELD_NONE {
                 // Inline text field focused: printable characters arrive as Event.Char; Backspace
                 // edits, Enter/Esc blur; every global shortcut is suppressed while editing.
                 if vk == gpu.KEY_ESCAPE || vk == KEY_RETURN {
-                    if vk == KEY_RETURN && q.text_focus == TEXT_FIELD_SHOT_NAME {
-                        shot_ui_save(mut q)
+                    let keep: bool = false
+                    if vk == KEY_RETURN {
+                        if q.text_focus == TEXT_FIELD_SHOT_NAME {
+                            shot_ui_save(mut q)
+                        } else if q.text_focus == TEXT_FIELD_GAL_NAME {
+                            // Enter commits the rename (app loop runs the file rename).
+                            q.gallery_rename_requested = true
+                            keep = true
+                        } else if q.text_focus == TEXT_FIELD_GAL_NOTE {
+                            q.gallery_note_commit = true
+                            keep = true
+                        }
                     }
-                    q.text_focus = TEXT_FIELD_NONE
+                    if !keep { q.text_focus = TEXT_FIELD_NONE }
                 } else if vk == KEY_BACKSPACE {
                     if q.text_focus == TEXT_FIELD_CREDITS {
                         q.credits_text = text_drop_last_cp(q.credits_text)
@@ -4152,9 +4362,26 @@ pub fn QuickState.on_event(
                     } else if q.text_focus == TEXT_FIELD_MAT_FILTER {
                         q.mat_filter_text = text_drop_last_cp(q.mat_filter_text)
                         q.refresh_mat_filter()
+                    } else if q.text_focus == TEXT_FIELD_GAL_NAME {
+                        q.gallery_name_text = text_drop_last_cp(q.gallery_name_text)
+                        q.gallery_name_disp = brief_text(q.gallery_name_text, 42u64)
+                    } else if q.text_focus == TEXT_FIELD_GAL_NOTE {
+                        q.gallery_note_text = text_drop_last_cp(q.gallery_note_text)
+                        q.gallery_note_disp = brief_text(q.gallery_note_text, 42u64)
                     }
                 }
             } else if vk == gpu.KEY_ESCAPE {
+                // Modal viewers close first: full-screen render viewer, then expanded map modal.
+                if q.gallery_viewer {
+                    q.gallery_viewer = false
+                    return
+                }
+                if q.mm_expanded {
+                    minimap_close_expanded(mut q)
+                    q.studio_drag_id = 0u32
+                    q.mm_drag_moved = false
+                    return
+                }
                 // Esc clears interaction state: held keys, drags, mouse capture, Materials pick.
                 q.help_open = false
                 keys_clear(mut q.keys)
@@ -4179,14 +4406,22 @@ pub fn QuickState.on_event(
                 }
             } else if !repeat {
                 let ctrl: bool = key_is(q.keys, KEY_CTRL)
-                if ctrl && vk == KEY_2 {
+                if q.gallery_viewer && vk == KEY_LEFT {
+                    // Full-screen render viewer: browse renders with the arrow keys.
+                    gallery_step(mut q, -1i64)
+                } else if q.gallery_viewer && vk == KEY_RIGHT {
+                    gallery_step(mut q, 1i64)
+                } else if ctrl && vk == KEY_2 {
                     // Ctrl+2 -> Studio (does not also cycle the camera).
                     q.set_studio(true)
                 } else if ctrl && vk == KEY_1 {
                     // Ctrl+1 -> Quick.
                     q.set_studio(false)
+                } else if ctrl && vk == KEY_B {
+                    // Ctrl+B -> collapse / expand the Studio sidebar panel.
+                    if q.studio { q.studio_panel_collapsed = !q.studio_panel_collapsed }
                 } else if !ctrl && vk >= 49i32 && vk <= 49i32 + STUDIO_TAB_COUNT.to_i32() - 1i32 {
-                    // 1..8 -> Studio tab (World .. Materials); also switches into Studio.
+                    // 1..9 -> Studio tab (World .. Gallery); also switches into Studio.
                     q.set_studio(true)
                     q.set_studio_tab((vk - 49i32).to_u64())
                 } else if ctrl && vk == KEY_C {
@@ -4218,6 +4453,11 @@ pub fn QuickState.on_event(
                 } else if vk == KEY_RBRACKET {
                     let step: f32 = if key_is(q.keys, KEY_SHIFT) { 1.0f32 / 6.0f32 } else { 1.0f32 }
                     q.step_time(step)
+                } else if vk == KEY_M && !ctrl {
+                    // M toggles the expanded map modal while the Studio World tab is active.
+                    if q.studio && (q.studio_tab % STUDIO_TAB_COUNT) == 0u64 {
+                        minimap_toggle_expanded(mut q, lo.w, lo.h)
+                    }
                 } else if vk == KEY_H {
                     q.ui_hidden = !q.ui_hidden
                     q.studio_drag_id = 0u32
@@ -4256,6 +4496,20 @@ pub fn QuickState.on_event(
                     q.mat_filter_text = capped
                     q.refresh_mat_filter()
                 }
+            } else if q.text_focus == TEXT_FIELD_GAL_NAME {
+                let next: str = text_append_cp(q.gallery_name_text, cp)
+                let capped: str = utf8_truncate(next, 72u64)
+                if capped != q.gallery_name_text {
+                    q.gallery_name_text = capped
+                    q.gallery_name_disp = brief_text(q.gallery_name_text, 42u64)
+                }
+            } else if q.text_focus == TEXT_FIELD_GAL_NOTE {
+                let next: str = text_append_cp(q.gallery_note_text, cp)
+                let capped: str = utf8_truncate(next, 96u64)
+                if capped != q.gallery_note_text {
+                    q.gallery_note_text = capped
+                    q.gallery_note_disp = brief_text(q.gallery_note_text, 42u64)
+                }
             }
         }
         gpu.Event.KeyUp { vk } => {
@@ -4285,7 +4539,9 @@ pub fn QuickState.on_event(
                 // In Studio a right/middle drag over the rail/panel must not orbit the camera:
                 // only the viewport area starts RMB look/orbit/pan.
                 let over_shell: bool = !q.ui_hidden && q.studio
-                    && (hit(lo.rail, q.mouse_x, q.mouse_y) || hit(lo.panel, q.mouse_x, q.mouse_y))
+                    && (q.mm_expanded || q.gallery_viewer
+                        || (q.studio_tab % STUDIO_TAB_COUNT) == GALLERY_TAB
+                        || hit(lo.rail, q.mouse_x, q.mouse_y) || hit(lo.panel, q.mouse_x, q.mouse_y))
                 if !over_shell {
                     if app.set_mouse_capture(true) {
                         q.orbit_drag = true
@@ -4301,17 +4557,31 @@ pub fn QuickState.on_event(
                 if q.ui_hidden {
                     q.help_open = false
                     // UI is hidden: no invisible hit targets.
+                } else if q.gallery_viewer && q.studio {
+                    // Full-screen render viewer modal owns all clicks (Close / Prev / Next / outside).
+                    q.help_open = false
+                    let _ = gallery_viewer_mouse_down(mut q, lo, q.mouse_x, q.mouse_y)
+                } else if q.mm_expanded && q.studio {
+                    // Expanded map modal owns all clicks (map gestures, controls, close/outside).
+                    q.help_open = false
+                    let _ = studio_expanded_mouse_down(mut q, lo, q.mouse_x, q.mouse_y)
+                } else if q.studio && (q.studio_tab % STUDIO_TAB_COUNT) == GALLERY_TAB
+                    && q.mouse_x > lo.panel.right() && q.mouse_y >= lo.topbar.bottom() && q.mouse_y < lo.statusbar.y {
+                    // Gallery inline preview: click opens the full-screen render viewer.
+                    q.help_open = false
+                    gallery_open_viewer(mut q)
+                } else if lo.update_btn.w > 0.0f32 && hit(lo.update_btn, q.mouse_x, q.mouse_y) {
+                    q.help_open = false
+                    if q.update_state == gpu.UPDATE_AVAILABLE {
+                        q.update_install_requested = true
+                    }
                 } else if hit(lo.help_btn, q.mouse_x, q.mouse_y) {
                     q.help_open = !q.help_open
                 } else if hit(lo.help_popover, q.mouse_x, q.mouse_y) {
                     // Popover is informational; clicks inside keep it open.
                 } else {
                     q.help_open = false
-                    if q.studio && hit(lo.panel_header_prev, q.mouse_x, q.mouse_y) {
-                        studio_jump_section(mut q, lo, -1i64)
-                    } else if q.studio && hit(lo.panel_header_next, q.mouse_x, q.mouse_y) {
-                        studio_jump_section(mut q, lo, 1i64)
-                    } else if hit(lo.quick_toggle, q.mouse_x, q.mouse_y) {
+                    if hit(lo.quick_toggle, q.mouse_x, q.mouse_y) {
                     q.set_studio(false)
                 } else if hit(lo.studio_toggle, q.mouse_x, q.mouse_y) {
                     q.set_studio(true)
@@ -4324,8 +4594,9 @@ pub fn QuickState.on_event(
                     q.request_render()
                 } else if hit(lo.shot_chip, q.mouse_x, q.mouse_y) {
                     q.next_shot()
-                } else if hit(lo.orbit_chip, q.mouse_x, q.mouse_y) {
-                    // Camera hint chip doubles as the camera-mode switch (Orbit/Fly/Iso).
+                } else if !q.hint_dim && hit(lo.orbit_chip, q.mouse_x, q.mouse_y) {
+                    // Camera hint chip doubles as the camera-mode switch (Orbit/Fly/Iso). Once
+                    // dismissed it leaves no invisible hit target behind.
                     q.hint_dim = true
                     q.cycle_camera()
                 } else if q.suggestion_active && hit(lo.suggest_chip, q.mouse_x, q.mouse_y) {
@@ -4376,11 +4647,10 @@ pub fn QuickState.on_event(
                 // Clip sliders apply on drag end (value changed live while dragging, world
                 // rebuild + cached info label refresh happen here).
                 q.clip_drag_end()
-                // Minimap drag release: refresh the cached clip label (the clip centre follows
-                // the pivot); the app loop remeshes the clip on its next iteration now that
-                // studio_drag_id is clear.
+                // Minimap release: click (no movement) jumps the camera to the pressed point;
+                // drag only panned the map view. Refreshes the clip label for the pivot follow.
                 if q.studio_drag_id == CID_MINIMAP {
-                    q.refresh_clip_label()
+                    minimap_drag_release(mut q)
                 }
                 q.studio_drag_id = 0u32
             }
@@ -4389,9 +4659,17 @@ pub fn QuickState.on_event(
             q.mouse_x = x.to_f32()
             q.mouse_y = y.to_f32()
             q.has_mouse = true
-            // Studio: wheel over the rail/panel scrolls the panel instead of zooming the camera.
+            // Studio: wheel over the rail/panel scrolls the panel (or zooms the minimap / expanded
+            // map modal); the render viewer (modal or Gallery inline preview) browses images.
             let scrolled: bool = false
-            if q.studio && !q.ui_hidden && (hit(lo.panel, q.mouse_x, q.mouse_y) || hit(lo.rail, q.mouse_x, q.mouse_y)) {
+            if q.studio && !q.ui_hidden && (q.gallery_viewer
+                || ((q.studio_tab % STUDIO_TAB_COUNT) == GALLERY_TAB && q.mouse_x > lo.panel.right() && !hit(lo.panel, q.mouse_x, q.mouse_y))) {
+                if delta != 0i32 {
+                    if delta < 0i32 { gallery_step(mut q, 1i64) } else { gallery_step(mut q, -1i64) }
+                }
+                scrolled = true
+            } else if q.studio && !q.ui_hidden
+                && (q.mm_expanded || hit(lo.panel, q.mouse_x, q.mouse_y) || hit(lo.rail, q.mouse_x, q.mouse_y)) {
                 scrolled = studio_on_wheel(mut q, lo, delta)
             }
             if !scrolled {
@@ -4428,7 +4706,34 @@ pub fn QuickState.on_event(
 /// Per-frame tick: applies accumulated relative mouse deltas while a camera drag is active
 /// (Orbit/Iso orbit or Shift pan; Fly look), moves the Fly camera from held WASD/QE keys and
 /// decays the Render button press flash. `dt` is seconds since the previous frame.
+/// Fly-camera movement from held WASD/QE keys (Shift x4, Ctrl x0.25). No-op while a text field
+/// is focused so typing in inputs never moves the camera.
+pub fn QuickState.update_fly_keys(mut q: QuickState, dt: f32) {
+    if !(q.camera_mode is .Fly) || q.text_focus != TEXT_FIELD_NONE { return }
+    let fwd_in: f32 = 0.0f32
+    if key_is(q.keys, KEY_W) { fwd_in = fwd_in + 1.0f32 }
+    if key_is(q.keys, KEY_S) { fwd_in = fwd_in - 1.0f32 }
+    let strafe: f32 = 0.0f32
+    if key_is(q.keys, KEY_D) { strafe = strafe + 1.0f32 }
+    if key_is(q.keys, KEY_A) { strafe = strafe - 1.0f32 }
+    let up_in: f32 = 0.0f32
+    if key_is(q.keys, KEY_E) { up_in = up_in + 1.0f32 }
+    if key_is(q.keys, KEY_Q) { up_in = up_in - 1.0f32 }
+    if fwd_in != 0.0f32 || strafe != 0.0f32 || up_in != 0.0f32 {
+        let boost: bool = key_is(q.keys, KEY_SHIFT)
+        let slow: bool = key_is(q.keys, KEY_CTRL)
+        let mv = fly_move_vector(q.fly_yaw, fwd_in, strafe, up_in, boost, slow)
+        let step: f32 = q.fly_speed * dt
+        q.fly_pos = [
+            q.fly_pos[0u64] + mv[0u64] * step,
+            q.fly_pos[1u64] + mv[1u64] * step,
+            q.fly_pos[2u64] + mv[2u64] * step,
+        ]
+    }
+}
+
 pub fn QuickState.tick(mut q: QuickState, app: gpu.App, dt: f32) needs { std.mem.Arena, gpu.Vx } {
+    if q.render_busy { return }
     // Camera path playback: advance the playhead by dt while playing (loops at duration).
     q.path_tick(dt)
     q.path_refresh_cache()
@@ -4453,28 +4758,7 @@ pub fn QuickState.tick(mut q: QuickState, app: gpu.App, dt: f32) needs { std.mem
             }
         }
     }
-    if q.camera_mode is .Fly {
-        let fwd_in: f32 = 0.0f32
-        if key_is(q.keys, KEY_W) { fwd_in = fwd_in + 1.0f32 }
-        if key_is(q.keys, KEY_S) { fwd_in = fwd_in - 1.0f32 }
-        let strafe: f32 = 0.0f32
-        if key_is(q.keys, KEY_D) { strafe = strafe + 1.0f32 }
-        if key_is(q.keys, KEY_A) { strafe = strafe - 1.0f32 }
-        let up_in: f32 = 0.0f32
-        if key_is(q.keys, KEY_E) { up_in = up_in + 1.0f32 }
-        if key_is(q.keys, KEY_Q) { up_in = up_in - 1.0f32 }
-        if fwd_in != 0.0f32 || strafe != 0.0f32 || up_in != 0.0f32 {
-            let boost: bool = key_is(q.keys, KEY_SHIFT)
-            let slow: bool = key_is(q.keys, KEY_CTRL)
-            let mv = fly_move_vector(q.fly_yaw, fwd_in, strafe, up_in, boost, slow)
-            let step: f32 = q.fly_speed * dt
-            q.fly_pos = [
-                q.fly_pos[0u64] + mv[0u64] * step,
-                q.fly_pos[1u64] + mv[1u64] * step,
-                q.fly_pos[2u64] + mv[2u64] * step,
-            ]
-        }
-    }
+    q.update_fly_keys(dt)
     if q.render_flash > 0.0f32 {
         q.render_flash -= dt
         if q.render_flash < 0.0f32 { q.render_flash = 0.0f32 }
@@ -4494,6 +4778,10 @@ pub fn QuickState.tick(mut q: QuickState, app: gpu.App, dt: f32) needs { std.mem
     if q.reset_confirm > 0.0f32 {
         q.reset_confirm -= dt
         if q.reset_confirm < 0.0f32 { q.reset_confirm = 0.0f32 }
+    }
+    if q.gallery_confirm_delete > 0.0f32 {
+        q.gallery_confirm_delete -= dt
+        if q.gallery_confirm_delete < 0.0f32 { q.gallery_confirm_delete = 0.0f32 }
     }
 }
 
@@ -4569,7 +4857,16 @@ pub fn draw_topbar(
     let look_lbl: str = look_chip_label(q)
     chip(app, th, mut b, lo.look_chip.x, lo.look_chip.y, lo.look_chip.w, lo.look_chip.h, look_lbl, ChipState { hovered: hovered(q, lo.look_chip), active: true })
 
-    // Quick / Studio plain text switch, ? shortcuts popover, Render still primary button.
+    // Quick / Studio plain text switch, optional Update pill, ? shortcuts popover, Render still primary button.
+    if lo.update_btn.w > 0.0f32 {
+        let ulbl: str = update_pill_label(q)
+        if q.update_state == gpu.UPDATE_AVAILABLE {
+            primary_button(app, th, mut b, lo.update_btn.x, lo.update_btn.y, lo.update_btn.w, lo.update_btn.h, ulbl, PressState { hovered: hovered(q, lo.update_btn), pressed: false })
+        } else {
+            ui_panel(mut b, lo.update_btn.x, lo.update_btn.y, lo.update_btn.w, lo.update_btn.h, 6.0f32, th.surface2, th.hairline_strong)
+            ui_text_centered(app, mut b, lo.update_btn.x, lo.update_btn.y, lo.update_btn.w, lo.update_btn.h, ulbl, 12.0f32, gpu.TEXT_MEDIUM, th.text2)
+        }
+    }
     plain_text_toggle(app, th, mut b, lo.quick_toggle.x, lo.quick_toggle.y, lo.quick_toggle.w, lo.quick_toggle.h, "Quick", ToggleState { hovered: hovered(q, lo.quick_toggle), active: !q.studio })
     plain_text_toggle(app, th, mut b, lo.studio_toggle.x, lo.studio_toggle.y, lo.studio_toggle.w, lo.studio_toggle.h, "Studio", ToggleState { hovered: hovered(q, lo.studio_toggle), active: q.studio })
     let hov: bool = hovered(q, lo.help_btn)
@@ -4578,6 +4875,22 @@ pub fn draw_topbar(
     ui_panel(mut b, lo.help_btn.x, lo.help_btn.y, lo.help_btn.w, lo.help_btn.h, 6.0f32, fill, border)
     ui_text_centered(app, mut b, lo.help_btn.x, lo.help_btn.y, lo.help_btn.w, lo.help_btn.h, "?", 13.0f32, gpu.TEXT_SEMIBOLD, if q.help_open || hov { th.text1 } else { th.text2 })
     primary_button(app, th, mut b, lo.render_btn.x, lo.render_btn.y, lo.render_btn.w, lo.render_btn.h, "Render still", PressState { hovered: hovered(q, lo.render_btn), pressed: q.render_flash > 0.0f32 })
+}
+
+/// Full-window translucent lock scrim + centered status card shown while an in-app still is
+/// rendering (drawn on top of both Quick and Studio UI before the synchronous GPU still runs).
+pub fn draw_render_busy_overlay(
+    app: gpu.App, th: Theme, mut b: gpu.UiBatch, q: QuickState, lo: QuickLayout,
+) needs { std.mem.Arena, gpu.Vx } {
+    if !q.render_busy { return }
+    ui_rect(mut b, 0.0f32, 0.0f32, lo.w, lo.h, rgba(0u8, 0u8, 0u8, 150u8))
+    let cw: f32 = 340.0f32
+    let ch: f32 = 86.0f32
+    let cx: f32 = ((lo.w - cw) * 0.5f32).to_i32().to_f32()
+    let cy: f32 = ((lo.h - ch) * 0.5f32).to_i32().to_f32()
+    ui_panel(mut b, cx, cy, cw, ch, 10.0f32, th.surface1, th.accent)
+    ui_text_centered(app, mut b, cx, cy + 16.0f32, cw, 24.0f32, q.render_busy_title, 15.0f32, gpu.TEXT_SEMIBOLD, th.text1)
+    ui_text_centered(app, mut b, cx, cy + 44.0f32, cw, 20.0f32, q.render_busy_sub, 12.0f32, gpu.TEXT_REGULAR, th.text2)
 }
 
 /// Small physical-keycap badge for the shortcuts popover. `w` is measured from the real font so
@@ -4635,25 +4948,27 @@ pub fn draw_help_popover(
     ui_text_left_mid(app, mut b, x + 28.0f32, r.y + 21.0f32, "Keyboard shortcuts", 13.0f32, gpu.TEXT_SEMIBOLD, th.text1)
     ui_hline(mut b, x, r.y + 38.0f32, iw, th.hairline_strong)
 
-    draw_shortcut_group(app, th, mut b, x, r.y + 52.0f32, iw, "VIEW")
-    draw_shortcut_row(app, th, mut b, x, desc_x, r.y + 70.0f32, "H", "", "Hide UI / clean preview")
-    draw_shortcut_row(app, th, mut b, x, desc_x, r.y + 91.0f32, "Tab", "C", "Cycle Orbit, Fly, Iso")
-    draw_shortcut_row(app, th, mut b, x, desc_x, r.y + 112.0f32, "RMB", "Shift+RMB", "Orbit / pan camera")
+    draw_shortcut_group(app, th, mut b, x, r.y + 53.0f32, iw, "VIEW")
+    draw_shortcut_row(app, th, mut b, x, desc_x, r.y + 79.0f32, "H", "", "Hide UI / clean preview")
+    draw_shortcut_row(app, th, mut b, x, desc_x, r.y + 100.0f32, "Tab", "C", "Cycle Orbit, Fly, Iso")
+    draw_shortcut_row(app, th, mut b, x, desc_x, r.y + 121.0f32, "RMB", "Shift+RMB", "Orbit / pan camera")
+    draw_shortcut_row(app, th, mut b, x, desc_x, r.y + 142.0f32, "M", "", "Expand / close World map")
 
-    draw_shortcut_group(app, th, mut b, x, r.y + 135.0f32, iw, "LIGHT & PANELS")
-    draw_shortcut_row(app, th, mut b, x, desc_x, r.y + 153.0f32, "[", "]", "Earlier / later light")
-    draw_shortcut_row(app, th, mut b, x, desc_x, r.y + 174.0f32, "1-8", "", "Jump to Studio tab")
+    draw_shortcut_group(app, th, mut b, x, r.y + 166.0f32, iw, "LIGHT & PANELS")
+    draw_shortcut_row(app, th, mut b, x, desc_x, r.y + 192.0f32, "[", "]", "Earlier / later light")
+    draw_shortcut_row(app, th, mut b, x, desc_x, r.y + 213.0f32, "1-9", "", "Jump to Studio tab")
+    draw_shortcut_row(app, th, mut b, x, desc_x, r.y + 234.0f32, "Ctrl+B", "", "Collapse / expand sidebar")
 
-    draw_shortcut_group(app, th, mut b, x, r.y + 197.0f32, iw, "CAMERA PATH")
-    draw_shortcut_row(app, th, mut b, x, desc_x, r.y + 215.0f32, "K", "Shift+K", "Add / remove key")
-    draw_shortcut_row(app, th, mut b, x, desc_x, r.y + 236.0f32, "L", "", "Play / pause path")
+    draw_shortcut_group(app, th, mut b, x, r.y + 258.0f32, iw, "CAMERA PATH")
+    draw_shortcut_row(app, th, mut b, x, desc_x, r.y + 284.0f32, "K", "Shift+K", "Add / remove key")
+    draw_shortcut_row(app, th, mut b, x, desc_x, r.y + 305.0f32, "L", "", "Play / pause path")
 
-    draw_shortcut_group(app, th, mut b, x, r.y + 259.0f32, iw, "CAPTURE")
-    draw_shortcut_row(app, th, mut b, x, desc_x, r.y + 277.0f32, "F9", "", "Render still")
-    draw_shortcut_row(app, th, mut b, x, desc_x, r.y + 298.0f32, "Ctrl+Shift+F", "", "Next Find-a-shot")
-    draw_shortcut_row(app, th, mut b, x, desc_x, r.y + 319.0f32, "Ctrl+1", "Ctrl+2", "Quick / Studio")
+    draw_shortcut_group(app, th, mut b, x, r.y + 329.0f32, iw, "CAPTURE")
+    draw_shortcut_row(app, th, mut b, x, desc_x, r.y + 355.0f32, "F9", "", "Render still")
+    draw_shortcut_row(app, th, mut b, x, desc_x, r.y + 376.0f32, "Ctrl+Shift+F", "", "Next Find-a-shot")
+    draw_shortcut_row(app, th, mut b, x, desc_x, r.y + 397.0f32, "Ctrl+1", "Ctrl+2", "Quick / Studio")
 
-    ui_text_right_mid(app, mut b, r.right() - 14.0f32, r.y + r.h - 9.0f32, "Press ? or Esc to close", 9.5f32, gpu.TEXT_REGULAR, th.text3)
+    ui_text_right_mid(app, mut b, r.right() - 14.0f32, r.y + r.h - 15.0f32, "Press ? or Esc to close", 9.5f32, gpu.TEXT_REGULAR, th.text3)
 }
 
 /// Two quiet canvas chips: camera mode + hint (top-left; right of the Studio panel in Studio
@@ -4663,10 +4978,10 @@ pub fn draw_help_popover(
 pub fn draw_canvas_chips(
     app: gpu.App, th: Theme, mut b: gpu.UiBatch, q: QuickState, lo: QuickLayout,
 ) needs { std.mem.Arena, gpu.Vx } {
-    let orbit_hov: bool = hovered(q, lo.orbit_chip)
-    // The camera hint hides completely after the first interaction; hovering its hit area
-    // brings it back at full contrast. Never render a half-transparent "ghost" bar.
-    if !q.hint_dim || orbit_hov {
+    // The onboarding camera hint hides for good after the first interaction: no hover pop-in,
+    // no half-transparent ghost bar. The chips below take over the top slot (see layout).
+    if !q.hint_dim {
+        let orbit_hov: bool = hovered(q, lo.orbit_chip)
         draw_canvas_chip(app, th, mut b, lo.orbit_chip, camera_chip_label(q.camera_mode, q.fly_speed), orbit_hov, false)
     }
     // Find-a-shot stays crisp: it is an action control, not a passive hint.
@@ -4703,7 +5018,8 @@ pub fn draw_path_overlay(
 ) needs { std.mem.Arena, gpu.Vx } {
     let n: u64 = q.path.keys.len()
     if n == 0u64 { return }
-    let chip: Rect = Rect.new(lo.orbit_chip.x, lo.orbit_chip.y + lo.orbit_chip.h + 8.0f32, 196.0f32, 28.0f32)
+    let hud_y: f32 = if q.hint_dim { lo.orbit_chip.y } else { lo.orbit_chip.y + lo.orbit_chip.h + 8.0f32 }
+    let chip: Rect = Rect.new(lo.orbit_chip.x, hud_y, 196.0f32, 28.0f32)
     let label: str = if q.path_chip_txt.len() > 0u64 { q.path_chip_txt.clone() } else { "Path" }
     let live: bool = q.path_playing || q.path_camera_on()
     let base: u32 = with_alpha(th.surface2, 0.90f32)
@@ -4711,7 +5027,7 @@ pub fn draw_path_overlay(
     let border: u32 = if live { accent } else { with_alpha(th.hairline, 1.0f32) }
     ui_panel(mut b, chip.x, chip.y, chip.w, chip.h, CHIP_RADIUS, base, border)
     let fg: u32 = if live { th.text1 } else { th.text2 }
-    ui_text_left_mid(app, mut b, chip.x + 12.0f32, chip.y + chip.h * 0.5f32, label, CHIP_TEXT_PX, gpu.TEXT_REGULAR, fg)
+    ui_text_fit_left(app, mut b, chip.x + 12.0f32, chip.y + chip.h * 0.5f32, chip.w - 40.0f32, label, CHIP_TEXT_PX, gpu.TEXT_REGULAR, fg)
     if q.path_playing {
         ui_circle(mut b, chip.x + chip.w - 14.0f32, chip.y + chip.h * 0.5f32, 4.0f32, accent)
     }
@@ -4751,12 +5067,13 @@ pub fn draw_statusbar(
     ui_rect(mut b, 0.0f32, lo.statusbar.y, lo.w, STATUSBAR_H, th.surface1)
     ui_hline(mut b, 0.0f32, lo.statusbar.y, lo.w, th.hairline)
     let status_cy: f32 = lo.statusbar.y + STATUSBAR_H * 0.5f32
-    ui_text_left_mid(app, mut b, 16.0f32, status_cy, status_left, STATUS_TEXT_PX, gpu.TEXT_REGULAR, th.text3)
     if q.toast_visible() {
         // Still-save toast: small success/danger pill on the right of the status bar (replaces
-        // the "Auto quality" label for ~3 s).
+        // the "Auto quality" label for ~3 s). Long messages ellipsize instead of covering the
+        // left status text or leaving the window.
         let fg: u32 = if q.toast_ok { th.success } else { th.danger }
-        let (tw, _) = app.text_size(q.toast_text, STATUS_TEXT_PX, gpu.TEXT_MEDIUM)
+        let toast: str = ui_text_fit(app, q.toast_text, STATUS_TEXT_PX, gpu.TEXT_MEDIUM, lo.w - 260.0f32)
+        let (tw, _) = app.text_size(toast, STATUS_TEXT_PX, gpu.TEXT_MEDIUM)
         let pill_h: f32 = 20.0f32
         let pill_w: f32 = tw + 36.0f32
         let px: f32 = lo.w - 12.0f32 - pill_w
@@ -4765,9 +5082,12 @@ pub fn draw_statusbar(
         let border: u32 = with_alpha(fg, 0.40f32)
         ui_panel(mut b, px, py, pill_w, pill_h, 10.0f32, fill, border)
         ui_circle(mut b, px + 11.0f32, py + pill_h * 0.5f32, 3.0f32, fg)
-        ui_text_left_mid(app, mut b, px + 18.0f32, py + pill_h * 0.5f32, q.toast_text, STATUS_TEXT_PX, gpu.TEXT_MEDIUM, fg)
+        ui_text_left_mid(app, mut b, px + 18.0f32, py + pill_h * 0.5f32, toast, STATUS_TEXT_PX, gpu.TEXT_MEDIUM, fg)
+        ui_text_fit_left(app, mut b, 16.0f32, status_cy, px - 32.0f32, status_left, STATUS_TEXT_PX, gpu.TEXT_REGULAR, th.text3)
     } else {
+        let (rw, _) = app.text_size(status_right, STATUS_TEXT_PX, gpu.TEXT_REGULAR)
         ui_text_right_mid(app, mut b, lo.w - 16.0f32, status_cy, status_right, STATUS_TEXT_PX, gpu.TEXT_REGULAR, th.text3)
+        ui_text_fit_left(app, mut b, 16.0f32, status_cy, lo.w - 32.0f32 - rw - 16.0f32, status_left, STATUS_TEXT_PX, gpu.TEXT_REGULAR, th.text3)
     }
 }
 

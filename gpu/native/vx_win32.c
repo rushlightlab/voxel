@@ -5,14 +5,54 @@
 
 #include <objbase.h>
 #include <shobjidl.h>
+#include <stdio.h>
 #include <winreg.h>
 
 #include "voxel_icon.inc"
+
+// When voxel.exe is linked as a Windows GUI subsystem app and launched from Explorer, Start Menu,
+// or Inno Setup (no console attached), Windows leaves STD_OUTPUT_HANDLE / STD_ERROR_HANDLE as NULL.
+// Blood's std.sys.Stdio writes fail on a NULL handle and exit(1). Redirect any missing standard
+// handle to NUL before main() runs; redirected pipes/files (CLI/CI) are left untouched.
+static bool std_handle_valid(DWORD which) {
+    HANDLE h = GetStdHandle(which);
+    if (!h || h == INVALID_HANDLE_VALUE) return false;
+    return GetFileType(h) != FILE_TYPE_UNKNOWN || GetLastError() == NO_ERROR;
+}
+
+__attribute__((constructor))
+static void vx_ensure_stdio_handles(void) {
+    if (!std_handle_valid(STD_OUTPUT_HANDLE)) {
+        HANDLE hn = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                NULL, OPEN_EXISTING, 0, NULL);
+        if (hn != INVALID_HANDLE_VALUE) {
+            (void)SetStdHandle(STD_OUTPUT_HANDLE, hn);
+            (void)freopen("NUL", "w", stdout);
+        }
+    }
+    if (!std_handle_valid(STD_ERROR_HANDLE)) {
+        HANDLE hn = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                NULL, OPEN_EXISTING, 0, NULL);
+        if (hn != INVALID_HANDLE_VALUE) {
+            (void)SetStdHandle(STD_ERROR_HANDLE, hn);
+            (void)freopen("NUL", "w", stderr);
+        }
+    }
+    if (!std_handle_valid(STD_INPUT_HANDLE)) {
+        HANDLE hn = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                NULL, OPEN_EXISTING, 0, NULL);
+        if (hn != INVALID_HANDLE_VALUE) {
+            (void)SetStdHandle(STD_INPUT_HANDLE, hn);
+            (void)freopen("NUL", "r", stdin);
+        }
+    }
+}
 
 static INIT_ONCE g_win_once = INIT_ONCE_STATIC_INIT;
 static bool g_class_ready = false;
 static HICON g_icon_big = NULL;
 static HICON g_icon_small = NULL;
+static HCURSOR g_cursor_arrow = NULL;
 
 // Builds a Win32 HICON from the compiled-in design/icon/voxel.ico (PNG-compressed entries).
 // CreateIconFromResourceEx supports PNG payloads on Vista+; no external resource file needed
@@ -55,6 +95,7 @@ static void capture_release(VxApp *a) {
     (void)ClipCursor(NULL);
     if (a->hwnd && GetCapture() == a->hwnd) (void)ReleaseCapture();
     (void)ShowCursor(TRUE);
+    if (g_cursor_arrow) (void)SetCursor(g_cursor_arrow);
     if (a->hwnd) {
         POINT c;
         c.x = a->cap_cx;
@@ -87,7 +128,8 @@ static BOOL CALLBACK vx_win_init_cb(PINIT_ONCE once, PVOID param, PVOID *ctx) {
     wc.style = CS_HREDRAW | CS_VREDRAW;
     wc.lpfnWndProc = vx_wndproc;
     wc.hInstance = GetModuleHandleW(NULL);
-    wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
+    g_cursor_arrow = LoadCursorW(NULL, IDC_ARROW);
+    wc.hCursor = g_cursor_arrow;
     g_icon_big = vx_app_icon(48);
     g_icon_small = vx_app_icon(16);
     wc.hIcon = g_icon_big;
@@ -223,8 +265,8 @@ static LRESULT CALLBACK vx_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
 
     case WM_SETCURSOR:
-        if (a->mouse_captured && LOWORD(lp) == HTCLIENT) {
-            (void)SetCursor(NULL);
+        if (LOWORD(lp) == HTCLIENT) {
+            (void)SetCursor(a->mouse_captured ? NULL : g_cursor_arrow);
             return TRUE;
         }
         break;
@@ -423,6 +465,14 @@ void vx_win32_show_window(VxApp *a) {
     if (!a || !a->hwnd) return;
     ShowWindow(a->hwnd, SW_SHOW);
     UpdateWindow(a->hwnd);
+    // Pump initial creation/show messages immediately so Windows clears the launch
+    // feedback cursor (IDC_APPSTARTING / IDC_WAIT) before synchronous world loading begins.
+    MSG msg;
+    while (PeekMessageW(&msg, NULL, 0u, 0u, PM_REMOVE)) {
+        (void)TranslateMessage(&msg);
+        (void)DispatchMessageW(&msg);
+    }
+    if (g_cursor_arrow) (void)SetCursor(g_cursor_arrow);
 }
 
 void vx_win32_destroy_window(VxApp *a) {

@@ -238,8 +238,8 @@ priv fn usage() -> str {
     s.push("  --legacy-assets M  legacy (1.8-1.12.2) jar asset synthesis: auto (default: synthesize\n")
     s.push("                when the pack has no blockstates and only textures/blocks), on (force\n")
     s.push("                whenever legacy textures exist) or off (disable; legacy blocks fall back)\n")
-    s.push("  --radius N    chunk radius around the pivot in world mode (0..16; default: settings\n")
-    s.push("                radius, else 4; also Studio -> Camera -> View distance, persisted)\n")
+    s.push("  --radius N    chunk radius around the pivot in world mode (0..40; default: settings\n")
+    s.push("                radius, else 16; also Studio -> Camera -> View distance, persisted)\n")
     s.push("  --demo NAME   mesh (textured voxel scene) or gradient (first-light shader); without\n")
     s.push("                --world/--demo and with no usable last_world the app opens on the home screen\n")
     s.push("  --adapter N   DXGI adapter index from the list (default: Auto / high performance)\n")
@@ -1600,17 +1600,19 @@ priv fn mat4_ortho_rh(half_extent: f32, near: f32, far: f32) -> [f32; 16] {
 }
 
 /// Sun orthographic light view-projection covering `center` +- `half_extent` blocks sideways:
-/// the light eye sits 260 blocks from `center` along `sun_dir` (near 1, far 520).
+/// the light eye sits at least 260 blocks from `center` along `sun_dir` (near 1, far 520),
+/// pushed back for large regions (up to 40 chunks -> half_extent 800) so the whole loaded square
+/// stays inside the shadow depth range even at low sun angles.
 priv fn light_view_proj(sun_dir: [f32; 3], center: [f32; 3], half_extent: f32) -> [f32; 16] {
     let d = vec3_norm(sun_dir)
-    let dist: f32 = 260.0f32
+    let dist: f32 = if half_extent + 64.0f32 > 260.0f32 { half_extent + 64.0f32 } else { 260.0f32 }
     let eye: [f32; 3] = [
         center[0u64] + d[0u64] * dist,
         center[1u64] + d[1u64] * dist,
         center[2u64] + d[2u64] * dist,
     ]
     let view = mat4_look_at(eye, center, [0.0f32, 1.0f32, 0.0f32])
-    let proj = mat4_ortho_rh(half_extent, 1.0f32, 520.0f32)
+    let proj = mat4_ortho_rh(half_extent, 1.0f32, dist * 2.0f32)
     return mat4_mul(proj, view)
 }
 
@@ -2300,7 +2302,7 @@ priv fn load_region(
     }
     // Phase 2+3 (64-chunk waves): decode chunk NBT + sections in parallel per wave, then intern
     // sequentially in deterministic task order and drop each wave before the next so peak decode
-    // RAM stays bounded at large radii (e.g. 1,089 chunks at radius 16).
+    // RAM stays bounded at large radii (e.g. 1,089 chunks at radius 16, 6,561 at radius 40).
     let raws_view: view Vec<JavaRegionRaw> = jraws
     let wave_n: u64 = 64u64
     let total_tasks: u64 = tasks.len()
@@ -2684,8 +2686,9 @@ priv fn build_region_resources(
     rs.mat_ov = compile_material_overrides(rs.rules.view_of(), table_ov)
 
     // Parallel chunk meshing + upload in waves: caps transient CPU MeshBuffers and GPU staging to
-    // one 64-chunk wave instead of materializing all 1089 chunk meshes + staging buffers at once
-    // at radius 16 (was ~2 GB of peak working set / commit during upload).
+    // one 64-chunk wave instead of materializing all chunk meshes + staging buffers at once
+    // (at radius 16 that was ~2 GB of peak working set / commit during upload; radius 40 has
+    // 6,561 chunks, so the wave cap matters even more).
     let need_tex: bool = !reuse_bake
     let set_view: view mesh.ChunkSet = rs.set
     let table_view: view mesh.MeshTable = rs.table
@@ -3933,6 +3936,101 @@ pub fn lut_index_of(files: [str], path: str) -> u64 {
     0u64
 }
 
+// ---------------------------------------------------------------------------
+// Interactive minimap tile loader (incremental region-file decode waves)
+// ---------------------------------------------------------------------------
+
+/// Cached raw bytes + chunk-location index of one region file touched by the minimap loader.
+priv struct MapRegionCache {
+    rx: i32,
+    rz: i32,
+    raw: Vec<u8>,
+    locs: Map<u64, anvil.ChunkLoc>,
+}
+
+/// Decoded wave result for one minimap chunk (parallel worker output).
+priv struct MapWaveOut {
+    failed: bool,
+    keep: bool,
+    cx: i32,
+    cz: i32,
+    sections: Vec<anvil.RawSection>,
+}
+
+/// Returns the cache slot of region `(rx, rz)`, reading its raw bytes + chunk header on first
+/// use. `None` when the region file is missing/unreadable or outside the world's region list.
+priv fn map_region_get(
+    mut cache: Vec<MapRegionCache>, regions: Vec<anvil.RegionFile>, region_dir: str, rx: i32, rz: i32,
+) -> Option<u64> needs { std.sys.Fs } {
+    let cv: [MapRegionCache] = cache.view_of()
+    let i: u64 = 0u64
+    while i < cv.len() {
+        if cv[i].rx == rx && cv[i].rz == rz { return .Some(i) }
+        i += 1u64
+    }
+    let rv = regions.view_of()
+    let rn: u64 = regions.len()
+    let fname: str = ""
+    let found: bool = false
+    let ri: u64 = 0u64
+    while ri < rn {
+        if rv[ri].x == rx && rv[ri].z == rz {
+            fname = rv[ri].file_name.clone()
+            found = true
+            break
+        }
+        ri += 1u64
+    }
+    if !found { return Option.None }
+    let raw = std.sys.Fs.read(std.path.join(region_dir, fname)) catch {
+        std.sys.IoError { .. } => return Option.None,
+    }
+    if raw.len() < 4096u64 { return Option.None }
+    let locs = anvil.index_region_header(raw.view_of(), rx, rz) catch {
+        anvil.Error.Io | anvil.Error.Nbt | anvil.Error.NotAWorld | anvil.Error.AmbiguousWorld | anvil.Error.RegionTooSmall | anvil.Error.BadChunkHeader | anvil.Error.BadCompression(_) | anvil.Error.ChunkTooLarge => return Option.None,
+    }
+    let loc_map: Map<u64, anvil.ChunkLoc> = Map.new<u64, anvil.ChunkLoc>()
+    let li: u64 = 0u64
+    while li < locs.len() {
+        let l = locs[li]
+        loc_map.insert(map_tile_key(l.cx, l.cz), l)
+        li += 1u64
+    }
+    cache.push(MapRegionCache { rx: rx, rz: rz, raw: raw, locs: loc_map })
+    .Some(cache.len() - 1u64)
+}
+
+/// Parallel decode of one wave of chunk locations from a cached region raw buffer.
+priv fn map_decode_wave(
+    raw: view Vec<u8>, locs: [anvil.ChunkLoc],
+) -> Vec<MapWaveOut> needs { std.mem.Arena, std.tasks.Tasks } {
+    let rawv: view Vec<u8> = raw
+    std.tasks.par_map(locs, |loc: anvil.ChunkLoc| -> MapWaveOut {
+        let root = anvil.decode_chunk_geometry(rawv.view_of(), loc, anvil.MAX_CHUNK_NBT_BYTES) catch {
+            anvil.Error.Io | anvil.Error.Nbt | anvil.Error.NotAWorld | anvil.Error.AmbiguousWorld | anvil.Error.RegionTooSmall | anvil.Error.BadChunkHeader | anvil.Error.BadCompression(_) | anvil.Error.ChunkTooLarge => {
+                return MapWaveOut { failed: true, keep: false, cx: loc.cx, cz: loc.cz, sections: Vec.new<anvil.RawSection>() }
+            },
+        }
+        let keep: bool = true
+        match root.get("Status") {
+            .Some(sv) => {
+                match sv.as_str() {
+                    .Some(s) => {
+                        if !std.text.contains(s, "full") { keep = false }
+                    },
+                    .None => {},
+                }
+            },
+            .None => {},
+        }
+        if !keep {
+            return MapWaveOut { failed: false, keep: false, cx: loc.cx, cz: loc.cz, sections: Vec.new<anvil.RawSection>() }
+        }
+        let raw_sections = anvil.decode_sections(root)
+        MapWaveOut { failed: false, keep: true, cx: loc.cx, cz: loc.cz, sections: raw_sections }
+    })
+}
+
 priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.mem.Arena, std.tasks.Tasks, gpu.Vx, std.sys.Process } {
     let args = std.os.args()
     let demo: str = "mesh"
@@ -4152,11 +4250,11 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             ai += 1u64
         } else if a == "--radius" && ai + 1u64 < args.len() {
             let v = parse_i64(args[ai + 1u64]) ?? -1i64
-            if v >= 0i64 && v <= 16i64 {
+            if v >= 0i64 && v <= RADIUS_MAX.to_i64() {
                 radius = v
                 has_radius_arg = true
             } else {
-                let _ = write_out("error: --radius expects an integer in 0..16\n")
+                let _ = write_out("error: --radius expects an integer in 0..${RADIUS_MAX}\n")
                 return 2u8
             }
             ai += 1u64
@@ -5392,7 +5490,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     } else if saved_layer {
         q.appearance = normalize_appearance(loaded_settings.theme).clone()
     }
-    // View distance / streaming radius: CLI --radius > settings radius > default 4. The local
+    // View distance / streaming radius: CLI --radius > settings radius > default 16. The local
     // `radius` tracks the loaded region radius (Studio's View distance slider changes q.radius
     // live and the render loop reloads the region at the new radius).
     if has_radius_arg {
@@ -6193,8 +6291,23 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     // Second small UI batch for the Studio → World minimap overlay (frame/markers/hint/coords),
     // flushed after the live map image drawn by ui_image_draw between the two batch draws.
     let ui_overlay_batch = gpu.UiBatch.new()
-    // Region revision the minimap image was last built/uploaded for (rebuild on change).
-    let map_rev: u64 = 0u64
+    // Interactive minimap: compact chunk-tile cache + streaming loader state. Tiles are seeded
+    // from the loaded region and filled incrementally from region files for areas panned into
+    // beyond it; `map_region_rev` tracks the last baked region (home bounds + name colours).
+    let map_world_dir: str = ""
+    let map_region_rev: u64 = 0u64
+    // Render gallery (Studio → Gallery): folder/selection the list was last scanned for and the
+    // last still path already seen (a new save triggers a rescan while the gallery is visible).
+    let gallery_dir_seen: str = ""
+    let gallery_saved_seen: str = ""
+    let map_logged_rev: u64 = 0u64
+    let map_last_rebuild_ns: u64 = 0u64
+    let map_cache: MapCache = MapCache.new()
+    let map_queue: Vec<(i32, i32)> = Vec.new<(i32, i32)>()
+    let map_region_cache: Vec<MapRegionCache> = Vec.new<MapRegionCache>()
+    let map_registry: mcdata.BlockStateRegistry = mcdata.BlockStateRegistry.new()
+    let map_state_colors: Vec<u32> = Vec.new<u32>()
+    let map_name_colors: Map<str, u32> = Map.new<str, u32>()
     let draws: Vec<DrawItem> = Vec.with_capacity<DrawItem>(rs.trans_draws.len())
     let light_picks: Vec<LightPick> = Vec.with_capacity<LightPick>(rs.light_cands.len())
     let frame_lights: Vec<gpu.Light> = Vec.with_capacity<gpu.Light>(LIGHT_UPLOAD_MAX)
@@ -6225,6 +6338,20 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     let hs: HomeState = HomeState.new()
     let assets_line: str = if home_mode { home_assets_line(last_world_saved) } else { "" }
 
+    // Background update check on interactive startup (never blocks, silent if offline/404,
+    // disabled in headless / CLI one-shot / --no-settings / VOXEL_NO_UPDATE_CHECK=1).
+    let upd_active: bool = false
+    let upd_poll_tick: u64 = 0u64
+    let no_upd_env: bool = match std.sys.Env.var("VOXEL_NO_UPDATE_CHECK") {
+        .Some(v) => v == "1",
+        .None => false,
+    }
+    if running && !headless && max_frames == 0u64 && persist_settings_ok && !no_upd_env {
+        if gpu.update_check(VOXEL_GITHUB_REPO, VOXEL_VERSION, true) {
+            upd_active = true
+        }
+    }
+
     while running {
         // Layout for hit-testing the events of this frame (only the world editor and the home
         // screen handle events; skipping it in demo modes also keeps those loops allocation-free).
@@ -6251,9 +6378,9 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                         let _ = app.set_mouse_capture(false)
                         q.orbit_drag = false
                         q.dragging_slider = false
-                    } else if world_mode && vk == KEY_F9 && !repeat {
+                    } else if world_mode && vk == KEY_F9 && !repeat && !q.render_busy {
                         // F9 renders a still of the current view (same as the Render button).
-                        q.render_requested = true
+                        q.request_render()
                     }
                 }
                 .Resize { w, h } => {
@@ -6325,6 +6452,137 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                     }
                 },
                 .None => {},
+            }
+        }
+        // --- Render gallery (Studio → Gallery tab / full-screen viewer): rescan the output
+        //     folder on first open, Refresh, folder change or a fresh render save; then decode +
+        //     upload the selected preview to the shared UI image slot (between frames). ---
+        if world_mode {
+            if !q.gallery_notes_loaded {
+                q.gallery_notes = load_gallery_notes(gallery_meta_path())
+                q.gallery_notes_loaded = true
+            }
+            let gal_dir: str = if q.out_dir.len() > 0u64 { q.out_dir.clone() } else { default_out_dir() }
+            let gal_open: bool = q.studio
+                && ((q.studio_tab % STUDIO_TAB_COUNT) == GALLERY_TAB || q.gallery_viewer)
+            let gal_new_save: bool = q.last_saved_path != gallery_saved_seen
+            // Pending edit actions from the Gallery tab: delete file, rename file, commit note.
+            if gal_open && q.gallery_sel >= 0i64 && q.gallery_sel.to_u64() < q.gallery_entries.len() {
+                if q.gallery_delete_requested {
+                    q.gallery_delete_requested = false
+                    let name: str = q.gallery_entries.view_of()[q.gallery_sel.to_u64()].name.clone()
+                    let path: str = q.gallery_entries.view_of()[q.gallery_sel.to_u64()].path.clone()
+                    if gallery_delete_file(path) {
+                        q.gallery_notes.insert(name.clone(), "")
+                        q.gallery_notes_dirty = true
+                        q.gallery_reload_requested = true
+                        q.gallery_confirm_delete = 0.0f32
+                        q.show_toast("Deleted ${brief_text(name, 26u64)}", true, 2.5f32)
+                    } else {
+                        q.show_toast("Delete failed", false, 3.0f32)
+                    }
+                }
+                if q.gallery_rename_requested {
+                    q.gallery_rename_requested = false
+                    let idx: u64 = q.gallery_sel.to_u64()
+                    let old_name: str = q.gallery_entries.view_of()[idx].name.clone()
+                    let old_path: str = q.gallery_entries.view_of()[idx].path.clone()
+                    let old_stem: str = gallery_stem(old_name)
+                    let clean: str = std.text.trim(q.gallery_name_text)
+                    if !gallery_name_valid(clean) {
+                        q.show_toast("Invalid file name", false, 3.0f32)
+                    } else if clean != old_stem {
+                        let ext: str = gallery_ext_dot(old_name)
+                        let new_name: str = "${clean}${ext}"
+                        let new_path: str = std.path.join(path_dir(old_path), new_name)
+                        if gallery_rename_file(old_path, new_path) {
+                            let ev = q.gallery_entries.slice_mut(idx, idx + 1u64)
+                            ev[0u64].name = new_name.clone()
+                            ev[0u64].path = new_path
+                            ev[0u64].label = brief_text(new_name, 42u64)
+                            let nv: str = q.gallery_notes.lookup(old_name.clone()) ?? ""
+                            if nv.len() > 0u64 {
+                                q.gallery_notes.insert(new_name.clone(), nv.clone())
+                                q.gallery_notes.insert(old_name.clone(), "")
+                                q.gallery_notes_dirty = true
+                            }
+                            gallery_refresh_fields(mut q)
+                            q.show_toast("Renamed to ${brief_text(new_name, 28u64)}", true, 2.5f32)
+                        } else {
+                            q.show_toast("Rename failed (name in use?)", false, 3.0f32)
+                        }
+                    }
+                }
+                if q.gallery_note_commit {
+                    q.gallery_note_commit = false
+                    let idx: u64 = q.gallery_sel.to_u64()
+                    let name: str = q.gallery_entries.view_of()[idx].name.clone()
+                    let note_txt: str = std.text.trim(q.gallery_note_text)
+                    q.gallery_notes.insert(name.clone(), note_txt.clone())
+                    q.gallery_notes_dirty = true
+                    let ev = q.gallery_entries.slice_mut(idx, idx + 1u64)
+                    ev[0u64].note = note_txt.clone()
+                    ev[0u64].note_short = brief_text(note_txt, 42u64)
+                    gallery_refresh_fields(mut q)
+                    if note_txt.len() > 0u64 {
+                        q.show_toast("Note saved", true, 2.0f32)
+                    } else {
+                        q.show_toast("Note cleared", true, 2.0f32)
+                    }
+                }
+            }
+            if gal_open && q.gallery_notes_dirty {
+                q.gallery_notes_dirty = false
+                let mp: str = gallery_meta_path()
+                if !save_gallery_notes(mp, q.gallery_notes) {
+                    let _ = err_line("gallery: could not write ${mp}")
+                    q.show_toast("Gallery notes save failed", false, 3.0f32)
+                }
+            }
+            if gal_open && (q.gallery_reload_requested || !q.gallery_scanned
+                || gal_dir != gallery_dir_seen || gal_new_save) {
+                gallery_rescan(mut q, gal_dir)
+                gallery_dir_seen = gal_dir.clone()
+                gallery_saved_seen = q.last_saved_path.clone()
+                q.gallery_reload_requested = false
+            }
+            if gal_open && q.gallery_sel >= 0i64 && q.gallery_entries.len() > 0u64 {
+                // Returning to the gallery after the minimap re-used the UI image slot (or a fresh
+                // selection) reloads the preview.
+                if !q.gallery_preview_ok && q.gallery_error.len() == 0u64 && !q.gallery_load_requested {
+                    q.gallery_load_requested = true
+                }
+                if q.gallery_load_requested {
+                    q.gallery_load_requested = false
+                    let idx: i64 = q.gallery_sel
+                    if idx >= 0i64 && idx.to_u64() < q.gallery_entries.len() {
+                        let path: str = q.gallery_entries.view_of()[idx.to_u64()].path.clone()
+                        match gallery_load_preview(path) {
+                            .Ok(pv) => {
+                                let ok: bool = app.set_ui_image(pv.rgba.view_of(), pv.w, pv.h)
+                                if ok {
+                                    q.gallery_preview_w = pv.w
+                                    q.gallery_preview_h = pv.h
+                                    q.gallery_orig_w = pv.orig_w
+                                    q.gallery_orig_h = pv.orig_h
+                                    q.gallery_preview_ok = true
+                                    q.gallery_uploaded_idx = idx
+                                    q.gallery_error = ""
+                                    q.mm_dirty = true
+                                } else {
+                                    q.gallery_preview_ok = false
+                                    q.gallery_uploaded_idx = -1i64
+                                    q.gallery_error = "Could not upload preview"
+                                }
+                            },
+                            .Err(m) => {
+                                q.gallery_preview_ok = false
+                                q.gallery_uploaded_idx = -1i64
+                                q.gallery_error = m
+                            },
+                        }
+                    }
+                }
             }
         }
         // --- Named shots (M27): persist Studio edits to shots.json, load a shot into the live
@@ -6678,13 +6936,14 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             // the camera ray through the loaded voxels and selects/captures the block.
             if q.mat_pick_pending {
                 q.mat_pick_pending = false
-                let _ = apply_material_pick_clip(mut q, rs.set, rs.registry, cur_w.to_f32(), cur_h.to_f32(), rs.clip)
+                let _ = apply_material_pick_clip(mut q, rs.set, rs.registry, rs.table, cur_w.to_f32(), cur_h.to_f32(), rs.clip)
             }
-            // FX emitter placement: the pending viewport left click moves the selected emitter
-            // to the clicked block centre + 0.5 (Esc / the Place button cancel).
+            // FX emitter placement: the pending viewport left click shape-aware raycasts the
+            // loaded voxels and moves the selected emitter just off the clicked surface (Esc /
+            // the Place button cancel).
             if q.fx_pick_pending {
                 q.fx_pick_pending = false
-                let _ = apply_fx_pick_clip(mut q, rs.set, rs.registry, cur_w.to_f32(), cur_h.to_f32(), rs.clip)
+                let _ = apply_fx_pick_clip(mut q, rs.set, rs.registry, rs.table, cur_w.to_f32(), cur_h.to_f32(), rs.clip)
             }
             // Materials rules changed (Studio edit, toggle, delete, pick capture): re-bake the
             // table + overrides, re-scan lights/water, re-mesh and re-upload (no chunk decode),
@@ -6840,37 +7099,290 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             }
             if !running { break }
         }
-        // Minimap: lazy rebuild of the top-down region map only while the Studio World tab is
-        // visible and the decoded chunk set changed (`rs.region_rev`, not clip/material remesh
-        // revisions). Upload it as the live UI image between frames (never inside a frame or an
-        // open upload batch), then release the CPU RGBA mirror (400 KiB at 320x320): the overlay
-        // uses the GPU texture + w/h, not bytes in RAM.
-        let minimap_visible: bool = q.studio && (q.studio_tab % STUDIO_TAB_COUNT) == 0u64
-        if world_mode && minimap_visible && rs.region_rev != map_rev {
+        // Interactive minimap (Studio → World): viewport raster around (mm_view_x, mm_view_z)
+        // at mm_bpp blocks/px, backed by a compact per-chunk tile cache. Visible chunks are
+        // seeded from the loaded region for free; chunks panned into beyond it stream from the
+        // world's region files in small decode waves, so exploring the map never moves the
+        // camera or blocks the frame. The raster is rebuilt from the cache and uploaded as the
+        // live UI image only when the view or cache changed, then its CPU RGBA mirror is freed.
+        let minimap_visible: bool = q.studio && (q.studio_tab % STUDIO_TAB_COUNT) == 0u64 && !q.studio_panel_collapsed
+        if world_mode && minimap_visible {
             let t_mm0 = std.sys.Clock.now()
-            let mm: Minimap = minimap_build(
-                rs.set, rs.table, rs.chunk_coords.view_of(), rs.state_colors.view_of(),
-            )
-            let mm_build_ms: u64 = (std.sys.Clock.now() - t_mm0) / 1_000_000u64
-            let mm_upload_ms: u64 = 0u64
-            let mm_ok: bool = true
-            if mm.valid {
-                let t_mu0 = std.sys.Clock.now()
-                mm_ok = app.set_ui_image(mm.pixels.view_of(), mm.w, mm.h)
-                mm_upload_ms = (std.sys.Clock.now() - t_mu0) / 1_000_000u64
+            // Raster edge: panel map 264 px, expanded map modal a larger square that fits the window
+            // (shared with drawing/interaction so raster pixels map 1:1 to the screen).
+            let mm_px: u32 = if q.mm_expanded {
+                minimap_expanded_edge(cur_w.to_f32(), cur_h.to_f32())
+            } else { MINIMAP_VIEW_PX }
+            if q.minimap.valid && q.minimap.w != mm_px { q.mm_dirty = true }
+            // New world picked: drop the previous world's cached map data.
+            if world_dir != map_world_dir {
+                map_world_dir = world_dir.clone()
+                map_region_rev = 0u64
+                map_logged_rev = 0u64
+                map_cache = MapCache.new()
+                map_queue.clear()
+                map_region_cache.clear()
+                map_registry = mcdata.BlockStateRegistry.new()
+                map_state_colors.clear()
+                map_name_colors = Map.new<str, u32>()
+                q.mm_fit_pending = true
+                q.mm_home_valid = false
+                q.minimap = Minimap.empty()
+                q.mm_dirty = true
             }
-            q.minimap = mm
-            if mm_ok {
-                q.minimap.pixels = Vec.new<u8>()
-            } else if q.minimap.valid {
-                q.minimap.valid = false
+            // Loaded region changed (initial load / camera streaming): update home bounds,
+            // name -> colour table (for chunks decoded outside the bake) and refit the view
+            // while the user has not panned it.
+            if rs.region_rev != map_region_rev {
+                map_region_rev = rs.region_rev
+                let coords = rs.chunk_coords.view_of()
+                if coords.len() > 0u64 {
+                    let min_cx: i32 = coords[0u64].0
+                    let max_cx: i32 = coords[0u64].0
+                    let min_cz: i32 = coords[0u64].1
+                    let max_cz: i32 = coords[0u64].1
+                    let k: u64 = 1u64
+                    while k < coords.len() {
+                        let (cx, cz) = coords[k]
+                        if cx < min_cx { min_cx = cx }
+                        if cx > max_cx { max_cx = cx }
+                        if cz < min_cz { min_cz = cz }
+                        if cz > max_cz { max_cz = cz }
+                        k += 1u64
+                    }
+                    let span_x: i32 = (max_cx - min_cx + 1i32) * 16i32
+                    let span_z: i32 = (max_cz - min_cz + 1i32) * 16i32
+                    q.mm_home_x = ((min_cx + max_cx + 1i32) * 8i32).to_f32()
+                    q.mm_home_z = ((min_cz + max_cz + 1i32) * 8i32).to_f32()
+                    q.mm_home_half = (if span_x > span_z { span_x } else { span_z }).to_f32() * 0.5f32
+                    q.mm_home_valid = true
+                    if q.mm_fit_pending {
+                        minimap_fit_home(mut q)
+                        q.mm_fit_pending = false
+                    }
+                    q.mm_dirty = true
+                }
+                map_name_colors = Map.new<str, u32>()
+                let entries = rs.table.entries.view_of()
+                let scol = rs.state_colors.view_of()
+                let ei: u64 = 0u64
+                while ei < entries.len() && ei < scol.len() {
+                    if !entries[ei].is_air && scol[ei] != 0u32 {
+                        map_name_colors.insert(entries[ei].name.clone(), scol[ei])
+                    }
+                    ei += 1u64
+                }
             }
-            map_rev = rs.region_rev
-            if q.minimap.valid {
-                let mm_line: str = "minimap: ${q.minimap.w}x${q.minimap.h} px (${q.minimap.step} blocks/px), build ${mm_build_ms} ms, upload ${mm_upload_ms} ms\n"
-                let _ = write_out(mm_line)
-                if !mm_ok {
-                    let _ = err_line("minimap upload failed: ${gpu.last_error()}")
+            if q.mm_home_valid {
+                // --- 1. Seed visible chunks from the loaded region; queue the rest from disk. ---
+                // Seeding/queueing pauses while the map is being dragged: intermediate pan
+                // positions never pollute the cache or queue (cached tiles still render live).
+                let map_dragging: bool = q.studio_drag_id == CID_MINIMAP
+                if !map_dragging {
+                    let span: f32 = mm_px.to_f32() * q.mm_bpp
+                    let ring: i32 = minimap_load_ring(mm_px, q.mm_bpp)
+                    let ox: f32 = q.mm_view_x - span * 0.5f32
+                    let oz: f32 = q.mm_view_z - span * 0.5f32
+                    let vcx: i32 = minimap_div16(minimap_floor_i32(q.mm_view_x))
+                    let vcz: i32 = minimap_div16(minimap_floor_i32(q.mm_view_z))
+                    let cx0: i32 = minimap_div16(minimap_floor_i32(ox))
+                    let cx1: i32 = minimap_div16(minimap_floor_i32(ox + span - 0.001f32))
+                    let cz0: i32 = minimap_div16(minimap_floor_i32(oz))
+                    let cz1: i32 = minimap_div16(minimap_floor_i32(oz + span - 0.001f32))
+                    let pushed: bool = false
+                    let can_disk: bool = !world_bedrock && regions.len() > 0u64
+                    // Collect missing visible chunks, nearest-first, so the view center always
+                    // resolves before the ring edges even if the tile cache is near its cap.
+                    let missing: Vec<(i32, i32)> = Vec.new<(i32, i32)>()
+                    let czi: i32 = cz0
+                    while czi <= cz1 {
+                        let cxi: i32 = cx0
+                        while cxi <= cx1 {
+                            if !map_cache.has_tile(cxi, czi) {
+                                missing.push((cxi, czi))
+                            }
+                            cxi += 1i32
+                        }
+                        czi += 1i32
+                    }
+                    if missing.len() > 1u64 {
+                        missing.sort_by(|a: (i32, i32), b: (i32, i32)| -> Ordering {
+                            let ax: i64 = (a.0 - vcx).to_i64()
+                            let az: i64 = (a.1 - vcz).to_i64()
+                            let bx: i64 = (b.0 - vcx).to_i64()
+                            let bz: i64 = (b.1 - vcz).to_i64()
+                            let da: i64 = ax * ax + az * az
+                            let db: i64 = bx * bx + bz * bz
+                            if da < db { Ordering.Less } else if da > db { Ordering.Greater } else { Ordering.Equal }
+                        })
+                    }
+                    let mi: u64 = 0u64
+                    while mi < missing.len() {
+                        let (cxi, czi) = missing[mi]
+                        mi += 1u64
+                        match rs.set.chunk_view(cxi, czi) {
+                            .Some(ch) => {
+                                let tile = minimap_tile_from_chunk(ch, rs.state_colors.view_of())
+                                map_cache.insert_tile(tile)
+                                q.mm_dirty = true
+                            },
+                            .None => {
+                                if can_disk && map_cache.tiles.len() < MINIMAP_TILE_CAP {
+                                    let adx: i32 = if cxi >= vcx { cxi - vcx } else { vcx - cxi }
+                                    let adz: i32 = if czi >= vcz { czi - vcz } else { vcz - czi }
+                                    if adx <= ring && adz <= ring {
+                                        map_cache.insert_tile(MapTile.new(cxi, czi, MINIMAP_TILE_PENDING))
+                                        map_queue.push((cxi, czi))
+                                        pushed = true
+                                    }
+                                }
+                            },
+                        }
+                    }
+                    if pushed {
+                        // Farthest first so popping from the back decodes the view center first.
+                        map_queue.sort_by(|a: (i32, i32), b: (i32, i32)| -> Ordering {
+                            let ax: i64 = (a.0 - vcx).to_i64()
+                            let az: i64 = (a.1 - vcz).to_i64()
+                            let bx: i64 = (b.0 - vcx).to_i64()
+                            let bz: i64 = (b.1 - vcz).to_i64()
+                            let da: i64 = ax * ax + az * az
+                            let db: i64 = bx * bx + bz * bz
+                            if da > db { Ordering.Less } else if da < db { Ordering.Greater } else { Ordering.Equal }
+                        })
+                    }
+                }
+                // --- 2. Decode one small wave of queued chunks (deferred while panning). ---
+                if !map_dragging && map_queue.len() > 0u64 {
+                    let popped: Vec<(i32, i32)> = Vec.with_capacity<(i32, i32)>(MINIMAP_WAVE_CHUNKS)
+                    let take: u64 = if map_queue.len() < MINIMAP_WAVE_CHUNKS { map_queue.len() } else { MINIMAP_WAVE_CHUNKS }
+                    let pi: u64 = 0u64
+                    while pi < take {
+                        let c: (i32, i32) = map_queue.pop() ?? (0i32, 0i32)
+                        popped.push(c)
+                        pi += 1u64
+                    }
+                    while popped.len() > 0u64 {
+                        let first = popped[0u64]
+                        // Chunk coords -> region coords: floor divide by 32 chunks per region axis.
+                        let rx: i32 = minimap_div32(first.0)
+                        let rz: i32 = minimap_div32(first.1)
+                        let rest: Vec<(i32, i32)> = Vec.with_capacity<(i32, i32)>(popped.len())
+                        let mine: Vec<(i32, i32)> = Vec.with_capacity<(i32, i32)>(popped.len())
+                        let pj: u64 = 0u64
+                        while pj < popped.len() {
+                            let c = popped[pj]
+                            if minimap_div32(c.0) == rx && minimap_div32(c.1) == rz {
+                                mine.push(c)
+                            } else {
+                                rest.push(c)
+                            }
+                            pj += 1u64
+                        }
+                        popped.clear()
+                        let rj: u64 = 0u64
+                        while rj < rest.len() {
+                            popped.push(rest[rj])
+                            rj += 1u64
+                        }
+                        if map_region_cache.len() >= 4u64 { map_region_cache.clear() }
+                        match map_region_get(mut map_region_cache, regions, region_dir, rx, rz) {
+                            .Some(slot) => {
+                                let job_locs: Vec<anvil.ChunkLoc> = Vec.with_capacity<anvil.ChunkLoc>(mine.len())
+                                let mk: u64 = 0u64
+                                while mk < mine.len() {
+                                    let c = mine[mk]
+                                    match map_region_cache.view_of()[slot].locs.lookup(map_tile_key(c.0, c.1)) {
+                                        .Some(loc) => job_locs.push(loc),
+                                        .None => {
+                                            map_cache.insert_tile(MapTile.new(c.0, c.1, MINIMAP_TILE_MISSING))
+                                            q.mm_dirty = true
+                                        },
+                                    }
+                                    mk += 1u64
+                                }
+                                if job_locs.len() > 0u64 {
+                                    let rawv: view Vec<u8> = map_region_cache.view_of()[slot].raw
+                                    let outs: Vec<MapWaveOut> = map_decode_wave(rawv, job_locs.view_of())
+                                    let oi: u64 = 0u64
+                                    while oi < outs.len() {
+                                        let o = outs[oi]
+                                        oi += 1u64
+                                        if o.failed || !o.keep {
+                                            map_cache.insert_tile(MapTile.new(o.cx, o.cz, MINIMAP_TILE_MISSING))
+                                            q.mm_dirty = true
+                                            continue
+                                        }
+                                        let chunk = mesh.intern_chunk(mut map_registry, o.cx, o.cz, o.sections.view_of())
+                                        while map_state_colors.len() < map_registry.len() {
+                                            let sid: u32 = map_state_colors.len().to_u32()
+                                            let col: u32 = match map_registry.get_view(sid) {
+                                                .Some(st) => {
+                                                    if mesh.name_is_air(st.name) {
+                                                        0u32
+                                                    } else {
+                                                        match map_name_colors.lookup(st.name.clone()) {
+                                                            .Some(c) => c,
+                                                            .None => minimap_name_hash_color(st.name),
+                                                        }
+                                                    }
+                                                },
+                                                .None => 0u32,
+                                            }
+                                            map_state_colors.push(col)
+                                        }
+                                        let tile = minimap_tile_from_chunk(chunk, map_state_colors.view_of())
+                                        map_cache.insert_tile(tile)
+                                        q.mm_dirty = true
+                                    }
+                                }
+                            },
+                            .None => {
+                                let mk: u64 = 0u64
+                                while mk < mine.len() {
+                                    let c = mine[mk]
+                                    map_cache.insert_tile(MapTile.new(c.0, c.1, MINIMAP_TILE_MISSING))
+                                    mk += 1u64
+                                }
+                                q.mm_dirty = true
+                            },
+                        }
+                    }
+                }
+                q.mm_pending_chunks = map_queue.len()
+                q.mm_loaded_chunks = map_cache.ready_count()
+                // --- 3. Rebuild + upload the viewport raster when the view or cache changed. ---
+                // Expanded-map rebuilds are throttled to ~12 Hz while panning or streaming tiles so
+                // the larger raster rebuild/upload never stalls the frame; the final frame when
+                // idle always rebuilds (dirty stays set until then).
+                let map_now_ns = std.sys.Clock.now()
+                let map_busy: bool = map_dragging || map_queue.len() > 0u64
+                let map_throttle: bool = mm_px > MINIMAP_VIEW_PX && map_busy && map_last_rebuild_ns != 0u64
+                    && map_now_ns > map_last_rebuild_ns && map_now_ns - map_last_rebuild_ns < 80_000_000u64
+                if q.mm_dirty && !map_throttle {
+                    let mm: Minimap = minimap_build_view(map_cache, q.mm_view_x, q.mm_view_z, q.mm_bpp, mm_px)
+                    let mm_ok: bool = if mm.valid { app.set_ui_image(mm.pixels.view_of(), mm.w, mm.h) } else { true }
+                    q.minimap = mm
+                    if mm_ok {
+                        q.minimap.pixels = Vec.new<u8>()
+                        // The minimap map now owns the shared UI image texture: the gallery preview
+                        // must re-upload the next time the Gallery tab / viewer is shown.
+                        q.gallery_preview_ok = false
+                        q.gallery_uploaded_idx = -1i64
+                    } else if q.minimap.valid {
+                        q.minimap.valid = false
+                    }
+                    q.mm_dirty = false
+                    map_last_rebuild_ns = map_now_ns
+                    if map_logged_rev != rs.region_rev {
+                        map_logged_rev = rs.region_rev
+                        let bms: u64 = (std.sys.Clock.now() - t_mm0) / 1_000_000u64
+                        let mm_line: str = "minimap: ${mm_px}x${mm_px} px (${q.mm_bpp} blocks/px), ${bms} ms, ${q.mm_loaded_chunks} tiles\n"
+                        let _ = write_out(mm_line)
+                        if !mm_ok {
+                            let _ = err_line("minimap upload failed: ${gpu.last_error()}")
+                        }
+                    }
                 }
             }
         }
@@ -7084,21 +7596,38 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                         let theme: Theme = theme_for(resolve_theme_name(q.appearance, q.system_light))
                         if q.studio {
                             let mm_rect: Rect = draw_studio(app, theme, mut ui_batch, mut q, lo, status_left, "Auto quality: High", studio_info)
+                            let on_gallery: bool = (q.studio_tab % STUDIO_TAB_COUNT) == GALLERY_TAB
+                            // Modal / gallery chrome (scrim + card/backdrop + header) goes into the
+                            // main batch so it draws above the Studio shell and below the live UI
+                            // image drawn in the overlay pass.
+                            if q.gallery_viewer {
+                                draw_gallery_viewer_base(app, theme, mut ui_batch, q, lo)
+                            } else if q.mm_expanded {
+                                draw_studio_minimap_expanded_base(app, theme, mut ui_batch, q, lo)
+                            } else if on_gallery {
+                                draw_gallery_inline_base(app, theme, mut ui_batch, q, lo)
+                            }
                             let _ = app.ui_draw(ui_batch)
-                            // Minimap overlay pass: live map image (ui_image_draw) between the main UI
-                            // batch and the small markers/frame/hint/coords batch. draw_studio returns the
-                            // minimap row's map rect (zero on other tabs), so no second row build is needed.
-                            // Always reset the second batch first: draw_studio_minimap_overlay clears
-                            // it only when the minimap is visible, and ui_draw does not clear. Leaving
-                            // it uncleared would carry stale minimap/tooltip geometry into every frame.
+                            // Live UI image pass: `ui_image_draw` runs between the main UI batch and
+                            // the overlay batch (minimap map / gallery render). Always clear the
+                            // second batch first: `ui_draw` does not clear, so stale geometry from a
+                            // previous frame (or a previously drawn map/viewer) would accumulate.
                             ui_overlay_batch.clear()
-                            if mm_rect.w > 0.0f32 {
+                            if q.gallery_viewer {
+                                draw_gallery_viewer_overlay(app, theme, mut ui_overlay_batch, q, lo)
+                            } else if on_gallery {
+                                draw_gallery_inline_overlay(app, theme, mut ui_overlay_batch, q, lo)
+                            } else if q.mm_expanded {
+                                draw_studio_minimap_expanded_overlay(app, theme, mut ui_overlay_batch, mut q, lo)
+                            } else if mm_rect.w > 0.0f32 {
                                 draw_studio_minimap_overlay(app, theme, mut ui_overlay_batch, mut q, mm_rect)
                             }
                             draw_studio_overlays(app, theme, mut ui_overlay_batch, q, lo)
+                            draw_render_busy_overlay(app, theme, mut ui_overlay_batch, q, lo)
                             let _ = app.ui_draw(ui_overlay_batch)
                         } else {
                             draw_quick(app, theme, mut ui_batch, q, lo, status_left, "Auto quality: High")
+                            draw_render_busy_overlay(app, theme, mut ui_batch, q, lo)
                             let _ = app.ui_draw(ui_batch)
                         }
                     },
@@ -7201,6 +7730,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         // Deterministic still clock: --clock S when given, else the live elapsed time.
         let still_clock: f32 = if has_clock_arg { clock_arg } else { elapsed_s }
         if user_still || cli_still {
+            if user_still { let _ = app.set_mouse_capture(false) }
             let (sw, sh) = still_target_size(q.aspect, q.still_w > 0u32 && q.still_h > 0u32, q.still_w, q.still_h)
             let tpl: StillTemplate = q.effective_template()
             let t_still0 = std.sys.Clock.now()
@@ -7289,6 +7819,11 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                     },
                 }
             }
+            if user_still {
+                q.render_busy = false
+                // Discard any clicks/keystrokes buffered while the GPU was rendering the still.
+                let _ = app.poll()
+            }
         }
 
         // --- Clipboard copy ("Copy last still" / Ctrl+C): sends the kept PNG bytes under the
@@ -7320,28 +7855,90 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             }
         }
 
-        // --- Folder / file open shortcuts from Studio (cards, LUTs, data, settings). ---
+        // --- Background GitHub Releases updater (check / poll / one-click install & restart). ---
+        if q.update_check_requested {
+            q.update_check_requested = false
+            if gpu.update_check(VOXEL_GITHUB_REPO, VOXEL_VERSION, false) {
+                q.update_state = gpu.UPDATE_CHECKING
+                q.update_error = ""
+                q.update_progress = 0u32
+                upd_active = true
+                q.show_toast("Checking for updates…", true, 2.5f32)
+            }
+        }
+        if q.update_install_requested {
+            q.update_install_requested = false
+            if gpu.update_install() {
+                q.update_state = gpu.UPDATE_DOWNLOADING
+                q.update_progress = 0u32
+                q.update_error = ""
+                upd_active = true
+                q.show_toast("Downloading Voxel v${q.update_latest}…", true, 4.0f32)
+            } else {
+                q.show_toast("Could not start update download", false, 3.0f32)
+            }
+        }
+        if upd_active {
+            upd_poll_tick += 1u64
+            if (upd_poll_tick % 10u64) == 0u64 {
+                let us = gpu.update_poll()
+                q.update_state = us.state
+                if us.latest_ver.len() > 0u64 { q.update_latest = us.latest_ver }
+                q.update_error = us.error
+                q.update_progress = us.progress_pct
+                if us.state == gpu.UPDATE_AVAILABLE {
+                    upd_active = false
+                    if !q.update_notified {
+                        q.update_notified = true
+                        q.show_toast("Voxel v${q.update_latest} is available — click Update in the top bar", true, 6.0f32)
+                    }
+                } else if us.state == gpu.UPDATE_READY {
+                    upd_active = false
+                    q.show_toast("Installing update & restarting…", true, 3.0f32)
+                    running = false
+                } else if us.state == gpu.UPDATE_UP_TO_DATE || us.state == gpu.UPDATE_IDLE || us.state == gpu.UPDATE_ERROR {
+                    upd_active = false
+                    if us.state == gpu.UPDATE_ERROR && q.update_error.len() > 0u64 {
+                        q.show_toast("Update failed: ${q.update_error}", false, 4.0f32)
+                    }
+                }
+            }
+        }
+
+        // --- Folder / file / URL open shortcuts from Studio (cards, LUTs, data, settings, About). ---
         if world_mode && q.open_path_requested.len() > 0u64 {
             let what: str = q.open_path_requested.clone()
             q.open_path_requested = ""
-            let root: str = app_data_dir()
-            let target: str = if what == "shaders" {
-                std.path.join(root, custom_shaders_rel())
-            } else if what == "luts" {
-                std.path.join(root, custom_luts_rel())
+            if what == "repo" || what == "releases" || what == "issues" {
+                let url: str = if what == "releases" { VOXEL_RELEASES_URL }
+                    else if what == "issues" { VOXEL_ISSUES_URL }
+                    else { VOXEL_REPO_URL }
+                let ok: bool = app.open_folder(url)
+                if ok {
+                    q.show_toast("Opened in browser", true, 2.5f32)
+                } else {
+                    q.show_toast("Could not open link", false, 2.5f32)
+                }
             } else {
-                root
-            }
-            let mk: bool = try { std.sys.Fs.make_dir_all(target)?; true } catch { std.sys.IoError { .. } => false }
-            let ok: bool = if mk { app.open_folder(target) } else { false }
-            let label: str = if what == "shaders" { "custom cards" }
-                else if what == "luts" { "LUTs" }
-                else if what == "settings" { "settings" }
-                else { "data" }
-            if ok {
-                q.show_toast("Opened ${label} folder", true, 2.5f32)
-            } else {
-                q.show_toast("Could not open folder", false, 2.5f32)
+                let root: str = app_data_dir()
+                let target: str = if what == "shaders" {
+                    std.path.join(root, custom_shaders_rel())
+                } else if what == "luts" {
+                    std.path.join(root, custom_luts_rel())
+                } else {
+                    root
+                }
+                let mk: bool = try { std.sys.Fs.make_dir_all(target)?; true } catch { std.sys.IoError { .. } => false }
+                let ok: bool = if mk { app.open_folder(target) } else { false }
+                let label: str = if what == "shaders" { "custom cards" }
+                    else if what == "luts" { "LUTs" }
+                    else if what == "settings" { "settings" }
+                    else { "data" }
+                if ok {
+                    q.show_toast("Opened ${label} folder", true, 2.5f32)
+                } else {
+                    q.show_toast("Could not open folder", false, 2.5f32)
+                }
             }
         }
 

@@ -31,10 +31,13 @@ pub const STUDIO_SCROLL_STEP: f32 = 42.0f32;
 pub const STUDIO_TRACK_X: f32 = 108.0f32;
 pub const STUDIO_TRACK_R: f32 = 66.0f32;
 /// Panel tab count (World..Settings) and their labels / rail marker letters.
-pub const STUDIO_TAB_COUNT: u64 = 8u64;
-pub const STUDIO_TAB_LABELS: [str; 8] = ["World", "Look", "Camera", "Finishing", "Overlay", "Render", "Settings", "Materials"];
-pub const STUDIO_TAB_MARKS: [str; 8] = ["Wo", "Lo", "Ca", "Fi", "Ov", "Re", "Se", "Ma"];
-pub const STUDIO_TAB_TITLES: [str; 8] = ["World", "Look", "Camera", "Finishing", "Overlay", "Render", "Settings", "Materials"];
+pub const STUDIO_TAB_COUNT: u64 = 9u64;
+pub const STUDIO_TAB_LABELS: [str; 9] = ["World", "Look", "Camera", "Finishing", "Overlay", "Render", "Settings", "Materials", "Gallery"];
+pub const STUDIO_TAB_ICONS: [u32; 9] = [
+    ICON_WORLD, ICON_LOOK, ICON_CAMERA, ICON_FINISHING, ICON_OVERLAY,
+    ICON_RENDER, ICON_SETTINGS, ICON_MATERIALS, ICON_GALLERY,
+];
+pub const STUDIO_TAB_TITLES: [str; 9] = ["World", "Look", "Camera", "Finishing", "Overlay", "Render", "Settings", "Materials", "Gallery"];
 
 // Row kinds.
 pub const RK_SECTION: u32 = 1u32;
@@ -71,6 +74,8 @@ pub const LOOK_SWATCHES: [u32; 22] = [
 pub const RK_SUGGEST: u32 = 18u32;
 /// Look tab preset button with a mood color swatch (control id = CID_B_PRESET0 + i).
 pub const RK_PRESET: u32 = 19u32;
+/// Gallery tab render row (arg = entry index; click selects + loads the preview).
+pub const RK_GALITEM: u32 = 20u32;
 /// Minimap row height: 6 px top pad + 264 px map + 4 px gap + 2 x 22 px text lines + 4 px pad.
 pub const STUDIO_MINIMAP_MAP: f32 = 264.0f32;
 pub const STUDIO_MINIMAP_LINE_H: f32 = 22.0f32;
@@ -109,13 +114,25 @@ pub const SEC_REN_SHOTS: u32 = 53u32;
 pub const SEC_SET_APPEARANCE: u32 = 60u32;
 pub const SEC_SET_APP: u32 = 61u32;
 pub const SEC_SET_DATA: u32 = 62u32;
+pub const SEC_SET_ABOUT: u32 = 63u32;
+
+pub const VOXEL_VERSION: str = "0.1.0";
+pub const VOXEL_GITHUB_REPO: str = "rushlightlab/voxel";
+pub const VOXEL_REPO_URL: str = "https://github.com/rushlightlab/voxel";
+pub const VOXEL_RELEASES_URL: str = "https://github.com/rushlightlab/voxel/releases";
+pub const VOXEL_ISSUES_URL: str = "https://github.com/rushlightlab/voxel/issues/new/choose";
 // Materials sections (ids are bit positions in the u64 collapsed mask, so keep them < 64).
 pub const SEC_MAT_STATES: u32 = 23u32;
 pub const SEC_MAT_EDIT: u32 = 24u32;
 pub const SEC_MAT_SCOPE: u32 = 25u32;
 pub const SEC_MAT_RULES: u32 = 26u32;
-/// Sections collapsed by default: Look → Advanced.
-pub const STUDIO_DEFAULT_COLLAPSED: u64 = 1u64 << 3u64;
+// Gallery sections (ids are bit positions in the u64 collapsed mask, so keep them < 64).
+pub const SEC_GAL_LIST: u32 = 42u32;
+pub const SEC_GAL_PREVIEW: u32 = 43u32;
+pub const SEC_GAL_EDIT: u32 = 44u32;
+/// Sections collapsed by default: Look → Advanced, Gallery → Edit render (keeps the render list
+/// visible above the fold; the edit controls are one click away).
+pub const STUDIO_DEFAULT_COLLAPSED: u64 = (1u64 << 3u64) | (1u64 << 44u64);
 
 // Control ids — sliders (also used as fmt-cache slots).
 pub const CID_T_LIGHT: u32 = 1u32;
@@ -174,7 +191,7 @@ pub const CID_T_CLIP_TOP: u32 = 204u32;
 // and the playhead 0..duration.
 pub const CID_T_PATH_DURATION: u32 = 210u32;
 pub const CID_T_PATH_PLAYHEAD: u32 = 211u32;
-// World streaming / view distance radius in chunks (1..8, default 4; Camera tab, live region
+// World streaming / view distance radius in chunks (1..40, default 16; Camera tab, live region
 // reload when released, persisted in settings.json). Also `--radius` CLI override on start.
 pub const CID_T_VIEW_RADIUS: u32 = 212u32;
 // Fog distance multiplier (Look tab -> Essentials; LookTweaks override scaling fog_start_k /
@@ -338,6 +355,21 @@ pub const CID_B_OPEN_SHADERS: u32 = 520u32;
 pub const CID_B_OPEN_LUTS: u32 = 521u32;
 pub const CID_B_OPEN_DATA: u32 = 522u32;
 pub const CID_B_OPEN_SETTINGS: u32 = 523u32;
+pub const CID_B_OPEN_REPO: u32 = 524u32;
+pub const CID_B_OPEN_RELEASES: u32 = 525u32;
+pub const CID_B_OPEN_ISSUES: u32 = 526u32;
+pub const CID_B_UPDATE_INSTALL: u32 = 527u32;
+// Gallery tab controls: refresh list, open output folder, open full-screen viewer, prev/next,
+// close viewer.
+pub const CID_B_GAL_REFRESH: u32 = 540u32;
+pub const CID_B_GAL_OPEN: u32 = 541u32;
+pub const CID_B_GAL_VIEW: u32 = 542u32;
+pub const CID_B_GAL_PREV: u32 = 543u32;
+pub const CID_B_GAL_NEXT: u32 = 544u32;
+pub const CID_B_GAL_CLOSE: u32 = 545u32;
+pub const CID_B_GAL_RENAME: u32 = 546u32;
+pub const CID_B_GAL_DELETE: u32 = 547u32;
+pub const CID_B_GAL_NOTE_SAVE: u32 = 548u32;
 
 // Info row ids (RK_INFO / RK_INFO2).
 pub const I_WORLD_TITLE: u32 = 1u32;
@@ -393,6 +425,18 @@ pub const I_SHOT_EMPTY: u32 = 53u32;
 pub const I_SHOT_LAST: u32 = 54u32;
 pub const I_SHOT_MORE: u32 = 55u32;
 pub const I_RENDER_COST: u32 = 56u32;
+pub const I_GAL_COUNT: u32 = 57u32;
+pub const I_GAL_SCAN: u32 = 58u32;
+pub const I_GAL_NAME: u32 = 59u32;
+pub const I_GAL_DIM: u32 = 60u32;
+pub const I_GAL_FILE: u32 = 61u32;
+pub const I_GAL_EMPTY: u32 = 62u32;
+pub const I_GAL_ERR: u32 = 63u32;
+pub const I_ABOUT_VERSION: u32 = 64u32;
+pub const I_ABOUT_LICENSE: u32 = 65u32;
+pub const I_ABOUT_REPO: u32 = 66u32;
+pub const I_ABOUT_LEGAL: u32 = 67u32;
+pub const I_ABOUT_UPDATE: u32 = 68u32;
 // Rig-info row ids (Finishing → Active effects; RK_RIGINFO).
 pub const R_STYLE: u32 = 10u32;
 pub const R_FILTER: u32 = 1u32;
@@ -657,6 +701,8 @@ pub fn QuickState.set_studio_tab(mut q: QuickState, tab: u64) {
     if q.studio_tab != t {
         q.studio_tab = t
         q.studio_scroll = 0.0f32
+        if t != 0u64 { minimap_close_expanded(mut q) }
+        if t != GALLERY_TAB { q.gallery_viewer = false }
     }
     q.studio_drag_id = 0u32
     q.text_focus = TEXT_FIELD_NONE
@@ -1899,6 +1945,19 @@ pub fn studio_button_label(id: u32, arg: u32) -> str {
     if id == CID_B_OPEN_LUTS { return "Open LUTs folder" }
     if id == CID_B_OPEN_DATA { return "Open data folder" }
     if id == CID_B_OPEN_SETTINGS { return "Open settings file" }
+    if id == CID_B_OPEN_REPO { return "GitHub repo" }
+    if id == CID_B_OPEN_RELEASES { return "Check updates" }
+    if id == CID_B_OPEN_ISSUES { return "Report issue" }
+    if id == CID_B_UPDATE_INSTALL { return "Download & install update" }
+    if id == CID_B_GAL_REFRESH { return "Refresh" }
+    if id == CID_B_GAL_OPEN { return "Open folder" }
+    if id == CID_B_GAL_VIEW { return "Open full-screen viewer" }
+    if id == CID_B_GAL_PREV { return "‹ Prev" }
+    if id == CID_B_GAL_NEXT { return "Next ›" }
+    if id == CID_B_GAL_CLOSE { return "Close" }
+    if id == CID_B_GAL_RENAME { return "Rename" }
+    if id == CID_B_GAL_DELETE { return "Delete render" }
+    if id == CID_B_GAL_NOTE_SAVE { return "Save note" }
     if id == CID_B_MAT_PREV { return "‹ Prev" }
     if id == CID_B_MAT_NEXT { return "Next ›" }
     if id == CID_B_MAT_PICK_BLOCK { return "Pick block" }
@@ -2068,6 +2127,19 @@ pub fn studio_control_click(mut q: QuickState, id: u32, arg: u32, prev: bool) {
     if id == CID_B_OPEN_LUTS { q.open_path_requested = "luts"; return }
     if id == CID_B_OPEN_DATA { q.open_path_requested = "data"; return }
     if id == CID_B_OPEN_SETTINGS { q.open_path_requested = "settings"; return }
+    if id == CID_B_OPEN_REPO { q.open_path_requested = "repo"; return }
+    if id == CID_B_OPEN_RELEASES { q.update_check_requested = true; return }
+    if id == CID_B_OPEN_ISSUES { q.open_path_requested = "issues"; return }
+    if id == CID_B_UPDATE_INSTALL { q.update_install_requested = true; return }
+    if id == CID_B_GAL_REFRESH { q.gallery_reload_requested = true; return }
+    if id == CID_B_GAL_OPEN { q.open_folder_requested = true; return }
+    if id == CID_B_GAL_VIEW { gallery_open_viewer(mut q); return }
+    if id == CID_B_GAL_PREV { gallery_step(mut q, -1i64); return }
+    if id == CID_B_GAL_NEXT { gallery_step(mut q, 1i64); return }
+    if id == CID_B_GAL_CLOSE { q.gallery_viewer = false; return }
+    if id == CID_B_GAL_RENAME { q.gallery_rename_requested = true; return }
+    if id == CID_B_GAL_DELETE { q.gallery_delete_requested = true; return }
+    if id == CID_B_GAL_NOTE_SAVE { q.gallery_note_commit = true; return }
     if id == CID_G_TRANSPARENT {
         q.transparent = !q.transparent
         q.settings_rev += 1u64
@@ -2381,6 +2453,8 @@ pub fn text_field_label(id: u32) -> str {
     if id == TEXT_FIELD_MARK { return "Mark" }
     if id == TEXT_FIELD_SHOT_NAME { return "Shot name" }
     if id == TEXT_FIELD_MAT_FILTER { return "Find block state" }
+    if id == TEXT_FIELD_GAL_NAME { return "Name (without extension)" }
+    if id == TEXT_FIELD_GAL_NOTE { return "Note / title" }
     "Text"
 }
 
@@ -2494,6 +2568,25 @@ pub fn format_block_pos(p: [f32; 3]) -> str {
     s
 }
 
+pub fn update_status_text(q: QuickState) -> str {
+    if q.update_state == gpu.UPDATE_CHECKING { return "Checking for updates…" }
+    if q.update_state == gpu.UPDATE_UP_TO_DATE { return "Up to date (${VOXEL_VERSION})" }
+    if q.update_state == gpu.UPDATE_AVAILABLE {
+        if q.update_latest.len() > 0u64 { return "v${q.update_latest} available" }
+        return "Update available"
+    }
+    if q.update_state == gpu.UPDATE_DOWNLOADING {
+        if q.update_progress > 0u32 { return "Downloading… ${q.update_progress}%" }
+        return "Downloading…"
+    }
+    if q.update_state == gpu.UPDATE_READY { return "Installing & restarting…" }
+    if q.update_state == gpu.UPDATE_ERROR {
+        if q.update_error.len() > 0u64 { return "Failed: ${q.update_error}" }
+        return "Update check failed"
+    }
+    "Click Check updates"
+}
+
 pub fn studio_info_label(id: u32) -> str {
     if id == I_WORLD_TITLE { return "World" }
     if id == I_REGION { return "Region center" }
@@ -2517,6 +2610,13 @@ pub fn studio_info_label(id: u32) -> str {
     if id == I_OUT_DIR { return "Output folder" }
     if id == I_TARGET { return "Target" }
     if id == I_RENDER_COST { return "Cost vs 1080p" }
+    if id == I_GAL_COUNT { return "In folder" }
+    if id == I_GAL_SCAN { return "Folder" }
+    if id == I_GAL_NAME { return "Selected" }
+    if id == I_GAL_DIM { return "Dimensions" }
+    if id == I_GAL_FILE { return "File" }
+    if id == I_GAL_EMPTY { return "Gallery" }
+    if id == I_GAL_ERR { return "Preview error" }
     if id == I_LAST_SAVED { return "Last saved" }
     if id == I_THEME { return "Resolved theme" }
     if id == I_QUALITY { return "Quality" }
@@ -2524,6 +2624,11 @@ pub fn studio_info_label(id: u32) -> str {
     if id == I_ACCENT { return "Accent" }
     if id == I_DATA_DIR { return "Data folder" }
     if id == I_SETTINGS_FILE { return "Settings file" }
+    if id == I_ABOUT_VERSION { return "Version" }
+    if id == I_ABOUT_LICENSE { return "License" }
+    if id == I_ABOUT_REPO { return "Repository" }
+    if id == I_ABOUT_LEGAL { return "Minecraft notice" }
+    if id == I_ABOUT_UPDATE { return "Updates" }
     if id == I_SHOTS { return "Shot candidates" }
     if id == I_DXR { return "DXR path tracing" }
     if id == I_MAT_STATE { return "Editing" }
@@ -2582,6 +2687,30 @@ pub fn studio_info_value(q: QuickState, info: StudioInfo, id: u32) -> str {
     if id == I_PLACEHOLDER { return "credits · logo" }
     if id == I_OUT_DIR { return non_empty(info.out_dir) }
     if id == I_TARGET { return q.target_label() }
+    if id == I_GAL_COUNT { return q.gallery_scan_txt.clone() }
+    if id == I_GAL_SCAN { return non_empty(info.out_dir) }
+    if id == I_GAL_NAME {
+        if q.gallery_sel >= 0i64 && q.gallery_sel.to_u64() < q.gallery_entries.len() {
+            return q.gallery_entries.view_of()[q.gallery_sel.to_u64()].label.clone()
+        }
+        return "—"
+    }
+    if id == I_GAL_DIM {
+        if q.gallery_sel < 0i64 || q.gallery_sel.to_u64() >= q.gallery_entries.len() { return "—" }
+        if q.gallery_preview_ok && q.gallery_uploaded_idx == q.gallery_sel {
+            return "${q.gallery_orig_w} × ${q.gallery_orig_h}"
+        }
+        if q.gallery_error.len() > 0u64 { return "—" }
+        return "Loading…"
+    }
+    if id == I_GAL_FILE {
+        if q.gallery_sel >= 0i64 && q.gallery_sel.to_u64() < q.gallery_entries.len() {
+            return q.gallery_entries.view_of()[q.gallery_sel.to_u64()].meta.clone()
+        }
+        return "—"
+    }
+    if id == I_GAL_EMPTY { return "No renders yet — press F9 or use Render still" }
+    if id == I_GAL_ERR { return non_empty(q.gallery_error) }
     if id == I_RENDER_COST {
         let (tw, th) = still_target_size(q.aspect, q.still_w > 0u32 && q.still_h > 0u32, q.still_w, q.still_h)
         let mp: f32 = (tw.to_f32() * th.to_f32()) / 1000000.0f32
@@ -2598,6 +2727,11 @@ pub fn studio_info_value(q: QuickState, info: StudioInfo, id: u32) -> str {
     if id == I_ACCENT { return "Amber #E6A23C" }
     if id == I_DATA_DIR { return non_empty(info.data_dir) }
     if id == I_SETTINGS_FILE { return non_empty(info.settings_file) }
+    if id == I_ABOUT_VERSION { return "${VOXEL_VERSION} (Windows x64)" }
+    if id == I_ABOUT_LICENSE { return "MIT License · Lucide icons (ISC)" }
+    if id == I_ABOUT_REPO { return "github.com/rushlightlab/voxel" }
+    if id == I_ABOUT_LEGAL { return "Unofficial tool; not affiliated with Mojang/Microsoft" }
+    if id == I_ABOUT_UPDATE { return update_status_text(q) }
     if id == I_SHOTS { return if q.shot_n == 0u64 { "none" } else { q.shot_labels[0u64].clone() } }
     if id == I_DXR { return non_empty(info.dxr) }
     if id == I_MAT_STATE { return non_empty(q.mat_state_label) }
@@ -2678,7 +2812,7 @@ pub struct StudioRows {
     /// Pinned header of the section currently at the top of the scroll viewport (zero rect when
     /// the first section header is still visible).
     pub sticky: StudioRow,
-    /// Content-space y of each collapsible section header, used by the panel header jump buttons.
+    /// Content-space y/id of each collapsible section header (in order of appearance).
     pub section_y: [f32; 48u64],
     pub section_id: [u32; 48u64],
     pub section_n: u64,
@@ -2726,8 +2860,8 @@ priv fn rb_row(mut rb: RowBuilder, kind: u32, id: u32, arg: u32, h: f32) {
     rb.y = ry + h
 }
 
-/// Collapsible section header row. Records its content-space y for section jumps and pins the
-/// active section header to the top of the viewport once it scrolls off screen.
+/// Collapsible section header row. Records its content-space y/id and pins the active section
+/// header to the top of the viewport once it scrolls off screen.
 priv fn rb_section(mut rb: RowBuilder, sec: u32) {
     if rb.rows.section_n < STUDIO_MAX_SECTIONS {
         rb.rows.section_y[rb.rows.section_n] = rb.y
@@ -2739,7 +2873,8 @@ priv fn rb_section(mut rb: RowBuilder, sec: u32) {
     if rb.y - rb.scroll <= 0.0f32 {
         rb.rows.sticky = StudioRow {
             kind: RK_SECTION, id: sec, arg: sec,
-            rect: Rect.new(rb.x - rb.pad, rb.view_y, rb.w + 2.0f32 * rb.pad, STUDIO_SECTION_H),
+            // Same padded column as normal rows; the draw pass fills the full panel width behind it.
+            rect: Rect.new(rb.x, rb.view_y, rb.w, STUDIO_SECTION_H),
             vis: true,
         }
     }
@@ -2815,10 +2950,14 @@ pub fn studio_section_label(sec: u32) -> str {
     if sec == SEC_SET_APPEARANCE { return "Appearance" }
     if sec == SEC_SET_APP { return "Application" }
     if sec == SEC_SET_DATA { return "Data" }
+    if sec == SEC_SET_ABOUT { return "About" }
     if sec == SEC_MAT_STATES { return "Block states" }
     if sec == SEC_MAT_EDIT { return "Override" }
     if sec == SEC_MAT_SCOPE { return "Scope" }
     if sec == SEC_MAT_RULES { return "Rules" }
+    if sec == SEC_GAL_LIST { return "Renders" }
+    if sec == SEC_GAL_PREVIEW { return "Preview" }
+    if sec == SEC_GAL_EDIT { return "Edit render" }
     "Section"
 }
 
@@ -3393,6 +3532,24 @@ priv fn build_settings_rows(q: QuickState, mut rb: RowBuilder) {
         rb_grid(mut rb, RK_BUTTON, CID_B_OPEN_DATA, 0u32, 2u64, 2u64, 26.0f32, 6.0f32)
         rb.y += 8.0f32
     }
+    rb_section(mut rb, SEC_SET_ABOUT)
+    if section_open(q, SEC_SET_ABOUT) {
+        rb_row(mut rb, RK_INFO, I_ABOUT_VERSION, 0u32, STUDIO_INFO_H)
+        rb_row(mut rb, RK_INFO, I_ABOUT_UPDATE, 0u32, STUDIO_INFO_H)
+        if q.update_state == gpu.UPDATE_AVAILABLE {
+            rb.y += 4.0f32
+            rb_row(mut rb, RK_PRIMARY, CID_B_UPDATE_INSTALL, 0u32, STUDIO_PRIMARY_H)
+            rb.y += 4.0f32
+        }
+        rb_row(mut rb, RK_INFO, I_ABOUT_LICENSE, 0u32, STUDIO_INFO_H)
+        rb_row(mut rb, RK_INFO, I_ABOUT_REPO, 0u32, STUDIO_INFO_H)
+        rb_row(mut rb, RK_INFO2, I_ABOUT_LEGAL, 0u32, STUDIO_INFO2_H)
+        rb.y += 4.0f32
+        rb_grid(mut rb, RK_BUTTON, CID_B_OPEN_REPO, 0u32, 2u64, 2u64, 26.0f32, 6.0f32)
+        rb.y += 4.0f32
+        rb_row(mut rb, RK_BUTTON, CID_B_OPEN_ISSUES, 0u32, 26.0f32)
+        rb.y += 8.0f32
+    }
     rb_row(mut rb, RK_BUTTON, CID_B_RESET_SETTINGS, 0u32, STUDIO_BTN_H + 2.0f32)
     rb.y += 6.0f32
 }
@@ -3477,6 +3634,75 @@ priv fn build_materials_rows(q: QuickState, mut rb: RowBuilder) {
     }
 }
 
+/// Gallery tab (8): rendered-image list (newest first) with Refresh / Open folder, plus the
+/// selected render's details and viewer controls. The large preview is drawn over the canvas in
+/// `draw_gallery_inline_overlay`; the full-screen viewer is a modal in `gallery.blood`.
+@inline(never)
+priv fn build_gallery_rows(q: QuickState, mut rb: RowBuilder) {
+    // Preview controls first so they stay visible above the (potentially long) render list.
+    rb_section(mut rb, SEC_GAL_PREVIEW)
+    if section_open(q, SEC_GAL_PREVIEW) {
+        if q.gallery_sel >= 0i64 && q.gallery_sel.to_u64() < q.gallery_entries.len() {
+            rb_row(mut rb, RK_INFO2, I_GAL_NAME, 0u32, STUDIO_INFO2_H)
+            rb.y += 2.0f32
+            rb_row(mut rb, RK_INFO, I_GAL_DIM, 0u32, STUDIO_INFO_H)
+            rb_row(mut rb, RK_INFO, I_GAL_FILE, 0u32, STUDIO_INFO_H)
+            rb.y += 6.0f32
+            rb_row(mut rb, RK_BUTTON, CID_B_GAL_VIEW, 0u32, STUDIO_BTN_H + 2.0f32)
+            rb.y += 6.0f32
+            rb_grid(mut rb, RK_BUTTON, CID_B_GAL_PREV, 0u32, 2u64, 2u64, 26.0f32, 6.0f32)
+            rb.y += 8.0f32
+            if q.gallery_error.len() > 0u64 {
+                rb_row(mut rb, RK_INFO2, I_GAL_ERR, 0u32, STUDIO_INFO2_H)
+                rb.y += 6.0f32
+            }
+        } else {
+            rb_row(mut rb, RK_INFO2, I_GAL_EMPTY, 0u32, STUDIO_INFO2_H)
+            rb.y += 6.0f32
+        }
+    }
+    // Edit render (collapsed by default): rename / delete the image file and edit its note.
+    rb_section(mut rb, SEC_GAL_EDIT)
+    if section_open(q, SEC_GAL_EDIT) {
+        if q.gallery_sel >= 0i64 && q.gallery_sel.to_u64() < q.gallery_entries.len() {
+            rb_row(mut rb, RK_TEXT, TEXT_FIELD_GAL_NAME, 0u32, 46.0f32)
+            rb.y += 2.0f32
+            rb_grid(mut rb, RK_BUTTON, CID_B_GAL_RENAME, 0u32, 2u64, 2u64, 26.0f32, 6.0f32)
+            rb.y += 6.0f32
+            rb_row(mut rb, RK_TEXT, TEXT_FIELD_GAL_NOTE, 0u32, 46.0f32)
+            rb.y += 2.0f32
+            rb_row(mut rb, RK_BUTTON, CID_B_GAL_NOTE_SAVE, 0u32, 26.0f32)
+            rb.y += 8.0f32
+        } else {
+            rb_row(mut rb, RK_INFO2, I_GAL_EMPTY, 0u32, STUDIO_INFO2_H)
+            rb.y += 6.0f32
+        }
+    }
+    rb_section(mut rb, SEC_GAL_LIST)
+    if section_open(q, SEC_GAL_LIST) {
+        rb_row(mut rb, RK_INFO, I_GAL_COUNT, 0u32, STUDIO_INFO_H)
+        rb_row(mut rb, RK_INFO2, I_GAL_SCAN, 0u32, STUDIO_INFO2_H)
+        rb.y += 4.0f32
+        rb_grid(mut rb, RK_BUTTON, CID_B_GAL_REFRESH, 0u32, 2u64, 2u64, 26.0f32, 6.0f32)
+        rb.y += 8.0f32
+        let n: u64 = q.gallery_entries.len()
+        if n == 0u64 {
+            rb_row(mut rb, RK_INFO2, I_GAL_EMPTY, 0u32, STUDIO_INFO2_H)
+            rb.y += 6.0f32
+        } else {
+            let lim: u64 = if n > GALLERY_MAX_ENTRIES { GALLERY_MAX_ENTRIES } else { n }
+            let i: u64 = 0u64
+            while i < lim {
+                let rh: f32 = if q.gallery_entries.view_of()[i].note.len() > 0u64 { 52.0f32 } else { 40.0f32 }
+                rb_row(mut rb, RK_GALITEM, i.to_u32(), i.to_u32(), rh)
+                rb.y += 2.0f32
+                i += 1u64
+            }
+            rb.y += 6.0f32
+        }
+    }
+}
+
 /// Builds the row list of the active Studio tab for panel `panel` and scroll viewport `view`.
 /// Pure and allocation-free: the same call is used for hit-testing (events) and drawing.
 /// Dispatches to one compact per-tab builder (kept out of line so each tab stays small
@@ -3519,8 +3745,10 @@ pub fn studio_build_rows(q: QuickState, panel: Rect, view: Rect) -> StudioRows {
         build_render_rows(q, mut rb)
     } else if tab == 6u64 {
         build_settings_rows(q, mut rb)
-    } else {
+    } else if tab == 7u64 {
         build_materials_rows(q, mut rb)
+    } else {
+        build_gallery_rows(q, mut rb)
     }
     let content_h: f32 = rb.y + 12.0f32
     let max_scroll: f32 = if content_h > view.h { content_h - view.h } else { 0.0f32 }
@@ -3560,7 +3788,7 @@ priv fn panel_slider(
 ) needs { std.mem.Arena, gpu.Vx } {
     let cy: f32 = row.y + row.h * 0.5f32
     let fg: u32 = if hovered || dragging { th.text1 } else { th.text2 }
-    ui_text_left_mid(app, mut b, row.x, cy, label, 12.0f32, gpu.TEXT_REGULAR, fg)
+    ui_text_fit_left(app, mut b, row.x, cy, STUDIO_TRACK_X - 8.0f32, label, 12.0f32, gpu.TEXT_REGULAR, fg)
     let tx: f32 = row.x + STUDIO_TRACK_X
     let tw: f32 = row.w - STUDIO_TRACK_X - STUDIO_TRACK_R
     let tt: f32 = clamp01(t)
@@ -3572,7 +3800,7 @@ priv fn panel_slider(
     let knob: f32 = if hovered || dragging { 6.0f32 } else { 5.5f32 }
     studio_dot(mut b, kx, cy, ring, th.surface1)
     studio_dot(mut b, kx, cy, knob, th.text1)
-    ui_text_right_mid(app, mut b, row.x + row.w, cy, value_txt, 11.5f32, gpu.TEXT_MEDIUM, th.text1)
+    ui_text_fit_right(app, mut b, row.x + row.w, cy, STUDIO_TRACK_R - 4.0f32, value_txt, 11.5f32, gpu.TEXT_MEDIUM, th.text1)
 }
 
 /// Toggle row: label left, On/Off text + pill switch right (amber track when on).
@@ -3581,12 +3809,13 @@ priv fn panel_toggle(
 ) needs { std.mem.Arena, gpu.Vx } {
     let cy: f32 = row.y + row.h * 0.5f32
     let fg: u32 = if hovered { th.text1 } else { th.text2 }
-    ui_text_left_mid(app, mut b, row.x, cy, label, 12.0f32, gpu.TEXT_REGULAR, fg)
     let pw: f32 = 36.0f32
     let ph: f32 = 20.0f32
     let px: f32 = row.x + row.w - pw
     let py: f32 = cy - ph * 0.5f32
     let st: str = if on { "On" } else { "Off" }
+    let (sw, _) = app.text_size(st, 11.5f32, gpu.TEXT_REGULAR)
+    ui_text_fit_left(app, mut b, row.x, cy, row.w - pw - sw - 24.0f32, label, 12.0f32, gpu.TEXT_REGULAR, fg)
     ui_text_right_mid(app, mut b, px - 8.0f32, cy, st, 11.5f32, gpu.TEXT_REGULAR, th.text3)
     let track: u32 = if on { th.accent } else if hovered { th.hairline_strong } else { th.track }
     ui_round_rect(mut b, px, py, pw, ph, ph * 0.5f32, track)
@@ -3602,7 +3831,7 @@ priv fn panel_cycle(
 ) needs { std.mem.Arena, gpu.Vx } {
     let cy: f32 = row.y + row.h * 0.5f32
     let fg: u32 = if hovered { th.text1 } else { th.text2 }
-    ui_text_left_mid(app, mut b, row.x, cy, label, 12.0f32, gpu.TEXT_REGULAR, fg)
+    ui_text_fit_left(app, mut b, row.x, cy, row.w - 148.0f32, label, 12.0f32, gpu.TEXT_REGULAR, fg)
     let cw: f32 = 140.0f32
     let ch: f32 = 22.0f32
     let cx: f32 = row.x + row.w - cw
@@ -3614,7 +3843,7 @@ priv fn panel_cycle(
     let arrow_fg: u32 = if hovered { th.text2 } else { th.text3 }
     ui_text_centered(app, mut b, cx + 2.0f32, cyy, 18.0f32, ch, "‹", 13.0f32, gpu.TEXT_MEDIUM, arrow_fg)
     ui_text_centered(app, mut b, cx + cw - 20.0f32, cyy, 18.0f32, ch, "›", 13.0f32, gpu.TEXT_MEDIUM, arrow_fg)
-    ui_text_centered(app, mut b, cx + 20.0f32, cyy, cw - 40.0f32, ch, value_txt, 11.5f32, gpu.TEXT_MEDIUM, th.text1)
+    ui_text_fit_centered(app, mut b, cx + 20.0f32, cyy, cw - 40.0f32, ch, value_txt, 11.5f32, gpu.TEXT_MEDIUM, th.text1)
 }
 
 /// Quiet / active / primary button. Quiet: surface2 + hairline (hover `hover`, press `selected`,
@@ -3633,7 +3862,7 @@ priv fn panel_button(
     ui_outline_rect(mut b, rect.x, rect.y, rect.w, rect.h, border)
     let fg: u32 = if active || hovered { th.text1 } else { th.text2 }
     let wt: u32 = if active { gpu.TEXT_MEDIUM } else { gpu.TEXT_REGULAR }
-    ui_text_centered(app, mut b, rect.x, rect.y, rect.w, rect.h, label, 12.0f32, wt, fg)
+    ui_text_fit_centered(app, mut b, rect.x + 6.0f32, rect.y, rect.w - 12.0f32, rect.h, label, 12.0f32, wt, fg)
 }
 
 /// Collapsible section header: semibold label left, ▾ (open) / ▸ (collapsed) right.
@@ -3644,15 +3873,15 @@ priv fn section_header(
         ui_rect(mut b, rect.x - 4.0f32, rect.y + 2.0f32, rect.w + 8.0f32, rect.h - 4.0f32, th.hover)
     }
     let cy: f32 = rect.y + rect.h * 0.5f32
-    ui_text_left_mid(app, mut b, rect.x, cy, label, 13.0f32, gpu.TEXT_SEMIBOLD, th.text1)
+    ui_text_fit_left(app, mut b, rect.x, cy, rect.w - 28.0f32, label, 13.0f32, gpu.TEXT_SEMIBOLD, th.text1)
     // Explicit rounded chevron tile makes the collapsible section affordance obvious.
     let bsz: f32 = 18.0f32
     let bx: f32 = rect.x + rect.w - bsz
     let by: f32 = cy - bsz * 0.5f32
     ui_round_rect(mut b, bx, by, bsz, bsz, 4.0f32, if hovered { th.selected } else { th.surface2 })
     ui_outline_rect(mut b, bx, by, bsz, bsz, th.hairline)
-    let glyph: str = if open { "▾" } else { "▸" }
-    ui_text_centered(app, mut b, bx, by, bsz, bsz, glyph, 10.0f32, gpu.TEXT_MEDIUM, if hovered { th.text1 } else { th.text2 })
+    let chev: u32 = if open { ICON_CHEVRON_DOWN } else { ICON_CHEVRON_RIGHT }
+    ui_icon_in_rect(app, mut b, Rect.new(bx, by, bsz, bsz), 13.0f32, chev, if hovered { th.text1 } else { th.text2 })
 }
 
 /// Single-line info row: label left (text2), value right-aligned (text1 medium).
@@ -3660,8 +3889,11 @@ priv fn info_row(
     app: gpu.App, th: Theme, mut b: gpu.UiBatch, rect: Rect, label: str, value: str,
 ) needs { std.mem.Arena, gpu.Vx } {
     let cy: f32 = rect.y + rect.h * 0.5f32
-    ui_text_left_mid(app, mut b, rect.x, cy, label, 12.0f32, gpu.TEXT_REGULAR, th.text2)
-    ui_text_right_mid(app, mut b, rect.x + rect.w, cy, value, 11.5f32, gpu.TEXT_MEDIUM, th.text1)
+    let (lw_full, _) = app.text_size(label, 12.0f32, gpu.TEXT_REGULAR)
+    let lw_cap: f32 = rect.w * 0.55f32
+    let lw: f32 = if lw_full > lw_cap { lw_cap } else { lw_full }
+    ui_text_fit_left(app, mut b, rect.x, cy, lw, label, 12.0f32, gpu.TEXT_REGULAR, th.text2)
+    ui_text_fit_right(app, mut b, rect.x + rect.w, cy, rect.w - lw - 8.0f32, value, 11.5f32, gpu.TEXT_MEDIUM, th.text1)
 }
 
 /// Two-line info row for long values (paths, titles, credits): label small text3 on top,
@@ -3669,9 +3901,9 @@ priv fn info_row(
 priv fn info_wide(
     app: gpu.App, th: Theme, mut b: gpu.UiBatch, rect: Rect, label: str, value: str,
 ) needs { std.mem.Arena, gpu.Vx } {
-    ui_text_left_mid(app, mut b, rect.x, rect.y + 12.0f32, label, 11.0f32, gpu.TEXT_REGULAR, th.text3)
+    ui_text_fit_left(app, mut b, rect.x, rect.y + 12.0f32, rect.w, label, 11.0f32, gpu.TEXT_REGULAR, th.text3)
     let v: str = if value.len() == 0u64 { "—" } else { value }
-    ui_text_left_mid(app, mut b, rect.x, rect.y + 29.0f32, v, 12.0f32, gpu.TEXT_REGULAR, th.text1)
+    ui_text_fit_left(app, mut b, rect.x, rect.y + 29.0f32, rect.w, v, 12.0f32, gpu.TEXT_REGULAR, th.text1)
 }
 
 // ---------------------------------------------------------------------------
@@ -3711,16 +3943,17 @@ priv fn draw_studio_rail(
         let tile_border: u32 = if active { th.selection_border } else { th.hairline }
         ui_panel(mut b, mx - 13.0f32, tile_y, 26.0f32, 20.0f32, 5.0f32, tile_fill, tile_border)
         let mark_fg: u32 = if active || hov { th.text1 } else { th.text2 }
-        ui_text_centered(app, mut b, mx - 13.0f32, tile_y, 26.0f32, 20.0f32, STUDIO_TAB_MARKS[i], 10.5f32, gpu.TEXT_SEMIBOLD, mark_fg)
+        ui_icon_centered(app, mut b, mx, tile_y + 10.0f32, 16.0f32, STUDIO_TAB_ICONS[i], mark_fg)
         let lbl_fg: u32 = if active { th.text1 } else { th.text2 }
-        ui_text_centered(app, mut b, r.x, r.y + 28.0f32, r.w, 14.0f32, STUDIO_TAB_LABELS[i], 8.5f32, gpu.TEXT_REGULAR, lbl_fg)
+        ui_text_fit_centered(app, mut b, r.x, r.y + 28.0f32, r.w, 14.0f32, STUDIO_TAB_LABELS[i], 8.5f32, gpu.TEXT_REGULAR, lbl_fg)
         i += 1u64
     }
     let cb: Rect = lo.rail_collapse_btn
     let cbh: bool = q.has_mouse && hit(cb, q.mouse_x, q.mouse_y)
     ui_round_rect(mut b, cb.x, cb.y, cb.w, cb.h, 6.0f32, if cbh { th.hover } else { th.surface1 })
     ui_outline_rect(mut b, cb.x, cb.y, cb.w, cb.h, th.hairline)
-    ui_text_centered(app, mut b, cb.x, cb.y, cb.w, cb.h, if q.studio_panel_collapsed { "»" } else { "«" }, 13.0f32, gpu.TEXT_MEDIUM, if cbh { th.text1 } else { th.text2 })
+    let cicon: u32 = if q.studio_panel_collapsed { ICON_PANEL_OPEN } else { ICON_PANEL_CLOSE }
+    ui_icon_in_rect(app, mut b, cb, 15.0f32, cicon, if cbh { th.text1 } else { th.text2 })
     ui_rect(mut b, lo.rail.right() - 1.0f32, lo.rail.y, 1.0f32, lo.rail.h, th.hairline)
 }
 
@@ -3738,7 +3971,7 @@ priv fn draw_rail_tooltip(
             let ty: f32 = r.y + 8.0f32
             ui_panel(mut b, tx, ty, tw, 28.0f32, 6.0f32, th.surface1, th.selection_border)
             let label: str = "${STUDIO_TAB_LABELS[i]}  (${i + 1u64})"
-            ui_text_left_mid(app, mut b, tx + 10.0f32, ty + 14.0f32, label, 11.5f32, gpu.TEXT_MEDIUM, th.text1)
+            ui_text_fit_left(app, mut b, tx + 10.0f32, ty + 14.0f32, tw - 20.0f32, label, 11.5f32, gpu.TEXT_MEDIUM, th.text1)
             return
         }
         i += 1u64
@@ -3784,16 +4017,18 @@ priv fn draw_studio_row(
         let accent: u32 = if th.light { th.accent_ink } else { th.accent }
         ui_circle(mut b, r.rect.x + 12.0f32, r.rect.y + 14.0f32, 3.0f32, accent)
         ui_text_left_mid(app, mut b, r.rect.x + 22.0f32, r.rect.y + 14.0f32, "For this world", 10.5f32, gpu.TEXT_REGULAR, th.text3)
-        let name: str = if q.suggestion_active { look_title(q.suggested_look) } else { "—" }
-        ui_text_left_mid(app, mut b, r.rect.x + 12.0f32, r.rect.y + 31.0f32, name, 12.5f32, gpu.TEXT_MEDIUM, th.text1)
         let apply_txt: str = "Apply ›"
         let (aw, _) = app.text_size(apply_txt, 11.5f32, gpu.TEXT_MEDIUM)
         let ax: f32 = r.rect.right() - aw - 12.0f32
+        let name: str = if q.suggestion_active { look_title(q.suggested_look) } else { "—" }
+        ui_text_fit_left(app, mut b, r.rect.x + 12.0f32, r.rect.y + 31.0f32, ax - r.rect.x - 24.0f32, name, 12.5f32, gpu.TEXT_MEDIUM, th.text1)
         ui_text_left_mid(app, mut b, ax, r.rect.y + 31.0f32, apply_txt, 11.5f32, gpu.TEXT_MEDIUM, if hov_card { th.text1 } else { th.text2 })
     } else if r.kind == RK_BUTTON || r.kind == RK_PRESET {
         let pressed: bool = q.press_flash > 0.0f32 && q.press_id == r.id
         let lbl: str = if r.id == CID_B_RESET_SETTINGS && q.reset_confirm > 0.0f32 {
             "Confirm reset all settings?"
+        } else if r.id == CID_B_GAL_DELETE && q.gallery_confirm_delete > 0.0f32 {
+            "Confirm delete?"
         } else { studio_button_label(r.id, r.arg) }
         if r.id >= CID_B_SHOT0 && r.id < CID_B_SHOT0 + 5u32 {
             let si: u64 = r.arg.to_u64()
@@ -3809,10 +4044,18 @@ priv fn draw_studio_row(
             let si: u64 = r.arg.to_u64()
             if si < q.fx_labels.len() && q.fx_labels[si].len() > 0u64 { lbl = q.fx_labels[si].clone() }
         }
-        panel_button(
-            app, th, mut b, r.rect, lbl, false, hov, pressed,
-            studio_button_active(q, r.id, r.arg),
-        )
+        if r.id == CID_B_GAL_DELETE && q.gallery_confirm_delete > 0.0f32 {
+            // Armed delete confirmation: danger-tinted quiet button.
+            let fill: u32 = if pressed { th.selected } else if hov { th.hover } else { with_alpha(th.danger, 0.14f32) }
+            ui_rect(mut b, r.rect.x, r.rect.y, r.rect.w, r.rect.h, fill)
+            ui_outline_rect(mut b, r.rect.x, r.rect.y, r.rect.w, r.rect.h, th.danger)
+            ui_text_fit_centered(app, mut b, r.rect.x + 6.0f32, r.rect.y, r.rect.w - 12.0f32, r.rect.h, lbl, 12.0f32, gpu.TEXT_MEDIUM, th.danger)
+        } else {
+            panel_button(
+                app, th, mut b, r.rect, lbl, false, hov, pressed,
+                studio_button_active(q, r.id, r.arg),
+            )
+        }
         if r.kind == RK_PRESET {
             let si: u64 = (r.id - CID_B_PRESET0).to_u64()
             if si < LOOK_SWATCHES.len() {
@@ -3832,8 +4075,10 @@ priv fn draw_studio_row(
         let txt: str = if r.id == TEXT_FIELD_CREDITS { q.credits_disp.clone() }
             else if r.id == TEXT_FIELD_MARK { q.mark_disp.clone() }
             else if r.id == TEXT_FIELD_MAT_FILTER { q.mat_filter_disp.clone() }
+            else if r.id == TEXT_FIELD_GAL_NAME { q.gallery_name_disp.clone() }
+            else if r.id == TEXT_FIELD_GAL_NOTE { q.gallery_note_disp.clone() }
             else { q.shot_name_disp.clone() }
-        ui_text_left_mid(app, mut b, r.rect.x, r.rect.y + 8.0f32, label, 11.0f32, gpu.TEXT_REGULAR,
+        ui_text_fit_left(app, mut b, r.rect.x, r.rect.y + 8.0f32, r.rect.w, label, 11.0f32, gpu.TEXT_REGULAR,
                          if focused { th.text2 } else { th.text3 })
         let bx: f32 = r.rect.x
         let by: f32 = r.rect.y + 19.0f32
@@ -3853,10 +4098,13 @@ priv fn draw_studio_row(
         let shown: str = if txt.len() > 0u64 { txt }
             else if focused { "" }
             else if r.id == TEXT_FIELD_MAT_FILTER { "filter states..." }
+            else if r.id == TEXT_FIELD_GAL_NAME { "file name" }
+            else if r.id == TEXT_FIELD_GAL_NOTE { "add a note / title..." }
             else { "type text..." }
-        ui_text_left_mid(app, mut b, tx, cy, shown, 12.0f32, gpu.TEXT_REGULAR, fg)
+        let shown_fit: str = ui_text_fit(app, shown, 12.0f32, gpu.TEXT_REGULAR, bw - 16.0f32)
+        ui_text_left_mid(app, mut b, tx, cy, shown_fit, 12.0f32, gpu.TEXT_REGULAR, fg)
         if focused {
-            let (tw, _) = app.text_size(txt, 12.0f32, gpu.TEXT_REGULAR)
+            let (tw, _) = app.text_size(shown_fit, 12.0f32, gpu.TEXT_REGULAR)
             let cx0: f32 = tx + tw + 1.5f32
             let cx: f32 = if cx0 > bx + bw - 5.0f32 { bx + bw - 5.0f32 } else { cx0 }
             ui_rect(mut b, cx, cy - 7.0f32, 1.5f32, 14.0f32, th.text1)
@@ -3872,9 +4120,11 @@ priv fn draw_studio_row(
             ui_rect(mut b, r.rect.x - 4.0f32, r.rect.y + 1.0f32, r.rect.w + 8.0f32, r.rect.h - 2.0f32, th.hover)
         }
         let lbl_fg: u32 = if actionable { th.text2 } else { th.text3 }
-        ui_text_left_mid(app, mut b, r.rect.x, cy, stack_layer_label(layer), 11.5f32, gpu.TEXT_MEDIUM, lbl_fg)
         let val: str = stack_layer_value(mut q, layer)
-        ui_text_right_mid(app, mut b, r.rect.right() - 48.0f32, cy, val, 10.5f32, gpu.TEXT_REGULAR, th.text3)
+        let (vw0, _) = app.text_size(val, 10.5f32, gpu.TEXT_REGULAR)
+        let vw: f32 = if vw0 > 120.0f32 { 120.0f32 } else { vw0 }
+        ui_text_fit_left(app, mut b, r.rect.x, cy, r.rect.w - 48.0f32 - vw - 8.0f32, stack_layer_label(layer), 11.5f32, gpu.TEXT_MEDIUM, lbl_fg)
+        ui_text_fit_right(app, mut b, r.rect.right() - 48.0f32, cy, vw, val, 10.5f32, gpu.TEXT_REGULAR, th.text3)
         if act == 1u32 {
             let on: bool = stack_layer_on(q, layer)
             let accent: u32 = if th.light { th.accent_ink } else { th.accent }
@@ -3897,9 +4147,31 @@ priv fn draw_studio_row(
             let nm: str = q.shots.view_of()[idx].name.clone()
             let fg: u32 = if sel || hov { th.text1 } else { th.text2 }
             let wt: u32 = if sel { gpu.TEXT_MEDIUM } else { gpu.TEXT_REGULAR }
-            ui_text_left_mid(app, mut b, r.rect.x + 8.0f32, r.rect.y + 13.0f32, nm, 12.0f32, wt, fg)
+            ui_text_fit_left(app, mut b, r.rect.x + 8.0f32, r.rect.y + 13.0f32, r.rect.w - 16.0f32, nm, 12.0f32, wt, fg)
             let sum: str = if idx < q.shot_summaries.len() { q.shot_summaries.view_of()[idx].clone() } else { "" }
-            ui_text_left_mid(app, mut b, r.rect.x + 8.0f32, r.rect.y + 28.0f32, sum, 10.5f32, gpu.TEXT_REGULAR, th.text3)
+            ui_text_fit_left(app, mut b, r.rect.x + 8.0f32, r.rect.y + 28.0f32, r.rect.w - 16.0f32, sum, 10.5f32, gpu.TEXT_REGULAR, th.text3)
+        }
+    } else if r.kind == RK_GALITEM {
+        // Gallery render row: selected/hover highlight; display name on top, format/size/date below.
+        let idx: u64 = r.arg.to_u64()
+        if idx < q.gallery_entries.len() {
+            let sel: bool = q.gallery_sel == idx.to_i64()
+            let fill: u32 = if sel { th.selected } else if hov { th.hover } else { th.surface2 }
+            ui_rect(mut b, r.rect.x, r.rect.y + 1.0f32, r.rect.w, r.rect.h - 2.0f32, fill)
+            let border: u32 = if sel { th.selection_border } else { th.hairline }
+            ui_outline_rect(mut b, r.rect.x, r.rect.y + 1.0f32, r.rect.w, r.rect.h - 2.0f32, border)
+            let e = q.gallery_entries.view_of()[idx]
+            let fg: u32 = if sel || hov { th.text1 } else { th.text2 }
+            let wt: u32 = if sel { gpu.TEXT_MEDIUM } else { gpu.TEXT_REGULAR }
+            if e.note_short.len() > 0u64 {
+                ui_text_fit_left(app, mut b, r.rect.x + 8.0f32, r.rect.y + 12.0f32, r.rect.w - 16.0f32, e.label, 11.5f32, wt, fg)
+                ui_text_fit_left(app, mut b, r.rect.x + 8.0f32, r.rect.y + 25.0f32, r.rect.w - 16.0f32, e.meta, 10.0f32, gpu.TEXT_REGULAR, th.text3)
+                ui_circle(mut b, r.rect.x + 12.0f32, r.rect.y + 40.0f32, 1.8f32, if th.light { th.accent_ink } else { th.accent })
+                ui_text_fit_left(app, mut b, r.rect.x + 18.0f32, r.rect.y + 40.0f32, r.rect.w - 26.0f32, e.note_short, 10.5f32, gpu.TEXT_REGULAR, th.text2)
+            } else {
+                ui_text_fit_left(app, mut b, r.rect.x + 8.0f32, r.rect.y + 13.0f32, r.rect.w - 16.0f32, e.label, 11.5f32, wt, fg)
+                ui_text_fit_left(app, mut b, r.rect.x + 8.0f32, r.rect.y + 28.0f32, r.rect.w - 16.0f32, e.meta, 10.0f32, gpu.TEXT_REGULAR, th.text3)
+            }
         }
     } else if r.kind == RK_MATSTATE {
         // Inventory state row: highlighted while selected; label is preformatted ("<state> · N").
@@ -3913,7 +4185,7 @@ priv fn draw_studio_row(
             let lbl = q.mat_states.view_of()[idx].label.clone()
             let fg: u32 = if sel || hov { th.text1 } else { th.text2 }
             let wt: u32 = if sel { gpu.TEXT_MEDIUM } else { gpu.TEXT_REGULAR }
-            ui_text_left_mid(app, mut b, r.rect.x + 8.0f32, r.rect.y + r.rect.h * 0.5f32, lbl, 11.5f32, wt, fg)
+            ui_text_fit_left(app, mut b, r.rect.x + 8.0f32, r.rect.y + r.rect.h * 0.5f32, r.rect.w - 16.0f32, lbl, 11.5f32, wt, fg)
         }
     } else if r.kind == RK_MATRULE {
         // Rule row: summary left, enabled zone ("On"/"Off") and delete zone ("×") on the right.
@@ -3931,7 +4203,7 @@ priv fn draw_studio_row(
             let cy: f32 = r.rect.y + r.rect.h * 0.5f32
             let sum: str = if idx < q.mat_rule_summaries.len() { q.mat_rule_summaries.view_of()[idx].clone() } else { "" }
             let fg: u32 = if sel || hov { th.text1 } else { th.text2 }
-            ui_text_left_mid(app, mut b, r.rect.x + 6.0f32, cy, sum, 11.0f32, gpu.TEXT_REGULAR, fg)
+            ui_text_fit_left(app, mut b, r.rect.x + 6.0f32, cy, r.rect.w - 68.0f32, sum, 11.0f32, gpu.TEXT_REGULAR, fg)
             let on_txt: str = if rul.enabled { "On" } else { "Off" }
             let on_fg: u32 = if rul.enabled { th.text2 } else { th.text3 }
             ui_text_centered(app, mut b, r.rect.right() - 56.0f32, r.rect.y, 32.0f32, r.rect.h, on_txt, 10.5f32, gpu.TEXT_MEDIUM, on_fg)
@@ -3958,7 +4230,11 @@ pub fn draw_studio(
 ) -> Rect needs { std.mem.Arena, gpu.Vx } {
     let mm_rect: Rect = Rect.new(0.0f32, 0.0f32, 0.0f32, 0.0f32)
     draw_topbar(app, th, mut b, q, lo)
-    draw_canvas_chips(app, th, mut b, q, lo)
+    // Canvas chips (camera hint / Find-a-shot / mood suggestion) belong to the 3D viewport; on
+    // the Gallery tab the canvas shows the render preview instead, so skip them there.
+    if (q.studio_tab % STUDIO_TAB_COUNT) != GALLERY_TAB {
+        draw_canvas_chips(app, th, mut b, q, lo)
+    }
     draw_studio_rail(app, th, mut b, q, lo)
 
     let rows: StudioRows = studio_build_rows(q, lo.panel, lo.panel_view)
@@ -3975,18 +4251,8 @@ pub fn draw_studio(
         ui_rect(mut b, lo.panel.x, lo.panel.y, 1.0f32, lo.panel.h, th.hairline)
         ui_rect(mut b, lo.panel.right() - 1.0f32, lo.panel.y, 1.0f32, lo.panel.h, th.hairline)
         let title: str = STUDIO_TAB_TITLES[q.studio_tab % STUDIO_TAB_COUNT]
-        ui_text_left_mid(app, mut b, lo.panel.x + 14.0f32, lo.panel.y + STUDIO_HEADER_H * 0.5f32, title, 14.0f32, gpu.TEXT_SEMIBOLD, th.text1)
+        ui_text_fit_left(app, mut b, lo.panel.x + 14.0f32, lo.panel.y + STUDIO_HEADER_H * 0.5f32, lo.panel.w - 24.0f32, title, 14.0f32, gpu.TEXT_SEMIBOLD, th.text1)
         ui_hline(mut b, lo.panel.x + 1.0f32, lo.panel.y + STUDIO_HEADER_H - 1.0f32, lo.panel.w - 2.0f32, th.hairline)
-
-        // Section-jump buttons in the panel header (previous / next section).
-        let p1: bool = q.has_mouse && hit(lo.panel_header_prev, q.mouse_x, q.mouse_y) && rows.section_n > 0u64
-        let p2: bool = q.has_mouse && hit(lo.panel_header_next, q.mouse_x, q.mouse_y) && rows.section_n > 0u64
-        ui_round_rect(mut b, lo.panel_header_prev.x, lo.panel_header_prev.y, lo.panel_header_prev.w, lo.panel_header_prev.h, 4.0f32, if p1 { th.hover } else { th.surface2 })
-        ui_outline_rect(mut b, lo.panel_header_prev.x, lo.panel_header_prev.y, lo.panel_header_prev.w, lo.panel_header_prev.h, th.hairline)
-        ui_text_centered(app, mut b, lo.panel_header_prev.x, lo.panel_header_prev.y, lo.panel_header_prev.w, lo.panel_header_prev.h, "⌃", 11.0f32, gpu.TEXT_MEDIUM, if p1 { th.text1 } else { th.text2 })
-        ui_round_rect(mut b, lo.panel_header_next.x, lo.panel_header_next.y, lo.panel_header_next.w, lo.panel_header_next.h, 4.0f32, if p2 { th.hover } else { th.surface2 })
-        ui_outline_rect(mut b, lo.panel_header_next.x, lo.panel_header_next.y, lo.panel_header_next.w, lo.panel_header_next.h, th.hairline)
-        ui_text_centered(app, mut b, lo.panel_header_next.x, lo.panel_header_next.y, lo.panel_header_next.w, lo.panel_header_next.h, "⌄", 11.0f32, gpu.TEXT_MEDIUM, if p2 { th.text1 } else { th.text2 })
 
         let base_rig: LightRig = q.base_rig()
         let cur_rig: LightRig = q.current_rig()
@@ -4000,11 +4266,13 @@ pub fn draw_studio(
             draw_studio_row(app, th, mut b, mut q, r, hov, info, base_rig, cur_rig)
         }
 
-        // Pinned header of the section currently scrolled past the top edge.
+        // Pinned header of the section currently scrolled past the top edge. The background and
+        // rule span the panel interior (so scrolled rows never peek through the gutters) while
+        // the label/chevron stay on the padded column used by every other row.
         if rows.sticky.vis {
             let sr: Rect = rows.sticky.rect
-            ui_rect(mut b, sr.x, sr.y, sr.w, sr.h, th.surface1)
-            ui_hline(mut b, sr.x, sr.bottom() - 1.0f32, sr.w, th.hairline)
+            ui_rect(mut b, lo.panel.x + 1.0f32, sr.y, lo.panel.w - 2.0f32, sr.h, th.surface1)
+            ui_hline(mut b, lo.panel.x + 1.0f32, sr.bottom() - 1.0f32, lo.panel.w - 2.0f32, th.hairline)
             let shov: bool = q.has_mouse && hit(sr, q.mouse_x, q.mouse_y)
             section_header(app, th, mut b, sr, studio_section_label(rows.sticky.id), section_open(q, rows.sticky.id), shov)
         }
@@ -4041,34 +4309,10 @@ pub fn draw_studio(
 pub fn draw_studio_overlays(
     app: gpu.App, th: Theme, mut b: gpu.UiBatch, q: QuickState, lo: QuickLayout,
 ) needs { std.mem.Arena, gpu.Vx } {
+    // Modal overlays (expanded map / full-screen render viewer) own the screen: no tooltips/popover.
+    if q.mm_expanded || q.gallery_viewer { return }
     draw_rail_tooltip(app, th, mut b, q, lo)
     draw_help_popover(app, th, mut b, q, lo)
-}
-
-/// Jumps the Studio panel scroll to the previous (-1) or next (+1) collapsible section header.
-pub fn studio_jump_section(mut q: QuickState, lo: QuickLayout, dir: i64) {
-    let rows: StudioRows = studio_build_rows(q, lo.panel, lo.panel_view)
-    if rows.section_n == 0u64 { return }
-    let i: u64 = 0u64
-    if dir > 0i64 {
-        while i < rows.section_n {
-            if rows.section_y[i] > q.studio_scroll + STUDIO_SECTION_H + 4.0f32 {
-                q.studio_scroll = studio_scroll_clamped(rows.section_y[i] - STUDIO_SECTION_H - 4.0f32, rows.max_scroll)
-                return
-            }
-            i += 1u64
-        }
-        q.studio_scroll = rows.max_scroll
-    } else {
-        let best: i64 = -1i64
-        while i < rows.section_n {
-            if rows.section_y[i] < q.studio_scroll - 4.0f32 { best = i.to_i64() }
-            i += 1u64
-        }
-        q.studio_scroll = if best >= 0i64 {
-            studio_scroll_clamped(rows.section_y[best.to_u64()] - STUDIO_SECTION_H - 4.0f32, rows.max_scroll)
-        } else { 0.0f32 }
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -4131,17 +4375,63 @@ priv fn minimap_line(mut b: gpu.UiBatch, x0: f32, y0: f32, x1: f32, y1: f32, w: 
     b.tri(x0 + nx, y0 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny, color)
 }
 
-/// Filled arrowhead centred at `(cx, cy)` pointing along the unit screen direction `(dx, dy)`.
+/// Filled arrowhead with its point at `(tip_x, tip_y)` pointing along unit screen direction
+/// `(dx, dy)`; the base sits `len` px behind the tip.
 priv fn minimap_arrow(
-    mut b: gpu.UiBatch, cx: f32, cy: f32, dx: f32, dy: f32, len: f32, half_w: f32, color: u32,
+    mut b: gpu.UiBatch, tip_x: f32, tip_y: f32, dx: f32, dy: f32, len: f32, half_w: f32, color: u32,
 ) {
-    let tip_x: f32 = cx + dx * len
-    let tip_y: f32 = cy + dy * len
-    let bx: f32 = cx - dx * len * 0.45f32
-    let by: f32 = cy - dy * len * 0.45f32
+    let bx: f32 = tip_x - dx * len
+    let by: f32 = tip_y - dy * len
     let px: f32 = -dy * half_w
     let py: f32 = dx * half_w
     b.tri(tip_x, tip_y, bx + px, by + py, bx - px, by - py, color)
+}
+
+/// Minimap camera marker pose: `(cam_x, cam_z, dir_x, dir_z)` where the direction is the
+/// horizontal world view direction normalized for the map (screen +X = world +X east-right,
+/// screen +Y = world +Z south-down). Fly uses the horizontal `fly_forward(fly_yaw)`; Orbit/Iso
+/// point from the orbit eye toward the pivot; an active camera-path preview uses the sampled
+/// pose's eye -> target. Matches the rendered frame's forward direction, so the arrow points
+/// where the camera looks.
+pub fn minimap_camera_view(q: QuickState) -> (f32, f32, f32, f32) {
+    let cam_x: f32 = 0.0f32
+    let cam_z: f32 = 0.0f32
+    let dir_x: f32 = 0.0f32
+    let dir_z: f32 = 0.0f32
+    match q.path_pose_if_active() {
+        .Some(pose) => {
+            cam_x = pose.eye[0u64]
+            cam_z = pose.eye[2u64]
+            let ddx: f32 = pose.target[0u64] - pose.eye[0u64]
+            let ddz: f32 = pose.target[2u64] - pose.eye[2u64]
+            let dl: f32 = std.f32.sqrt(ddx * ddx + ddz * ddz)
+            if dl > 0.0001f32 {
+                dir_x = ddx / dl
+                dir_z = ddz / dl
+            }
+        },
+        .None => {
+            if q.camera_mode is .Fly {
+                cam_x = q.fly_pos[0u64]
+                cam_z = q.fly_pos[2u64]
+                let f = fly_forward(q.fly_yaw, 0.0f32)
+                dir_x = f[0u64]
+                dir_z = f[2u64]
+            } else {
+                let eye = camera_shade_eye(q.camera_mode, q.pivot, q.azimuth, q.elevation_deg, q.distance, q.fly_pos)
+                cam_x = eye[0u64]
+                cam_z = eye[2u64]
+                let ddx: f32 = q.pivot[0u64] - eye[0u64]
+                let ddz: f32 = q.pivot[2u64] - eye[2u64]
+                let dl: f32 = std.f32.sqrt(ddx * ddx + ddz * ddz)
+                if dl > 0.0001f32 {
+                    dir_x = ddx / dl
+                    dir_z = ddz / dl
+                }
+            }
+        },
+    }
+    (cam_x, cam_z, dir_x, dir_z)
 }
 
 /// Filled dot with a dark contrast ring.
@@ -4152,13 +4442,151 @@ priv fn minimap_dot(
     ui_circle(mut b, cx, cy, r_in, c_in)
 }
 
+/// Overlay control inside the map rect: 0 zoom out, 1 zoom in, 2 fit loaded region, 3 center on
+/// camera. Four compact buttons in a row at the top-right corner of the map.
+pub fn minimap_btn_rect(mr: Rect, idx: u64) -> Rect {
+    let bw: f32 = 24.0f32
+    let gap: f32 = 4.0f32
+    let total: f32 = 4.0f32 * bw + 3.0f32 * gap
+    let x0: f32 = mr.right() - 6.0f32 - total
+    Rect.new(x0 + idx.to_f32() * (bw + gap), mr.y + 6.0f32, bw, 20.0f32)
+}
+
+/// Expand button to the left of the 4-button row (opens the expanded map modal).
+pub fn minimap_expand_btn_rect(mr: Rect) -> Rect {
+    Rect.new(mr.right() - 6.0f32 - 108.0f32 - 4.0f32 - 24.0f32, mr.y + 6.0f32, 24.0f32, 20.0f32)
+}
+
+/// Loaded-region bounds, diorama clip outline, spawn/player dots and the camera view arrow mapped
+/// through `mm` into `mr`. Shared by the panel map and the expanded map modal.
+priv fn draw_minimap_world_layers(
+    mut b: gpu.UiBatch, th: Theme, q: QuickState, mr: Rect, mm: Minimap,
+) {
+    // Loaded camera-region bounds: subtle outline shows what the world currently streams.
+    if q.mm_home_valid {
+        let half: f32 = q.mm_home_half
+        let (ax, ay) = minimap_world_to_screen(mm, mr, q.mm_home_x - half, q.mm_home_z - half)
+        let (bx, by) = minimap_world_to_screen(mm, mr, q.mm_home_x + half, q.mm_home_z - half)
+        let (cx2, cy2) = minimap_world_to_screen(mm, mr, q.mm_home_x + half, q.mm_home_z + half)
+        let (dx2, dy2) = minimap_world_to_screen(mm, mr, q.mm_home_x - half, q.mm_home_z + half)
+        let ocol: u32 = with_alpha(th.text2, 0.45f32)
+        minimap_clipped_line(mut b, mr, ax, ay, bx, by, 1.0f32, ocol)
+        minimap_clipped_line(mut b, mr, bx, by, cx2, cy2, 1.0f32, ocol)
+        minimap_clipped_line(mut b, mr, cx2, cy2, dx2, dy2, 1.0f32, ocol)
+        minimap_clipped_line(mut b, mr, dx2, dy2, ax, ay, 1.0f32, ocol)
+    }
+    // Diorama clip outline (cylinder ring or box rectangle) mapped world XZ -> map rect.
+    let clip: ClipRegion = q.clip_region()
+    if clip_active(clip) {
+        let ccol: u32 = rgba(124u8, 200u8, 255u8, 235u8)
+        if clip.shape == CLIP_SHAPE_BOX {
+            let (ax, ay) = minimap_world_to_screen(mm, mr, clip.cx - clip.half_w, clip.cz - clip.half_d)
+            let (bx, by) = minimap_world_to_screen(mm, mr, clip.cx + clip.half_w, clip.cz - clip.half_d)
+            let (cx2, cy2) = minimap_world_to_screen(mm, mr, clip.cx + clip.half_w, clip.cz + clip.half_d)
+            let (dx2, dy2) = minimap_world_to_screen(mm, mr, clip.cx - clip.half_w, clip.cz + clip.half_d)
+            minimap_clipped_line(mut b, mr, ax, ay, bx, by, 1.6f32, ccol)
+            minimap_clipped_line(mut b, mr, bx, by, cx2, cy2, 1.6f32, ccol)
+            minimap_clipped_line(mut b, mr, cx2, cy2, dx2, dy2, 1.6f32, ccol)
+            minimap_clipped_line(mut b, mr, dx2, dy2, ax, ay, 1.6f32, ccol)
+        } else {
+            let (c0x, c0y) = minimap_world_to_screen(mm, mr, clip.cx, clip.cz)
+            let rpx: f32 = clip.radius / mm.step * (mr.w / mm.w.to_f32())
+            let segs: u64 = 36u64
+            let pxi: f32 = c0x + rpx
+            let pyi: f32 = c0y
+            let si: u64 = 1u64
+            while si <= segs {
+                let a: f32 = (si.to_f32() / segs.to_f32()) * std.f32.PI * 2.0f32
+                let nx: f32 = c0x + rpx * std.f32.cos(a)
+                let ny: f32 = c0y + rpx * std.f32.sin(a)
+                minimap_clipped_line(mut b, mr, pxi, pyi, nx, ny, 1.6f32, ccol)
+                pxi = nx
+                pyi = ny
+                si += 1u64
+            }
+        }
+    }
+    // Spawn (green) and player (blue) dots when inside the map viewport.
+    if minimap_in_bounds(mm, q.home_spawn[0u64], q.home_spawn[2u64]) {
+        let (sx, sy) = minimap_world_to_screen(mm, mr, q.home_spawn[0u64], q.home_spawn[2u64])
+        minimap_dot(mut b, sx, sy, 4.2f32, 2.6f32, rgba(0u8, 0u8, 0u8, 150u8), th.success)
+    }
+    if q.has_player && minimap_in_bounds(mm, q.home_player[0u64], q.home_player[2u64]) {
+        let (px, py) = minimap_world_to_screen(mm, mr, q.home_player[0u64], q.home_player[2u64])
+        minimap_dot(mut b, px, py, 4.2f32, 2.6f32, rgba(0u8, 0u8, 0u8, 150u8), rgba(130u8, 205u8, 255u8, 255u8))
+    }
+    // Camera position + view direction (marker clamped 20 px inside the map edge so the whole
+    // arrow — dot, forward shaft, arrowhead at the end — stays visible).
+    let (cam_x, cam_z, dir_x, dir_z) = minimap_camera_view(q)
+    let (cpx, cpy) = minimap_marker_screen(mm, mr, cam_x, cam_z, 20.0f32)
+    let (pvx, pvy) = minimap_marker_screen(mm, mr, q.pivot[0u64], q.pivot[2u64], 6.0f32)
+    minimap_dot(mut b, pvx, pvy, 4.6f32, 2.3f32, rgba(0u8, 0u8, 0u8, 150u8), rgba(245u8, 245u8, 245u8, 240u8))
+    let dl: f32 = std.f32.sqrt(dir_x * dir_x + dir_z * dir_z)
+    if dl > 0.0001f32 {
+        let ux: f32 = dir_x / dl
+        let uz: f32 = dir_z / dl
+        minimap_line(
+            mut b, cpx, cpy, cpx + ux * 11.0f32, cpy + uz * 11.0f32, 1.8f32,
+            with_alpha(th.accent, 0.92f32),
+        )
+        let tip_x: f32 = cpx + ux * 19.0f32
+        let tip_y: f32 = cpy + uz * 19.0f32
+        minimap_arrow(mut b, tip_x, tip_y, ux, uz, 8.0f32, 6.2f32, rgba(0u8, 0u8, 0u8, 165u8))
+        minimap_arrow(mut b, tip_x, tip_y, ux, uz, 7.0f32, 5.0f32, th.accent)
+    }
+    minimap_dot(mut b, cpx, cpy, 3.8f32, 2.3f32, rgba(0u8, 0u8, 0u8, 170u8), th.accent)
+}
+
+/// Map control buttons (top-right; 0..3 plus the expand button when `with_expand`) and the
+/// loading badge (top-left while tiles decode).
+priv fn draw_minimap_controls(
+    app: gpu.App, th: Theme, mut b: gpu.UiBatch, q: QuickState, mr: Rect, with_expand: bool,
+) needs { std.mem.Arena, gpu.Vx } {
+    // Hover reticle: marks the exact world point a click will center the loaded region on.
+    if q.has_mouse && hit(mr, q.mouse_x, q.mouse_y) {
+        let acc: u32 = if th.light { th.accent_ink } else { th.accent }
+        ui_circle(mut b, q.mouse_x, q.mouse_y, 6.0f32, with_alpha(acc, 0.90f32))
+        ui_circle(mut b, q.mouse_x, q.mouse_y, 4.2f32, with_alpha(th.surface1, 0.85f32))
+        ui_circle(mut b, q.mouse_x, q.mouse_y, 1.6f32, acc)
+    }
+    let bi: u64 = 0u64
+    while bi < 4u64 {
+        let br: Rect = minimap_btn_rect(mr, bi)
+        let bhov: bool = q.has_mouse && hit(br, q.mouse_x, q.mouse_y)
+        let bfill: u32 = with_alpha(if bhov { th.selected } else { th.surface1 }, 0.88f32)
+        let bborder: u32 = if bhov { th.selection_border } else { with_alpha(th.hairline_strong, 1.0f32) }
+        ui_panel(mut b, br.x, br.y, br.w, br.h, 5.0f32, bfill, bborder)
+        let glyph: str = if bi == 0u64 { "−" } else if bi == 1u64 { "+" } else if bi == 2u64 { "Fit" } else { "◎" }
+        let gsz: f32 = if bi == 2u64 { 9.0f32 } else { 12.0f32 }
+        ui_text_centered(app, mut b, br.x, br.y, br.w, br.h, glyph, gsz, gpu.TEXT_MEDIUM, if bhov { th.text1 } else { th.text2 })
+        bi += 1u64
+    }
+    if with_expand {
+        let br: Rect = minimap_expand_btn_rect(mr)
+        let bhov: bool = q.has_mouse && hit(br, q.mouse_x, q.mouse_y)
+        let bfill: u32 = with_alpha(if bhov { th.selected } else { th.surface1 }, 0.88f32)
+        let bborder: u32 = if bhov { th.selection_border } else { with_alpha(th.hairline_strong, 1.0f32) }
+        ui_panel(mut b, br.x, br.y, br.w, br.h, 5.0f32, bfill, bborder)
+        ui_icon_in_rect(app, mut b, br, 12.0f32, ICON_MAXIMIZE, if bhov { th.text1 } else { th.text2 })
+    }
+    if q.mm_pending_chunks > 0u64 {
+        let pw: f32 = 86.0f32
+        let ph: f32 = 18.0f32
+        let px: f32 = mr.x + 6.0f32
+        let py: f32 = mr.y + 6.0f32
+        ui_panel(mut b, px, py, pw, ph, 9.0f32, with_alpha(th.surface1, 0.88f32), with_alpha(th.hairline_strong, 1.0f32))
+        ui_circle(mut b, px + 10.0f32, py + ph * 0.5f32, 2.5f32, if th.light { th.accent_ink } else { th.accent })
+        ui_text_left_mid(app, mut b, px + 17.0f32, py + ph * 0.5f32, "Loading map…", 9.5f32, gpu.TEXT_MEDIUM, th.text2)
+    }
+}
+
 /// Draws the Studio → World minimap overlay into the reusable second batch `b`: the uploaded
-/// map image via `app.ui_image_draw` (drawn immediately on the overlay pass, above the already
-/// flushed main UI batch and below this batch), then the frame, diorama clip outline, spawn /
-/// player / pivot dots, camera view line + amber arrow, hint line ("Click or drag to move
-/// camera" + camera mode) and the cached camera/focus coordinates. Does nothing unless the
-/// World tab's minimap row is laid out and fully visible. Call after `app.ui_draw(ui_batch)`
-/// and before `frame_end`; allocations: none per frame once the coordinate text is cached.
+/// viewport map image via `app.ui_image_draw` (drawn immediately on the overlay pass, above the
+/// already flushed main UI batch and below this batch), then the frame, loaded-region bounds,
+/// diorama clip outline, spawn / player / pivot dots, camera view line + amber arrow, overlay
+/// controls (zoom − / +, Fit, Center), loading badge and the hint/zoom + focus coordinate lines.
+/// Does nothing unless the World tab's minimap row is laid out and fully visible. Call after
+/// `app.ui_draw(ui_batch)` and before `frame_end`; allocations: none per frame once cached.
 pub fn draw_studio_minimap_overlay(
     app: gpu.App, th: Theme, mut b: gpu.UiBatch, mut q: QuickState, mr: Rect,
 ) needs { std.mem.Arena, gpu.Vx } {
@@ -4173,94 +4601,21 @@ pub fn draw_studio_minimap_overlay(
     ui_outline_rect(mut b, mr.x - 1.0f32, mr.y - 1.0f32, mr.w + 2.0f32, mr.h + 2.0f32, th.hairline_strong)
 
     if have_map {
-        // Diorama clip outline (cylinder ring or box rectangle) mapped world XZ -> map rect.
-        let clip: ClipRegion = q.clip_region()
-        if clip_active(clip) {
-            let ccol: u32 = rgba(124u8, 200u8, 255u8, 235u8)
-            if clip.shape == CLIP_SHAPE_BOX {
-                let (ax, ay) = minimap_world_to_screen(mm, mr, clip.cx - clip.half_w, clip.cz - clip.half_d)
-                let (bx, by) = minimap_world_to_screen(mm, mr, clip.cx + clip.half_w, clip.cz - clip.half_d)
-                let (cx2, cy2) = minimap_world_to_screen(mm, mr, clip.cx + clip.half_w, clip.cz + clip.half_d)
-                let (dx2, dy2) = minimap_world_to_screen(mm, mr, clip.cx - clip.half_w, clip.cz + clip.half_d)
-                minimap_clipped_line(mut b, mr, ax, ay, bx, by, 1.6f32, ccol)
-                minimap_clipped_line(mut b, mr, bx, by, cx2, cy2, 1.6f32, ccol)
-                minimap_clipped_line(mut b, mr, cx2, cy2, dx2, dy2, 1.6f32, ccol)
-                minimap_clipped_line(mut b, mr, dx2, dy2, ax, ay, 1.6f32, ccol)
-            } else {
-                let (c0x, c0y) = minimap_world_to_screen(mm, mr, clip.cx, clip.cz)
-                let rpx: f32 = clip.radius / mm.step * (mr.w / mm.w.to_f32())
-                let segs: u64 = 36u64
-                let pxi: f32 = c0x + rpx
-                let pyi: f32 = c0y
-                let si: u64 = 1u64
-                while si <= segs {
-                    let a: f32 = (si.to_f32() / segs.to_f32()) * std.f32.PI * 2.0f32
-                    let nx: f32 = c0x + rpx * std.f32.cos(a)
-                    let ny: f32 = c0y + rpx * std.f32.sin(a)
-                    minimap_clipped_line(mut b, mr, pxi, pyi, nx, ny, 1.6f32, ccol)
-                    pxi = nx
-                    pyi = ny
-                    si += 1u64
-                }
-            }
-        }
-        // Spawn (green) and player (blue) dots when inside the loaded region.
-        if minimap_in_bounds(mm, q.home_spawn[0u64], q.home_spawn[2u64]) {
-            let (sx, sy) = minimap_world_to_screen(mm, mr, q.home_spawn[0u64], q.home_spawn[2u64])
-            minimap_dot(mut b, sx, sy, 4.2f32, 2.6f32, rgba(0u8, 0u8, 0u8, 150u8), th.success)
-        }
-        if q.has_player && minimap_in_bounds(mm, q.home_player[0u64], q.home_player[2u64]) {
-            let (px, py) = minimap_world_to_screen(mm, mr, q.home_player[0u64], q.home_player[2u64])
-            minimap_dot(mut b, px, py, 4.2f32, 2.6f32, rgba(0u8, 0u8, 0u8, 150u8), rgba(130u8, 205u8, 255u8, 255u8))
-        }
-        // Camera position + view direction: Fly uses fly_pos/yaw, Orbit/Iso use the orbit eye
-        // looking at the pivot (eye clamped to the map edge so it stays visible when off-map).
-        let cam_x: f32 = 0.0f32
-        let cam_z: f32 = 0.0f32
-        let dir_x: f32 = 0.0f32
-        let dir_z: f32 = 0.0f32
-        if q.camera_mode is .Fly {
-            cam_x = q.fly_pos[0u64]
-            cam_z = q.fly_pos[2u64]
-            dir_x = std.f32.cos(q.fly_yaw)
-            dir_z = std.f32.sin(q.fly_yaw)
-        } else {
-            let eye = camera_shade_eye(q.camera_mode, q.pivot, q.azimuth, q.elevation_deg, q.distance, q.fly_pos)
-            cam_x = eye[0u64]
-            cam_z = eye[2u64]
-            let ddx: f32 = q.pivot[0u64] - eye[0u64]
-            let ddz: f32 = q.pivot[2u64] - eye[2u64]
-            let dl: f32 = std.f32.sqrt(ddx * ddx + ddz * ddz)
-            if dl > 0.0001f32 {
-                dir_x = ddx / dl
-                dir_z = ddz / dl
-            }
-        }
-        let (cpx, cpy) = minimap_marker_screen(mm, mr, cam_x, cam_z, 8.0f32)
-        let (pvx, pvy) = minimap_marker_screen(mm, mr, q.pivot[0u64], q.pivot[2u64], 6.0f32)
-        if q.camera_mode is .Fly {
-            minimap_line(mut b, cpx, cpy, cpx + dir_x * 15.0f32, cpy + dir_z * 15.0f32, 1.6f32, with_alpha(th.accent, 0.85f32))
-        } else {
-            let ldx: f32 = pvx - cpx
-            let ldy: f32 = pvy - cpy
-            if ldx * ldx + ldy * ldy > 4.0f32 {
-                minimap_line(mut b, cpx, cpy, pvx, pvy, 1.5f32, with_alpha(th.accent, 0.80f32))
-            }
-        }
-        minimap_dot(mut b, pvx, pvy, 4.6f32, 2.3f32, rgba(0u8, 0u8, 0u8, 150u8), rgba(245u8, 245u8, 245u8, 240u8))
-        minimap_arrow(mut b, cpx, cpy, dir_x, dir_z, 13.0f32, 6.4f32, rgba(0u8, 0u8, 0u8, 165u8))
-        minimap_arrow(mut b, cpx, cpy, dir_x, dir_z, 11.0f32, 5.0f32, th.accent)
+        draw_minimap_world_layers(mut b, th, q, mr, mm)
+        draw_minimap_controls(app, th, mut b, q, mr, true)
     }
 
-    // Hint + camera mode line and camera/focus coordinate line under the map.
+    // Controls hint + zoom readout line and camera/focus coordinate line under the map.
     let hint_cy: f32 = mr.bottom() + 4.0f32 + STUDIO_MINIMAP_LINE_H * 0.5f32
     let coord_cy: f32 = mr.bottom() + 4.0f32 + STUDIO_MINIMAP_LINE_H * 1.5f32
     if !have_map {
         ui_text_centered(app, mut b, mr.x, mr.y, mr.w, mr.h, "No map yet", 11.5f32, gpu.TEXT_REGULAR, th.text3)
     }
-    ui_text_left_mid(app, mut b, mr.x, hint_cy, "Click or drag to move camera", 10.5f32, gpu.TEXT_REGULAR, th.text3)
-    let mode_txt: str = if q.camera_mode is .Fly { "Fly" } else if q.camera_mode is .Iso { "Iso" } else { "Orbit" }
-    ui_text_right_mid(app, mut b, mr.right(), hint_cy, mode_txt, 10.5f32, gpu.TEXT_MEDIUM, th.text3)
+    let zoom_txt: str = if q.mm_zoom_txt.len() > 0u64 { q.mm_zoom_txt.clone() } else { "—" }
+    let (zw0, _) = app.text_size(zoom_txt, 10.5f32, gpu.TEXT_MEDIUM)
+    let zw: f32 = if zw0 > mr.w * 0.4f32 { mr.w * 0.4f32 } else { zw0 }
+    ui_text_fit_left(app, mut b, mr.x, hint_cy, mr.w - zw - 12.0f32, "Drag pan · Click load here · Wheel zoom", 10.0f32, gpu.TEXT_REGULAR, th.text3)
+    ui_text_fit_right(app, mut b, mr.right(), hint_cy, zw, zoom_txt, 10.5f32, gpu.TEXT_MEDIUM, th.text2)
     let focus = camera_focus(q.camera_mode, q.pivot, q.fly_pos)
     let kx: f32 = round_dec(focus[0u64], 1u8)
     let ky: f32 = round_dec(focus[1u64], 1u8)
@@ -4271,17 +4626,135 @@ pub fn draw_studio_minimap_overlay(
         q.mm_coord_txt = format_block_pos(q.mm_coord_key)
     }
     let coord_lbl: str = if q.camera_mode is .Fly { "Camera" } else { "Focus" }
+    let (clw, _) = app.text_size(coord_lbl, 11.0f32, gpu.TEXT_REGULAR)
     ui_text_left_mid(app, mut b, mr.x, coord_cy, coord_lbl, 11.0f32, gpu.TEXT_REGULAR, th.text2)
     let coords: str = if q.mm_coord_valid && q.mm_coord_txt.len() > 0u64 { q.mm_coord_txt.clone() } else { "—" }
-    ui_text_right_mid(app, mut b, mr.right(), coord_cy, coords, 11.5f32, gpu.TEXT_MEDIUM, th.text1)
+    ui_text_fit_right(app, mut b, mr.right(), coord_cy, mr.w - clw - 12.0f32, coords, 11.5f32, gpu.TEXT_MEDIUM, th.text1)
     if b.verts.len() > 0u64 {
         let _ = app.ui_draw(b)
     }
 }
 
+/// Expanded map modal chrome: dim scrim, centered card, title/zoom header and the close button.
+/// Queued into the main Studio UI batch (drawn above the shell) so the live map image drawn
+/// immediately afterwards in the overlay pass sits above the card.
+pub fn draw_studio_minimap_expanded_base(
+    app: gpu.App, th: Theme, mut b: gpu.UiBatch, q: QuickState, lo: QuickLayout,
+) needs { std.mem.Arena, gpu.Vx } {
+    let (card, mr, close_r) = minimap_expanded_rects(lo.w, lo.h)
+    let _ = mr
+    ui_rect(mut b, 0.0f32, 0.0f32, lo.w, lo.h, rgba(0u8, 0u8, 0u8, 150u8))
+    ui_round_rect(mut b, card.x - 1.0f32, card.y - 1.0f32, card.w + 2.0f32, card.h + 2.0f32, 13.0f32, rgba(0u8, 0u8, 0u8, 100u8))
+    ui_panel(mut b, card.x, card.y, card.w, card.h, 12.0f32, th.surface1, th.selection_border)
+    ui_text_left_mid(app, mut b, card.x + 18.0f32, card.y + 25.0f32, "World map", 14.0f32, gpu.TEXT_SEMIBOLD, th.text1)
+    let zoom_txt: str = if q.mm_zoom_txt.len() > 0u64 { q.mm_zoom_txt.clone() } else { "—" }
+    ui_text_fit_right(app, mut b, close_r.x - 12.0f32, card.y + 25.0f32, close_r.x - card.x - 130.0f32, zoom_txt, 11.0f32, gpu.TEXT_MEDIUM, th.text2)
+    let hov: bool = q.has_mouse && hit(close_r, q.mouse_x, q.mouse_y)
+    ui_round_rect(mut b, close_r.x, close_r.y, close_r.w, close_r.h, 6.0f32, if hov { th.hover } else { th.surface2 })
+    ui_outline_rect(mut b, close_r.x, close_r.y, close_r.w, close_r.h, if hov { th.selection_border } else { th.hairline })
+    ui_icon_in_rect(app, mut b, close_r, 14.0f32, ICON_X, if hov { th.text1 } else { th.text2 })
+}
+
+/// Expanded map modal content, drawn in the overlay batch after the card batch: live map image
+/// via `ui_image_draw` (immediate), frame, shared world layers, overlay controls and the footer
+/// with controls hint + hovered world column (or close hint).
+pub fn draw_studio_minimap_expanded_overlay(
+    app: gpu.App, th: Theme, mut b: gpu.UiBatch, mut q: QuickState, lo: QuickLayout,
+) needs { std.mem.Arena, gpu.Vx } {
+    b.clear()
+    let (card, mr, close_r) = minimap_expanded_rects(lo.w, lo.h)
+    let _ = card
+    let _ = close_r
+    let mm: Minimap = q.minimap
+    let have_map: bool = mm.valid && mm.w > 0u32 && mm.h > 0u32
+    if have_map {
+        let _ = app.ui_image_draw(mr.x, mr.y, mr.w, mr.h, 1.0f32)
+    }
+    ui_outline_rect(mut b, mr.x - 1.0f32, mr.y - 1.0f32, mr.w + 2.0f32, mr.h + 2.0f32, th.hairline_strong)
+    if have_map {
+        draw_minimap_world_layers(mut b, th, q, mr, mm)
+        draw_minimap_controls(app, th, mut b, q, mr, false)
+    } else {
+        ui_text_centered(app, mut b, mr.x, mr.y, mr.w, mr.h, "No map yet", 12.0f32, gpu.TEXT_REGULAR, th.text3)
+    }
+    let fcy: f32 = mr.bottom() + 15.0f32
+    minimap_refresh_cursor_txt(mut q, mr)
+    let right_txt: str = if q.mm_cursor_on && q.mm_cursor_txt.len() > 0u64 { q.mm_cursor_txt.clone() } else { "Esc or × closes" }
+    let right_fit: str = ui_text_fit(app, right_txt, 10.5f32, gpu.TEXT_MEDIUM, mr.w * 0.55f32)
+    let (rw, _) = app.text_size(right_fit, 10.5f32, gpu.TEXT_MEDIUM)
+    ui_text_fit_left(app, mut b, mr.x, fcy, mr.w - rw - 12.0f32, "Drag pan · Click load here · Wheel zoom", 10.5f32, gpu.TEXT_REGULAR, th.text3)
+    ui_text_right_mid(app, mut b, mr.right(), fcy, right_fit, 10.5f32, gpu.TEXT_MEDIUM, th.text2)
+}
+
 // ---------------------------------------------------------------------------
 // Studio interaction (rail/panel clicks, slider drags, wheel scroll)
 // ---------------------------------------------------------------------------
+
+/// Press inside a minimap viewport (panel or expanded): overlay control buttons first (0 zoom
+/// out, 1 zoom in, 2 fit loaded region, 3 center on camera), otherwise starts the pan/click
+/// gesture (drag pans the map; release without moving jumps the camera on MouseUp).
+priv fn minimap_press_map(mut q: QuickState, mr: Rect, mx: f32, my: f32) -> bool {
+    let handled: bool = false
+    let bi: u64 = 0u64
+    while bi < 4u64 {
+        let br: Rect = minimap_btn_rect(mr, bi)
+        if hit(br, mx, my) {
+            q.press_id = CID_MINIMAP
+            q.press_flash = 0.12f32
+            if bi == 0u64 {
+                minimap_step_zoom(mut q, mr, false)
+            } else if bi == 1u64 {
+                minimap_step_zoom(mut q, mr, true)
+            } else if bi == 2u64 {
+                minimap_fit_home(mut q)
+            } else {
+                minimap_center_on_camera(mut q)
+            }
+            handled = true
+            break
+        }
+        bi += 1u64
+    }
+    if !handled {
+        q.press_id = CID_MINIMAP
+        q.press_flash = 0.12f32
+        q.studio_drag_id = CID_MINIMAP
+        q.studio_drag_track = mr
+        q.mm_drag_start_mx = mx
+        q.mm_drag_start_my = my
+        q.mm_drag_start_x = q.mm_view_x
+        q.mm_drag_start_z = q.mm_view_z
+        q.mm_drag_moved = false
+        let (wx, wz) = minimap_view_screen_to_world(q.mm_view_x, q.mm_view_z, q.mm_bpp, mr, mx, my)
+        q.mm_click_wx = wx
+        q.mm_click_wz = wz
+        match minimap_height_at_world(q.minimap, wx, wz) {
+            .Some(h) => {
+                q.mm_click_has_y = true
+                q.mm_click_y = h
+            },
+            .None => {
+                q.mm_click_has_y = false
+            },
+        }
+    }
+    handled
+}
+
+/// Left press while the expanded map modal is open: close button or click outside closes it,
+/// presses on the map use the shared button + pan/click gesture, everything else is swallowed.
+pub fn studio_expanded_mouse_down(mut q: QuickState, lo: QuickLayout, mx: f32, my: f32) -> bool {
+    let (card, mr, close_r) = minimap_expanded_rects(lo.w, lo.h)
+    if hit(close_r, mx, my) || !hit(card, mx, my) {
+        minimap_toggle_expanded(mut q, lo.w, lo.h)
+        return true
+    }
+    q.text_focus = TEXT_FIELD_NONE
+    if q.minimap.valid && hit(mr, mx, my) {
+        let _ = minimap_press_map(mut q, mr, mx, my)
+    }
+    true
+}
 
 /// Left-button press inside the Studio shell: rail tabs select a tab; panel rows activate
 /// sections, sliders (drag start or double-click reset within 350 ms), toggles, cycles and
@@ -4300,6 +4773,8 @@ pub fn studio_on_mouse_down(
         while i < STUDIO_TAB_COUNT {
             let r: Rect = studio_rail_item(lo, i)
             if hit(r, mx, my) {
+                // Clicking a rail tab always reveals its panel, even if it was already active.
+                q.studio_panel_collapsed = false
                 q.set_studio_tab(i)
                 return
             }
@@ -4308,14 +4783,7 @@ pub fn studio_on_mouse_down(
         return
     }
     if !hit(lo.panel, mx, my) { return }
-    if my < lo.panel_view.y {
-        if hit(lo.panel_header_prev, mx, my) {
-            studio_jump_section(mut q, lo, -1i64)
-        } else if hit(lo.panel_header_next, mx, my) {
-            studio_jump_section(mut q, lo, 1i64)
-        }
-        return
-    }
+    if my < lo.panel_view.y { return }
     let rows: StudioRows = studio_build_rows(q, lo.panel, lo.panel_view)
     if rows.sticky.vis && hit(rows.sticky.rect, mx, my) {
         q.text_focus = TEXT_FIELD_NONE
@@ -4341,6 +4809,11 @@ pub fn studio_on_mouse_down(
             q.press_flash = 0.12f32
             q.studio_drag_id = 0u32
             shot_ui_select(mut q, r.arg.to_u64())
+        } else if r.kind == RK_GALITEM {
+            q.press_id = r.id
+            q.press_flash = 0.12f32
+            q.studio_drag_id = 0u32
+            gallery_select(mut q, r.arg.to_i64())
         } else if r.kind == RK_STACK {
             q.text_focus = TEXT_FIELD_NONE
             if stack_layer_action(r.arg) != 0u32 {
@@ -4379,8 +4852,13 @@ pub fn studio_on_mouse_down(
                 // Two-step confirmation so a misclick cannot wipe saved settings.
                 q.reset_confirm = 6.0f32
                 q.show_toast("Click again to reset all settings", true, 3.0f32)
+            } else if r.id == CID_B_GAL_DELETE && q.gallery_confirm_delete <= 0.0f32 {
+                // Two-step confirmation so a misclick cannot delete a rendered image.
+                q.gallery_confirm_delete = 6.0f32
+                q.show_toast("Click Delete again to remove this render", true, 3.0f32)
             } else {
                 q.reset_confirm = 0.0f32
+                q.gallery_confirm_delete = 0.0f32
                 studio_control_click(mut q, r.id, r.arg, false)
             }
         } else if r.kind == RK_MATSTATE {
@@ -4401,20 +4879,18 @@ pub fn studio_on_mouse_down(
                 mat_select_rule(mut q, idx)
             }
         } else if r.kind == RK_MINIMAP {
-            // Minimap: a left press inside the map starts a drag (studio_drag_id = CID_MINIMAP,
-            // map rect kept in studio_drag_track) and immediately moves the camera/pivot to the
-            // clicked world XZ; pointer moves keep moving it, release re-enables clip remesh.
+            // Minimap: overlay buttons (and the expand button) first; otherwise a press starts
+            // a pan/click gesture (drag pans the map; release without moving jumps the camera).
             let mr: Rect = minimap_row_map_rect(r.rect)
             if q.minimap.valid && hit(mr, mx, my) {
                 q.text_focus = TEXT_FIELD_NONE
-                q.press_id = CID_MINIMAP
-                q.press_flash = 0.12f32
-                q.studio_drag_id = CID_MINIMAP
-                q.studio_drag_track = mr
-                let (wx, wz) = minimap_rect_to_world(q.minimap, mr, mx, my)
-                let sy: Option<f32> = minimap_height_at_world(q.minimap, wx, wz)
-                minimap_move_to_world(mut q, wx, wz, sy)
-                q.refresh_clip_label()
+                if hit(minimap_expand_btn_rect(mr), mx, my) {
+                    q.press_id = CID_MINIMAP
+                    q.press_flash = 0.12f32
+                    minimap_toggle_expanded(mut q, lo.w, lo.h)
+                } else {
+                    let _ = minimap_press_map(mut q, mr, mx, my)
+                }
             } else {
                 q.studio_drag_id = 0u32
             }
@@ -4424,16 +4900,22 @@ pub fn studio_on_mouse_down(
 }
 
 /// Pointer move while a Studio control is dragged: sliders map mouse x through the stored track
-/// rect; the minimap maps mouse x/y inside the stored map rect to world XZ and moves the camera.
+/// rect; the minimap pans its view once the pointer moves past a small click threshold.
 pub fn studio_on_mouse_drag(mut q: QuickState, mx: f32, my: f32) {
     let id: u32 = q.studio_drag_id
     if id == 0u32 { return }
     if id == CID_MINIMAP {
         if !q.minimap.valid { return }
-        let mr: Rect = q.studio_drag_track
-        let (wx, wz) = minimap_rect_to_world(q.minimap, mr, mx, my)
-        let sy: Option<f32> = minimap_height_at_world(q.minimap, wx, wz)
-        minimap_move_to_world(mut q, wx, wz, sy)
+        let dx: f32 = mx - q.mm_drag_start_mx
+        let dy: f32 = my - q.mm_drag_start_my
+        if !q.mm_drag_moved && dx * dx + dy * dy > 36.0f32 {
+            q.mm_drag_moved = true
+        }
+        if q.mm_drag_moved {
+            q.mm_view_x = minimap_clamp_world(q.mm_drag_start_x - dx * q.mm_bpp)
+            q.mm_view_z = minimap_clamp_world(q.mm_drag_start_z - dy * q.mm_bpp)
+            q.mm_dirty = true
+        }
         return
     }
     let v: f32 = studio_slider_value_from_x_q(q, id, mx, q.studio_drag_track)
@@ -4457,7 +4939,37 @@ pub fn studio_wheel_scroll(scroll: f32, max_scroll: f32, delta: i32) -> f32 {
 /// Wheel over the Studio panel/rail: scrolls the panel content by `delta/120 * 42` px,
 /// clamped to 0..max_scroll. Returns true (consumed) when the wheel was over the shell.
 pub fn studio_on_wheel(mut q: QuickState, lo: QuickLayout, delta: i32) -> bool {
+    // Expanded map modal: wheel over the map zooms at the cursor; all wheel input is consumed
+    // by the modal (never scrolls the panel behind it).
+    if q.mm_expanded {
+        let (card, mr, close_r) = minimap_expanded_rects(lo.w, lo.h)
+        let _ = card
+        let _ = close_r
+        if delta != 0i32 && q.has_mouse && hit(mr, q.mouse_x, q.mouse_y) {
+            let nb: f32 = if delta > 0i32 { q.mm_bpp / MINIMAP_BPP_STEP } else { q.mm_bpp * MINIMAP_BPP_STEP }
+            minimap_set_zoom(mut q, nb, mr, q.mouse_x, q.mouse_y)
+        }
+        return true
+    }
     let rows: StudioRows = studio_build_rows(q, lo.panel, lo.panel_view)
+    // Wheel over the minimap zooms the map view anchored at the cursor.
+    if delta != 0i32 && q.has_mouse {
+        let mi: u64 = 0u64
+        while mi < rows.n {
+            let r: StudioRow = rows.items[mi]
+            mi += 1u64
+            if r.kind == RK_MINIMAP && r.vis {
+                let mr: Rect = minimap_row_map_rect(r.rect)
+                if q.minimap.valid && hit(mr, q.mouse_x, q.mouse_y) {
+                    let nb: f32 = if delta > 0i32 { q.mm_bpp / MINIMAP_BPP_STEP } else { q.mm_bpp * MINIMAP_BPP_STEP }
+                    minimap_set_zoom(mut q, nb, mr, q.mouse_x, q.mouse_y)
+                    q.studio_scroll_max = rows.max_scroll
+                    return true
+                }
+                break
+            }
+        }
+    }
     // Wheel over a slider fine-steps its value (2% of range per notch) instead of scrolling.
     if delta != 0i32 && q.has_mouse {
         let ri: u64 = 0u64

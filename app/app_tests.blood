@@ -2646,11 +2646,13 @@ test "studio tabs, sections, row layout and scroll clamp" {
     assert q.studio_tab == 1u64 && !q.studio
     q.set_studio(true)
     assert q.studio
-    // Tab index wraps around 0..7 (World..Settings, Materials).
+    // Tab index wraps around 0..8 (World..Materials, Gallery).
     q.set_studio_tab(2u64)
     assert q.studio_tab == 2u64
     q.set_studio_tab(9u64)
-    assert q.studio_tab == 1u64
+    assert q.studio_tab == 0u64
+    q.set_studio_tab(8u64)
+    assert q.studio_tab == 8u64
     q.set_studio_tab(7u64)
     assert q.studio_tab == 7u64
     q.set_studio_tab(1u64)
@@ -2828,17 +2830,17 @@ test "studio slider mapping: value from x, set, reset, camera + Light sliders" {
     assert studio_slider_suffix(CID_T_VIEW_RADIUS) == " chunks"
     assert studio_slider_label(CID_T_ORBIT_DIST) == "Distance"
     assert studio_slider_suffix(CID_T_ORBIT_DIST) == " b"
-    assert near(studio_slider_min(CID_T_VIEW_RADIUS), 1.0f32) && near(studio_slider_max(CID_T_VIEW_RADIUS), 16.0f32)
+    assert near(studio_slider_min(CID_T_VIEW_RADIUS), 1.0f32) && near(studio_slider_max(CID_T_VIEW_RADIUS), 40.0f32)
     assert near(studio_slider_min(CID_T_ORBIT_DIST), 12.0f32) && near(studio_slider_max(CID_T_ORBIT_DIST), 120.0f32)
-    assert near(studio_slider_value(q, CID_T_VIEW_RADIUS), 4.0f32)
+    assert near(studio_slider_value(q, CID_T_VIEW_RADIUS), 16.0f32)
     studio_slider_set(mut q, CID_T_VIEW_RADIUS, 7.6f32)
     assert q.radius == 8u32 && near(studio_slider_value(q, CID_T_VIEW_RADIUS), 8.0f32)
     assert q.to_settings().radius == 8u32
-    studio_slider_set(mut q, CID_T_VIEW_RADIUS, 15.6f32)
-    assert q.radius == 16u32 && near(studio_slider_value(q, CID_T_VIEW_RADIUS), 16.0f32)
+    studio_slider_set(mut q, CID_T_VIEW_RADIUS, 39.6f32)
+    assert q.radius == 40u32 && near(studio_slider_value(q, CID_T_VIEW_RADIUS), 40.0f32)
     q.settings_rev = 0u64
     studio_slider_reset(mut q, CID_T_VIEW_RADIUS)
-    assert q.radius == 4u32 && q.settings_rev == 1u64
+    assert q.radius == 16u32 && q.settings_rev == 1u64
     studio_slider_set(mut q, CID_T_VIEW_RADIUS, 0.2f32)
     assert q.radius == 1u32
     studio_slider_reset(mut q, CID_T_VIEW_RADIUS)
@@ -2863,7 +2865,7 @@ test "studio slider mapping: value from x, set, reset, camera + Light sliders" {
     let qr2 = QuickState.new()
     qr2.radius = 7u32
     qr2.reset_all_settings()
-    assert qr2.radius == 4u32
+    assert qr2.radius == 16u32
     // Reset camera restores framing defaults (mode stays).
     q.azimuth = 1.9f32
     q.elevation_deg = 70.0f32
@@ -3043,19 +3045,23 @@ test "settings json: round-trip, defaults, corrupt and partial input" {
     let back = decode_app_settings(txt)
     assert back == s
     assert back.out_dir == "C:\\out\\voxel" && back.theme == "light" && back.fx_layer == 2u32
-    // View distance / radius: default 4, accepts 1..8, out-of-range falls back to the default,
+    // View distance / radius: default 16, accepts 1..40, out-of-range falls back to the default,
     // and QuickState -> to_settings round-trips it.
-    assert AppSettings {}.radius == 4u32
+    assert AppSettings {}.radius == 16u32
     assert decode_app_settings("{\"radius\":7}").radius == 7u32
     assert decode_app_settings("{\"radius\":1}").radius == 1u32
     assert decode_app_settings("{\"radius\":16}").radius == 16u32
-    assert decode_app_settings("{\"radius\":0}").radius == 4u32
-    assert decode_app_settings("{\"radius\":99}").radius == 4u32
+    assert decode_app_settings("{\"radius\":40}").radius == 40u32
+    assert decode_app_settings("{\"radius\":0}").radius == 16u32
+    assert decode_app_settings("{\"radius\":41}").radius == 16u32
+    assert decode_app_settings("{\"radius\":99}").radius == 16u32
     let qr = QuickState.new()
     qr.radius = 6u32
     assert qr.to_settings().radius == 6u32
     assert decode_app_settings(encode_app_settings(qr.to_settings())).radius == 6u32
-    assert normalize_radius(0u32) == 4u32 && normalize_radius(17u32) == 4u32 && normalize_radius(16u32) == 16u32
+    assert normalize_radius(0u32) == 16u32 && normalize_radius(41u32) == 16u32
+    assert normalize_radius(40u32) == 40u32 && normalize_radius(16u32) == 16u32 && normalize_radius(1u32) == 1u32
+    assert RADIUS_MAX == 40u32 && RADIUS_DEFAULT == 16u32
 
     // Corrupt / empty / unknown-key documents fall back to the defaults.
     let d = decode_app_settings("not json at all {{{")
@@ -5026,6 +5032,14 @@ test "studio Materials editor: state selection, live rule edits, scopes, delete/
     assert q.mat_pick_mode == MAT_PICK_SINGLE
     assert !mat_scope_button_active(q, 0u32) && mat_scope_button_active(q, 1u32)
     assert std.text.contains(mat_pick_hint(MAT_PICK_SINGLE), "Single")
+    // Every pick hint must fit the 296 px Materials panel row on one line (<= 52 ASCII chars;
+    // the default hint is 52 and fills the row with a small margin).
+    assert mat_pick_hint(MAT_PICK_NONE).len() <= 52u64
+    assert mat_pick_hint(MAT_PICK_BLOCK).len() <= 52u64
+    assert mat_pick_hint(MAT_PICK_SINGLE).len() <= 52u64
+    assert mat_pick_hint(MAT_PICK_CONNECTED).len() <= 52u64
+    assert mat_pick_hint(MAT_PICK_BOX_A).len() <= 52u64
+    assert mat_pick_hint(MAT_PICK_BOX_B).len() <= 52u64
     mat_choose_scope_world(mut q) // cancels the armed pick, rule stays World
     assert q.mat_pick_mode == MAT_PICK_NONE && q.mat_scope is .World
     assert mat_scope_button_active(q, 0u32)
@@ -5158,10 +5172,15 @@ test "apply_material_pick: single, connected and box captures through the pick r
     }
     assert hy == 63i32 && hx == 0i32
     // Single pick on the centre pixel: selects the glass state and creates a Single rule there.
+    // Empty shape table -> missing entries fall back to the coarse full-cube cell pick.
+    let table = mesh.MeshTable {
+        entries: Vec.new<mesh.StateMesh>(), state_info: Vec.new<u32>(),
+        textures: mesh.TextureBank.new(), missing_models: 0u64, missing_model_names: Vec.new<str>(),
+    }
     q.mat_pick_mode = MAT_PICK_SINGLE
     q.mat_pick_mx = 640.0f32
     q.mat_pick_my = 360.0f32
-    let changed = apply_material_pick(mut q, set, registry, w, h)
+    let changed = apply_material_pick(mut q, set, registry, table, w, h)
     assert changed && q.mat_dirty
     assert q.mat_pick_mode == MAT_PICK_NONE
     assert q.mat_rule_idx == 0i64
@@ -5173,12 +5192,12 @@ test "apply_material_pick: single, connected and box captures through the pick r
     assert q.mat_state_label == "blue_stained_glass"
     // Armed pick on an empty region (ray misses): stays armed, no rule change, returns false.
     mat_arm_pick(mut q, MAT_PICK_CONNECTED)
-    let skip = apply_material_pick(mut q, mesh.ChunkSet.new(), registry, w, h)
+    let skip = apply_material_pick(mut q, mesh.ChunkSet.new(), registry, table, w, h)
     assert !skip && q.mat_pick_mode == MAT_PICK_CONNECTED
     // Connected pick: flood-fills the 2-block glass cluster into the edited rule.
     q.mat_pick_mx = 640.0f32
     q.mat_pick_my = 360.0f32
-    let ch2 = apply_material_pick(mut q, set, registry, w, h)
+    let ch2 = apply_material_pick(mut q, set, registry, table, w, h)
     assert ch2 && q.mat_pick_mode == MAT_PICK_NONE
     assert q.mat_rules.len() == 1u64
     let r1 = q.mat_rules.view_of()[0u64].clone()
@@ -5194,10 +5213,10 @@ test "apply_material_pick: single, connected and box captures through the pick r
     mat_arm_pick(mut q, MAT_PICK_BOX_A)
     q.mat_pick_mx = 640.0f32
     q.mat_pick_my = 360.0f32
-    let ca = apply_material_pick(mut q, set, registry, w, h)
+    let ca = apply_material_pick(mut q, set, registry, table, w, h)
     assert !ca && q.mat_pick_mode == MAT_PICK_BOX_B
     assert q.mat_box_a[0u64] == hx && q.mat_box_a[1u64] == hy && q.mat_box_a[2u64] == hz
-    let cb = apply_material_pick(mut q, set, registry, w, h)
+    let cb = apply_material_pick(mut q, set, registry, table, w, h)
     assert cb && q.mat_pick_mode == MAT_PICK_NONE
     let r2 = q.mat_rules.view_of()[0u64].clone()
     assert r2.scope_kind is .Box
@@ -5208,7 +5227,7 @@ test "apply_material_pick: single, connected and box captures through the pick r
     mat_arm_pick(mut q, MAT_PICK_BLOCK)
     q.mat_pick_mx = 640.0f32
     q.mat_pick_my = 360.0f32
-    let pb = apply_material_pick(mut q, set, registry, w, h)
+    let pb = apply_material_pick(mut q, set, registry, table, w, h)
     assert !pb && q.mat_pick_mode == MAT_PICK_NONE
     assert q.mat_state_label == "blue_stained_glass"
 }
@@ -7810,10 +7829,93 @@ test "m25 fx list editing, Studio FX emitters section, rows, cycles and sliders"
     assert q.fx_sel == 0i64
 }
 
+test "shape-aware pick: partial blocks hit geometry, empty cell space passes through" {
+    let registry = mcdata.BlockStateRegistry.new()
+    let air_id = registry.intern("minecraft:air", Vec.new<mcdata.Property>())
+    let stone_id = registry.intern("minecraft:stone", Vec.new<mcdata.Property>())
+    let fence_id = registry.intern("minecraft:oak_fence", Vec.new<mcdata.Property>())
+    // Partial "fence/lantern" model: one small horizontal plate at local x,z 0.3..0.7, y = 0.5.
+    let plate = mcdata.BakedQuad {
+        positions: [
+            0.3f32, 0.5f32, 0.3f32, 0.7f32, 0.5f32, 0.3f32,
+            0.7f32, 0.5f32, 0.7f32, 0.3f32, 0.5f32, 0.7f32,
+        ],
+        normal: [0.0f32, 1.0f32, 0.0f32], face: 1u8, cullface: Option.None,
+        uv: [0.0f32, 0.0f32, 1.0f32, 0.0f32, 1.0f32, 1.0f32, 0.0f32, 1.0f32],
+        texture: "minecraft:block/oak_planks", tintindex: -1i32, uv_rotation: 0u16,
+    }
+    let fence_state = test_mm_state("minecraft:oak_fence", false, 3u8)
+    fence_state.full_cube = false
+    fence_state.quads.push(plate)
+    let entries: Vec<mesh.StateMesh> = []
+    entries.push(test_mm_state("minecraft:air", true, 3u8))
+    entries.push(test_mm_state("minecraft:stone", false, 3u8))
+    entries.push(fence_state)
+    let table = test_mm_table(entries)
+    // Section y=0: stone at (2,1,2), partial fence at (2,2,2).
+    let cells: Vec<u16> = Vec.filled(4096u64, air_id.to_u16())
+    let cv = cells.slice_mut(0u64, 4096u64)
+    cv[1u64 * 256u64 + 2u64 * 16u64 + 2u64] = stone_id.to_u16()
+    cv[2u64 * 256u64 + 2u64 * 16u64 + 2u64] = fence_id.to_u16()
+    let sec = mesh.SectionData {
+        y: 0i32, uniform: false, uniform_state: air_id, cells: cells,
+        biome_palette: Vec.new<str>(), biome_uniform: true, biome_cells: Vec.new<u16>(),
+    }
+    let set = mesh.ChunkSet.new()
+    set.insert(mesh.ChunkData { cx: 0i32, cz: 0i32, sections: [sec] })
+    // Ray straight down through the plate centre hits the partial block at its top surface.
+    match raycast_blocks_shape(set, registry, table, [2.5f32, 5.0f32, 2.5f32], [0.0f32, -1.0f32, 0.0f32], 16.0f32) {
+        .Some(h) => {
+            assert h.x == 2i32 && h.y == 2i32 && h.z == 2i32 && h.state_id == fence_id
+            assert near(h.px, 2.5f32) && near(h.py, 2.5f32) && near(h.pz, 2.5f32)
+            assert near(h.nx, 0.0f32) && near(h.ny, 1.0f32) && near(h.nz, 0.0f32)
+        },
+        .None => assert false,
+    }
+    // Through the empty part of the partial cell: passes through to the stone block below.
+    match raycast_blocks_shape(set, registry, table, [2.1f32, 5.0f32, 2.1f32], [0.0f32, -1.0f32, 0.0f32], 16.0f32) {
+        .Some(h) => {
+            assert h.x == 2i32 && h.y == 1i32 && h.z == 2i32 && h.state_id == stone_id
+            assert near(h.px, 2.1f32) && near(h.py, 2.0f32) && near(h.pz, 2.1f32) && near(h.ny, 1.0f32)
+        },
+        .None => assert false,
+    }
+    // Coarse cell DDA still treats the partial cell as solid (unchanged legacy helper).
+    match raycast_blocks(set, registry, [2.1f32, 5.0f32, 2.1f32], [0.0f32, -1.0f32, 0.0f32], 16.0f32) {
+        .Some(h) => assert h.y == 2i32 && h.state_id == fence_id,
+        .None => assert false,
+    }
+    // FX placement uses the shaped hit + surface offset, so the emitter sits just above the plate.
+    let q = QuickState.new()
+    let idx = fx_add(mut q, "ember_burst", [0.0f32, 0.0f32, 0.0f32])
+    assert idx == 0i64
+    q.pivot = [2.5f32, 2.5f32, 2.5f32]
+    q.azimuth = 0.72f32
+    q.elevation_deg = 38.0f32
+    q.distance = 20.0f32
+    q.fov_deg = 45.0f32
+    q.fx_pick_mx = 640.0f32
+    q.fx_pick_my = 360.0f32
+    fx_arm_place(mut q)
+    assert apply_fx_pick(mut q, set, registry, table, 1280.0f32, 720.0f32)
+    let placed = q.fx_emitters.view_of()[0u64].pos
+    assert near_tol(placed[0u64], 2.5f32, 0.02f32)
+    assert near_tol(placed[1u64], 2.5f32 + FX_PICK_SURFACE_OFFSET, 0.02f32)
+    assert near_tol(placed[2u64], 2.5f32, 0.02f32)
+}
+
 test "m25 fx pick placement, settings persistence and normalization" {
-    // Pick position = block centre + 0.5, clamped to the world position range.
-    assert fx_pick_position(5, 64, -3) == [5.5f32, 64.5f32, -2.5f32]
-    let big = fx_pick_position(90000000, -90000000, 90000000)
+    // Pick position = exact surface hit + outward normal offset, clamped to the world range.
+    let hit0 = MatPickHit {
+        x: 5i32, y: 64i32, z: -3i32, state_id: 0u32,
+        px: 5.5f32, py: 64.5f32, pz: -2.5f32, nx: 0.0f32, ny: 1.0f32, nz: 0.0f32,
+    }
+    let p0 = fx_hit_position(hit0)
+    assert near(p0[0u64], 5.5f32) && near(p0[1u64], 64.5f32 + FX_PICK_SURFACE_OFFSET) && near(p0[2u64], -2.5f32)
+    let big = fx_hit_position(MatPickHit {
+        x: 0i32, y: 0i32, z: 0i32, state_id: 0u32,
+        px: 90000000.0f32, py: -90000000.0f32, pz: 90000000.0f32, nx: 0.0f32, ny: 0.0f32, nz: 0.0f32,
+    })
     assert big[0u64] == FX_POS_XZ_LIMIT && big[1u64] == FX_POS_Y_MIN && big[2u64] == FX_POS_XZ_LIMIT
     // Synthetic chunk (0,0) section y=0 filled solid with stone: a centre-screen pick from the
     // orbit camera must move the selected emitter onto the first solid block along the ray.
@@ -7827,6 +7929,10 @@ test "m25 fx pick placement, settings persistence and normalization" {
     }
     let set = mesh.ChunkSet.new()
     set.insert(mesh.ChunkData { cx: 0i32, cz: 0i32, sections: [sec] })
+    let table = mesh.MeshTable {
+        entries: Vec.new<mesh.StateMesh>(), state_info: Vec.new<u32>(),
+        textures: mesh.TextureBank.new(), missing_models: 0u64, missing_model_names: Vec.new<str>(),
+    }
     let q = QuickState.new()
     q.pivot = [0.5f32, 8.5f32, 0.5f32]
     q.azimuth = 0.72f32
@@ -7841,28 +7947,34 @@ test "m25 fx pick placement, settings persistence and normalization" {
     )
     let hit = match raycast_blocks(set, registry, origin, dir, 512.0f32) {
         .Some(hv) => hv,
-        .None => { assert false; MatPickHit { x: 0i32, y: 0i32, z: 0i32, state_id: 0u32 } },
+        .None => {
+            assert false
+            MatPickHit {
+                x: 0i32, y: 0i32, z: 0i32, state_id: 0u32,
+                px: 0.0f32, py: 0.0f32, pz: 0.0f32, nx: 0.0f32, ny: 0.0f32, nz: 0.0f32,
+            }
+        },
     }
     // Not armed -> no-op.
     q.fx_pick_mx = 640.0f32
     q.fx_pick_my = 360.0f32
-    assert !apply_fx_pick(mut q, set, registry, 1280.0f32, 720.0f32)
+    assert !apply_fx_pick(mut q, set, registry, table, 1280.0f32, 720.0f32)
     fx_arm_place(mut q)
     assert q.fx_place_armed
-    assert apply_fx_pick(mut q, set, registry, 1280.0f32, 720.0f32)
+    assert apply_fx_pick(mut q, set, registry, table, 1280.0f32, 720.0f32)
     assert !q.fx_place_armed && !q.fx_pick_pending
     let placed = q.fx_emitters.view_of()[0u64].pos
-    let want = fx_pick_position(hit.x, hit.y, hit.z)
+    let want = fx_hit_position(hit)
     assert placed == want
-    assert placed[0u64] >= 0.5f32 && placed[0u64] <= 15.5f32 && placed[2u64] >= 0.5f32 && placed[2u64] <= 15.5f32
-    assert placed[1u64] >= 0.5f32 && placed[1u64] <= 15.5f32
+    assert placed[0u64] >= -0.2f32 && placed[0u64] <= 16.2f32 && placed[2u64] >= -0.2f32 && placed[2u64] <= 16.2f32
+    assert placed[1u64] >= -0.2f32 && placed[1u64] <= 16.2f32
     assert std.text.contains(q.toast_text, "Placed Ember burst")
     assert std.text.contains(q.fx_pick_label, "Ember burst at (")
     // Miss: empty chunk set keeps the emitter in place, stays armed and asks for another click.
     let empty_set = mesh.ChunkSet.new()
     let pos_before = placed
     fx_arm_place(mut q)
-    assert apply_fx_pick(mut q, empty_set, registry, 1280.0f32, 720.0f32) == false
+    assert apply_fx_pick(mut q, empty_set, registry, table, 1280.0f32, 720.0f32) == false
     assert q.fx_place_armed && q.fx_emitters.view_of()[0u64].pos == pos_before
     assert std.text.contains(q.toast_text, "No block under the cursor")
     fx_arm_place(mut q) // second arm click cancels
@@ -8910,7 +9022,7 @@ test "studio_on_mouse_down: RK_CYCLE hits left arrow zone on the right-aligned c
     let lo = QuickLayout {
         w: 1280.0f32, h: 1280.0f32, topbar: z, mark: z, wordmark_x: 0.0f32,
         world_chip: z, look_chip: z, quick_toggle: z, studio_toggle: z,
-        help_btn: z, help_popover: z, render_btn: z,
+        help_btn: z, update_btn: z, help_popover: z, render_btn: z,
         canvas: z, orbit_chip: z, shot_chip: z, suggest_chip: z,
         dock: z, recipe_chip: z, light_label_x: 0.0f32, slider: z, slider_cy: 0.0f32,
         time_right_x: 0.0f32, filter_chip: z, aspect_chip: z, effect_chip: z, logo_chip: z,
@@ -8918,7 +9030,7 @@ test "studio_on_mouse_down: RK_CYCLE hits left arrow zone on the right-aligned c
         rail: Rect.new(0.0f32, 48.0f32, 48.0f32, 1200.0f32),
         panel: panel,
         panel_view: view,
-        rail_collapse_btn: z, panel_header_prev: z, panel_header_next: z,
+        rail_collapse_btn: z,
     }
     let q = QuickState.new()
     q.studio = true
@@ -9093,8 +9205,9 @@ test "camera frustum culling: perspective and ortho AABBs (visible, behind, off-
     // Far above / below (+Y / -Y) at x = 20..36 (half-height at x=36 is ~14.9).
     assert !frustum_intersects_aabb(f, 20.0f32, 40.0f32, -8.0f32, 36.0f32, 56.0f32, 8.0f32)
     assert !frustum_intersects_aabb(f, 20.0f32, -56.0f32, -8.0f32, 36.0f32, -40.0f32, 8.0f32)
-    // Beyond CAM_FAR (500 blocks).
-    assert !frustum_intersects_aabb(f, 520.0f32, -8.0f32, -8.0f32, 536.0f32, 8.0f32, 8.0f32)
+    // Beyond CAM_FAR.
+    let far_x: f32 = CAM_FAR + 20.0f32
+    assert !frustum_intersects_aabb(f, far_x, -8.0f32, -8.0f32, far_x + 16.0f32, 8.0f32, 8.0f32)
 
     // Orbit perspective camera around pivot (100, 64, 200).
     let ovp = orbit_view_proj_fov([100.0f32, 64.0f32, 200.0f32], 0.72f32, 38.0f32, 40.0f32, 45.0f32, 16.0f32 / 9.0f32)
@@ -9107,6 +9220,11 @@ test "camera frustum culling: perspective and ortho AABBs (visible, behind, off-
     let sfr = frustum_from_vp(svp)
     assert frustum_intersects_aabb(sfr, -16.0f32, 48.0f32, -16.0f32, 16.0f32, 80.0f32, 16.0f32)
     assert !frustum_intersects_aabb(sfr, 200.0f32, 48.0f32, 200.0f32, 216.0f32, 80.0f32, 216.0f32)
+    // Large-radius shadow frustum (radius 40 -> half_extent 800) keeps tall casters along the sun
+    // axis inside the depth range (light eye pushed back instead of fixed 260/far 520).
+    let svp_big = light_view_proj(gpu.noon_sun_dir(), [0.0f32, 64.0f32, 0.0f32], 800.0f32)
+    let sfr_big = frustum_from_vp(svp_big)
+    assert frustum_intersects_aabb(sfr_big, -16.0f32, 648.0f32, -16.0f32, 16.0f32, 712.0f32, 16.0f32)
 }
 
 test "filter_at wraps cleanly and LightTopState caps candidates accurately" {
@@ -9233,6 +9351,9 @@ test "QuickLayout key reuses cached layout until size or state inputs change" {
     let k5 = layout_key_of(q, 1280.0f32, 720.0f32)
     q.time_hours = 6.5f32
     assert !layout_key_matches(q, k5, 1280.0f32, 720.0f32)
+    let k6 = layout_key_of(q, 1280.0f32, 720.0f32)
+    q.hint_dim = true
+    assert !layout_key_matches(q, k6, 1280.0f32, 720.0f32)
 }
 
 // ---------------------------------------------------------------------------
@@ -9527,6 +9648,209 @@ test "minimap_build: top-block scan, heights, empty pixels, mapping round trip, 
     assert !empty_mm.valid && empty_mm.w == 0u32
 }
 
+test "minimap interactive view: tile cache, uncharted pixels, zoom anchor, fit/center" {
+    let scol: Vec<u32> = []
+    scol.push(0u32)
+    scol.push(0x00204060u32)
+    scol.push(0x0030A050u32)
+    // Chunk (0,0): stone at local (3,4) y=0, grass at (5,6) y=19, uniform air on top.
+    let base_cells: Vec<u16> = Vec.filled(4096u64, 0u16)
+    let bv2 = base_cells.slice_mut(0u64, 4096u64)
+    bv2[4u64 * 16u64 + 3u64] = 1u16
+    let top_cells: Vec<u16> = Vec.filled(4096u64, 0u16)
+    let tv2 = top_cells.slice_mut(0u64, 4096u64)
+    tv2[3u64 * 256u64 + 6u64 * 16u64 + 5u64] = 2u16
+    let s0 = mesh.SectionData {
+        y: 0i32, uniform: false, uniform_state: 0u32, cells: base_cells,
+        biome_palette: Vec.new<str>(), biome_uniform: true, biome_cells: Vec.new<u16>(),
+    }
+    let s1 = mesh.SectionData {
+        y: 1i32, uniform: false, uniform_state: 0u32, cells: top_cells,
+        biome_palette: Vec.new<str>(), biome_uniform: true, biome_cells: Vec.new<u16>(),
+    }
+    let s2 = mesh.SectionData {
+        y: 2i32, uniform: true, uniform_state: 0u32, cells: Vec.new<u16>(),
+        biome_palette: Vec.new<str>(), biome_uniform: true, biome_cells: Vec.new<u16>(),
+    }
+    let chunk0 = mesh.ChunkData { cx: 0i32, cz: 0i32, sections: [s0, s1, s2] }
+    // Chunk (1,0): one uniform stone section -> every column stone, top 16.
+    let us = mesh.SectionData {
+        y: 0i32, uniform: true, uniform_state: 1u32, cells: Vec.new<u16>(),
+        biome_palette: Vec.new<str>(), biome_uniform: true, biome_cells: Vec.new<u16>(),
+    }
+    let chunk1 = mesh.ChunkData { cx: 1i32, cz: 0i32, sections: [us] }
+
+    let cache = MapCache.new()
+    cache.insert_tile(MapTile.new(1i32, 0i32, MINIMAP_TILE_PENDING))
+    assert cache.has_tile(1i32, 0i32) && cache.ready_count() == 0u64
+    let t0 = minimap_tile_from_chunk(chunk0, scol.view_of())
+    assert t0.state == MINIMAP_TILE_READY
+    assert t0.colors[4u64 * 16u64 + 3u64] == 0x00204060u32 && t0.heights[4u64 * 16u64 + 3u64] == 1i16
+    assert t0.colors[6u64 * 16u64 + 5u64] == 0x0030A050u32 && t0.heights[6u64 * 16u64 + 5u64] == 20i16
+    assert t0.colors[0u64] == 0u32 && t0.heights[0u64] == MINIMAP_NO_HEIGHT_I16
+    cache.insert_tile(t0)
+    let t1 = minimap_tile_from_chunk(chunk1, scol.view_of())
+    assert t1.colors[0u64] == 0x00204060u32 && t1.heights[0u64] == 16i16
+    cache.insert_tile(t1)
+    assert cache.ready_count() == 2u64 && cache.tile_view(1i32, 0i32) is .Some(_)
+
+    // Viewport raster at (8,8) 1 block/px over 16 px: pixel (3,4) is the stone column (shade
+    // neutral), empty column (0,0) is transparent, adjacent cached chunk fills the right edge.
+    let mm = minimap_build_view(cache, 8.0f32, 8.0f32, 1.0f32, 16u32)
+    assert mm.valid && mm.w == 16u32 && mm.h == 16u32
+    assert near(mm.origin_x, 0.0f32) && near(mm.origin_z, 0.0f32) && near(mm.step, 1.0f32)
+    let i_stone: u64 = (4u64 * 16u64 + 3u64) * 4u64
+    assert mm.pixels[i_stone] == 0x60u8 && mm.pixels[i_stone + 1u64] == 0x40u8 && mm.pixels[i_stone + 2u64] == 0x20u8
+    assert near(mm.heights.view_of()[4u64 * 16u64 + 3u64], 1.0f32)
+    assert mm.pixels[3u64] == 0u8
+    let mm_r = minimap_build_view(cache, 12.0f32, 8.0f32, 1.0f32, 16u32)
+    let i_right: u64 = (10u64 * 16u64 + 12u64) * 4u64
+    assert mm_r.pixels[i_right] == 0x60u8 && near(mm_r.heights.view_of()[10u64 * 16u64 + 12u64], 16.0f32)
+    // View centered at (4,4): pixels outside cached chunks (col 0 = chunk -1) are uncharted.
+    let mm2 = minimap_build_view(cache, 4.0f32, 4.0f32, 1.0f32, 16u32)
+    assert mm2.pixels[0u64] == MINIMAP_UNCHARTED_R && mm2.pixels[1u64] == MINIMAP_UNCHARTED_G
+    assert mm2.pixels[2u64] == MINIMAP_UNCHARTED_B && mm2.pixels[3u64] == 255u8
+    assert mm2.heights.view_of()[0u64] == MINIMAP_NO_HEIGHT
+    match minimap_height_at_world(mm2, -3.5f32, -3.5f32) {
+        .Some(_) => assert false,
+        .None => {},
+    }
+    assert near(minimap_bpp_fit(264.0f32, 264.0f32), 2.0f32)
+    assert near(minimap_bpp_fit(72.0f32, 264.0f32), 72.0f32 * 2.0f32 / 264.0f32)
+    assert near(minimap_clamp_bpp(0.001f32), MINIMAP_BPP_MIN)
+    assert near(minimap_clamp_bpp(99.0f32), MINIMAP_BPP_MAX)
+
+    // Zoom around a cursor anchor keeps the world point under the cursor fixed.
+    let mr = Rect.new(100.0f32, 100.0f32, 264.0f32, 264.0f32)
+    let q = QuickState.new()
+    q.mm_view_x = 100.0f32
+    q.mm_view_z = -50.0f32
+    q.mm_bpp = 2.0f32
+    let mx: f32 = mr.x + 180.0f32
+    let my: f32 = mr.y + 90.0f32
+    let (wx0, wz0) = minimap_view_screen_to_world(q.mm_view_x, q.mm_view_z, q.mm_bpp, mr, mx, my)
+    minimap_set_zoom(mut q, 1.0f32, mr, mx, my)
+    assert near(q.mm_bpp, 1.0f32) && q.mm_dirty && q.mm_zoom_txt == "1.00 b/px"
+    let (wx1, wz1) = minimap_view_screen_to_world(q.mm_view_x, q.mm_view_z, q.mm_bpp, mr, mx, my)
+    assert near(wx0, wx1) && near(wz0, wz1)
+    minimap_set_zoom(mut q, 0.0001f32, mr, mx, my)
+    assert near(q.mm_bpp, MINIMAP_BPP_MIN)
+    minimap_set_zoom(mut q, 999.0f32, mr, mx, my)
+    assert near(q.mm_bpp, MINIMAP_BPP_MAX)
+    // Step zoom anchored at the rect center keeps the view center; fit/center helpers.
+    q.mm_view_x = 40.0f32
+    q.mm_view_z = 20.0f32
+    q.mm_bpp = 2.0f32
+    minimap_step_zoom(mut q, mr, true)
+    assert near(q.mm_bpp, 2.0f32 / MINIMAP_BPP_STEP) && near(q.mm_view_x, 40.0f32) && near(q.mm_view_z, 20.0f32)
+    q.mm_home_x = 264.0f32
+    q.mm_home_z = -88.0f32
+    q.mm_home_half = 264.0f32
+    q.mm_home_valid = true
+    minimap_fit_home(mut q)
+    assert near(q.mm_view_x, 264.0f32) && near(q.mm_view_z, -88.0f32) && near(q.mm_bpp, 2.0f32)
+    q.camera_mode = CameraMode.Orbit
+    q.pivot = [12.0f32, 70.0f32, -34.0f32]
+    minimap_center_on_camera(mut q)
+    assert near(q.mm_view_x, 12.0f32) && near(q.mm_view_z, -34.0f32) && near(q.mm_bpp, 2.0f32)
+}
+
+test "minimap camera view arrow matches the rendered view direction" {
+    // Map convention: screen +X = world +X (east, right), screen +Y = world +Z (south, down).
+    // Fly: arrow is the horizontal fly_forward direction.
+    let q = QuickState.new()
+    q.camera_mode = CameraMode.Fly
+    q.fly_pos = [10.0f32, 20.0f32, 30.0f32]
+    q.fly_yaw = 0.0f32
+    let (cx, cz, dx, dz) = minimap_camera_view(q)
+    assert near(cx, 10.0f32) && near(cz, 30.0f32) && near(dx, 1.0f32) && near(dz, 0.0f32)
+    q.fly_yaw = 0.7f32
+    let (_, _, dx2, dz2) = minimap_camera_view(q)
+    let fw = fly_forward(0.7f32, 0.0f32)
+    assert near_tol(dx2, fw[0u64], 0.0001f32) && near_tol(dz2, fw[2u64], 0.0001f32)
+    // Orbit az 0: eye sits +X (east) of pivot and looks -X (west = left on the map).
+    let qo = QuickState.new()
+    qo.camera_mode = CameraMode.Orbit
+    qo.pivot = [100.0f32, 64.0f32, 200.0f32]
+    qo.azimuth = 0.0f32
+    qo.elevation_deg = 30.0f32
+    qo.distance = 40.0f32
+    let (ox, oz, odx, odz) = minimap_camera_view(qo)
+    assert ox > 100.0f32 && near(oz, 200.0f32)
+    assert near_tol(odx, -1.0f32, 0.0001f32) && near_tol(odz, 0.0f32, 0.0001f32)
+    // Orbit az 90°: eye south (+Z) of pivot, view north (-Z = up on the map).
+    qo.azimuth = std.f32.PI * 0.5f32
+    let (_, oz2, odx2, odz2) = minimap_camera_view(qo)
+    assert oz2 > 200.0f32 && near_tol(odx2, 0.0f32, 0.0001f32) && near_tol(odz2, -1.0f32, 0.0001f32)
+    // Iso shares Orbit's horizontal view direction.
+    qo.camera_mode = CameraMode.Iso
+    qo.azimuth = 0.0f32
+    let (ix, _, idx, idz) = minimap_camera_view(qo)
+    assert ix > 100.0f32 && near_tol(idx, -1.0f32, 0.0001f32) && near_tol(idz, 0.0f32, 0.0001f32)
+}
+
+test "minimap expanded modal: geometry, span-preserving toggle, load ring, cursor readout" {
+    // 1280x720 client: edge = min(1160, 590) = 590; 1280x1080 caps at 720; tiny clamps at 360.
+    assert minimap_expanded_edge(1280.0f32, 720.0f32) == 590u32
+    assert minimap_expanded_edge(1280.0f32, 1080.0f32) == 720u32
+    assert minimap_expanded_edge(500.0f32, 400.0f32) == 360u32
+    let (card, mr, close_r) = minimap_expanded_rects(1280.0f32, 720.0f32)
+    assert near(card.w, 590.0f32 + 32.0f32) && near(card.h, 590.0f32 + 90.0f32)
+    assert near(mr.w, 590.0f32) && near(mr.h, 590.0f32)
+    assert mr.x >= card.x && mr.right() <= card.right() && mr.y >= card.y && mr.bottom() <= card.bottom()
+    assert close_r.x >= card.x && close_r.right() <= card.right() && close_r.y >= card.y && close_r.bottom() < mr.y
+    // Card is centered horizontally/vertically in the window.
+    assert near(card.x + card.w * 0.5f32, 640.0f32) && near(card.y + card.h * 0.5f32, 360.0f32)
+
+    // Load ring: panel fit (264 px @ 2.0) needs 17 chunks; very zoomed out caps at 24.
+    assert minimap_load_ring(MINIMAP_VIEW_PX, 2.0f32) == 17i32
+    assert minimap_load_ring(MINIMAP_VIEW_PX, 0.5f32) == 16i32
+    assert minimap_load_ring(720u32, 4.0f32) == MINIMAP_LOAD_RING_MAX
+    assert minimap_load_ring(720u32, 0.8f32) == 19i32
+
+    // Toggle: opening preserves the visible world span (bpp * edge unchanged, clamped) and
+    // closing restores the panel zoom saved at open.
+    let q = QuickState.new()
+    q.mm_view_x = 499.0f32
+    q.mm_view_z = 899.0f32
+    q.mm_bpp = 2.0f32
+    q.still_w = 0u32
+    let span0: f32 = q.mm_bpp * MINIMAP_VIEW_PX.to_f32()
+    minimap_toggle_expanded(mut q, 1280.0f32, 720.0f32)
+    assert q.mm_expanded && q.mm_dirty
+    assert near(q.mm_bpp * 590.0f32, span0)
+    assert near(q.mm_view_x, 499.0f32) && near(q.mm_view_z, 899.0f32)
+    assert q.mm_zoom_txt == "0.89 b/px"
+    // Closing restores the exact panel zoom and marks the panel raster dirty.
+    q.mm_dirty = false
+    minimap_toggle_expanded(mut q, 1280.0f32, 720.0f32)
+    assert !q.mm_expanded && near(q.mm_bpp, 2.0f32) && q.mm_dirty
+    assert q.mm_zoom_txt == "2.00 b/px"
+    // Opening at minimum zoom clamps to the zoom range rather than going below MIN.
+    q.mm_bpp = MINIMAP_BPP_MIN
+    minimap_toggle_expanded(mut q, 1280.0f32, 720.0f32)
+    assert q.mm_expanded && q.mm_bpp >= MINIMAP_BPP_MIN
+    minimap_close_expanded(mut q)
+    assert !q.mm_expanded && near(q.mm_bpp, MINIMAP_BPP_MIN)
+
+    // Cursor readout: center of the map rect maps to the view center; outside turns off.
+    q.mm_view_x = 100.0f32
+    q.mm_view_z = -50.0f32
+    q.mm_bpp = 2.0f32
+    q.has_mouse = true
+    q.mouse_x = mr.x + mr.w * 0.5f32
+    q.mouse_y = mr.y + mr.h * 0.5f32
+    minimap_refresh_cursor_txt(mut q, mr)
+    assert q.mm_cursor_on && q.mm_cursor_valid && q.mm_cursor_txt == "X 100   Z -50"
+    q.mouse_x = mr.x + mr.w * 0.5f32 + 10.0f32
+    q.mouse_y = mr.y + mr.h * 0.5f32 - 5.0f32
+    minimap_refresh_cursor_txt(mut q, mr)
+    assert q.mm_cursor_txt == "X 120   Z -60"
+    q.mouse_x = mr.x - 5.0f32
+    minimap_refresh_cursor_txt(mut q, mr)
+    assert !q.mm_cursor_on && q.mm_cursor_txt == "X 120   Z -60"
+}
+
 test "minimap_move_to_world: Orbit/Iso pivot clamp vs Fly fly_pos + pivot follow, empty fallback" {
     let q = QuickState.new()
     q.camera_mode = CameraMode.Orbit
@@ -9582,7 +9906,7 @@ test "Studio World tab minimap: top section, layout, click/drag moves camera, se
     let lo = QuickLayout {
         w: 1280.0f32, h: 1280.0f32, topbar: z, mark: z, wordmark_x: 0.0f32,
         world_chip: z, look_chip: z, quick_toggle: z, studio_toggle: z,
-        help_btn: z, help_popover: z, render_btn: z,
+        help_btn: z, update_btn: z, help_popover: z, render_btn: z,
         canvas: z, orbit_chip: z, shot_chip: z, suggest_chip: z,
         dock: z, recipe_chip: z, light_label_x: 0.0f32, slider: z, slider_cy: 0.0f32,
         time_right_x: 0.0f32, filter_chip: z, aspect_chip: z, effect_chip: z, logo_chip: z,
@@ -9590,7 +9914,7 @@ test "Studio World tab minimap: top section, layout, click/drag moves camera, se
         rail: Rect.new(0.0f32, 48.0f32, 48.0f32, 1200.0f32),
         panel: panel,
         panel_view: view,
-        rail_collapse_btn: z, panel_header_prev: z, panel_header_next: z,
+        rail_collapse_btn: z,
     }
     let q = QuickState.new()
     q.studio = true
@@ -9628,34 +9952,49 @@ test "Studio World tab minimap: top section, layout, click/drag moves camera, se
     let mr: Rect = minimap_row_map_rect(row_rect)
     assert near(mr.w, STUDIO_MINIMAP_MAP) && near(mr.h, STUDIO_MINIMAP_MAP)
     assert mr.x >= row_rect.x && mr.right() <= row_rect.right()
-    // Click on pixel (1.5, 1.5) centre -> world (6, 6), surface height 50.
+    // Viewport aligned with the 4x4 test raster: the 16-block map spans the map rect.
+    q.mm_view_x = 8.0f32
+    q.mm_view_z = 8.0f32
+    q.mm_bpp = 16.0f32 / mr.w
+    // Press on pixel (1.5, 1.5) samples world (6, 6) with surface height 50 but does not move
+    // the camera until release without movement (drag = pan the map, click = jump).
     let cxp: f32 = mr.x + (1.5f32 / 4.0f32) * mr.w
     let cyp: f32 = mr.y + (1.5f32 / 4.0f32) * mr.h
     studio_on_mouse_down(mut q, lo, cxp, cyp, 100u64)
-    assert q.studio_drag_id == CID_MINIMAP
+    assert q.studio_drag_id == CID_MINIMAP && !q.mm_drag_moved
+    assert near(q.mm_click_wx, 6.0f32) && near(q.mm_click_wz, 6.0f32)
+    assert q.mm_click_has_y && near(q.mm_click_y, 50.0f32)
+    assert near(q.pivot[0u64], 8.0f32) && near(q.pivot[2u64], 8.0f32)
+    minimap_drag_release(mut q)
+    assert q.studio_drag_id == 0u32
     assert near(q.pivot[0u64], 6.0f32) && near(q.pivot[1u64], 50.0f32) && near(q.pivot[2u64], 6.0f32)
-    // Drag to pixel (0.5, 2.5) -> world (2, 10) on an empty pixel: keeps pivot Y 50.
+    // Dragging past the click threshold pans the map view and leaves the camera untouched.
+    let view_x0: f32 = q.mm_view_x
+    let view_z0: f32 = q.mm_view_z
+    let bpp0: f32 = q.mm_bpp
+    studio_on_mouse_down(mut q, lo, cxp, cyp, 150u64)
     let dx2: f32 = mr.x + (0.5f32 / 4.0f32) * mr.w
     let dy2: f32 = mr.y + (2.5f32 / 4.0f32) * mr.h
     studio_on_mouse_drag(mut q, dx2, dy2)
-    assert near(q.pivot[0u64], 2.0f32) && near(q.pivot[1u64], 50.0f32) && near(q.pivot[2u64], 10.0f32)
-    // Drag past the bottom-right corner clamps to the map edge world XZ (16, 16).
-    studio_on_mouse_drag(mut q, mr.right() + 80.0f32, mr.bottom() + 80.0f32)
-    assert near(q.pivot[0u64], 16.0f32) && near(q.pivot[2u64], 16.0f32)
-    // Release clears the drag; the clip centred on the pivot follows the click.
-    q.studio_drag_id = 0u32
+    assert q.mm_drag_moved && q.mm_dirty
+    assert near(q.mm_view_x, view_x0 - (dx2 - cxp) * bpp0) && near(q.mm_view_z, view_z0 - (dy2 - cyp) * bpp0)
+    let px_hold: f32 = q.pivot[0u64]
+    minimap_drag_release(mut q)
+    assert near(q.pivot[0u64], px_hold)
+    // Re-centering the view resets the click mapping for the clip and Fly checks below.
+    q.mm_view_x = 8.0f32
+    q.mm_view_z = 8.0f32
+    q.mm_dirty = false
+    // Clip centred on the pivot follows a click-to-jump.
     q.clip_enabled = true
     q.clip_center_on_pivot = true
     q.clip_shape = CLIP_SHAPE_CYLINDER
     studio_on_mouse_down(mut q, lo, cxp, cyp, 200u64)
     assert q.studio_drag_id == CID_MINIMAP
+    minimap_drag_release(mut q)
     let clip = q.clip_region()
     assert near(clip.cx, 6.0f32) && near(clip.cz, 6.0f32)
-    studio_on_mouse_drag(mut q, dx2, dy2)
-    let clip2 = q.clip_region()
-    assert near(clip2.cx, 2.0f32) && near(clip2.cz, 10.0f32)
-    q.studio_drag_id = 0u32
-    // Fly: click moves fly_pos to surface + 8 keeping yaw/pitch, pivot follows at surface.
+    // Fly: click jumps to surface + 8 keeping yaw/pitch, pivot follows at surface.
     q.camera_mode = CameraMode.Fly
     q.fly_pos = [1.0f32, 2.0f32, 3.0f32]
     q.fly_yaw = 1.25f32
@@ -9663,14 +10002,138 @@ test "Studio World tab minimap: top section, layout, click/drag moves camera, se
     q.pivot = [8.0f32, 50.0f32, 8.0f32]
     studio_on_mouse_down(mut q, lo, cxp, cyp, 300u64)
     assert q.studio_drag_id == CID_MINIMAP
+    minimap_drag_release(mut q)
     assert near(q.fly_pos[0u64], 6.0f32) && near(q.fly_pos[1u64], 58.0f32) && near(q.fly_pos[2u64], 6.0f32)
     assert near(q.fly_yaw, 1.25f32) && near(q.fly_pitch, -0.1f32)
     assert near(q.pivot[0u64], 6.0f32) && near(q.pivot[1u64], 50.0f32) && near(q.pivot[2u64], 6.0f32)
     q.studio_drag_id = 0u32
+    // Overlay controls: + / - zoom one step around the view center, Fit resets to home bounds.
+    q.mm_home_x = 8.0f32
+    q.mm_home_z = 8.0f32
+    q.mm_home_half = 132.0f32 // fit -> 2 * 132 / 264 = 1.0 blocks/px
+    q.mm_home_valid = true
+    q.mm_view_x = 8.0f32
+    q.mm_view_z = 8.0f32
+    q.mm_bpp = 2.0f32
+    let zin: Rect = minimap_btn_rect(mr, 1u64)
+    studio_on_mouse_down(mut q, lo, zin.x + 4.0f32, zin.y + 8.0f32, 500u64)
+    assert q.studio_drag_id == 0u32 && near(q.mm_bpp, 2.0f32 / MINIMAP_BPP_STEP)
+    let zout: Rect = minimap_btn_rect(mr, 0u64)
+    studio_on_mouse_down(mut q, lo, zout.x + 4.0f32, zout.y + 8.0f32, 510u64)
+    assert near(q.mm_bpp, 2.0f32)
+    q.mm_view_x = 100.0f32
+    q.mm_view_z = 50.0f32
+    q.mm_bpp = 2.5f32
+    let bfit: Rect = minimap_btn_rect(mr, 2u64)
+    studio_on_mouse_down(mut q, lo, bfit.x + 4.0f32, bfit.y + 8.0f32, 520u64)
+    assert near(q.mm_view_x, 8.0f32) && near(q.mm_view_z, 8.0f32) && near(q.mm_bpp, 1.0f32)
+    // Center button moves the view to the camera focus, keeping the zoom.
+    q.camera_mode = CameraMode.Orbit
+    q.pivot = [30.0f32, 50.0f32, -12.0f32]
+    q.mm_view_x = 100.0f32
+    q.mm_view_z = 50.0f32
+    let bcen: Rect = minimap_btn_rect(mr, 3u64)
+    studio_on_mouse_down(mut q, lo, bcen.x + 4.0f32, bcen.y + 8.0f32, 530u64)
+    assert near(q.mm_view_x, 30.0f32) && near(q.mm_view_z, -12.0f32) && near(q.mm_bpp, 1.0f32)
+    // Wheel over the map zooms around the cursor and consumes the event (no panel scroll).
+    q.mm_view_x = 8.0f32
+    q.mm_view_z = 8.0f32
+    q.mm_bpp = 1.0f32
+    q.has_mouse = true
+    q.mouse_x = cxp
+    q.mouse_y = cyp
+    let sc1: bool = studio_on_wheel(mut q, lo, 120i32)
+    assert sc1 && near(q.mm_bpp, 1.0f32 / MINIMAP_BPP_STEP)
+    let sc2: bool = studio_on_wheel(mut q, lo, -120i32)
+    assert sc2 && near(q.mm_bpp, 1.0f32)
+    // Click-to-load: a click on another chunk moves the camera AND forces a region reload
+    // centered on the clicked chunk (`reload_requested`); clicking the current center chunk
+    // only moves the camera. Tiny pointer jitter (< 6 px) still counts as a click.
+    q.mm_view_x = 8.0f32
+    q.mm_view_z = 8.0f32
+    q.mm_bpp = 16.0f32 / mr.w
+    q.camera_mode = CameraMode.Orbit
+    q.pivot = [0.0f32, 50.0f32, 0.0f32]
+    q.region_cx = 7i32
+    q.region_cz = 9i32
+    q.reload_requested = false
+    q.toast_text = ""
+    studio_on_mouse_down(mut q, lo, cxp, cyp, 600u64)
+    studio_on_mouse_drag(mut q, cxp + 4.0f32, cyp)
+    assert !q.mm_drag_moved
+    studio_on_mouse_drag(mut q, cxp + 1.0f32, cyp)
+    minimap_drag_release(mut q)
+    assert q.reload_requested
+    assert q.toast_text == "Centering region at chunk (0, 0)"
+    assert near(q.pivot[0u64], 6.0f32) && near(q.pivot[2u64], 6.0f32)
+    q.region_cx = 0i32
+    q.region_cz = 0i32
+    q.reload_requested = false
+    q.pivot = [0.0f32, 50.0f32, 0.0f32]
+    studio_on_mouse_down(mut q, lo, cxp, cyp, 610u64)
+    studio_on_mouse_drag(mut q, cxp, cyp + 8.0f32)
+    assert q.mm_drag_moved
+    studio_on_mouse_drag(mut q, cxp, cyp)
+    minimap_drag_release(mut q)
+    assert !q.reload_requested
+    assert near(q.pivot[0u64], 0.0f32) && near(q.pivot[2u64], 0.0f32)
+    q.region_cx = 0i32
+    q.region_cz = 0i32
+    q.reload_requested = false
+    q.pivot = [0.0f32, 50.0f32, 0.0f32]
+    studio_on_mouse_down(mut q, lo, cxp, cyp, 620u64)
+    minimap_drag_release(mut q)
+    assert !q.reload_requested && near(q.pivot[0u64], 6.0f32) && near(q.pivot[2u64], 6.0f32)
     // Clicking the row padding (outside the square map) starts no drag and moves nothing.
     let px_before: f32 = q.pivot[0u64]
     studio_on_mouse_down(mut q, lo, row_rect.x + 2.0f32, row_rect.y + 2.0f32, 400u64)
     assert q.studio_drag_id == 0u32 && near(q.pivot[0u64], px_before)
+    // Expand button opens the modal; expanded clicks route through studio_expanded_mouse_down.
+    q.mm_view_x = 8.0f32
+    q.mm_view_z = 8.0f32
+    q.mm_bpp = 1.0f32
+    q.mm_expanded = false
+    let exp_btn: Rect = minimap_expand_btn_rect(mr)
+    assert hit(mr, exp_btn.x + 4.0f32, exp_btn.y + 8.0f32)
+    studio_on_mouse_down(mut q, lo, exp_btn.x + 4.0f32, exp_btn.y + 8.0f32, 540u64)
+    assert q.mm_expanded && q.studio_drag_id == 0u32
+    // lo is 1280x1280 -> edge caps at 720; opening preserves world span: bpp = 1.0 * 264/720.
+    let (ecard, emr, eclose) = minimap_expanded_rects(lo.w, lo.h)
+    let _ = eclose
+    assert near(emr.w, 720.0f32) && near(q.mm_bpp, MINIMAP_VIEW_PX.to_f32() / 720.0f32)
+    // Wheel inside the expanded map zooms at the cursor and consumes the event.
+    q.has_mouse = true
+    q.mouse_x = emr.x + emr.w * 0.5f32
+    q.mouse_y = emr.y + emr.h * 0.5f32
+    let ebpp: f32 = q.mm_bpp
+    let sc3: bool = studio_on_wheel(mut q, lo, 120i32)
+    assert sc3 && near(q.mm_bpp, ebpp / MINIMAP_BPP_STEP)
+    // Click-drag inside the expanded map pans the view (and does not jump the camera on release).
+    let evx: f32 = q.mm_view_x
+    let evz: f32 = q.mm_view_z
+    let ebp: f32 = q.mm_bpp
+    let epx_before: f32 = q.pivot[0u64]
+    let mx0: f32 = emr.x + emr.w * 0.5f32
+    let my0: f32 = emr.y + emr.h * 0.5f32
+    assert studio_expanded_mouse_down(mut q, lo, mx0, my0)
+    assert q.studio_drag_id == CID_MINIMAP && near(q.mm_drag_start_x, evx) && near(q.mm_drag_start_z, evz)
+    studio_on_mouse_drag(mut q, mx0 + 30.0f32, my0)
+    assert q.mm_drag_moved && near(q.mm_view_x, evx - 30.0f32 * ebp)
+    minimap_drag_release(mut q)
+    assert near(q.pivot[0u64], epx_before) && q.studio_drag_id == 0u32
+    // Expanded zoom-in button (idx 1) works through the modal handler.
+    q.mm_bpp = 1.2f32
+    let ezin: Rect = minimap_btn_rect(emr, 1u64)
+    assert studio_expanded_mouse_down(mut q, lo, ezin.x + 4.0f32, ezin.y + 8.0f32)
+    assert near(q.mm_bpp, 1.2f32 / MINIMAP_BPP_STEP)
+    // Clicking the card header (outside the map) is swallowed; clicking outside closes the modal.
+    assert studio_expanded_mouse_down(mut q, lo, ecard.x + 30.0f32, ecard.y + 20.0f32) && q.mm_expanded
+    assert studio_expanded_mouse_down(mut q, lo, ecard.x - 10.0f32, ecard.y - 10.0f32) && !q.mm_expanded
+    // Restore panel-scale map state for the collapse checks below.
+    q.mm_view_x = 8.0f32
+    q.mm_view_z = 8.0f32
+    q.mm_bpp = 1.0f32
+    q.mm_dirty = false
     // Collapsing the Minimap section removes the row; Open world stays visible below.
     toggle_section(mut q, SEC_WORLD_MINIMAP)
     assert !section_open(q, SEC_WORLD_MINIMAP)
@@ -9780,7 +10243,7 @@ test "hot-path helpers stay heap-allocation free (@budget max_heap_allocs 0)" {
 }
 
 // UI polish: selection tokens distinct from primary action, scannable presets, sticky headers,
-// section jumps, materials search, cost indicator, and empty-state folder actions.
+// materials search, cost indicator, and empty-state folder actions.
 test "ui polish: selection tokens and rail marks" {
     let d = Theme.dark()
     let l = Theme.light()
@@ -9788,13 +10251,17 @@ test "ui polish: selection tokens and rail marks" {
     assert d.selection_border > d.hairline_strong
     assert d.text3 > rgba(0x80u8, 0x80u8, 0x80u8, 255u8)
     assert l.text3 < rgba(0x80u8, 0x80u8, 0x80u8, 255u8)
-    assert STUDIO_TAB_MARKS.len() == 8u64
-    assert STUDIO_TAB_MARKS[0u64] == "Wo" && STUDIO_TAB_MARKS[7u64] == "Ma"
+    assert STUDIO_TAB_ICONS.len() == 9u64
+    assert STUDIO_TAB_ICONS[0u64] == ICON_WORLD && STUDIO_TAB_ICONS[7u64] == ICON_MATERIALS && STUDIO_TAB_ICONS[8u64] == ICON_GALLERY
+    let ti: u64 = 0u64
+    while ti < 9u64 { assert STUDIO_TAB_ICONS[ti] < ICON_COUNT; ti += 1u64 }
+    assert ICON_COUNT == 16u32 && ICON_CHEVRON_DOWN < ICON_COUNT && ICON_X < ICON_COUNT
+    assert STUDIO_TAB_LABELS[8u64] == "Gallery" && GALLERY_TAB == 8u64
     assert LOOK_SWATCHES.len() == LOOK_COUNT
     assert LOOK_SWATCHES[18u64] == 0x8DA6BCu32
 }
 
-test "ui polish: collapsed panel, sticky section header, section jumps" {
+test "ui polish: collapsed panel and sticky section header" {
     let q = QuickState.new()
     let panel = Rect.new(48.0f32, 48.0f32, 320.0f32, 644.0f32)
     let view = Rect.new(48.0f32, 88.0f32, 320.0f32, 605.0f32)
@@ -9806,6 +10273,7 @@ test "ui polish: collapsed panel, sticky section header, section jumps" {
         quick_toggle: Rect.new(0.0f32, 0.0f32, 0.0f32, 0.0f32),
         studio_toggle: Rect.new(0.0f32, 0.0f32, 0.0f32, 0.0f32),
         help_btn: Rect.new(0.0f32, 0.0f32, 0.0f32, 0.0f32),
+        update_btn: Rect.new(0.0f32, 0.0f32, 0.0f32, 0.0f32),
         help_popover: Rect.new(0.0f32, 0.0f32, 0.0f32, 0.0f32),
         render_btn: Rect.new(0.0f32, 0.0f32, 0.0f32, 0.0f32),
         canvas: Rect.new(0.0f32, 48.0f32, 1280.0f32, 644.0f32),
@@ -9825,25 +10293,67 @@ test "ui polish: collapsed panel, sticky section header, section jumps" {
         studio: true, rail: Rect.new(0.0f32, 48.0f32, 48.0f32, 644.0f32),
         panel: panel, panel_view: view,
         rail_collapse_btn: Rect.new(8.0f32, 450.0f32, 32.0f32, 28.0f32),
-        panel_header_prev: Rect.new(316.0f32, 57.0f32, 22.0f32, 22.0f32),
-        panel_header_next: Rect.new(342.0f32, 57.0f32, 22.0f32, 22.0f32),
     }
     q.studio_tab = 2u64 // Camera: many sections
     let rows = studio_build_rows(q, panel, view)
     assert rows.section_n >= 4u64
     assert !rows.sticky.vis
-    // Jump to next section, then verify sticky header pins once scrolled past it.
-    studio_jump_section(mut q, lo, 1i64)
-    assert q.studio_scroll > 0.0f32
+    // Scroll past the first section header: the current section pins at the viewport top.
+    q.studio_scroll = rows.section_y[1u64] - STUDIO_SECTION_H - 4.0f32
     let rows2 = studio_build_rows(q, panel, view)
     assert rows2.sticky.vis && rows2.sticky.kind == RK_SECTION
     assert near(rows2.sticky.rect.y, view.y)
+    // Sticky header keeps the padded row column (not full panel width), and the same size as
+    // a normal section header row: no edge-clipped label or chevron while scrolling.
+    assert near(rows2.sticky.rect.x, panel.x + STUDIO_PAD)
+    assert near(rows2.sticky.rect.w, panel.w - 2.0f32 * STUDIO_PAD)
+    assert near(rows2.sticky.rect.h, STUDIO_SECTION_H)
     assert rows2.sticky.id == rows2.section_id[0u32.to_u64()]
-    studio_jump_section(mut q, lo, -1i64)
-    assert q.studio_scroll == 0.0f32
+    q.studio_scroll = 0.0f32
+    let rows3 = studio_build_rows(q, panel, view)
+    assert !rows3.sticky.vis
     // Collapsed inspector yields no rows (and no negative-width geometry).
     let empty = studio_build_rows(q, Rect.new(48.0f32, 48.0f32, 0.0f32, 644.0f32), view)
     assert empty.n == 0u64 && empty.section_n == 0u64
+    // Clicking a rail tab while the panel is collapsed uncollapses it and selects that tab.
+    q.studio = true
+    q.studio_panel_collapsed = true
+    let rail_r = studio_rail_item(lo, 3u64)
+    studio_on_mouse_down(mut q, lo, rail_r.x + 20.0f32, rail_r.y + 20.0f32, 100u64)
+    assert !q.studio_panel_collapsed && q.studio_tab == 3u64
+    // The collapse button still toggles, and clicking the already-active tab uncollapses again.
+    let cb = lo.rail_collapse_btn
+    studio_on_mouse_down(mut q, lo, cb.x + 4.0f32, cb.y + 4.0f32, 200u64)
+    assert q.studio_panel_collapsed
+    studio_on_mouse_down(mut q, lo, rail_r.x + 20.0f32, rail_r.y + 20.0f32, 300u64)
+    assert !q.studio_panel_collapsed && q.studio_tab == 3u64
+}
+
+test "fly camera keys are ignored while a text field is focused" {
+    let q = QuickState.new()
+    q.camera_mode = CameraMode.Fly
+    q.fly_speed = 20.0f32
+    q.fly_yaw = 0.0f32
+    q.fly_pitch = 0.0f32
+    q.fly_pos = [1.0f32, 2.0f32, 3.0f32]
+    key_set(mut q.keys, KEY_W, true)
+    key_set(mut q.keys, KEY_A, true)
+    key_set(mut q.keys, KEY_Q, true)
+    // Focused text field: held WASD/QE keys must not move the camera.
+    q.text_focus = TEXT_FIELD_CREDITS
+    q.update_fly_keys(0.5f32)
+    assert q.fly_pos == [1.0f32, 2.0f32, 3.0f32]
+    // Unfocused: the same held keys drive Fly movement.
+    q.text_focus = TEXT_FIELD_NONE
+    q.update_fly_keys(0.5f32)
+    assert q.fly_pos[0u64] != 1.0f32 || q.fly_pos[1u64] != 2.0f32 || q.fly_pos[2u64] != 3.0f32
+    // Other camera modes ignore fly movement keys.
+    let q2 = QuickState.new()
+    q2.camera_mode = CameraMode.Orbit
+    key_set(mut q2.keys, KEY_W, true)
+    q2.fly_pos = [4.0f32, 5.0f32, 6.0f32]
+    q2.update_fly_keys(1.0f32)
+    assert q2.fly_pos == [4.0f32, 5.0f32, 6.0f32]
 }
 
 test "ui polish: materials count separators, search filter, pick hint" {
@@ -9896,6 +10406,54 @@ test "ui polish: render cost, folder actions, and transient UX flags" {
     assert studio_button_label(CID_B_OPEN_LUTS, 0u32) == "Open LUTs folder"
     assert studio_button_label(CID_B_OPEN_DATA, 0u32) == "Open data folder"
     assert studio_button_label(CID_B_OPEN_SETTINGS, 0u32) == "Open settings file"
+    assert studio_button_label(CID_B_OPEN_REPO, 0u32) == "GitHub repo"
+    assert studio_button_label(CID_B_OPEN_RELEASES, 0u32) == "Check updates"
+    assert studio_button_label(CID_B_OPEN_ISSUES, 0u32) == "Report issue"
+    assert studio_button_label(CID_B_UPDATE_INSTALL, 0u32) == "Download & install update"
+    assert studio_info_label(I_ABOUT_VERSION) == "Version"
+    assert studio_info_label(I_ABOUT_UPDATE) == "Updates"
+    assert studio_info_value(q, info, I_ABOUT_VERSION) == "${VOXEL_VERSION} (Windows x64)"
+    assert studio_info_value(q, info, I_ABOUT_REPO) == "github.com/rushlightlab/voxel"
+    assert update_pill_label(q) == ""
+    q.update_state = gpu.UPDATE_AVAILABLE
+    q.update_latest = "0.2.0"
+    assert update_pill_label(q) == "Update v0.2.0"
+    assert update_status_text(q) == "v0.2.0 available"
+    q.update_state = gpu.UPDATE_DOWNLOADING
+    q.update_progress = 42u32
+    assert update_pill_label(q) == "Updating 42%"
+    assert update_status_text(q) == "Downloading… 42%"
+    q.update_state = gpu.UPDATE_READY
+    assert update_pill_label(q) == "Restarting…"
+    q.update_state = gpu.UPDATE_IDLE
+    studio_control_click(mut q, CID_B_OPEN_REPO, 0u32, false)
+    assert q.open_path_requested == "repo"
+    studio_control_click(mut q, CID_B_OPEN_RELEASES, 0u32, false)
+    assert q.update_check_requested
+    studio_control_click(mut q, CID_B_UPDATE_INSTALL, 0u32, false)
+    assert q.update_install_requested
+    studio_control_click(mut q, CID_B_OPEN_ISSUES, 0u32, false)
+    assert q.open_path_requested == "issues"
+    // Dev builds under target\ isolate data from installed production builds.
+    assert is_dev_build_exe_path("C:\\Users\\Abraham\\Documents\\Projects\\voxel\\target\\voxel.exe")
+    assert is_dev_build_exe_path("target/voxel.exe")
+    assert !is_dev_build_exe_path("C:\\Users\\Abraham\\AppData\\Local\\Programs\\Voxel\\voxel.exe")
+    // Render lock sets busy state and title, and ignores duplicate requests while busy.
+    assert !q.render_busy
+    q.request_render()
+    assert q.render_busy && q.render_requested
+    assert q.render_busy_title.contains("1920")
+    q.render_busy = false
+    q.render_requested = false
+    // Box downscale for >16MP (8K) gallery previews averages 2x2 source blocks cleanly.
+    let bx_src = Vec.new<u8>()
+    let bi: u64 = 0u64
+    while bi < 16u64 {
+        bx_src.push(100u8); bx_src.push(150u8); bx_src.push(200u8); bx_src.push(255u8)
+        bi += 1u64
+    }
+    let bx_out = gallery_box_downscale(bx_src.view_of(), 4u32, 4u32, 2u32, 2u32)
+    assert bx_out.len() == 16u64 && bx_out[0u64] == 100u8 && bx_out[1u64] == 150u8 && bx_out[2u64] == 200u8 && bx_out[3u64] == 255u8
     studio_control_click(mut q, CID_B_OPEN_SHADERS, 0u32, false)
     assert q.open_path_requested == "shaders"
     studio_control_click(mut q, CID_B_OPEN_LUTS, 0u32, false)
@@ -9916,4 +10474,241 @@ test "ui polish: render cost, folder actions, and transient UX flags" {
         ri += 1u64
     }
     assert has_shaders && has_luts
+}
+
+// Render gallery: helpers, selection/step, tab rows, info values, viewer modal interaction.
+test "gallery: helpers, selection wrap, rows, info and full-screen viewer" {
+    assert gallery_ext_ok("a.PNG") && gallery_ext_ok("b.jpg") && gallery_ext_ok("c.jpeg") && gallery_ext_ok("d.webp")
+    assert !gallery_ext_ok("notes.txt") && !gallery_ext_ok("render")
+    assert gallery_ext_label("x.PNG") == "PNG" && gallery_ext_label("x.jpeg") == "JPEG" && gallery_ext_label("x.webp") == "WebP"
+    assert gallery_format_bytes(412u64) == "412 B"
+    assert gallery_format_bytes(4198u64) == "4.1 KB"
+    assert gallery_format_bytes(10925257u64) == "10.4 MB"
+    // Fit: 16:9 into 1000x500 fills the height; 9:16 is pillarboxed and centered.
+    let content = Rect.new(0.0f32, 0.0f32, 1000.0f32, 500.0f32)
+    let fit = gallery_fit_in(content, 3840.0f32, 2160.0f32)
+    assert near(fit.h, 500.0f32) && near(fit.w, 500.0f32 * 16.0f32 / 9.0f32)
+    assert near(fit.x, (1000.0f32 - fit.w) * 0.5f32) && near(fit.y, 0.0f32)
+    let fitv = gallery_fit_in(content, 9.0f32, 16.0f32)
+    assert near(fitv.h, 500.0f32) && near(fitv.w, 281.25f32) && near(fitv.x, 359.375f32)
+    // Viewer geometry for a 1280x720 client.
+    let (vclose, vprev, vnext) = gallery_viewer_layout(1280.0f32, 720.0f32)
+    assert near(vclose.x, 1226.0f32) && near(vclose.y, 12.0f32)
+    assert near(vprev.x, 14.0f32) && near(vprev.y, 338.0f32) && near(vnext.x, 1226.0f32)
+    let vcont = gallery_viewer_content(1280.0f32, 720.0f32)
+    assert near(vcont.x, 66.0f32) && near(vcont.w, 1148.0f32) && near(vcont.h, 610.0f32)
+
+    let q = QuickState.new()
+    q.studio = true
+    q.studio_tab = GALLERY_TAB
+    q.gallery_entries.push(GalleryEntry {
+        name: "voxel-w-snow-20261225-202056.png", path: "C:\\out\\a.png",
+        label: "voxel-w-snow-20261225-202056.png", meta: "PNG · 10.4 MB · 2026-12-25 20:20",
+        note: "Winter snowman at dusk", note_short: "Winter snowman at dusk",
+        len: 10925257u64, modified: 3i64,
+    })
+    q.gallery_entries.push(GalleryEntry {
+        name: "voxel-w-sunset-20261224-223804.png", path: "C:\\out\\b.png",
+        label: "voxel-w-sunset-20261224-223804.png", meta: "PNG · 12.3 MB · 2026-12-24 22:38",
+        note: "", note_short: "",
+        len: 12298636u64, modified: 2i64,
+    })
+    q.gallery_entries.push(GalleryEntry {
+        name: "voxel-w-overcast-20261224-223756.png", path: "C:\\out\\c.png",
+        label: "voxel-w-overcast-20261224-223756.png", meta: "PNG · 10.8 MB · 2026-12-24 22:37",
+        note: "", note_short: "",
+        len: 10848581u64, modified: 1i64,
+    })
+    q.gallery_scan_txt = "3 images"
+    // Selection + wrap-around stepping.
+    gallery_select(mut q, 0i64)
+    assert q.gallery_sel == 0i64 && q.gallery_load_requested && !q.gallery_preview_ok && q.gallery_error == ""
+    gallery_step(mut q, 1i64)
+    assert q.gallery_sel == 1i64
+    gallery_step(mut q, -1i64)
+    assert q.gallery_sel == 0i64
+    gallery_step(mut q, -1i64)
+    assert q.gallery_sel == 2i64
+    gallery_step(mut q, 1i64)
+    assert q.gallery_sel == 0i64
+    // Rows: 3 render rows, info rows, viewer/prev/next/refresh/open buttons inside the panel.
+    let panel = Rect.new(48.0f32, 48.0f32, 320.0f32, 644.0f32)
+    let view = Rect.new(48.0f32, 88.0f32, 320.0f32, 605.0f32)
+    let rows = studio_build_rows(q, panel, view)
+    let n_items: u64 = 0u64
+    let has_view: bool = false
+    let has_prev: bool = false
+    let has_next: bool = false
+    let has_refresh: bool = false
+    let has_open: bool = false
+    let has_name: bool = false
+    let has_dim: bool = false
+    let rj: u64 = 0u64
+    while rj < rows.n {
+        let rr = rows.items[rj]
+        if rr.kind == RK_GALITEM { n_items += 1u64 }
+        if rr.id == CID_B_GAL_VIEW { has_view = true }
+        if rr.id == CID_B_GAL_PREV { has_prev = true }
+        if rr.id == CID_B_GAL_NEXT { has_next = true }
+        if rr.id == CID_B_GAL_REFRESH { has_refresh = true }
+        if rr.id == CID_B_GAL_OPEN { has_open = true }
+        if rr.kind == RK_INFO2 && rr.id == I_GAL_NAME { has_name = true }
+        if rr.kind == RK_INFO && rr.id == I_GAL_DIM { has_dim = true }
+        rj += 1u64
+    }
+    assert n_items == 3u64 && has_view && has_prev && has_next && has_refresh && has_open && has_name && has_dim
+    // Empty gallery still builds a full page with the empty hint.
+    let qe = QuickState.new()
+    qe.studio_tab = GALLERY_TAB
+    let re = studio_build_rows(qe, panel, view)
+    assert re.n > 3u64 && re.content_h > 100.0f32
+    let has_empty: bool = false
+    let rk: u64 = 0u64
+    while rk < re.n {
+        if re.items[rk].id == I_GAL_EMPTY { has_empty = true }
+        rk += 1u64
+    }
+    assert has_empty
+    // Info rows: count, selected name, loading/dim/error states, file meta.
+    let info = StudioInfo.new()
+    assert studio_info_label(I_GAL_COUNT) == "In folder" && studio_info_label(I_GAL_DIM) == "Dimensions"
+    assert studio_info_value(q, info, I_GAL_COUNT) == "3 images"
+    assert studio_info_value(q, info, I_GAL_NAME) == q.gallery_entries.view_of()[0u64].label
+    assert studio_info_value(q, info, I_GAL_DIM) == "Loading…"
+    assert studio_info_value(q, info, I_GAL_FILE) == "PNG · 10.4 MB · 2026-12-25 20:20"
+    q.gallery_preview_ok = true
+    q.gallery_uploaded_idx = 0i64
+    q.gallery_orig_w = 3840u32
+    q.gallery_orig_h = 2160u32
+    q.gallery_load_requested = false
+    assert studio_info_value(q, info, I_GAL_DIM) == "3840 × 2160"
+    q.gallery_error = "boom"
+    q.gallery_preview_ok = false
+    assert studio_info_value(q, info, I_GAL_DIM) == "—"
+    assert studio_info_value(q, info, I_GAL_ERR) == "boom"
+    q.gallery_error = ""
+    // Control clicks: viewer open/close, prev/next, refresh, open folder.
+    q.gallery_sel = 0i64
+    studio_control_click(mut q, CID_B_GAL_VIEW, 0u32, false)
+    assert q.gallery_viewer
+    studio_control_click(mut q, CID_B_GAL_NEXT, 0u32, false)
+    assert q.gallery_sel == 1i64
+    studio_control_click(mut q, CID_B_GAL_PREV, 0u32, false)
+    assert q.gallery_sel == 0i64
+    studio_control_click(mut q, CID_B_GAL_CLOSE, 0u32, false)
+    assert !q.gallery_viewer
+    studio_control_click(mut q, CID_B_GAL_REFRESH, 0u32, false)
+    assert q.gallery_reload_requested
+    q.open_folder_requested = false
+    studio_control_click(mut q, CID_B_GAL_OPEN, 0u32, false)
+    assert q.open_folder_requested
+    // Viewer modal mouse handling: close, next, prev, click on image keeps open, backdrop closes.
+    let z = Rect.new(0.0f32, 0.0f32, 0.0f32, 0.0f32)
+    let lo = QuickLayout {
+        w: 1280.0f32, h: 720.0f32, topbar: z, mark: z, wordmark_x: 0.0f32,
+        world_chip: z, look_chip: z, quick_toggle: z, studio_toggle: z,
+        help_btn: z, update_btn: z, help_popover: z, render_btn: z,
+        canvas: z, orbit_chip: z, shot_chip: z, suggest_chip: z,
+        dock: z, recipe_chip: z, light_label_x: 0.0f32, slider: z, slider_cy: 0.0f32,
+        time_right_x: 0.0f32, filter_chip: z, aspect_chip: z, effect_chip: z, logo_chip: z,
+        statusbar: Rect.new(0.0f32, 692.0f32, 1280.0f32, 28.0f32), frame: z, studio: true,
+        rail: Rect.new(0.0f32, 48.0f32, 48.0f32, 644.0f32),
+        panel: panel, panel_view: view,
+        rail_collapse_btn: z,
+    }
+    q.gallery_preview_ok = true
+    q.gallery_uploaded_idx = 0i64
+    q.gallery_preview_w = 1600u32
+    q.gallery_preview_h = 900u32
+    q.gallery_viewer = true
+    q.gallery_sel = 0i64
+    assert gallery_viewer_mouse_down(mut q, lo, 640.0f32, 360.0f32) && q.gallery_viewer
+    assert gallery_viewer_mouse_down(mut q, lo, 1230.0f32, 342.0f32) && q.gallery_sel == 1i64
+    assert gallery_viewer_mouse_down(mut q, lo, 1230.0f32, 342.0f32) && q.gallery_sel == 2i64
+    assert gallery_viewer_mouse_down(mut q, lo, 20.0f32, 342.0f32) && q.gallery_sel == 1i64
+    assert gallery_viewer_mouse_down(mut q, lo, 640.0f32, 20.0f32) && !q.gallery_viewer
+    q.gallery_viewer = true
+    assert gallery_viewer_mouse_down(mut q, lo, 1226.0f32 + 6.0f32, 12.0f32 + 6.0f32) && !q.gallery_viewer
+}
+
+// Gallery edit/delete helpers: stem/ext/name validation, notes JSON, inline edit controls.
+test "gallery edit/delete helpers: stem, ext, name validation, notes JSON, edit rows" {
+    assert gallery_stem("voxel-w-snow-20261225.png") == "voxel-w-snow-20261225"
+    assert gallery_stem("a.b.png") == "a.b" && gallery_stem("noext") == "noext"
+    assert gallery_ext_dot("voxel.png") == ".png" && gallery_ext_dot("a.b.PNG") == ".PNG" && gallery_ext_dot("noext") == ""
+    assert gallery_name_valid("my render 01")
+    assert !gallery_name_valid("") && !gallery_name_valid("bad/name") && !gallery_name_valid("bad:name")
+    assert !gallery_name_valid("trail.") && !gallery_name_valid("trail ") && !gallery_name_valid("a\\b")
+    assert !gallery_name_valid("a?b") && !gallery_name_valid("a*b") && !gallery_name_valid("..")
+    // Notes JSON: only non-empty notes are written, sorted by file name; corrupt = empty.
+    let notes: Map<str, str> = Map.new<str, str>()
+    notes.insert("b.png", "Second note")
+    notes.insert("a.png", "First note")
+    notes.insert("c.png", "")
+    let json: str = encode_gallery_notes(notes)
+    let parsed: Vec<GalleryNote> = decode_gallery_notes(json)
+    assert parsed.len() == 2u64
+    assert parsed[0u64].name == "a.png" && parsed[0u64].note == "First note"
+    assert parsed[1u64].name == "b.png" && parsed[1u64].note == "Second note"
+    assert decode_gallery_notes("not json").len() == 0u64
+
+    let q = QuickState.new()
+    q.studio = true
+    q.studio_tab = GALLERY_TAB
+    q.studio_collapsed = 0u64 // expand every Gallery section (Edit render is collapsed by default)
+    q.gallery_entries.push(GalleryEntry {
+        name: "voxel-w-snow-20261225-202056.png", path: "C:\\out\\voxel-w-snow-20261225-202056.png",
+        label: "voxel-w-snow-20261225-202056.png", meta: "PNG · 10.4 MB · 2026-12-25 20:20",
+        note: "Winter snowman at dusk", note_short: "Winter snowman at dusk",
+        len: 10925257u64, modified: 3i64,
+    })
+    q.gallery_notes.insert("voxel-w-snow-20261225-202056.png", "Winter snowman at dusk")
+    q.gallery_sel = 0i64
+    gallery_refresh_fields(mut q)
+    assert q.gallery_name_text == "voxel-w-snow-20261225-202056" && q.gallery_note_text == "Winter snowman at dusk"
+    assert q.gallery_confirm_delete == 0.0f32
+    let panel = Rect.new(48.0f32, 48.0f32, 320.0f32, 644.0f32)
+    let view = Rect.new(48.0f32, 88.0f32, 320.0f32, 605.0f32)
+    q.studio_collapsed = 0u64 // expand all sections (Edit render is collapsed by default)
+    let rows = studio_build_rows(q, panel, view)
+    let has_name_field: bool = false
+    let has_note_field: bool = false
+    let has_rename: bool = false
+    let has_delete: bool = false
+    let has_note_save: bool = false
+    let note_h: f32 = 0.0f32
+    let rj: u64 = 0u64
+    while rj < rows.n {
+        let rr = rows.items[rj]
+        if rr.kind == RK_TEXT && rr.id == TEXT_FIELD_GAL_NAME { has_name_field = true }
+        if rr.kind == RK_TEXT && rr.id == TEXT_FIELD_GAL_NOTE { has_note_field = true }
+        if rr.id == CID_B_GAL_RENAME { has_rename = true }
+        if rr.id == CID_B_GAL_DELETE { has_delete = true }
+        if rr.id == CID_B_GAL_NOTE_SAVE { has_note_save = true }
+        if rr.kind == RK_GALITEM { note_h = rr.rect.h }
+        rj += 1u64
+    }
+    assert has_name_field && has_note_field && has_rename && has_delete && has_note_save
+    assert near(note_h, 52.0f32) // entries with a note use a taller 3-line row
+    assert text_field_label(TEXT_FIELD_GAL_NAME) == "Name (without extension)"
+    assert text_field_label(TEXT_FIELD_GAL_NOTE) == "Note / title"
+    assert studio_button_label(CID_B_GAL_RENAME, 0u32) == "Rename"
+    assert studio_button_label(CID_B_GAL_DELETE, 0u32) == "Delete render"
+    assert studio_button_label(CID_B_GAL_NOTE_SAVE, 0u32) == "Save note"
+    // Control clicks set the app-loop request flags.
+    q.gallery_rename_requested = false
+    studio_control_click(mut q, CID_B_GAL_RENAME, 0u32, false)
+    assert q.gallery_rename_requested
+    q.gallery_note_commit = false
+    studio_control_click(mut q, CID_B_GAL_NOTE_SAVE, 0u32, false)
+    assert q.gallery_note_commit
+    q.gallery_delete_requested = false
+    studio_control_click(mut q, CID_B_GAL_DELETE, 0u32, false)
+    assert q.gallery_delete_requested
+    // Selecting an entry refreshes fields and clears any delete confirmation.
+    q.gallery_confirm_delete = 3.0f32
+    q.gallery_sel = -1i64
+    gallery_select(mut q, 0i64)
+    assert q.gallery_name_text == "voxel-w-snow-20261225-202056" && q.gallery_note_text == "Winter snowman at dusk"
+    assert q.gallery_confirm_delete == 0.0f32
 }

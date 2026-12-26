@@ -398,8 +398,9 @@ typedef struct VxFxEmitter {
 #define VX_FX_MAX_PARTICLES 4096u
 #define VX_FX_MAX_PER_EMITTER 1024u
 
-// Mesh table / texture-array table limits (per app).
-#define VX_MAX_MESHES 8192u
+// Mesh table / texture-array table limits (per app). 16384 live meshes covers the max
+// streaming radius (40 chunks -> 81x81 = 6561 chunks, worst case 2 meshes per chunk = 13122).
+#define VX_MAX_MESHES 16384u
 #define VX_MAX_TEXARRAYS 64u
 // Largest vertex count that uses the shared static canonical quad index buffer (0,1,2,0,2,3
 // per quad). 1M vertices = 262k quads = 1.5M indices = 6 MB, created once at init and shared
@@ -618,6 +619,14 @@ uint32_t vx_text_emit_n(uint64_t handle, float x, float y, const char *text_utf8
 uint64_t vx_text_measure_n(uint64_t handle, const char *text_utf8, size_t text_len, float size_px,
                            uint32_t weight);
 
+/// Emits one built-in icon quad (4 vertices) at top-left `(x, y)` with edge `size_px`, tinted by
+/// `rgba` (same packing as VxUiVertex.rgba). `icon_id` indexes the generated Lucide icon masks
+/// (gpu/native/voxel_icons.inc, 0..VX_ICON_COUNT-1); masks live in the shared UI atlas band and
+/// are uploaded with the glyph atlas. No DirectWrite state is needed, so icons also work when
+/// the font system fails. Returns the number of vertices written.
+uint32_t vx_icon_emit(uint64_t handle, float x, float y, float size_px, uint32_t icon_id,
+                      uint32_t rgba, VxUiVertex *out, uint32_t cap);
+
 /// Uploads the live 2D UI image: `rgba` is `w * h * 4` tightly packed RGBA8 bytes (top-down,
 /// straight alpha) whose raw bytes are display-sRGB colours (an R8G8B8A8_UNORM texture, NOT an
 /// _SRGB format: ui_image.hlsl decodes the bytes to linear before writing the sRGB overlay
@@ -781,6 +790,26 @@ void vx_app_destroy(uint64_t handle);
 
 /// Last error message (UTF-8, NUL-terminated; empty string when none). Never NULL.
 const char *vx_last_error(void);
+
+// Background GitHub Releases updater (vx_update.c; WinHTTP + CNG SHA-256 verification).
+#define VX_UPDATE_IDLE        0u
+#define VX_UPDATE_CHECKING    1u
+#define VX_UPDATE_UP_TO_DATE  2u
+#define VX_UPDATE_AVAILABLE   3u
+#define VX_UPDATE_DOWNLOADING 4u
+#define VX_UPDATE_READY       5u
+#define VX_UPDATE_ERROR       6u
+
+/// Starts a background check against GitHub Releases (`owner/repo`). When `silent_errors` is true,
+/// offline/404 failures return to VX_UPDATE_IDLE instead of VX_UPDATE_ERROR.
+bool vx_update_check(const char *repo_utf8, const char *current_ver_utf8, bool silent_errors);
+
+/// Downloads the available installer + SHA256SUMS.txt on a background thread, verifies SHA-256,
+/// and launches the silent Inno Setup installer (transitions to VX_UPDATE_READY so the app exits).
+bool vx_update_install(void);
+
+/// Polls current updater state (VX_UPDATE_*), latest version string, error message, and download %.
+uint32_t vx_update_poll(char *ver_out, size_t ver_cap, char *err_out, size_t err_cap, uint32_t *progress_out);
 
 #ifdef __cplusplus
 }

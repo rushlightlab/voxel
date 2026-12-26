@@ -260,6 +260,7 @@ pub extern service Vx {
     fn app_set_title_n(handle: u64, title: [u8]) -> bool = "vx_app_set_title_n"
     fn text_emit_n(handle: u64, x: f32, y: f32, text: [u8], size_px: f32, weight: u32, rgba: u32, @ptr mut out: [UiVertex], cap: u32) -> u32 = "vx_text_emit_n"
     fn text_measure_n(handle: u64, text: [u8], size_px: f32, weight: u32) -> u64 = "vx_text_measure_n"
+    fn icon_emit(handle: u64, x: f32, y: f32, size_px: f32, icon: u32, rgba: u32, @ptr mut out: [UiVertex], cap: u32) -> u32 = "vx_icon_emit"
     fn set_mouse_capture(handle: u64, on: bool) -> bool = "vx_set_mouse_capture"
     fn mouse_delta(handle: u64, @ptr mut out: [f32]) -> bool = "vx_mouse_delta"
     // Offscreen still renderer: one complete offscreen frame + overlay + logo image -> RGBA8.
@@ -288,4 +289,8 @@ pub extern service Vx {
     fn open_file_dialog(handle: u64, title: std.ffi.CStr, filter: std.ffi.CStr, @ptr mut out: [u8], out_cap: u64) -> bool = "vx_open_file_dialog"
     fn system_light_theme() -> i32 = "vx_system_light_theme"
     fn take_dropped_path(handle: u64, @ptr mut out: [u8], out_cap: u64) -> bool = "vx_take_dropped_path"
+    // Background GitHub Releases updater (WinHTTP + SHA-256 verification).
+    fn update_check(repo: std.ffi.CStr, current_ver: std.ffi.CStr, silent_errors: bool) -> bool = "vx_update_check"
+    fn update_install() -> bool = "vx_update_install"
+    fn update_poll(@ptr mut ver_out: [u8], ver_cap: u64, @ptr mut err_out: [u8], err_cap: u64, @ptr mut progress_out: [u32]) -> u32 = "vx_update_poll"
 }
