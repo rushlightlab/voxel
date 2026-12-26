@@ -78,12 +78,18 @@ jobs:
           if (-not $clang) { throw "clang.exe not found on runner PATH" }
           Add-Content -Path $env:GITHUB_ENV -Value "BLOOD_CC=$($clang.Source)"
 
-      - name: Check, lint & test
+      - name: Fetch, check, lint & test
         run: |
+          blood pkg fetch
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           blood load .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           blood check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           blood lint nbt anvil mcdata mesh gpu app bedrock tools/scan tools/bedscan
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           blood test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build Windows installer & portable zip
         run: pwsh -NoProfile -File tools\package.ps1 -Version $env:RELEASE_VERSION

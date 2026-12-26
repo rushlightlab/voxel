@@ -30,7 +30,8 @@ If you keep a git-ignored `.toolchain/env.ps1` helper locally, `tools/build.ps1`
 ## Build, Lint & Test
 
 ```powershell
-blood load .                                                              # resolve packages (first run / after lock changes)
+blood pkg fetch                                                           # download pinned Blood packages (fresh checkout)
+blood load .                                                              # resolve packages into the local store
 blood check                                                               # type & borrow check all packages
 blood lint nbt anvil mcdata mesh gpu app bedrock tools/scan tools/bedscan # static lint (0 findings)
 blood test                                                                # run workspace test suite

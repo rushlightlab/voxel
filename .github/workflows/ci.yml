@@ -77,8 +77,12 @@ jobs:
           blood --version
           & $env:BLOOD_CC --version | Select-Object -First 1
 
-      - name: Load workspace packages
-        run: blood load .
+      - name: Fetch & load workspace packages
+        run: |
+          blood pkg fetch
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          blood load .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Type & borrow check
         run: blood check
