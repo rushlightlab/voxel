@@ -60,3 +60,22 @@ if ($ok) {
 $end = [VxRes]::EndUpdateResource($h, -not $ok)
 if (-not $ok -or -not $end) { throw "UpdateResource/EndUpdateResource failed: $([System.Runtime.InteropServices.Marshal]::GetLastWin32Error())" }
 "stamped $count icon entries into $Exe"
+
+# Switch PE subsystem from Console (3) to Windows GUI (2) so launching voxel.exe from
+# Start Menu / Explorer / Desktop does not open a command prompt window behind the app.
+$editbin = Get-Command editbin.exe -ErrorAction SilentlyContinue
+if ($editbin) {
+    & $editbin.Source /NOLOGO /SUBSYSTEM:WINDOWS $Exe
+    if ($LASTEXITCODE -ne 0) { throw "editbin /SUBSYSTEM:WINDOWS failed (exit $LASTEXITCODE)" }
+    "set PE subsystem to WINDOWS (GUI) via editbin"
+} else {
+    $pe = [System.IO.File]::ReadAllBytes($Exe)
+    $peOff = [BitConverter]::ToInt32($pe, 0x3C)
+    $magic = [BitConverter]::ToUInt16($pe, $peOff + 24)
+    if ($magic -ne 0x20B) { throw "unexpected PE magic: 0x$($magic.ToString('X'))" }
+    # PE32+ OptionalHeader.Subsystem is at offset 68 (0x44) from start of OptionalHeader.
+    $pe[$peOff + 24 + 68] = 2
+    $pe[$peOff + 24 + 69] = 0
+    [System.IO.File]::WriteAllBytes($Exe, $pe)
+    "set PE subsystem to WINDOWS (GUI)"
+}

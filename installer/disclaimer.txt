@@ -1,0 +1,13 @@
+VOXEL — LEGAL NOTICE & DISCLAIMER
+
+NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.
+
+- Voxel does not include or redistribute any Minecraft game assets (textures, block models,
+  sounds, or worlds). Assets are read locally at runtime from your own Minecraft installation
+  or a resource pack you select.
+- Worlds are opened strictly read-only. Voxel does not modify your saves, does not collect
+  telemetry, and makes no network connections.
+- "Minecraft" is a trademark of Mojang Synergies AB.
+
+Voxel is open-source software licensed under the MIT License. See LICENSE and
+THIRD_PARTY_NOTICES.md in the installation folder for full license and attribution details.
