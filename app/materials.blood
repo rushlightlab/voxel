@@ -526,12 +526,11 @@ priv fn decode_material_rules(text: str) -> Vec<MaterialRule> {
     rules
 }
 
-/// `%LOCALAPPDATA%\Voxel\materials.json`, or "" when LOCALAPPDATA is not set.
+/// `<app_data_dir>\materials.json`, or "" when the data directory is unavailable.
 pub fn material_file_path() -> str needs { std.sys.Env } {
-    match std.sys.Env.var("LOCALAPPDATA") {
-        .Some(p) => "${p}\\Voxel\\materials.json",
-        .None => "",
-    }
+    let dir: str = app_data_dir()
+    if dir.len() == 0u64 { return "" }
+    "${dir}\\materials.json"
 }
 
 /// Loads rules from `path` and reports whether an existing file was corrupt (`corrupt == true`).
@@ -1041,6 +1040,54 @@ pub struct MatPickHit {
     pub y: i32,
     pub z: i32,
     pub state_id: u32,
+    /// Exact world-space ray/surface intersection point (block cell entry for full cubes, the
+    /// nearest baked quad hit for shaped blocks) and unit normal facing the ray origin.
+    pub px: f32,
+    pub py: f32,
+    pub pz: f32,
+    pub nx: f32,
+    pub ny: f32,
+    pub nz: f32,
+}
+
+/// Entry-face normal for a cell entered along `axis` (1=x, 2=y, 3=z) with `sign` = step dir;
+/// axis 0 means the ray started inside the cell (normal faces the camera).
+priv fn dda_entry_normal(axis: i32, sign: i32, d: [f32; 3]) -> [f32; 3] {
+    if axis == 1i32 { return [-sign.to_f32(), 0.0f32, 0.0f32] }
+    if axis == 2i32 { return [0.0f32, -sign.to_f32(), 0.0f32] }
+    if axis == 3i32 { return [0.0f32, 0.0f32, -sign.to_f32()] }
+    [-d[0u64], -d[1u64], -d[2u64]]
+}
+
+/// Möller–Trumbore ray/triangle intersection (two-sided); returns the positive hit distance.
+priv fn ray_tri_t(
+    o: [f32; 3], d: [f32; 3], ax: f32, ay: f32, az: f32, bx: f32, by: f32, bz: f32,
+    cx: f32, cy: f32, cz: f32,
+) -> Option<f32> {
+    let e1x: f32 = bx - ax
+    let e1y: f32 = by - ay
+    let e1z: f32 = bz - az
+    let e2x: f32 = cx - ax
+    let e2y: f32 = cy - ay
+    let e2z: f32 = cz - az
+    let px: f32 = d[1u64] * e2z - d[2u64] * e2y
+    let py: f32 = d[2u64] * e2x - d[0u64] * e2z
+    let pz: f32 = d[0u64] * e2y - d[1u64] * e2x
+    let det: f32 = e1x * px + e1y * py + e1z * pz
+    if det > -1.0e-7f32 && det < 1.0e-7f32 { return Option.None }
+    let inv: f32 = 1.0f32 / det
+    let tx: f32 = o[0u64] - ax
+    let ty: f32 = o[1u64] - ay
+    let tz: f32 = o[2u64] - az
+    let u: f32 = (tx * px + ty * py + tz * pz) * inv
+    if u < -1.0e-5f32 || u > 1.0f32 + 1.0e-5f32 { return Option.None }
+    let qx: f32 = ty * e1z - tz * e1y
+    let qy: f32 = tz * e1x - tx * e1z
+    let qz: f32 = tx * e1y - ty * e1x
+    let v: f32 = (d[0u64] * qx + d[1u64] * qy + d[2u64] * qz) * inv
+    if v < -1.0e-5f32 || u + v > 1.0f32 + 1.0e-5f32 { return Option.None }
+    let t: f32 = (e2x * qx + e2y * qy + e2z * qz) * inv
+    if t > 1.0e-4f32 { Option.Some(t) } else { Option.None }
 }
 
 priv fn mat_floor_f32(v: f32) -> i32 {
@@ -1052,7 +1099,7 @@ priv fn mat_floor_f32(v: f32) -> i32 {
 /// internally, need not be unit) up to `max_dist` blocks and returns the first block whose
 /// state exists, is not air, and lies inside `clip` (when active). Uses `ChunkSet.state_at` +
 /// registry names; missing chunks read as empty. Pure (unit-tested with a synthetic chunk set).
-pub fn raycast_blocks_clip(
+priv fn raycast_blocks_clip(
     set: mesh.ChunkSet, registry: mcdata.BlockStateRegistry,
     origin: [f32; 3], dir: [f32; 3], max_dist: f32, clip: ClipRegion,
 ) -> Option<MatPickHit> {
@@ -1089,6 +1136,8 @@ pub fn raycast_blocks_clip(
     } else { inf }
     let t: f32 = 0.0f32
     let i: u64 = 0u64
+    let enter_axis: i32 = 0i32
+    let enter_sign: i32 = 0i32
     while t <= max_dist && i < 2048u64 {
         if !clip_on || clip_contains(clip, x, y, z) {
             match set.state_at(x, y, z) {
@@ -1096,7 +1145,12 @@ pub fn raycast_blocks_clip(
                     match registry.get_view(sid) {
                         .Some(st) => {
                             if !mesh.name_is_air(st.name) {
-                                return Option.Some(MatPickHit { x: x, y: y, z: z, state_id: sid })
+                                let n = dda_entry_normal(enter_axis, enter_sign, d)
+                                return Option.Some(MatPickHit {
+                                    x: x, y: y, z: z, state_id: sid,
+                                    px: ox + d[0u64] * t, py: oy + d[1u64] * t, pz: oz + d[2u64] * t,
+                                    nx: n[0u64], ny: n[1u64], nz: n[2u64],
+                                })
                             }
                         },
                         .None => {}
@@ -1109,18 +1163,199 @@ pub fn raycast_blocks_clip(
             x += step_x
             t = tmx
             tmx += tdx
+            enter_axis = 1i32
+            enter_sign = step_x
         } else if tmy <= tmz {
             y += step_y
             t = tmy
             tmy += tdy
+            enter_axis = 2i32
+            enter_sign = step_y
         } else {
             z += step_z
             t = tmz
             tmz += tdz
+            enter_axis = 3i32
+            enter_sign = step_z
         }
         i += 1u64
     }
     Option.None
+}
+
+/// Shape-aware voxel DDA pick: full-cube states hit at the block cell boundary; non-full states
+/// (fences, walls, panes, slabs, stairs, lanterns, snow layers, plants, ...) are tested against
+/// their baked model quads so rays pass through the empty part of their cell and hit the visible
+/// geometry where the cursor actually aims. Full-cube/missing-entry fallbacks keep the coarse
+/// cell behaviour. Returns the exact hit point + face normal.
+pub fn raycast_blocks_shape_clip(
+    set: mesh.ChunkSet, registry: mcdata.BlockStateRegistry, table: mesh.MeshTable,
+    origin: [f32; 3], dir: [f32; 3], max_dist: f32, clip: ClipRegion,
+) -> Option<MatPickHit> {
+    let d = vec3_norm(dir)
+    if d[0u64] == 0.0f32 && d[1u64] == 0.0f32 && d[2u64] == 0.0f32 { return Option.None }
+    let clip_on: bool = clip_active(clip)
+    let ox: f32 = origin[0u64]
+    let oy: f32 = origin[1u64]
+    let oz: f32 = origin[2u64]
+    let x: i32 = mat_floor_f32(ox)
+    let y: i32 = mat_floor_f32(oy)
+    let z: i32 = mat_floor_f32(oz)
+    let step_x: i32 = if d[0u64] > 0.0f32 { 1i32 } else if d[0u64] < 0.0f32 { -1i32 } else { 0i32 }
+    let step_y: i32 = if d[1u64] > 0.0f32 { 1i32 } else if d[1u64] < 0.0f32 { -1i32 } else { 0i32 }
+    let step_z: i32 = if d[2u64] > 0.0f32 { 1i32 } else if d[2u64] < 0.0f32 { -1i32 } else { 0i32 }
+    let inf: f32 = 1.0e30f32
+    let tdx: f32 = if d[0u64] != 0.0f32 { 1.0f32 / (if d[0u64] < 0.0f32 { -d[0u64] } else { d[0u64] }) } else { inf }
+    let tdy: f32 = if d[1u64] != 0.0f32 { 1.0f32 / (if d[1u64] < 0.0f32 { -d[1u64] } else { d[1u64] }) } else { inf }
+    let tdz: f32 = if d[2u64] != 0.0f32 { 1.0f32 / (if d[2u64] < 0.0f32 { -d[2u64] } else { d[2u64] }) } else { inf }
+    let tmx: f32 = if d[0u64] > 0.0f32 {
+        ((x + 1i32).to_f32() - ox) * tdx
+    } else if d[0u64] < 0.0f32 {
+        (ox - x.to_f32()) * tdx
+    } else { inf }
+    let tmy: f32 = if d[1u64] > 0.0f32 {
+        ((y + 1i32).to_f32() - oy) * tdy
+    } else if d[1u64] < 0.0f32 {
+        (oy - y.to_f32()) * tdy
+    } else { inf }
+    let tmz: f32 = if d[2u64] > 0.0f32 {
+        ((z + 1i32).to_f32() - oz) * tdz
+    } else if d[2u64] < 0.0f32 {
+        (oz - z.to_f32()) * tdz
+    } else { inf }
+    let t: f32 = 0.0f32
+    let i: u64 = 0u64
+    let enter_axis: i32 = 0i32
+    let enter_sign: i32 = 0i32
+    while t <= max_dist && i < 2048u64 {
+        if !clip_on || clip_contains(clip, x, y, z) {
+            match set.state_at(x, y, z) {
+                .Some(sid) => {
+                    match registry.get_view(sid) {
+                        .Some(st) => {
+                            if !mesh.name_is_air(st.name) {
+                                let cube_hit: bool = true
+                                match table.entry_view(sid) {
+                                    .Some(e) => {
+                                        if !e.full_cube {
+                                            if e.quads.len() == 0u64 {
+                                                cube_hit = false // invisible/empty model: pass through
+                                            } else {
+                                                cube_hit = false
+                                                let bx: f32 = x.to_f32()
+                                                let by: f32 = y.to_f32()
+                                                let bz: f32 = z.to_f32()
+                                                let qs = e.quads.view_of()
+                                                let best_t: f32 = 1.0e30f32
+                                                let best_q: i64 = -1i64
+                                                let qi: u64 = 0u64
+                                                while qi < qs.len() {
+                                                    let q = qs[qi]
+                                                    let p0x: f32 = bx + q.positions[0u64]
+                                                    let p0y: f32 = by + q.positions[1u64]
+                                                    let p0z: f32 = bz + q.positions[2u64]
+                                                    let p1x: f32 = bx + q.positions[3u64]
+                                                    let p1y: f32 = by + q.positions[4u64]
+                                                    let p1z: f32 = bz + q.positions[5u64]
+                                                    let p2x: f32 = bx + q.positions[6u64]
+                                                    let p2y: f32 = by + q.positions[7u64]
+                                                    let p2z: f32 = bz + q.positions[8u64]
+                                                    let p3x: f32 = bx + q.positions[9u64]
+                                                    let p3y: f32 = by + q.positions[10u64]
+                                                    let p3z: f32 = bz + q.positions[11u64]
+                                                    match ray_tri_t(origin, d, p0x, p0y, p0z, p1x, p1y, p1z, p2x, p2y, p2z) {
+                                                        .Some(ht) => {
+                                                            if ht < best_t { best_t = ht; best_q = qi.to_i64() }
+                                                        },
+                                                        .None => {}
+                                                    }
+                                                    match ray_tri_t(origin, d, p0x, p0y, p0z, p2x, p2y, p2z, p3x, p3y, p3z) {
+                                                        .Some(ht) => {
+                                                            if ht < best_t { best_t = ht; best_q = qi.to_i64() }
+                                                        },
+                                                        .None => {}
+                                                    }
+                                                    qi += 1u64
+                                                }
+                                                if best_q >= 0i64 && best_t <= max_dist {
+                                                    let q = qs[best_q.to_u64()]
+                                                    let nx: f32 = q.normal[0u64]
+                                                    let ny: f32 = q.normal[1u64]
+                                                    let nz: f32 = q.normal[2u64]
+                                                    let nl: f32 = std.f32.sqrt(nx * nx + ny * ny + nz * nz)
+                                                    if nl > 1.0e-5f32 {
+                                                        nx = nx / nl
+                                                        ny = ny / nl
+                                                        nz = nz / nl
+                                                    } else {
+                                                        nx = -d[0u64]
+                                                        ny = -d[1u64]
+                                                        nz = -d[2u64]
+                                                    }
+                                                    if nx * d[0u64] + ny * d[1u64] + nz * d[2u64] > 0.0f32 {
+                                                        nx = -nx
+                                                        ny = -ny
+                                                        nz = -nz
+                                                    }
+                                                    return Option.Some(MatPickHit {
+                                                        x: x, y: y, z: z, state_id: sid,
+                                                        px: ox + d[0u64] * best_t,
+                                                        py: oy + d[1u64] * best_t,
+                                                        pz: oz + d[2u64] * best_t,
+                                                        nx: nx, ny: ny, nz: nz,
+                                                    })
+                                                }
+                                            }
+                                        }
+                                    },
+                                    .None => {}
+                                }
+                                if cube_hit {
+                                    let n = dda_entry_normal(enter_axis, enter_sign, d)
+                                    return Option.Some(MatPickHit {
+                                        x: x, y: y, z: z, state_id: sid,
+                                        px: ox + d[0u64] * t, py: oy + d[1u64] * t, pz: oz + d[2u64] * t,
+                                        nx: n[0u64], ny: n[1u64], nz: n[2u64],
+                                    })
+                                }
+                            }
+                        },
+                        .None => {}
+                    }
+                },
+                .None => {}
+            }
+        }
+        if tmx <= tmy && tmx <= tmz {
+            x += step_x
+            t = tmx
+            tmx += tdx
+            enter_axis = 1i32
+            enter_sign = step_x
+        } else if tmy <= tmz {
+            y += step_y
+            t = tmy
+            tmy += tdy
+            enter_axis = 2i32
+            enter_sign = step_y
+        } else {
+            z += step_z
+            t = tmz
+            tmz += tdz
+            enter_axis = 3i32
+            enter_sign = step_z
+        }
+        i += 1u64
+    }
+    Option.None
+}
+
+/// Unclipped shape-aware DDA pick (equivalent to `raycast_blocks_shape_clip(..., off)`).
+priv fn raycast_blocks_shape(
+    set: mesh.ChunkSet, registry: mcdata.BlockStateRegistry, table: mesh.MeshTable,
+    origin: [f32; 3], dir: [f32; 3], max_dist: f32,
+) -> Option<MatPickHit> {
+    raycast_blocks_shape_clip(set, registry, table, origin, dir, max_dist, ClipRegion.off())
 }
 
 /// Unclipped voxel DDA raycast (equivalent to `raycast_blocks_clip(..., ClipRegion.off())`).
@@ -1742,11 +1977,12 @@ pub fn mat_scope_button_active(q: QuickState, kind: u32) -> bool {
     q.mat_scope is .Box
 }
 
-/// Static pick-mode hint shown in the Materials tab and as the arm toast.
+/// Static pick-mode hint shown in the Materials tab and as the arm toast. Kept short enough
+/// (<= 52 ASCII glyphs) to fit one line of the 296 px Studio panel at 12 px.
 pub fn mat_pick_hint(mode: u32) -> str {
-    if mode == MAT_PICK_BLOCK { return "Pick block: click a block in the viewport (Esc cancels)" }
+    if mode == MAT_PICK_BLOCK { return "Pick block: click a block · Esc cancels" }
     if mode == MAT_PICK_SINGLE { return "Single: click a block in the viewport (Esc cancels)" }
-    if mode == MAT_PICK_CONNECTED { return "Connected: click a block to flood-fill its type (Esc cancels)" }
+    if mode == MAT_PICK_CONNECTED { return "Connected: click a block to flood-fill (Esc cancels)" }
     if mode == MAT_PICK_BOX_A { return "Box: click corner A in the viewport (Esc cancels)" }
     if mode == MAT_PICK_BOX_B { return "Box: click corner B in the viewport (Esc cancels)" }
     "Pick a scope above, then click a block in the scene"
@@ -1886,8 +2122,8 @@ pub fn mat_slider_reset(mut q: QuickState, id: u32) {
 /// Returns true when the rules changed (caller remeshes). Picking a block for `MAT_PICK_BLOCK`
 /// (or box corner A) returns false.
 pub fn apply_material_pick_clip(
-    mut q: QuickState, set: mesh.ChunkSet, registry: mcdata.BlockStateRegistry, w: f32, h: f32,
-    clip: ClipRegion,
+    mut q: QuickState, set: mesh.ChunkSet, registry: mcdata.BlockStateRegistry,
+    table: mesh.MeshTable, w: f32, h: f32, clip: ClipRegion,
 ) -> bool {
     let mode: u32 = q.mat_pick_mode
     if mode == MAT_PICK_NONE { return false }
@@ -1895,7 +2131,7 @@ pub fn apply_material_pick_clip(
         q.camera_mode, q.pivot, q.azimuth, q.elevation_deg, q.distance, q.fly_pos, q.fly_yaw,
         q.fly_pitch, q.iso_size, q.fov_deg, w, h, q.mat_pick_mx, q.mat_pick_my,
     )
-    let hit = match raycast_blocks_clip(set, registry, origin, dir, 512.0f32, clip) {
+    let hit = match raycast_blocks_shape_clip(set, registry, table, origin, dir, 512.0f32, clip) {
         .Some(hv) => hv,
         .None => {
             q.show_toast("No block under the cursor — try again (Esc cancels)", false, 2.5f32)
@@ -2006,8 +2242,9 @@ pub fn apply_material_pick_clip(
 
 /// Processes a pending viewport pick using `q.clip_region()` as the active diorama clip.
 priv fn apply_material_pick(
-    mut q: QuickState, set: mesh.ChunkSet, registry: mcdata.BlockStateRegistry, w: f32, h: f32,
+    mut q: QuickState, set: mesh.ChunkSet, registry: mcdata.BlockStateRegistry,
+    table: mesh.MeshTable, w: f32, h: f32,
 ) -> bool {
     let clip: ClipRegion = q.clip_region()
-    apply_material_pick_clip(mut q, set, registry, w, h, clip)
+    apply_material_pick_clip(mut q, set, registry, table, w, h, clip)
 }

@@ -1,0 +1,13 @@
+{
+  "name": "voxel-icons",
+  "private": true,
+  "type": "module",
+  "description": "Regenerates gpu/native/voxel_icons.inc from the curated Lucide icon subset.",
+  "scripts": {
+    "gen": "node gen_icons.mjs"
+  },
+  "dependencies": {
+    "@resvg/resvg-js": "^2.6.2",
+    "lucide-static": "^1.96.0"
+  }
+}

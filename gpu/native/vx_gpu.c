@@ -8447,6 +8447,13 @@ uint64_t vx_text_measure_n(uint64_t handle, const char *text_utf8, size_t text_l
     return vx_text_measure_line_n(a->text, text_utf8, text_len, size_px, weight);
 }
 
+uint32_t vx_icon_emit(uint64_t handle, float x, float y, float size_px, uint32_t icon_id,
+                      uint32_t rgba, VxUiVertex *out, uint32_t cap) {
+    VxApp *a = app_from_handle(handle);
+    if (!a || !a->text) return 0u;
+    return vx_text_icon_emit(x, y, size_px, icon_id, rgba, out, cap);
+}
+
 bool vx_set_mouse_capture(uint64_t handle, bool on) {
     VxApp *a = app_from_handle(handle);
     if (!a) return false;

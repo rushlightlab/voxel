@@ -400,7 +400,7 @@ pub fn decode_named_shots(text: str) -> Vec<NamedShot> {
 }
 
 /// Resolved shots.json path: env `VOXEL_SHOTS_PATH` when set and non-empty, else
-/// `%LOCALAPPDATA%\Voxel\shots.json`, else "" when neither is available.
+/// `<app_data_dir>\shots.json`, else "" when neither is available.
 pub fn shots_file_path() -> str needs { std.sys.Env } {
     match std.sys.Env.var("VOXEL_SHOTS_PATH") {
         .Some(p) => {
@@ -408,12 +408,8 @@ pub fn shots_file_path() -> str needs { std.sys.Env } {
         },
         .None => {},
     }
-    match std.sys.Env.var("LOCALAPPDATA") {
-        .Some(p) => {
-            if p.len() > 0u64 { return "${p}\\Voxel\\shots.json" }
-        },
-        .None => {},
-    }
+    let dir: str = app_data_dir()
+    if dir.len() > 0u64 { return "${dir}\\shots.json" }
     ""
 }
 

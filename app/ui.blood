@@ -169,6 +169,116 @@ pub fn ui_text_right_mid(
     app.batch_text(mut b, x_right - tw, cy - th * 0.5f32, text, size_px, weight, color)
 }
 
+/// Returns `text` itself when it fits in `max_w` px and the UI batch glyph cap, otherwise its
+/// longest code-point-safe prefix plus a trailing "…" that fits both. Never splits UTF-8;
+/// returns an empty string when even the ellipsis is wider than `max_w`.
+pub fn ui_text_fit(app: gpu.App, text: str, size_px: f32, weight: u32, max_w: f32) -> str
+    needs { std.mem.Arena, gpu.Vx }
+{
+    if text.len() == 0u64 { return text.clone() }
+    if max_w <= 0.0f32 { return "" }
+    let bytes: [u8] = text
+    let cps: u64 = 0u64
+    let i: u64 = 0u64
+    while i < bytes.len {
+        if (bytes[i] & 0xC0u8) != 0x80u8 { cps += 1u64 }
+        i += 1u64
+    }
+    let max_glyphs: u64 = gpu.TEXT_CALL_MAX_GLYPHS
+    if cps <= max_glyphs {
+        let (tw, _) = app.text_size(text, size_px, weight)
+        if tw <= max_w { return text.clone() }
+    }
+    let (ew, _) = app.text_size("…", size_px, weight)
+    if ew > max_w { return "" }
+    // Reserve one glyph slot for the ellipsis so `batch_text` never drops it at its 64-glyph cap.
+    let cap: u64 = if max_glyphs > 1u64 { max_glyphs - 1u64 } else { 0u64 }
+    let cut: u64 = bytes.len
+    let remain: u64 = cps
+    while cut > 0u64 {
+        cut -= 1u64
+        while cut > 0u64 && (bytes[cut] & 0xC0u8) == 0x80u8 { cut -= 1u64 }
+        remain -= 1u64
+        if remain > cap { continue }
+        let cand: str = "${text[0u64..cut]}…"
+        let (cw, _) = app.text_size(cand, size_px, weight)
+        if cw <= max_w { return cand }
+    }
+    "…"
+}
+
+/// Left-aligned single line, vertically centered at `cy`, ellipsized to `max_w` px when too wide.
+pub fn ui_text_fit_left(
+    app: gpu.App, mut b: gpu.UiBatch, x: f32, cy: f32, max_w: f32, text: str, size_px: f32, weight: u32,
+    color: u32,
+) needs { std.mem.Arena, gpu.Vx } {
+    let shown: str = ui_text_fit(app, text, size_px, weight, max_w)
+    ui_text_left_mid(app, mut b, x, cy, shown, size_px, weight, color)
+}
+
+/// Right-aligned single line, vertically centered at `cy`, ending at `x_right` and ellipsized to
+/// `max_w` px when too wide.
+pub fn ui_text_fit_right(
+    app: gpu.App, mut b: gpu.UiBatch, x_right: f32, cy: f32, max_w: f32, text: str, size_px: f32, weight: u32,
+    color: u32,
+) needs { std.mem.Arena, gpu.Vx } {
+    let shown: str = ui_text_fit(app, text, size_px, weight, max_w)
+    ui_text_right_mid(app, mut b, x_right, cy, shown, size_px, weight, color)
+}
+
+/// Centered single line inside `[x, y, w, h]`, ellipsized to `w` px when too wide.
+pub fn ui_text_fit_centered(
+    app: gpu.App, mut b: gpu.UiBatch, x: f32, y: f32, w: f32, h: f32, text: str, size_px: f32, weight: u32,
+    color: u32,
+) needs { std.mem.Arena, gpu.Vx } {
+    let shown: str = ui_text_fit(app, text, size_px, weight, w)
+    ui_text_centered(app, mut b, x, y, w, h, shown, size_px, weight, color)
+}
+
+// ---------------------------------------------------------------------------
+// Built-in icons (Lucide masks baked into the shared UI atlas; see tools/icons/gen_icons.mjs)
+// ---------------------------------------------------------------------------
+
+pub const ICON_WORLD: u32 = 0u32
+pub const ICON_LOOK: u32 = 1u32
+pub const ICON_CAMERA: u32 = 2u32
+pub const ICON_FINISHING: u32 = 3u32
+pub const ICON_OVERLAY: u32 = 4u32
+pub const ICON_RENDER: u32 = 5u32
+pub const ICON_SETTINGS: u32 = 6u32
+pub const ICON_MATERIALS: u32 = 7u32
+pub const ICON_GALLERY: u32 = 8u32
+pub const ICON_PANEL_CLOSE: u32 = 9u32
+pub const ICON_PANEL_OPEN: u32 = 10u32
+pub const ICON_CHEVRON_DOWN: u32 = 11u32
+pub const ICON_CHEVRON_RIGHT: u32 = 12u32
+pub const ICON_CHEVRON_LEFT: u32 = 13u32
+pub const ICON_X: u32 = 14u32
+pub const ICON_MAXIMIZE: u32 = 15u32
+/// Number of generated icons (keep in sync with gpu/native/voxel_icons.inc).
+pub const ICON_COUNT: u32 = 16u32
+
+/// Draws icon `icon` (ICON_*) at top-left `(x, y)` with edge `size` px in `color`.
+pub fn ui_icon(
+    app: gpu.App, mut b: gpu.UiBatch, x: f32, y: f32, size: f32, icon: u32, color: u32,
+) needs { gpu.Vx } {
+    app.batch_icon(mut b, x, y, size, icon, color)
+}
+
+/// Draws icon `icon` centered at `(cx, cy)` with edge `size` px.
+pub fn ui_icon_centered(
+    app: gpu.App, mut b: gpu.UiBatch, cx: f32, cy: f32, size: f32, icon: u32, color: u32,
+) needs { gpu.Vx } {
+    app.batch_icon(mut b, cx - size * 0.5f32, cy - size * 0.5f32, size, icon, color)
+}
+
+/// Draws icon `icon` centered inside `r` with edge `size` px.
+pub fn ui_icon_in_rect(
+    app: gpu.App, mut b: gpu.UiBatch, r: Rect, size: f32, icon: u32, color: u32,
+) needs { gpu.Vx } {
+    app.batch_icon(mut b, r.x + (r.w - size) * 0.5f32, r.y + (r.h - size) * 0.5f32, size, icon, color)
+}
+
 // ---------------------------------------------------------------------------
 // Widgets
 // ---------------------------------------------------------------------------

@@ -1,0 +1,713 @@
+/// `app.gallery`: Studio → Gallery render viewer. Lists rendered images in the output folder
+/// (PNG/JPEG/WebP, newest first), shows a large inline preview over the canvas on the Gallery
+/// tab and an optional full-screen lightbox viewer (arrow keys / wheel / Prev-Next browse, Esc /
+/// × / click-outside closes). Previews decode with `image.decode`, downscale to
+/// `GALLERY_PREVIEW_MAX` and upload through the shared UI image slot (`App.set_ui_image`); the
+/// minimap marks itself dirty so it re-uploads its map after the gallery borrowed the slot.
+namespace app
+
+/// Studio tab index of the Gallery page (0-based, after Materials).
+pub const GALLERY_TAB: u64 = 8u64;
+/// Most gallery rows listed (keeps the Studio row budget under `STUDIO_MAX_ROWS`).
+pub const GALLERY_MAX_ENTRIES: u64 = 120u64;
+/// Longest preview edge uploaded for the viewer (<= 2048 UI image limit; sharp for 4K stills).
+pub const GALLERY_PREVIEW_MAX: u32 = 1600u32;
+
+/// One rendered image found in the output folder (preformatted strings, no per-frame work).
+@derive(Eq, Show)
+pub struct GalleryEntry {
+    pub name: str,
+    pub path: str,
+    /// Shortened display name for sidebar rows / captions (trimmed to fit a panel row).
+    pub label: str,
+    /// "PNG · 10.4 MB · 2026-12-25 20:20" summary line.
+    pub meta: str,
+    /// Editable note/title metadata (from gallery.json) and its pre-shortened row copy.
+    pub note: str,
+    pub note_short: str,
+    pub len: u64,
+    /// Modification time in Unix nanoseconds (sort key, newest first).
+    pub modified: i64,
+}
+
+/// One note metadata record in gallery.json (`name` = image file name).
+@derive(std.Json, std.Eq, std.Show)
+pub struct GalleryNote {
+    pub name: str = "",
+    pub note: str = "",
+}
+
+/// gallery.json document: note/title metadata keyed by image file name.
+@derive(std.Json, std.Eq, std.Show)
+pub struct GalleryMetaFile {
+    pub version: u64 = 1u64,
+    pub notes: Vec<GalleryNote> = [],
+}
+
+/// File name stem without the last `.ext` ("a.b.png" -> "a.b").
+pub fn gallery_stem(name: str) -> str {
+    let bytes: [u8] = name
+    let dot: i64 = -1i64
+    let i: u64 = 0u64
+    while i < bytes.len {
+        if bytes[i] == 46u8 { dot = i.to_i64() }
+        i += 1u64
+    }
+    if dot <= 0i64 { return name.clone() }
+    name[0u64..dot.to_u64()].clone()
+}
+
+/// Last extension including the dot (".png"), or "" when none.
+pub fn gallery_ext_dot(name: str) -> str {
+    let bytes: [u8] = name
+    let dot: i64 = -1i64
+    let i: u64 = 0u64
+    while i < bytes.len {
+        if bytes[i] == 46u8 { dot = i.to_i64() }
+        i += 1u64
+    }
+    if dot < 0i64 || dot.to_u64() + 1u64 >= bytes.len { return "" }
+    name[dot.to_u64()..bytes.len].clone()
+}
+
+/// True when `stem` is a safe Windows file-name stem (non-empty, <= 72 bytes, no control chars
+/// or reserved characters `< > : " / \ | ? *`, no trailing space/dot).
+pub fn gallery_name_valid(stem: str) -> bool {
+    let b: [u8] = stem
+    if b.len == 0u64 || b.len > 72u64 { return false }
+    let i: u64 = 0u64
+    while i < b.len {
+        let c: u8 = b[i]
+        if c < 32u8 || c == 60u8 || c == 62u8 || c == 58u8 || c == 34u8 || c == 47u8
+            || c == 92u8 || c == 124u8 || c == 63u8 || c == 42u8 {
+            return false
+        }
+        i += 1u64
+    }
+    let last: u8 = b[b.len - 1u64]
+    if last == 32u8 || last == 46u8 { return false }
+    if stem == "." || stem == ".." { return false }
+    true
+}
+
+/// Decoded, downscaled preview ready for `App.set_ui_image`.
+pub struct GalleryPreview {
+    pub w: u32,
+    pub h: u32,
+    pub orig_w: u32,
+    pub orig_h: u32,
+    pub rgba: Vec<u8>,
+}
+
+pub fn gallery_ext_ok(name: str) -> bool {
+    let low: str = std.text.lower(name)
+    low.ends_with(".png") || low.ends_with(".jpg") || low.ends_with(".jpeg") || low.ends_with(".webp")
+}
+
+pub fn gallery_ext_label(name: str) -> str {
+    let low: str = std.text.lower(name)
+    if low.ends_with(".png") { return "PNG" }
+    if low.ends_with(".jpg") || low.ends_with(".jpeg") { return "JPEG" }
+    if low.ends_with(".webp") { return "WebP" }
+    "Image"
+}
+
+/// Compact human file size ("412 B", "4.1 KB", "10.4 MB").
+pub fn gallery_format_bytes(n: u64) -> str {
+    if n < 1024u64 {
+        return "${n} B"
+    }
+    if n < 1024u64 * 1024u64 {
+        let s: str = ""
+        std.text.push_f32(mut s, n.to_f32() / 1024.0f32, 1u8)
+        return "${s} KB"
+    }
+    let mb: f32 = n.to_f32() / (1024.0f32 * 1024.0f32)
+    let s: str = ""
+    if mb >= 100.0f32 {
+        std.text.push_f32(mut s, mb, 0u8)
+    } else {
+        std.text.push_f32(mut s, mb, 1u8)
+    }
+    "${s} MB"
+}
+
+/// Local wall-clock label ("2026-12-25 20:20") for a file modification time (UTC fallback).
+pub fn gallery_time_label(t: std.time.Timestamp) -> str needs { std.sys.Clock } {
+    let dt = std.time.local(t) catch {
+        std.sys.IoError { .. } => std.time.utc(t),
+    }
+    std.time.format_civil(dt, "%Y-%m-%d %H:%M")
+}
+
+/// Re-scans `dir` for rendered images (newest first), keeping the current selection by path when
+/// it still exists (else selecting the newest). Resets the preview state and requests a decode
+/// of the selected image. Never fails: a missing/unreadable folder yields an empty list.
+pub fn gallery_rescan(mut q: QuickState, dir: str) needs { std.sys.Fs, std.sys.Clock } {
+    let keep_path: str = if q.gallery_sel >= 0i64 && q.gallery_sel.to_u64() < q.gallery_entries.len() {
+        q.gallery_entries.view_of()[q.gallery_sel.to_u64()].path.clone()
+    } else { "" }
+    let found: Vec<GalleryEntry> = Vec.new<GalleryEntry>()
+    let listing = std.sys.Fs.list(dir) catch {
+        std.sys.IoError { .. } => Vec.new<std.sys.DirEntry>(),
+    }
+    let ev = listing.view_of()
+    let i: u64 = 0u64
+    while i < ev.len() {
+        let e = ev[i]
+        i += 1u64
+        if e.kind is .File && gallery_ext_ok(e.name) {
+            let path: str = std.path.join(dir, e.name)
+            let st = std.sys.Fs.stat(path) catch {
+                std.sys.IoError { .. } => { continue },
+            }
+            if st.kind is .File {
+                let ext: str = gallery_ext_label(e.name)
+                let sz: str = gallery_format_bytes(st.len)
+                let when: str = gallery_time_label(st.modified)
+                let note: str = q.gallery_notes.lookup(e.name.clone()) ?? ""
+                found.push(GalleryEntry {
+                    name: e.name.clone(),
+                    path: path,
+                    label: brief_text(e.name, 42u64),
+                    meta: "${ext} · ${sz} · ${when}",
+                    note: note.clone(),
+                    note_short: brief_text(note, 42u64),
+                    len: st.len,
+                    modified: st.modified.ns,
+                })
+            }
+        }
+    }
+    found.sort_by(|a: GalleryEntry, b: GalleryEntry| -> Ordering {
+        if a.modified > b.modified { Ordering.Less }
+        else if a.modified < b.modified { Ordering.Greater }
+        else if a.name < b.name { Ordering.Less }
+        else if a.name > b.name { Ordering.Greater }
+        else { Ordering.Equal }
+    })
+    let n: u64 = if found.len() < GALLERY_MAX_ENTRIES { found.len() } else { GALLERY_MAX_ENTRIES }
+    let entries: Vec<GalleryEntry> = Vec.with_capacity<GalleryEntry>(n)
+    let i2: u64 = 0u64
+    while i2 < n {
+        entries.push(found[i2].clone())
+        i2 += 1u64
+    }
+    let total: u64 = entries.len()
+    q.gallery_entries = entries
+    q.gallery_scanned = true
+    q.gallery_scan_txt = if total == 0u64 { "none" }
+        else if total == 1u64 { "1 image" }
+        else { "${total} images" }
+    let old_sel: i64 = q.gallery_sel
+    let sel: i64 = if total == 0u64 {
+        -1i64
+    } else {
+        // Prefer the previously selected path; when it is gone (deleted file) keep the same
+        // list position (clamped) so the next render is selected instead of jumping to the top.
+        let s: i64 = if old_sel >= 0i64 {
+            if old_sel >= total.to_i64() { total.to_i64() - 1i64 } else { old_sel }
+        } else { 0i64 }
+        if keep_path.len() > 0u64 {
+            let j: u64 = 0u64
+            while j < q.gallery_entries.len() {
+                if q.gallery_entries.view_of()[j].path == keep_path { s = j.to_i64(); break }
+                j += 1u64
+            }
+        }
+        s
+    }
+    q.gallery_sel = sel
+    q.gallery_preview_ok = false
+    q.gallery_uploaded_idx = -1i64
+    q.gallery_preview_w = 0u32
+    q.gallery_preview_h = 0u32
+    q.gallery_orig_w = 0u32
+    q.gallery_orig_h = 0u32
+    q.gallery_error = ""
+    q.gallery_load_requested = sel >= 0i64
+    gallery_refresh_fields(mut q)
+}
+
+/// Refreshes the cached inline edit fields (Name stem + Note) for the selected render and clears
+/// any pending delete confirmation. Called on selection / scan / edit changes only.
+pub fn gallery_refresh_fields(mut q: QuickState) {
+    q.gallery_confirm_delete = 0.0f32
+    if q.gallery_sel >= 0i64 && q.gallery_sel.to_u64() < q.gallery_entries.len() {
+        let e = q.gallery_entries.view_of()[q.gallery_sel.to_u64()]
+        q.gallery_name_text = gallery_stem(e.name)
+        q.gallery_name_disp = brief_text(q.gallery_name_text, 42u64)
+        let n: str = q.gallery_notes.lookup(e.name.clone()) ?? ""
+        q.gallery_note_text = n.clone()
+        q.gallery_note_disp = brief_text(n, 42u64)
+    } else {
+        q.gallery_name_text = ""
+        q.gallery_name_disp = ""
+        q.gallery_note_text = ""
+        q.gallery_note_disp = ""
+    }
+}
+
+/// Selects gallery entry `idx` (wraps: -1 -> last, len -> first), requesting a preview decode.
+pub fn gallery_select(mut q: QuickState, idx: i64) {
+    let n: i64 = q.gallery_entries.len().to_i64()
+    if n <= 0i64 {
+        q.gallery_sel = -1i64
+        return
+    }
+    let t: i64 = idx
+    let t: i64 = if t < 0i64 { n - 1i64 } else if t >= n { 0i64 } else { t }
+    if q.gallery_sel == t && (q.gallery_preview_ok || q.gallery_load_requested) { return }
+    q.gallery_sel = t
+    q.gallery_preview_ok = false
+    q.gallery_uploaded_idx = -1i64
+    q.gallery_error = ""
+    q.gallery_load_requested = true
+    gallery_refresh_fields(mut q)
+}
+
+/// Steps the selection by `delta` (usually -1 / +1, wrap-around) and loads its preview.
+pub fn gallery_step(mut q: QuickState, delta: i64) {
+    if q.gallery_entries.len() == 0u64 { return }
+    let cur: i64 = if q.gallery_sel < 0i64 { 0i64 } else { q.gallery_sel }
+    let n: i64 = q.gallery_entries.len().to_i64()
+    let next: i64 = ((cur + delta) % n + n) % n
+    gallery_select(mut q, next)
+}
+
+/// Opens the full-screen viewer on the current selection (loads its preview if needed).
+pub fn gallery_open_viewer(mut q: QuickState) {
+    if q.gallery_sel < 0i64 || q.gallery_sel.to_u64() >= q.gallery_entries.len() { return }
+    q.gallery_viewer = true
+    if !q.gallery_preview_ok { q.gallery_load_requested = true }
+}
+
+/// Fast box-area downscaler for >16 MP renders (e.g. 8K 7680x4320) where `image.resample`'s
+/// internal 25 MP source cap rejects the input. Averages all source pixels in each output cell.
+pub fn gallery_box_downscale(src: [u8], w0: u32, h0: u32, nw: u32, nh: u32) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(nw.to_u64() * nh.to_u64() * 4u64)
+    let w0u: u64 = w0.to_u64()
+    let h0u: u64 = h0.to_u64()
+    let nwu: u64 = nw.to_u64()
+    let nhu: u64 = nh.to_u64()
+    let oy: u64 = 0u64
+    while oy < nhu {
+        let y0: u64 = (oy * h0u) / nhu
+        let y1: u64 = ((oy + 1u64) * h0u) / nhu
+        if y1 <= y0 { y1 = y0 + 1u64 }
+        if y1 > h0u { y1 = h0u }
+        let ox: u64 = 0u64
+        while ox < nwu {
+            let x0: u64 = (ox * w0u) / nwu
+            let x1: u64 = ((ox + 1u64) * w0u) / nwu
+            if x1 <= x0 { x1 = x0 + 1u64 }
+            if x1 > w0u { x1 = w0u }
+            let sr: u64 = 0u64
+            let sg: u64 = 0u64
+            let sb: u64 = 0u64
+            let sa: u64 = 0u64
+            let cnt: u64 = 0u64
+            let sy: u64 = y0
+            while sy < y1 {
+                let row: u64 = sy * w0u * 4u64
+                let sx: u64 = x0
+                while sx < x1 {
+                    let off: u64 = row + sx * 4u64
+                    sr += src[off].to_u64()
+                    sg += src[off + 1u64].to_u64()
+                    sb += src[off + 2u64].to_u64()
+                    sa += src[off + 3u64].to_u64()
+                    cnt += 1u64
+                    sx += 1u64
+                }
+                sy += 1u64
+            }
+            let half: u64 = cnt / 2u64
+            out.push(((sr + half) / cnt).to_u8())
+            out.push(((sg + half) / cnt).to_u8())
+            out.push(((sb + half) / cnt).to_u8())
+            out.push(((sa + half) / cnt).to_u8())
+            ox += 1u64
+        }
+        oy += 1u64
+    }
+    out
+}
+
+/// Reads, decodes and (when larger than `GALLERY_PREVIEW_MAX`) downscales `path` into an
+/// RGBA preview ready for the UI image texture. Returns a short readable error on failure.
+pub fn gallery_load_preview(path: str) -> Result<GalleryPreview, str> needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(path) catch {
+        std.sys.IoError { .. } => { return .Err("Could not read image file") },
+    }
+    let caps = image.Caps { max_pixels: 8192u64 * 8192u64, max_chunks: 65536u64 }
+    let src = image.decode(bytes.view_of(), caps) catch {
+        image.Error.PixelLimit { .. } => {
+            return .Err("Image exceeds 8K preview limit")
+        },
+        image.Error.Malformed | image.Error.Unsupported { .. } => {
+            return .Err("Unsupported or corrupt image")
+        },
+    }
+    let w0: u32 = src.w
+    let h0: u32 = src.h
+    if w0 == 0u32 || h0 == 0u32 {
+        return .Err("Empty image")
+    }
+    if w0 <= GALLERY_PREVIEW_MAX && h0 <= GALLERY_PREVIEW_MAX {
+        return .Ok(GalleryPreview { w: w0, h: h0, orig_w: w0, orig_h: h0, rgba: src.pixels })
+    }
+    let long: u32 = if w0 > h0 { w0 } else { h0 }
+    let k: f32 = GALLERY_PREVIEW_MAX.to_f32() / long.to_f32()
+    let nw: u32 = (w0.to_f32() * k + 0.5f32).to_u32()
+    let nh: u32 = (h0.to_f32() * k + 0.5f32).to_u32()
+    let nw: u32 = if nw < 1u32 { 1u32 } else { nw }
+    let nh: u32 = if nh < 1u32 { 1u32 } else { nh }
+    if w0.to_u64() * h0.to_u64() > 16_000_000u64 {
+        let small_rgba = gallery_box_downscale(src.pixels.view_of(), w0, h0, nw, nh)
+        return .Ok(GalleryPreview { w: nw, h: nh, orig_w: w0, orig_h: h0, rgba: small_rgba })
+    }
+    let small = image.resample(src, nw, nh, .Lanczos) catch {
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => {
+            return .Err("Could not resize image")
+        },
+    }
+    .Ok(GalleryPreview { w: nw, h: nh, orig_w: w0, orig_h: h0, rgba: small.pixels })
+}
+
+// ---------------------------------------------------------------------------
+// Metadata persistence (gallery.json), rename / delete / note edits
+// ---------------------------------------------------------------------------
+
+/// gallery.json path: env `VOXEL_GALLERY_META` override when non-empty, else
+/// `%LOCALAPPDATA%\Voxel\gallery.json`, else "".
+pub fn gallery_meta_path() -> str needs { std.sys.Env } {
+    match std.sys.Env.var("VOXEL_GALLERY_META") {
+        .Some(p) => {
+            let t: str = std.text.trim(p)
+            if t.len() > 0u64 { return t }
+        },
+        .None => {},
+    }
+    match std.sys.Env.var("LOCALAPPDATA") {
+        .Some(p) => {
+            if p.len() > 0u64 { return "${p}\\Voxel\\gallery.json" }
+        },
+        .None => {},
+    }
+    ""
+}
+
+/// Encodes non-empty notes as compact gallery.json text (notes sorted by file name for stable
+/// diffs).
+@cold
+pub fn encode_gallery_notes(notes: Map<str, str>) -> str {
+    let out: Vec<GalleryNote> = Vec.new<GalleryNote>()
+    for k in notes.keys_view() {
+        let v: str = notes.lookup(k.clone()) ?? ""
+        if k.len() > 0u64 && v.len() > 0u64 {
+            out.push(GalleryNote { name: k.clone(), note: v.clone() })
+        }
+    }
+    out.sort_by(|a: GalleryNote, b: GalleryNote| -> Ordering {
+        if a.name < b.name { Ordering.Less } else if a.name > b.name { Ordering.Greater } else { Ordering.Equal }
+    })
+    std.json.encode<GalleryMetaFile>(GalleryMetaFile { version: 1u64, notes: out })
+}
+
+/// Decodes gallery.json text into note records; corrupt documents give an empty list.
+@cold
+pub fn decode_gallery_notes(text: str) -> Vec<GalleryNote> {
+    let parsed: GalleryMetaFile = std.json.decode<GalleryMetaFile>(text) ?? GalleryMetaFile {}
+    parsed.notes
+}
+
+/// Loads gallery.json notes into a `file name -> note` map (missing/corrupt file = empty map).
+pub fn load_gallery_notes(path: str) -> Map<str, str> needs { std.sys.Fs } {
+    let notes: Map<str, str> = Map.new<str, str>()
+    if path.len() == 0u64 { return notes }
+    let text: str = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => { return notes },
+        std.Malformed { .. } => { return notes },
+    }
+    let list: Vec<GalleryNote> = decode_gallery_notes(text)
+    let i: u64 = 0u64
+    while i < list.len() {
+        let n = list[i]
+        if n.name.len() > 0u64 && n.note.len() > 0u64 {
+            notes.insert(n.name.clone(), n.note.clone())
+        }
+        i += 1u64
+    }
+    notes
+}
+
+/// Writes gallery.json (creating the parent folder); false when the write fails.
+pub fn save_gallery_notes(path: str, notes: Map<str, str>) -> bool needs { std.sys.Fs } {
+    if path.len() == 0u64 { return false }
+    let dir: str = path_dir(path)
+    if dir.len() > 0u64 {
+        std.sys.Fs.make_dir_all(dir) catch {
+            std.sys.IoError { .. } => { return false },
+        }
+    }
+    let text: str = encode_gallery_notes(notes)
+    std.sys.write_text(path, text) catch {
+        std.sys.IoError { .. } => { return false },
+    }
+    true
+}
+
+/// Deletes one rendered image file.
+pub fn gallery_delete_file(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.remove(path) catch {
+        std.sys.IoError { .. } => { return false },
+    }
+    true
+}
+
+/// Renames `old_path` -> `new_path` (refuses to overwrite an existing file).
+pub fn gallery_rename_file(old_path: str, new_path: str) -> bool needs { std.sys.Fs } {
+    let exists: bool = std.sys.Fs.exists(new_path) catch { std.sys.IoError { .. } => true }
+    if exists { return false }
+    std.sys.Fs.rename(old_path, new_path) catch {
+        std.sys.IoError { .. } => { return false },
+    }
+    true
+}
+
+/// Preview aspect `(w, h)` for layout before/after load (16:9 fallback while unknown).
+pub fn gallery_preview_aspect(q: QuickState) -> (f32, f32) {
+    if q.gallery_preview_ok && q.gallery_preview_w > 0u32 && q.gallery_preview_h > 0u32 {
+        return (q.gallery_preview_w.to_f32(), q.gallery_preview_h.to_f32())
+    }
+    (16.0f32, 9.0f32)
+}
+
+// ---------------------------------------------------------------------------
+// Layout
+// ---------------------------------------------------------------------------
+
+/// Inline preview area on the Gallery tab: the canvas region right of the Studio panel, between
+/// the top bar and the status bar.
+pub fn gallery_inline_area(lo: QuickLayout) -> Rect {
+    let x: f32 = lo.panel.right() + 1.0f32
+    let y: f32 = lo.topbar.bottom()
+    let w: f32 = lo.w - x
+    let h: f32 = lo.statusbar.y - y
+    Rect.new(x, y, w, h)
+}
+
+/// Image content rect inside the inline preview area (side padding + top padding + caption bar).
+pub fn gallery_inline_content(lo: QuickLayout) -> Rect {
+    let a: Rect = gallery_inline_area(lo)
+    Rect.new(a.x + 24.0f32, a.y + 18.0f32, a.w - 48.0f32, a.h - 18.0f32 - 44.0f32)
+}
+
+/// Full-screen viewer image content rect (margins for header, footer and side arrows).
+pub fn gallery_viewer_content(w: f32, h: f32) -> Rect {
+    Rect.new(66.0f32, 56.0f32, w - 132.0f32, h - 56.0f32 - 54.0f32)
+}
+
+/// Full-screen viewer controls: `(close, prev, next)` button rects.
+pub fn gallery_viewer_layout(w: f32, h: f32) -> (Rect, Rect, Rect) {
+    let close_r = Rect.new(w - 54.0f32, 12.0f32, 38.0f32, 32.0f32)
+    let mid_y: f32 = h * 0.5f32 - 22.0f32
+    let prev_r = Rect.new(14.0f32, mid_y, 40.0f32, 44.0f32)
+    let next_r = Rect.new(w - 54.0f32, mid_y, 40.0f32, 44.0f32)
+    (close_r, prev_r, next_r)
+}
+
+/// Fits an image of aspect `iw` x `ih` inside `content`, centered (letterboxed).
+pub fn gallery_fit_in(content: Rect, iw: f32, ih: f32) -> Rect {
+    let w0: f32 = if iw > 0.01f32 { iw } else { 16.0f32 }
+    let h0: f32 = if ih > 0.01f32 { ih } else { 9.0f32 }
+    if content.w <= 1.0f32 || content.h <= 1.0f32 {
+        return Rect.new(content.x, content.y, 0.0f32, 0.0f32)
+    }
+    let kw: f32 = content.w / w0
+    let kh: f32 = content.h / h0
+    let k: f32 = if kw < kh { kw } else { kh }
+    let w: f32 = w0 * k
+    let h: f32 = h0 * k
+    Rect.new(content.x + (content.w - w) * 0.5f32, content.y + (content.h - h) * 0.5f32, w, h)
+}
+
+// ---------------------------------------------------------------------------
+// Drawing
+// ---------------------------------------------------------------------------
+
+/// Gallery tab backdrop: dims the world behind the inline preview area (queued into the main
+/// Studio UI batch so the live image drawn in the overlay pass sits above it).
+pub fn draw_gallery_inline_base(
+    app: gpu.App, th: Theme, mut b: gpu.UiBatch, q: QuickState, lo: QuickLayout,
+) needs { std.mem.Arena, gpu.Vx } {
+    let _ = app
+    let _ = q
+    let a: Rect = gallery_inline_area(lo)
+    if a.w < 80.0f32 || a.h < 80.0f32 { return }
+    ui_rect(mut b, a.x, a.y, a.w, a.h, th.surface0)
+    ui_rect(mut b, a.x, a.y, 1.0f32, a.h, th.hairline)
+}
+
+/// Gallery tab inline preview: live image via `ui_image_draw` (immediate), picture frame,
+/// caption bar and loading / error / empty-state text (queued in the overlay batch).
+pub fn draw_gallery_inline_overlay(
+    app: gpu.App, th: Theme, mut b: gpu.UiBatch, q: QuickState, lo: QuickLayout,
+) needs { std.mem.Arena, gpu.Vx } {
+    let a: Rect = gallery_inline_area(lo)
+    if a.w < 80.0f32 || a.h < 80.0f32 { return }
+    let sel: i64 = q.gallery_sel
+    let has_sel: bool = sel >= 0i64 && sel.to_u64() < q.gallery_entries.len()
+    let cap_cy: f32 = a.bottom() - 22.0f32
+    if !has_sel {
+        ui_text_centered(app, mut b, a.x, a.y + a.h * 0.5f32 - 24.0f32, a.w, 24.0f32, "No renders yet", 15.0f32, gpu.TEXT_SEMIBOLD, th.text1)
+        ui_text_centered(
+            app, mut b, a.x, a.y + a.h * 0.5f32 + 2.0f32, a.w, 20.0f32,
+            "Press F9 or use Render → Render still to save a render here", 11.5f32, gpu.TEXT_REGULAR, th.text3,
+        )
+        return
+    }
+    let e = q.gallery_entries.view_of()[sel.to_u64()]
+    let content: Rect = gallery_inline_content(lo)
+    let ready: bool = q.gallery_preview_ok && q.gallery_uploaded_idx == sel
+    if ready {
+        let (iw, ih) = gallery_preview_aspect(q)
+        let ir: Rect = gallery_fit_in(content, iw, ih)
+        // Soft dark frame behind the render so bright scenes separate from the backdrop.
+        ui_round_rect(mut b, ir.x - 5.0f32, ir.y - 5.0f32, ir.w + 10.0f32, ir.h + 10.0f32, 4.0f32, rgba(0u8, 0u8, 0u8, 110u8))
+        let _ = app.ui_image_draw(ir.x, ir.y, ir.w, ir.h, 1.0f32)
+        ui_outline_rect(mut b, ir.x - 1.0f32, ir.y - 1.0f32, ir.w + 2.0f32, ir.h + 2.0f32, th.hairline_strong)
+    } else if q.gallery_error.len() > 0u64 {
+        ui_text_centered(app, mut b, content.x, content.y + content.h * 0.5f32 - 20.0f32, content.w, 22.0f32, "Preview unavailable", 14.0f32, gpu.TEXT_SEMIBOLD, th.text1)
+        ui_text_fit_centered(app, mut b, content.x + 24.0f32, content.y + content.h * 0.5f32 + 4.0f32, content.w - 48.0f32, 20.0f32, q.gallery_error, 11.5f32, gpu.TEXT_REGULAR, th.danger)
+    } else {
+        ui_text_centered(app, mut b, content.x, content.y + content.h * 0.5f32, content.w, 22.0f32, "Loading preview…", 12.5f32, gpu.TEXT_MEDIUM, th.text2)
+    }
+    // Caption bar: file name left (+ note metadata when it fits), index + dimensions right.
+    let dims: str = if ready { "${q.gallery_orig_w} × ${q.gallery_orig_h}" } else { e.meta.clone() }
+    let right: str = "${sel + 1i64} / ${q.gallery_entries.len()} · ${dims}"
+    let right_w: f32 = app.text_size(right, 11.0f32, gpu.TEXT_REGULAR).0
+    let name_fit: str = ui_text_fit(app, e.name, 11.5f32, gpu.TEXT_MEDIUM, a.w - 64.0f32 - right_w)
+    let name_w: f32 = app.text_size(name_fit, 11.5f32, gpu.TEXT_MEDIUM).0
+    ui_text_left_mid(app, mut b, a.x + 24.0f32, cap_cy, name_fit, 11.5f32, gpu.TEXT_MEDIUM, th.text1)
+    if e.note.len() > 0u64 {
+        let note_w: f32 = app.text_size(e.note, 11.0f32, gpu.TEXT_REGULAR).0
+        let nx: f32 = a.x + 24.0f32 + name_w + 16.0f32
+        if nx + note_w < a.right() - 24.0f32 - right_w - 18.0f32 {
+            ui_circle(mut b, nx - 8.0f32, cap_cy, 1.6f32, with_alpha(th.text3, 0.9f32))
+            ui_text_left_mid(app, mut b, nx, cap_cy, e.note, 11.0f32, gpu.TEXT_REGULAR, th.text2)
+        }
+    }
+    ui_text_right_mid(app, mut b, a.right() - 24.0f32, cap_cy, right, 11.0f32, gpu.TEXT_REGULAR, th.text3)
+}
+
+/// Full-screen gallery viewer chrome (main Studio batch, drawn above the Studio shell): dark
+/// scrim, file name header, close / prev / next buttons, footer metadata and key hints.
+pub fn draw_gallery_viewer_base(
+    app: gpu.App, th: Theme, mut b: gpu.UiBatch, q: QuickState, lo: QuickLayout,
+) needs { std.mem.Arena, gpu.Vx } {
+    // Opaque themed backdrop so the lightbox is fully isolated from the Studio chrome (top bar /
+    // status bar / panel) behind it (linear-space blending lets bright chrome bleed through even
+    // at 2 % alpha).
+    ui_rect(mut b, 0.0f32, 0.0f32, lo.w, lo.h, th.surface0)
+    let (close_r, prev_r, next_r) = gallery_viewer_layout(lo.w, lo.h)
+    let n: u64 = q.gallery_entries.len()
+    let has_sel: bool = q.gallery_sel >= 0i64 && q.gallery_sel.to_u64() < n
+    // Header: file name top-left; close button top-right.
+    let title: str = if has_sel { q.gallery_entries.view_of()[q.gallery_sel.to_u64()].name.clone() } else { "Render viewer" }
+    let title_fit: str = ui_text_fit(app, title, 13.0f32, gpu.TEXT_SEMIBOLD, close_r.x - 36.0f32)
+    let tw: f32 = app.text_size(title_fit, 13.0f32, gpu.TEXT_SEMIBOLD).0
+    ui_text_left_mid(app, mut b, 20.0f32, 28.0f32, title_fit, 13.0f32, gpu.TEXT_SEMIBOLD, th.text1)
+    if has_sel {
+        let en = q.gallery_entries.view_of()[q.gallery_sel.to_u64()]
+        if en.note.len() > 0u64 {
+            let nw: f32 = app.text_size(en.note, 12.0f32, gpu.TEXT_REGULAR).0
+            let nx: f32 = 20.0f32 + tw + 18.0f32
+            if nx + nw < close_r.x - 16.0f32 {
+                ui_circle(mut b, nx - 9.0f32, 28.0f32, 1.8f32, with_alpha(th.text3, 0.9f32))
+                ui_text_left_mid(app, mut b, nx, 28.0f32, en.note, 12.0f32, gpu.TEXT_REGULAR, th.text2)
+            }
+        }
+    }
+    let chov: bool = q.has_mouse && hit(close_r, q.mouse_x, q.mouse_y)
+    ui_round_rect(mut b, close_r.x, close_r.y, close_r.w, close_r.h, 6.0f32, if chov { th.hover } else { th.surface2 })
+    ui_outline_rect(mut b, close_r.x, close_r.y, close_r.w, close_r.h, if chov { th.selection_border } else { th.hairline })
+    ui_icon_in_rect(app, mut b, close_r, 14.0f32, ICON_X, if chov { th.text1 } else { th.text2 })
+    // Prev / next arrows (dimmed when there is only one render).
+    let many: bool = n > 1u64
+    let phov: bool = many && q.has_mouse && hit(prev_r, q.mouse_x, q.mouse_y)
+    let nhov: bool = many && q.has_mouse && hit(next_r, q.mouse_x, q.mouse_y)
+    ui_round_rect(mut b, prev_r.x, prev_r.y, prev_r.w, prev_r.h, 8.0f32, with_alpha(if phov { th.selected } else { th.surface1 }, 0.92f32))
+    ui_outline_rect(mut b, prev_r.x, prev_r.y, prev_r.w, prev_r.h, if phov { th.selection_border } else { th.hairline_strong })
+    ui_icon_in_rect(app, mut b, prev_r, 18.0f32, ICON_CHEVRON_LEFT, if phov { th.text1 } else if many { th.text2 } else { th.text3 })
+    ui_round_rect(mut b, next_r.x, next_r.y, next_r.w, next_r.h, 8.0f32, with_alpha(if nhov { th.selected } else { th.surface1 }, 0.92f32))
+    ui_outline_rect(mut b, next_r.x, next_r.y, next_r.w, next_r.h, if nhov { th.selection_border } else { th.hairline_strong })
+    ui_icon_in_rect(app, mut b, next_r, 18.0f32, ICON_CHEVRON_RIGHT, if nhov { th.text1 } else if many { th.text2 } else { th.text3 })
+    // Footer: index + metadata left, navigation hints right.
+    let fcy: f32 = lo.h - 24.0f32
+    let hint: str = "← → or wheel to browse · Esc closes"
+    let (hw, _) = app.text_size(hint, 11.0f32, gpu.TEXT_REGULAR)
+    if has_sel {
+        let e = q.gallery_entries.view_of()[q.gallery_sel.to_u64()]
+        let dims: str = if q.gallery_preview_ok { " · ${q.gallery_orig_w} × ${q.gallery_orig_h}" } else { "" }
+        let meta: str = "${q.gallery_sel + 1i64} / ${n}${dims} · ${e.meta.clone()}"
+        ui_text_fit_left(app, mut b, 20.0f32, fcy, lo.w - 40.0f32 - hw - 16.0f32, meta, 11.0f32, gpu.TEXT_REGULAR, th.text2)
+    }
+    ui_text_right_mid(app, mut b, lo.w - 20.0f32, fcy, hint, 11.0f32, gpu.TEXT_REGULAR, th.text3)
+}
+
+/// Full-screen viewer content: live image drawn into the fitted rect, border, and loading /
+/// error text when the preview is not ready yet.
+pub fn draw_gallery_viewer_overlay(
+    app: gpu.App, th: Theme, mut b: gpu.UiBatch, q: QuickState, lo: QuickLayout,
+) needs { std.mem.Arena, gpu.Vx } {
+    let n: u64 = q.gallery_entries.len()
+    let has_sel: bool = q.gallery_sel >= 0i64 && q.gallery_sel.to_u64() < n
+    if !has_sel {
+        ui_text_centered(app, mut b, 0.0f32, lo.h * 0.5f32 - 12.0f32, lo.w, 24.0f32, "No renders to show", 15.0f32, gpu.TEXT_SEMIBOLD, th.text1)
+        return
+    }
+    let content: Rect = gallery_viewer_content(lo.w, lo.h)
+    let ready: bool = q.gallery_preview_ok && q.gallery_uploaded_idx == q.gallery_sel
+    if ready {
+        let (iw, ih) = gallery_preview_aspect(q)
+        let ir: Rect = gallery_fit_in(content, iw, ih)
+        ui_round_rect(mut b, ir.x - 4.0f32, ir.y - 4.0f32, ir.w + 8.0f32, ir.h + 8.0f32, 3.0f32, rgba(0u8, 0u8, 0u8, 130u8))
+        let _ = app.ui_image_draw(ir.x, ir.y, ir.w, ir.h, 1.0f32)
+        ui_outline_rect(mut b, ir.x - 1.0f32, ir.y - 1.0f32, ir.w + 2.0f32, ir.h + 2.0f32, th.hairline_strong)
+    } else if q.gallery_error.len() > 0u64 {
+        ui_text_centered(app, mut b, content.x, content.y + content.h * 0.5f32 - 18.0f32, content.w, 22.0f32, "Preview unavailable", 15.0f32, gpu.TEXT_SEMIBOLD, th.text1)
+        ui_text_fit_centered(app, mut b, content.x + 24.0f32, content.y + content.h * 0.5f32 + 6.0f32, content.w - 48.0f32, 20.0f32, q.gallery_error, 12.0f32, gpu.TEXT_REGULAR, th.danger)
+    } else {
+        ui_text_centered(app, mut b, content.x, content.y + content.h * 0.5f32, content.w, 24.0f32, "Loading preview…", 14.0f32, gpu.TEXT_MEDIUM, th.text2)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Interaction
+// ---------------------------------------------------------------------------
+
+/// Left press while the full-screen viewer is open: close button / prev / next buttons, click on
+/// the image is swallowed, click on the surrounding backdrop closes the viewer.
+pub fn gallery_viewer_mouse_down(mut q: QuickState, lo: QuickLayout, mx: f32, my: f32) -> bool {
+    let (close_r, prev_r, next_r) = gallery_viewer_layout(lo.w, lo.h)
+    if hit(close_r, mx, my) {
+        q.gallery_viewer = false
+        return true
+    }
+    if hit(prev_r, mx, my) {
+        gallery_step(mut q, -1i64)
+        return true
+    }
+    if hit(next_r, mx, my) {
+        gallery_step(mut q, 1i64)
+        return true
+    }
+    let (iw, ih) = gallery_preview_aspect(q)
+    let ir: Rect = gallery_fit_in(gallery_viewer_content(lo.w, lo.h), iw, ih)
+    if !hit(ir, mx, my) {
+        q.gallery_viewer = false
+    }
+    true
+}

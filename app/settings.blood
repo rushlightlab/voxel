@@ -60,9 +60,9 @@ namespace app
 pub struct AppSettings {
     pub theme: str = "system",
     pub studio_on: bool = false,
-    /// World streaming / view distance radius in chunks 1..8 (default 4; Studio Camera slider,
+    /// World streaming / view distance radius in chunks 1..40 (default 16; Studio Camera slider,
     /// also `--radius` CLI override for a session).
-    pub radius: u32 = 4u32,
+    pub radius: u32 = 16u32,
     pub look: str = "golden_hour",
     pub filter: str = "natural",
     pub fx_layer: u32 = 0u32,
@@ -452,20 +452,39 @@ priv fn decode_app_settings(text: str) -> AppSettings {
     s
 }
 
-/// `%LOCALAPPDATA%\Voxel` (the data folder), or "" when LOCALAPPDATA is not set.
+/// True when `exe_path` points inside a local build `target/` directory (`\target\` or `/target/`),
+/// used to isolate dev builds (`%LOCALAPPDATA%\Voxel-Dev`) from installed production builds
+/// (`%LOCALAPPDATA%\Voxel`).
+pub fn is_dev_build_exe_path(exe_path: str) -> bool {
+    let low: str = std.text.lower(exe_path)
+    low.contains("\\target\\") || low.contains("/target/")
+        || low.starts_with("target\\") || low.starts_with("target/")
+}
+
+/// App data directory: `VOXEL_DATA_DIR` when set and non-empty, else `%LOCALAPPDATA%\Voxel-Dev`
+/// when running a local `target\` build, else `%LOCALAPPDATA%\Voxel` (or "" if LOCALAPPDATA unset).
 pub fn app_data_dir() -> str needs { std.sys.Env } {
+    match std.sys.Env.var("VOXEL_DATA_DIR") {
+        .Some(d) => {
+            if d.len() > 0u64 { return d }
+        },
+        .None => {},
+    }
+    let sub: str = match std.sys.Env.arg(0u64) {
+        .Some(exe) => if is_dev_build_exe_path(exe) { "Voxel-Dev" } else { "Voxel" },
+        .None => "Voxel",
+    }
     match std.sys.Env.var("LOCALAPPDATA") {
-        .Some(p) => "${p}\\Voxel",
+        .Some(p) => if p.len() > 0u64 { "${p}\\${sub}" } else { "" },
         .None => "",
     }
 }
 
-/// `%LOCALAPPDATA%\Voxel\settings.json`, or "" when LOCALAPPDATA is not set.
+/// `<app_data_dir>\settings.json`, or "" when the data directory is unavailable.
 pub fn settings_file_path() -> str needs { std.sys.Env } {
-    match std.sys.Env.var("LOCALAPPDATA") {
-        .Some(p) => "${p}\\Voxel\\settings.json",
-        .None => "",
-    }
+    let dir: str = app_data_dir()
+    if dir.len() == 0u64 { return "" }
+    "${dir}\\settings.json"
 }
 
 /// Loads settings from `path` and reports whether an existing file was corrupt (`corrupt == true`).

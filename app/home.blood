@@ -223,7 +223,7 @@ priv fn home_quiet_button(
     let border: u32 = if hover { th.hairline_strong } else { th.hairline }
     ui_panel(mut b, r.x, r.y, r.w, r.h, 8.0f32, fill, border)
     let fg: u32 = if hover { th.text1 } else { th.text2 }
-    ui_text_centered(app, mut b, r.x, r.y, r.w, r.h, label, 13.0f32, gpu.TEXT_MEDIUM, fg)
+    ui_text_fit_centered(app, mut b, r.x + 6.0f32, r.y, r.w - 12.0f32, r.h, label, 13.0f32, gpu.TEXT_MEDIUM, fg)
 }
 
 /// Draws the home overlay into `b` (call after `App.draw(elapsed)` in the same frame): a soft
@@ -278,8 +278,8 @@ pub fn draw_home(
     // Inline error line (danger dot + message) under the buttons when the last pick failed.
     if hs.error_show.len() > 0u64 {
         ui_circle(mut b, lo.inner_x + 4.0f32, lo.error_y + 9.0f32, 3.0f32, th.danger)
-        ui_text_left_mid(
-            app, mut b, lo.inner_x + 14.0f32, lo.error_y + 9.0f32, hs.error_show, 12.0f32,
+        ui_text_fit_left(
+            app, mut b, lo.inner_x + 14.0f32, lo.error_y + 9.0f32, lo.inner_w - 16.0f32, hs.error_show, 12.0f32,
             gpu.TEXT_MEDIUM, th.danger,
         )
     }
@@ -299,8 +299,8 @@ pub fn draw_home(
             ui_panel(mut b, r.x, r.y, r.w, r.h, 8.0f32, fill, border)
             let nm: str = if i < names.len() { names[i] } else { "" }
             let pth: str = if i < paths.len() { paths[i] } else { "" }
-            ui_text_left_mid(app, mut b, r.x + 14.0f32, r.y + 18.0f32, nm, 13.0f32, gpu.TEXT_MEDIUM, th.text1)
-            ui_text_left_mid(app, mut b, r.x + 14.0f32, r.y + 36.0f32, pth, 11.0f32, gpu.TEXT_REGULAR, th.text3)
+            ui_text_fit_left(app, mut b, r.x + 14.0f32, r.y + 18.0f32, r.w - 100.0f32, nm, 13.0f32, gpu.TEXT_MEDIUM, th.text1)
+            ui_text_fit_left(app, mut b, r.x + 14.0f32, r.y + 36.0f32, r.w - 112.0f32, pth, 11.0f32, gpu.TEXT_REGULAR, th.text3)
             let open_fg: u32 = if hov { th.text1 } else { th.text3 }
             ui_text_right_mid(app, mut b, r.right() - 14.0f32, r.y + 20.0f32, "Open →", 11.5f32, gpu.TEXT_MEDIUM, open_fg)
             // Recency / safety metadata: the list is ordered newest-first; worlds are read-only.
@@ -316,9 +316,11 @@ pub fn draw_home(
 
     // Footer: hairline, detected assets line (left), version tag (right).
     ui_hline(mut b, lo.inner_x, lo.footer_hline_y, lo.inner_w, th.hairline)
-    ui_text_left_mid(app, mut b, lo.inner_x, lo.footer_y + 8.0f32, assets, 11.0f32, gpu.TEXT_REGULAR, th.text3)
+    let ver: str = "Voxel 0.1 · Blood"
+    let (ver_w, _) = app.text_size(ver, 11.0f32, gpu.TEXT_REGULAR)
+    ui_text_fit_left(app, mut b, lo.inner_x, lo.footer_y + 8.0f32, lo.inner_w - ver_w - 12.0f32, assets, 11.0f32, gpu.TEXT_REGULAR, th.text3)
     ui_text_right_mid(
-        app, mut b, lo.inner_x + lo.inner_w, lo.footer_y + 8.0f32, "Voxel 0.1 · Blood", 11.0f32,
+        app, mut b, lo.inner_x + lo.inner_w, lo.footer_y + 8.0f32, ver, 11.0f32,
         gpu.TEXT_REGULAR, th.text3,
     )
 }

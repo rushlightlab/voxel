@@ -13,12 +13,49 @@
 /// lookup and the camera/pivot teleport target are pure and unit-tested.
 namespace app
 
-/// Largest minimap edge in pixels (r16 = 528 blocks -> 320 px, step ~1.65 blocks/px).
+/// Legacy full-region raster limit (r16 = 528 blocks -> 320 px, step ~1.65 blocks/px).
 pub const MINIMAP_MAX_PX: u32 = 320u32;
 /// Height sentinel for an empty map pixel (no non-air block in the column).
 pub const MINIMAP_NO_HEIGHT: f32 = -1000000000000000000000000000000.0f32;
 /// Vertical clearance above the surface for the Fly camera when teleporting via the minimap.
 pub const MINIMAP_FLY_CLEARANCE: f32 = 8.0f32;
+
+// --- Interactive viewport minimap (zoom / pan / streaming coverage) -------------------------
+/// Viewport raster edge in pixels (matches `STUDIO_MINIMAP_MAP` 1:1 so one raster pixel = one
+/// screen pixel; the map is rebuilt from the compact tile cache whenever the view or cache
+/// changes).
+pub const MINIMAP_VIEW_PX: u32 = 264u32;
+/// Zoom limits in world blocks per screen pixel (0.25 = 4 px/block close-up, 4.0 = 1056-block span).
+pub const MINIMAP_BPP_MIN: f32 = 0.25f32;
+pub const MINIMAP_BPP_MAX: f32 = 4.0f32;
+/// Multiplicative zoom per wheel notch / button click.
+pub const MINIMAP_BPP_STEP: f32 = 1.25f32;
+/// World-block clamp for the map view center (Minecraft world border).
+pub const MINIMAP_WORLD_LIMIT: f32 = 29999968.0f32;
+/// Compact per-chunk column cache cap (16384 chunks ~ 2048 x 2048 blocks, ~26 MB worst case).
+pub const MINIMAP_TILE_CAP: u64 = 16384u64;
+/// Chunk ring (in chunks) around the map view center that is streamed from region files
+/// (16 chunks = 528 x 528 blocks, covering the whole viewport at the default 2 blocks/px fit).
+pub const MINIMAP_LOAD_RADIUS_CHUNKS: i32 = 16i32;
+/// Chunks decoded per frame while filling uncovered map areas.
+pub const MINIMAP_WAVE_CHUNKS: u64 = 8u64;
+/// Expanded (modal) map square edge limits in pixels.
+pub const MINIMAP_EXPAND_MIN_PX: u32 = 360u32;
+pub const MINIMAP_EXPAND_MAX_PX: u32 = 720u32;
+/// Upper bound for the streamed chunk ring around the view center (expanded zoomed-out views;
+/// matches the max streaming radius of 40 chunks).
+pub const MINIMAP_LOAD_RING_MAX: i32 = 40i32;
+/// Per-tile ready states.
+pub const MINIMAP_TILE_PENDING: u8 = 0u8;
+pub const MINIMAP_TILE_READY: u8 = 1u8;
+pub const MINIMAP_TILE_MISSING: u8 = 2u8;
+/// `i16` height sentinel inside compact chunk tiles.
+pub const MINIMAP_NO_HEIGHT_I16: i16 = -32768i16;
+/// RGB bytes for a raster pixel whose chunk is not in the map cache yet (dark slate, clearly
+/// distinct from both map colours and loaded empty columns which stay transparent).
+pub const MINIMAP_UNCHARTED_R: u8 = 26u8;
+pub const MINIMAP_UNCHARTED_G: u8 = 31u8;
+pub const MINIMAP_UNCHARTED_B: u8 = 40u8;
 
 /// Top-down RGBA8 map of the loaded region plus per-pixel surface heights.
 pub struct Minimap {
@@ -62,6 +99,15 @@ pub fn minimap_div16(v: i32) -> i32 {
         v / 16i32
     } else {
         -((-(v + 1i32)) / 16i32) - 1i32
+    }
+}
+
+/// Floor division by 32 (region coordinate of a chunk coordinate).
+pub fn minimap_div32(v: i32) -> i32 {
+    if v >= 0i32 {
+        v / 32i32
+    } else {
+        -((-(v + 1i32)) / 32i32) - 1i32
     }
 }
 
@@ -315,7 +361,7 @@ pub fn minimap_column_top(
 
 /// Builds the top-down minimap of the region described by `coords` (decoded chunk XZ pairs),
 /// `set`, `table` and per-state colours. Empty `coords` returns an invalid empty map.
-pub fn minimap_build(
+priv fn minimap_build(
     set: mesh.ChunkSet, table: mesh.MeshTable, coords: [(i32, i32)], state_colors: [u32],
 ) -> Minimap {
     let n: u64 = coords.len()
@@ -475,7 +521,7 @@ pub fn minimap_world_to_px(mm: Minimap, wx: f32, wz: f32) -> (f32, f32) {
 }
 
 /// Map pixel coordinates `(u, v)` -> world XZ at the map's block scale.
-pub fn minimap_px_to_world(mm: Minimap, u: f32, v: f32) -> (f32, f32) {
+priv fn minimap_px_to_world(mm: Minimap, u: f32, v: f32) -> (f32, f32) {
     let s: f32 = if mm.step > 0.0f32 { mm.step } else { 1.0f32 }
     (mm.origin_x + u * s, mm.origin_z + v * s)
 }
@@ -519,7 +565,7 @@ pub fn minimap_in_bounds(mm: Minimap, wx: f32, wz: f32) -> bool {
 
 /// Mouse position inside the drawn map rect -> world XZ (normalized 0..1, clamped to the rect
 /// edges so drags keep tracking at the border).
-pub fn minimap_rect_to_world(mm: Minimap, rect: Rect, mx: f32, my: f32) -> (f32, f32) {
+priv fn minimap_rect_to_world(mm: Minimap, rect: Rect, mx: f32, my: f32) -> (f32, f32) {
     if rect.w <= 0.0f32 || rect.h <= 0.0f32 {
         return (mm.origin_x, mm.origin_z)
     }
@@ -577,4 +623,393 @@ pub fn minimap_move_to_world(mut q: QuickState, wx: f32, wz: f32, surface: Optio
         q.pivot = clamp_pivot_y([wx, py, wz], q.pivot_base_y)
     }
     q.clip_dirty = true
+}
+
+// ---------------------------------------------------------------------------
+// Compact chunk tile cache + interactive viewport raster (zoom / pan / streaming)
+// ---------------------------------------------------------------------------
+
+/// Top-surface raster of one chunk (16 x 16 columns): packed `0x00RRGGBB` top colour (0 = no
+/// non-air block) and `i16` surface top Y (`world_y + 1`, sentinel when empty). `state`:
+/// 0 pending (queued for region-file decode), 1 ready, 2 unavailable (missing chunk/region).
+pub struct MapTile {
+    pub cx: i32,
+    pub cz: i32,
+    pub state: u8,
+    pub colors: [u32; 256u64],
+    pub heights: [i16; 256u64],
+}
+
+pub fn MapTile.new(cx: i32, cz: i32, state: u8) -> MapTile {
+    MapTile {
+        cx: cx,
+        cz: cz,
+        state: state,
+        colors: [0u32; 256u64],
+        heights: [MINIMAP_NO_HEIGHT_I16; 256u64],
+    }
+}
+
+/// Stable u64 key for chunk `(cx, cz)` (offset into unsigned space so negatives hash cleanly).
+pub fn map_tile_key(cx: i32, cz: i32) -> u64 {
+    let ux: u64 = (cx.to_i64() + 2147483648i64).to_u64()
+    let uz: u64 = (cz.to_i64() + 2147483648i64).to_u64()
+    (ux << 32u64) | (uz & 0xFFFFFFFFu64)
+}
+
+/// Dense-id chunk cache for the minimap: `tiles` is the arena, `index` maps `(cx, cz)` to the
+/// arena slot (placeholder tiles are inserted on enqueue so nothing is queued twice).
+pub struct MapCache {
+    pub tiles: Vec<MapTile>,
+    pub index: Map<u64, u64>,
+}
+
+pub fn MapCache.new() -> MapCache {
+    MapCache { tiles: Vec.new<MapTile>(), index: Map.new<u64, u64>() }
+}
+
+pub fn MapCache.tile_view(cache: MapCache, cx: i32, cz: i32) -> Option<view MapTile> {
+    match cache.index.lookup(map_tile_key(cx, cz)) {
+        .Some(ti) => cache.tiles.get_view(ti),
+        .None => Option.None,
+    }
+}
+
+pub fn MapCache.has_tile(cache: MapCache, cx: i32, cz: i32) -> bool {
+    cache.index.lookup(map_tile_key(cx, cz)) is .Some(_)
+}
+
+/// Inserts `tile`, replacing an existing placeholder/old tile for the same chunk.
+pub fn MapCache.insert_tile(mut cache: MapCache, move tile: MapTile) {
+    let key: u64 = map_tile_key(tile.cx, tile.cz)
+    match cache.index.lookup(key) {
+        .Some(ti) => {
+            let sv = cache.tiles.slice_mut(ti, ti + 1u64)
+            sv[0u64] = tile
+        },
+        .None => {
+            let ti: u64 = cache.tiles.len()
+            cache.tiles.push(move tile)
+            cache.index.insert(key, ti)
+        },
+    }
+}
+
+/// Number of ready tiles in the cache (placeholder and missing entries excluded).
+pub fn MapCache.ready_count(cache: MapCache) -> u64 {
+    let n: u64 = 0u64
+    let i: u64 = 0u64
+    let tv: [MapTile] = cache.tiles.view_of()
+    while i < tv.len() {
+        if tv[i].state == MINIMAP_TILE_READY { n += 1u64 }
+        i += 1u64
+    }
+    n
+}
+
+/// Builds one compact chunk tile from an interned chunk + per-state colour table. Returns a
+/// ready tile (column 0 = no non-air block, height sentinel).
+pub fn minimap_tile_from_chunk(chunk: view mesh.ChunkData, state_colors: [u32]) -> MapTile {
+    let tile = MapTile.new(chunk.cx, chunk.cz, MINIMAP_TILE_READY)
+    let n_colors: u64 = state_colors.len()
+    let lz: i32 = 0i32
+    while lz < 16i32 {
+        let lx: i32 = 0i32
+        while lx < 16i32 {
+            let idx: u64 = lz.to_u64() * 16u64 + lx.to_u64()
+            match minimap_column_top(chunk, state_colors, lx, lz) {
+                .Some(hit) => {
+                    let st: u32 = hit.1
+                    let c: u32 = if st.to_u64() < n_colors { state_colors[st.to_u64()] } else { 0x00787878u32 }
+                    tile.colors[idx] = c
+                    let h: i32 = hit.0 + 1i32
+                    tile.heights[idx] = if h < -32767i32 { MINIMAP_NO_HEIGHT_I16 }
+                        else if h > 32767i32 { 32767i16 } else { h.to_i16() }
+                },
+                .None => {},
+            }
+            lx += 1i32
+        }
+        lz += 1i32
+    }
+    tile
+}
+
+/// Builds a viewport raster of `px` x `px` pixels centered on `(view_x, view_z)` at `bpp` blocks
+/// per pixel from the tile cache. Pixels whose chunk is not in the cache are filled with the
+/// dark "uncharted" colour; loaded empty columns stay transparent with the no-height sentinel.
+pub fn minimap_build_view(
+    cache: view MapCache, view_x: f32, view_z: f32, bpp: f32, px: u32,
+) -> Minimap {
+    if px == 0u32 { return Minimap.empty() }
+    let bp: f32 = minimap_clamp_bpp(bpp)
+    let span: f32 = px.to_f32() * bp
+    let origin_x: f32 = view_x - span * 0.5f32
+    let origin_z: f32 = view_z - span * 0.5f32
+    let total: u64 = px.to_u64() * px.to_u64()
+    let pixels: Vec<u8> = Vec.with_capacity<u8>(total * 4u64)
+    let heights: Vec<f32> = Vec.with_capacity<f32>(total)
+    let pv: u32 = 0u32
+    while pv < px {
+        let wz: f32 = origin_z + (pv.to_f32() + 0.5f32) * bp
+        let bz: i32 = minimap_floor_i32(wz)
+        let cz: i32 = minimap_div16(bz)
+        let lz: i32 = bz - cz * 16i32
+        let cached: Option<view MapTile> = Option.None
+        let cached_cx: i32 = 0i32
+        let have_cache: bool = false
+        let pu: u32 = 0u32
+        while pu < px {
+            let wx: f32 = origin_x + (pu.to_f32() + 0.5f32) * bp
+            let bx: i32 = minimap_floor_i32(wx)
+            let cx: i32 = minimap_div16(bx)
+            let lx: i32 = bx - cx * 16i32
+            if !have_cache || cx != cached_cx {
+                cached = cache.tile_view(cx, cz)
+                cached_cx = cx
+                have_cache = true
+            }
+            let known: bool = false
+            let empty_col: bool = false
+            let cr: u32 = 0u32
+            let cg: u32 = 0u32
+            let cb: u32 = 0u32
+            let hh: f32 = MINIMAP_NO_HEIGHT
+            match cached {
+                .Some(tile) => {
+                    if tile.state == MINIMAP_TILE_READY {
+                        known = true
+                        let idx: u64 = lz.to_u64() * 16u64 + lx.to_u64()
+                        let c: u32 = tile.colors[idx]
+                        if c == 0u32 {
+                            empty_col = true
+                        } else {
+                            cr = c & 0xFFu32
+                            cg = (c >> 8u32) & 0xFFu32
+                            cb = (c >> 16u32) & 0xFFu32
+                            let hv: i16 = tile.heights[idx]
+                            if hv != MINIMAP_NO_HEIGHT_I16 { hh = hv.to_f32() }
+                        }
+                    }
+                },
+                .None => {},
+            }
+            if known && empty_col {
+                pixels.push(0u8)
+                pixels.push(0u8)
+                pixels.push(0u8)
+                pixels.push(0u8)
+                heights.push(MINIMAP_NO_HEIGHT)
+            } else if known {
+                pixels.push(cr.to_u8())
+                pixels.push(cg.to_u8())
+                pixels.push(cb.to_u8())
+                pixels.push(255u8)
+                heights.push(hh)
+            } else {
+                pixels.push(MINIMAP_UNCHARTED_R)
+                pixels.push(MINIMAP_UNCHARTED_G)
+                pixels.push(MINIMAP_UNCHARTED_B)
+                pixels.push(255u8)
+                heights.push(MINIMAP_NO_HEIGHT)
+            }
+            pu += 1u32
+        }
+        pv += 1u32
+    }
+    let mm = Minimap {
+        w: px,
+        h: px,
+        origin_x: origin_x,
+        origin_z: origin_z,
+        step: bp,
+        pixels: pixels,
+        heights: heights,
+        valid: true,
+    }
+    minimap_shade(mut mm)
+    mm
+}
+
+/// Clamps blocks-per-pixel into the interactive zoom range.
+pub fn minimap_clamp_bpp(bpp: f32) -> f32 {
+    if bpp < MINIMAP_BPP_MIN { MINIMAP_BPP_MIN } else if bpp > MINIMAP_BPP_MAX { MINIMAP_BPP_MAX } else { bpp }
+}
+
+/// Blocks per pixel that fits a loaded region of half-span `home_half` blocks into `px` pixels.
+pub fn minimap_bpp_fit(home_half: f32, px: f32) -> f32 {
+    if home_half <= 0.0f32 || px <= 0.0f32 { return 1.0f32 }
+    minimap_clamp_bpp((home_half * 2.0f32) / px)
+}
+
+/// Clamps a map view center into the world border.
+pub fn minimap_clamp_world(v: f32) -> f32 {
+    if v < -MINIMAP_WORLD_LIMIT { -MINIMAP_WORLD_LIMIT }
+    else if v > MINIMAP_WORLD_LIMIT { MINIMAP_WORLD_LIMIT }
+    else { v }
+}
+
+/// Screen position inside the map rect -> world XZ for a view `(view_x, view_z, bpp)` (unclamped
+/// so zoom-to-cursor can anchor on points outside the visible rect).
+pub fn minimap_view_screen_to_world(
+    view_x: f32, view_z: f32, bpp: f32, rect: Rect, mx: f32, my: f32,
+) -> (f32, f32) {
+    let cx: f32 = rect.x + rect.w * 0.5f32
+    let cy: f32 = rect.y + rect.h * 0.5f32
+    (view_x + (mx - cx) * bpp, view_z + (my - cy) * bpp)
+}
+
+/// Formats the zoom readout ("2.00 b/px") into `q.mm_zoom_txt` (called on zoom changes only).
+pub fn minimap_refresh_zoom_label(mut q: QuickState) {
+    let s: str = ""
+    std.text.push_f32(mut s, round_dec(q.mm_bpp, 2u8), 2u8)
+    q.mm_zoom_txt = "${s} b/px"
+}
+
+/// Sets a new zoom anchored at screen point `(anchor_mx, anchor_my)`: the world point under the
+/// anchor stays put, so wheel-zoom over a feature keeps it under the cursor.
+pub fn minimap_set_zoom(
+    mut q: QuickState, new_bpp: f32, mr: Rect, anchor_mx: f32, anchor_my: f32,
+) {
+    let nb: f32 = minimap_clamp_bpp(new_bpp)
+    if nb == q.mm_bpp { return }
+    let (wx, wz) = minimap_view_screen_to_world(q.mm_view_x, q.mm_view_z, q.mm_bpp, mr, anchor_mx, anchor_my)
+    let cx: f32 = mr.x + mr.w * 0.5f32
+    let cy: f32 = mr.y + mr.h * 0.5f32
+    q.mm_view_x = minimap_clamp_world(wx - (anchor_mx - cx) * nb)
+    q.mm_view_z = minimap_clamp_world(wz - (anchor_my - cy) * nb)
+    q.mm_bpp = nb
+    minimap_refresh_zoom_label(mut q)
+    q.mm_dirty = true
+}
+
+/// One zoom step (`zoom_in` = closer, i.e. smaller blocks/px) anchored at the map rect center.
+pub fn minimap_step_zoom(mut q: QuickState, mr: Rect, zoom_in: bool) {
+    let cx: f32 = mr.x + mr.w * 0.5f32
+    let cy: f32 = mr.y + mr.h * 0.5f32
+    let nb: f32 = if zoom_in { q.mm_bpp / MINIMAP_BPP_STEP } else { q.mm_bpp * MINIMAP_BPP_STEP }
+    minimap_set_zoom(mut q, nb, mr, cx, cy)
+}
+
+/// Fits the currently loaded region bounds (camera streaming square) into the map viewport.
+pub fn minimap_fit_home(mut q: QuickState) {
+    if !q.mm_home_valid { return }
+    q.mm_view_x = q.mm_home_x
+    q.mm_view_z = q.mm_home_z
+    q.mm_bpp = minimap_bpp_fit(q.mm_home_half, MINIMAP_VIEW_PX.to_f32())
+    minimap_refresh_zoom_label(mut q)
+    q.mm_dirty = true
+}
+
+/// Centers the map view on the current camera focus (keeps the current zoom).
+pub fn minimap_center_on_camera(mut q: QuickState) {
+    let focus = camera_focus(q.camera_mode, q.pivot, q.fly_pos)
+    q.mm_view_x = minimap_clamp_world(focus[0u64])
+    q.mm_view_z = minimap_clamp_world(focus[2u64])
+    q.mm_dirty = true
+}
+
+/// Ends an active minimap drag: a press that stayed within the click threshold jumps the camera
+/// to the pressed world point **and** recenters the loaded 3D region on the clicked chunk
+/// (`reload_requested` forces a region load around the new focus chunk even when the click is
+/// inside/near the current loaded square); drag only panned the map view. Clears the drag state
+/// and refreshes the cached clip label (the clip centre follows the pivot).
+pub fn minimap_drag_release(mut q: QuickState) {
+    if q.studio_drag_id != CID_MINIMAP { return }
+    if !q.mm_drag_moved {
+        let sy: Option<f32> = if q.mm_click_has_y { .Some(q.mm_click_y) } else { .None }
+        minimap_move_to_world(mut q, q.mm_click_wx, q.mm_click_wz, sy)
+        // Click-to-load: the clicked chunk becomes the center of the loaded world region.
+        let ncx: i32 = minimap_div16(minimap_floor_i32(q.mm_click_wx))
+        let ncz: i32 = minimap_div16(minimap_floor_i32(q.mm_click_wz))
+        if ncx != q.region_cx || ncz != q.region_cz {
+            q.reload_requested = true
+            q.show_toast("Centering region at chunk (${ncx}, ${ncz})", true, 3.0f32)
+        }
+    }
+    q.mm_drag_moved = false
+    q.refresh_clip_label()
+    q.studio_drag_id = 0u32
+}
+
+// ---------------------------------------------------------------------------
+// Expanded (modal) map view
+// ---------------------------------------------------------------------------
+
+/// Square edge (px) of the expanded map modal that fits a `w` x `h` client area. Shared by the
+/// app loop (viewport raster edge) and drawing/interaction so pixels map 1:1 to the screen.
+pub fn minimap_expanded_edge(w: f32, h: f32) -> u32 {
+    let aw: f32 = w - 120.0f32
+    let ah: f32 = h - 130.0f32
+    let m: f32 = if aw < ah { aw } else { ah }
+    let lo: f32 = MINIMAP_EXPAND_MIN_PX.to_f32()
+    let hi: f32 = MINIMAP_EXPAND_MAX_PX.to_f32()
+    let c: f32 = if m < lo { lo } else if m > hi { hi } else { m }
+    c.to_i32().to_u32()
+}
+
+/// Expanded map modal layout for a `w` x `h` client area: `(card, map rect, close button rect)`.
+pub fn minimap_expanded_rects(w: f32, h: f32) -> (Rect, Rect, Rect) {
+    let e: f32 = minimap_expanded_edge(w, h).to_f32()
+    let cw: f32 = e + 32.0f32
+    let ch: f32 = e + 90.0f32
+    let cx: f32 = ((w - cw) * 0.5f32).to_i32().to_f32()
+    let cy: f32 = ((h - ch) * 0.5f32).to_i32().to_f32()
+    let card = Rect.new(cx, cy, cw, ch)
+    let map = Rect.new(cx + 16.0f32, cy + 52.0f32, e, e)
+    let close = Rect.new(cx + cw - 16.0f32 - 28.0f32, cy + 11.0f32, 28.0f32, 28.0f32)
+    (card, map, close)
+}
+
+/// Chunk ring radius streamed around the view center for a raster edge `px` at `bpp` (covers the
+/// visible viewport at the panel fit and grows gently for the expanded modal, capped at 40).
+pub fn minimap_load_ring(px: u32, bpp: f32) -> i32 {
+    let need: f32 = (px.to_f32() * bpp * 0.5f32) / 16.0f32 + 1.0f32
+    let r: i32 = need.to_i32()
+    if r < MINIMAP_LOAD_RADIUS_CHUNKS { MINIMAP_LOAD_RADIUS_CHUNKS }
+    else if r > MINIMAP_LOAD_RING_MAX { MINIMAP_LOAD_RING_MAX } else { r }
+}
+
+/// Opens/closes the expanded map modal. Opening rescales `mm_bpp` so the same world span fills
+/// the larger raster edge; closing restores the panel zoom saved when opening.
+pub fn minimap_toggle_expanded(mut q: QuickState, w: f32, h: f32) {
+    if q.mm_expanded {
+        q.mm_expanded = false
+        q.mm_bpp = minimap_clamp_bpp(q.mm_panel_bpp)
+    } else {
+        q.mm_panel_bpp = q.mm_bpp
+        let edge: f32 = minimap_expanded_edge(w, h).to_f32()
+        q.mm_bpp = minimap_clamp_bpp(q.mm_bpp * MINIMAP_VIEW_PX.to_f32() / edge)
+        q.mm_expanded = true
+    }
+    minimap_refresh_zoom_label(mut q)
+    q.mm_dirty = true
+}
+
+/// Closes the expanded map without changing the panel zoom (used on tab switch / Quick mode).
+pub fn minimap_close_expanded(mut q: QuickState) {
+    if !q.mm_expanded { return }
+    q.mm_expanded = false
+    q.mm_bpp = minimap_clamp_bpp(q.mm_panel_bpp)
+    minimap_refresh_zoom_label(mut q)
+    q.mm_dirty = true
+}
+
+/// Updates the cached cursor world-coordinate readout ("X 499   Z 901") while the pointer is over
+/// `mr`; `mm_cursor_on` is false when the pointer is elsewhere. No allocation once cached.
+pub fn minimap_refresh_cursor_txt(mut q: QuickState, mr: Rect) {
+    if !q.has_mouse || !hit(mr, q.mouse_x, q.mouse_y) {
+        q.mm_cursor_on = false
+        return
+    }
+    let (cwx, cwz) = minimap_view_screen_to_world(q.mm_view_x, q.mm_view_z, q.mm_bpp, mr, q.mouse_x, q.mouse_y)
+    let xi: i32 = minimap_floor_i32(cwx)
+    let zi: i32 = minimap_floor_i32(cwz)
+    if !q.mm_cursor_valid || q.mm_cursor_ix != xi || q.mm_cursor_iz != zi {
+        q.mm_cursor_ix = xi
+        q.mm_cursor_iz = zi
+        q.mm_cursor_valid = true
+        q.mm_cursor_txt = "X ${xi}   Z ${zi}"
+    }
+    q.mm_cursor_on = true
 }

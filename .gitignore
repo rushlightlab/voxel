@@ -42,3 +42,6 @@ Desktop.ini
 
 # --- Logs ---
 *.log
+
+# --- Icon generator deps (generated voxel_icons.inc is committed) ---
+/tools/icons/node_modules/

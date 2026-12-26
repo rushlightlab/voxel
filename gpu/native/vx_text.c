@@ -22,11 +22,19 @@
 #include "vx_dwrite.h"
 #include <math.h>
 
+// Curated Lucide icon masks (generated): drawn from a reserved band at the bottom of the same
+// 1024x1024 UI atlas as text glyphs, so icons share the UI batch / atlas upload path.
+#include "voxel_icons.inc"
+
 #define VX_TEXT_DIM ((uint32_t)VX_UI_ATLAS_DIM)
 #define VX_TEXT_FACES 9u // 0..2 primary weights, 3..5 fallback (Segoe UI), 6..8 symbol fallback
 #define VX_TEXT_GLYPH_CAP 8192u
 #define VX_TEXT_METRIC_CAP 4096u
 #define VX_TEXT_GLYPH_MAX_PX 192u
+#define VX_ICON_STRIDE_PX (VX_ICON_CELL_PX + 2u)
+#define VX_ICON_BAND_Y (VX_TEXT_DIM - VX_ICON_CELL_PX - 1u)
+_Static_assert(1u + (VX_ICON_COUNT - 1u) * VX_ICON_STRIDE_PX + VX_ICON_CELL_PX < VX_TEXT_DIM,
+               "icon band does not fit the UI atlas width");
 
 typedef struct VxTextFace {
     IDWriteFont *font; // kept for HasCharacter
@@ -58,12 +66,15 @@ struct VxText {
     VxMetricEntry metrics[VX_TEXT_METRIC_CAP];
     uint8_t *atlas; // CPU-side R8 1024x1024 atlas mirror (alpha coverage, SRV swizzled to (1,1,1,R))
     uint32_t shelf_x, shelf_y, shelf_h;
+    uint32_t shelf_bottom; // glyph packing stops above the reserved icon band
     uint32_t dirty_y0, dirty_y1;
     bool ready;
 };
 
 // Scratch alpha bitmap reused for every glyph rasterization (UI is single-threaded).
 static uint8_t g_vx_text_scratch[VX_TEXT_GLYPH_MAX_PX * VX_TEXT_GLYPH_MAX_PX];
+
+static void icons_blit(VxText *t);
 
 static const WCHAR *const g_primary_families[] = { L"Geist", L"Segoe UI Variable Text", L"Segoe UI" };
 static const WCHAR *const g_fallback_families[] = { L"Segoe UI", L"Segoe UI Variable Text" };
@@ -122,6 +133,10 @@ VxText *vx_text_create(uint8_t *atlas_rgba) {
     t->shelf_x = 2u;
     t->shelf_y = 1u;
     t->shelf_h = 0u;
+    t->shelf_bottom = VX_ICON_BAND_Y - 1u;
+    icons_blit(t);
+    t->dirty_y0 = VX_ICON_BAND_Y;
+    t->dirty_y1 = VX_ICON_BAND_Y + VX_ICON_CELL_PX;
 
     HRESULT hr = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, &UI_IID_IDWriteFactory3,
                                      (IUnknown **)(void **)&t->factory);
@@ -257,6 +272,20 @@ static bool lookup_metric(VxText *t, int wi, uint32_t cp, float size_px, int *fi
     return true;
 }
 
+// Copies every icon mask into the reserved bottom band of the shared UI atlas. Runs at texture
+// creation and again after an atlas reset so icons survive glyph-cache eviction.
+static void icons_blit(VxText *t) {
+    if (!t || !t->atlas) return;
+    const uint32_t cell = VX_ICON_CELL_PX;
+    for (uint32_t i = 0u; i < VX_ICON_COUNT; i++) {
+        uint32_t ax = 1u + i * VX_ICON_STRIDE_PX;
+        for (uint32_t r = 0u; r < cell; r++) {
+            memcpy(t->atlas + (size_t)(VX_ICON_BAND_Y + r) * VX_TEXT_DIM + ax,
+                   g_vx_icon_alpha[i] + (size_t)r * cell, cell);
+        }
+    }
+}
+
 // Clears the glyph cache and shelf packer and marks the entire atlas dirty (preserving pixel
 // (0,0) solid white) when the 1024x1024 atlas or glyph hash table fills up.
 static void atlas_reset(VxText *t) {
@@ -266,6 +295,8 @@ static void atlas_reset(VxText *t) {
     t->shelf_x = 2u;
     t->shelf_y = 1u;
     t->shelf_h = 0u;
+    t->shelf_bottom = VX_ICON_BAND_Y - 1u;
+    icons_blit(t);
     t->dirty_y0 = 0u;
     t->dirty_y1 = VX_TEXT_DIM;
 }
@@ -383,7 +414,7 @@ static const VxGlyphEntry *raster_glyph(VxText *t, int fi, uint32_t em_q4, uint1
         t->shelf_y += t->shelf_h + 1u;
         t->shelf_h = 0u;
     }
-    if (t->shelf_y + gh + 1u >= VX_TEXT_DIM) {
+    if (t->shelf_y + gh + 1u >= t->shelf_bottom) {
         atlas_reset(t);
         slot = home;
         if (t->shelf_x + gw + 1u >= VX_TEXT_DIM) {
@@ -391,7 +422,7 @@ static const VxGlyphEntry *raster_glyph(VxText *t, int fi, uint32_t em_q4, uint1
             t->shelf_y += t->shelf_h + 1u;
             t->shelf_h = 0u;
         }
-        if (t->shelf_y + gh + 1u >= VX_TEXT_DIM) return NULL;
+        if (t->shelf_y + gh + 1u >= t->shelf_bottom) return NULL;
     }
     uint32_t ax = t->shelf_x;
     uint32_t ay = t->shelf_y;
@@ -501,6 +532,28 @@ uint32_t vx_text_emit_line_n(VxText *t, float x, float y, const char *text_utf8,
         quads++;
     }
     return quads * 4u;
+}
+
+// Emits one icon quad (4 vertices, 36x36 mask from the reserved UI atlas band) tinted by `rgba`
+// at top-left `(x, y)` with edge `size_px`. No DirectWrite state is involved: icons work even
+// when the font system failed to initialize.
+uint32_t vx_text_icon_emit(float x, float y, float size_px, uint32_t icon_id, uint32_t rgba,
+                           VxUiVertex *out, uint32_t cap) {
+    if (!out || cap < 4u || size_px <= 0.0f || icon_id >= VX_ICON_COUNT) return 0u;
+    const float inv = 1.0f / (float)VX_TEXT_DIM;
+    float ax = 1.0f + (float)icon_id * (float)VX_ICON_STRIDE_PX;
+    float ay = (float)VX_ICON_BAND_Y;
+    float u0 = ax * inv;
+    float v0 = ay * inv;
+    float u1 = (ax + (float)VX_ICON_CELL_PX) * inv;
+    float v1 = (ay + (float)VX_ICON_CELL_PX) * inv;
+    float x1 = x + size_px;
+    float y1 = y + size_px;
+    out[0].x = x;  out[0].y = y;  out[0].u = u0; out[0].v = v0; out[0].rgba = rgba;
+    out[1].x = x1; out[1].y = y;  out[1].u = u1; out[1].v = v0; out[1].rgba = rgba;
+    out[2].x = x1; out[2].y = y1; out[2].u = u1; out[2].v = v1; out[2].rgba = rgba;
+    out[3].x = x;  out[3].y = y1; out[3].u = u0; out[3].v = v1; out[3].rgba = rgba;
+    return 4u;
 }
 
 bool vx_text_take_dirty(VxText *t, uint32_t *y0, uint32_t *y1) {

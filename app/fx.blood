@@ -432,8 +432,17 @@ pub fn fx_focus_pos(q: QuickState) -> [f32; 3] {
 
 /// Placement helper: emitter position from a picked block (block centre + 0.5 on every axis),
 /// clamped to the world position range.
-pub fn fx_pick_position(hx: i32, hy: i32, hz: i32) -> [f32; 3] {
-    fx_clamp_pos([hx.to_f32() + 0.5f32, hy.to_f32() + 0.5f32, hz.to_f32() + 0.5f32])
+pub const FX_PICK_SURFACE_OFFSET: f32 = 0.08f32
+
+/// Places an emitter just off the clicked surface (hit point + outward face normal * small
+/// offset) so emitters sit in front of the visible block/fence/lantern surface instead of
+/// buried at the block-cell centre.
+pub fn fx_hit_position(hit: MatPickHit) -> [f32; 3] {
+    fx_clamp_pos([
+        hit.px + hit.nx * FX_PICK_SURFACE_OFFSET,
+        hit.py + hit.ny * FX_PICK_SURFACE_OFFSET,
+        hit.pz + hit.nz * FX_PICK_SURFACE_OFFSET,
+    ])
 }
 
 // ---------------------------------------------------------------------------
@@ -613,13 +622,13 @@ pub fn fx_arm_place(mut q: QuickState) {
 }
 
 /// Applies a pending viewport pick: casts the camera ray through `(q.fx_pick_mx, q.fx_pick_my)`
-/// from the active camera mode, raycasts the loaded voxels (respecting `clip`) and moves the
-/// selected emitter to the hit block centre + 0.5. On a miss the emitter stays put, placement
-/// stays armed and a toast asks for another click. Returns true when the emitter moved (disarms
-/// placement).
+/// from the active camera mode, shape-aware raycasts the loaded voxels (respecting `clip`) and
+/// moves the selected emitter just off the clicked surface. On a miss the emitter stays put,
+/// placement stays armed and a toast asks for another click. Returns true when the emitter
+/// moved (disarms placement).
 pub fn apply_fx_pick_clip(
-    mut q: QuickState, set: mesh.ChunkSet, registry: mcdata.BlockStateRegistry, w: f32, h: f32,
-    clip: ClipRegion,
+    mut q: QuickState, set: mesh.ChunkSet, registry: mcdata.BlockStateRegistry,
+    table: mesh.MeshTable, w: f32, h: f32, clip: ClipRegion,
 ) -> bool {
     if !q.fx_place_armed { return false }
     let sel: i64 = fx_active(q)
@@ -632,7 +641,7 @@ pub fn apply_fx_pick_clip(
         q.camera_mode, q.pivot, q.azimuth, q.elevation_deg, q.distance, q.fly_pos, q.fly_yaw,
         q.fly_pitch, q.iso_size, q.fov_deg, w, h, q.fx_pick_mx, q.fx_pick_my,
     )
-    let hit = match raycast_blocks_clip(set, registry, origin, dir, 512.0f32, clip) {
+    let hit = match raycast_blocks_shape_clip(set, registry, table, origin, dir, 512.0f32, clip) {
         .Some(hv) => hv,
         .None => {
             q.show_toast("No block under the cursor — try again (Esc cancels)", false, 2.5f32)
@@ -640,7 +649,7 @@ pub fn apply_fx_pick_clip(
         },
     }
     let e = q.fx_emitters.view_of()[sel.to_u64()].clone()
-    e.pos = fx_pick_position(hit.x, hit.y, hit.z)
+    e.pos = fx_hit_position(hit)
     q.fx_place_armed = false
     q.fx_pick_pending = false
     fx_store(mut q, sel, e)
@@ -651,10 +660,11 @@ pub fn apply_fx_pick_clip(
 
 /// Applies a pending viewport pick using `q.clip_region()` as the active diorama clip.
 priv fn apply_fx_pick(
-    mut q: QuickState, set: mesh.ChunkSet, registry: mcdata.BlockStateRegistry, w: f32, h: f32,
+    mut q: QuickState, set: mesh.ChunkSet, registry: mcdata.BlockStateRegistry,
+    table: mesh.MeshTable, w: f32, h: f32,
 ) -> bool {
     let clip: ClipRegion = q.clip_region()
-    apply_fx_pick_clip(mut q, set, registry, w, h, clip)
+    apply_fx_pick_clip(mut q, set, registry, table, w, h, clip)
 }
 
 // ---------------------------------------------------------------------------

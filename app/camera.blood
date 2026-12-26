@@ -60,7 +60,10 @@ pub const KEY_TAB: i32 = 9i32
 pub const KEY_SHIFT: i32 = 16i32
 pub const KEY_CTRL: i32 = 17i32
 pub const KEY_HOME: i32 = 36i32
+pub const KEY_LEFT: i32 = 37i32
+pub const KEY_RIGHT: i32 = 39i32
 pub const KEY_A: i32 = 65i32
+pub const KEY_B: i32 = 66i32
 pub const KEY_C: i32 = 67i32
 pub const KEY_D: i32 = 68i32
 pub const KEY_E: i32 = 69i32
@@ -69,6 +72,7 @@ pub const KEY_H: i32 = 72i32
 /// `K` = add camera-path key at the playhead (Shift+K = remove last key), `L` = play/pause preview.
 pub const KEY_K: i32 = 75i32
 pub const KEY_L: i32 = 76i32
+pub const KEY_M: i32 = 77i32
 pub const KEY_Q: i32 = 81i32
 pub const KEY_S: i32 = 83i32
 pub const KEY_W: i32 = 87i32
@@ -124,14 +128,16 @@ pub const CAM_FOV_Y_DEG: f32 = 45.0f32
 pub const FOV_MIN_DEG: f32 = 25.0f32
 pub const FOV_MAX_DEG: f32 = 80.0f32
 pub const CAM_NEAR: f32 = 0.1f32
-pub const CAM_FAR: f32 = 500.0f32
+/// Far plane covers the farthest region corner at the max streaming radius (40 chunks ->
+/// 648-block half-extent + focus offset + orbit distance) with margin.
+pub const CAM_FAR: f32 = 2000.0f32
 /// World streaming / view distance radius in chunks (Studio Camera "View distance", `--radius`,
 /// settings.json): the loaded region is a (2*radius+1)^2 chunk square around the camera focus.
 pub const RADIUS_MIN: u32 = 1u32
-pub const RADIUS_MAX: u32 = 16u32
-pub const RADIUS_DEFAULT: u32 = 4u32
+pub const RADIUS_MAX: u32 = 40u32
+pub const RADIUS_DEFAULT: u32 = 16u32
 
-/// Clamps a persisted/setting radius into `RADIUS_MIN..RADIUS_MAX` (invalid -> default 4).
+/// Clamps a persisted/setting radius into `RADIUS_MIN..RADIUS_MAX` (invalid -> default 16).
 pub fn normalize_radius(v: u32) -> u32 {
     if v < RADIUS_MIN || v > RADIUS_MAX { return RADIUS_DEFAULT }
     v
@@ -146,7 +152,9 @@ pub const ORBIT_DIST_DEFAULT: f32 = 40.0f32
 /// the near plane regardless of the region extent); near/far bracket the loaded region.
 pub const ISO_EYE_DIST: f32 = 320.0f32
 pub const ISO_NEAR: f32 = 1.0f32
-pub const ISO_FAR: f32 = 900.0f32
+/// Ortho depth range: iso eye sits 320 behind the pivot, so 2000 covers the whole max-radius
+/// region (40 chunks) even at iso_size 200 with vertical relief.
+pub const ISO_FAR: f32 = 2000.0f32
 /// Isometric ortho view height in blocks: wheel changes it 20..200, default 60.
 pub const ISO_SIZE_MIN: f32 = 20.0f32
 pub const ISO_SIZE_MAX: f32 = 200.0f32
