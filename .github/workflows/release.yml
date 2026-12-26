@@ -126,7 +126,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          name: Voxel v${{ env.RELEASE_VERSION }}
+          name: v${{ env.RELEASE_VERSION }}
           body_path: ${{ env.RELEASE_NOTES_FILE }}
           generate_release_notes: ${{ env.RELEASE_NOTES_FILE == '' }}
           files: |
