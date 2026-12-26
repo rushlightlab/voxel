@@ -1,0 +1,37 @@
+# Changelog
+
+All notable changes to Voxel are documented in this file.
+
+## [0.1.0] - 2026-12-26
+
+First public Windows x64 release of **Voxel** — a native 3D render studio for Minecraft: Java Edition and Bedrock Edition worlds, built in Blood with a native C23 / Direct3D 12 backend.
+
+### Highlights
+
+- **Worlds & Assets (Read-Only):**
+  - Opens **Java Edition** saves (1.8–26.x, including legacy block flattening and 26.x snapshot layouts) and **Bedrock Edition** `.mcworld` archives / extracted folders.
+  - Reads textures, blockstates, models, and biome colormaps directly from your local `.minecraft` installation or resource packs — zero bundled game assets.
+  - Camera-centered region streaming (1–40 chunk radius), diorama clip regions (cylinder/box), and per-block or per-zone material overrides.
+- **Direct3D 12 HDR Renderer & DXR Path Tracing:**
+  - Procedural sky with sun, moon, stars, and volumetric cloud slab; PCF sun shadows; water & glass with SSR, caustics, foam, and absorption; weather particles, god rays, bloom, DOF / tilt-shift, lens flare, light leaks, star filter, micro-PBR relief, backlit foliage, up to 64 local emissive lights, and 3D FX emitters.
+  - Opt-in **DXR 1.1 path-traced stills** with a 5-pass à-trous denoiser and automatic raster fallback.
+- **Looks, Grading & Animation:**
+  - 22 built-in look presets, 10 camera filters, 7 one-click recipes, world-mood suggestions, and Find-a-shot framing.
+  - Finishing stack: split toning, sharpen, clarity, `.cube` 3D LUTs, lens dirt, overlay images, 8 stylised effect cards, and runtime-compiled custom `.vxshader` HLSL cards.
+  - Keyframed Catmull-Rom camera paths with PNG sequence export and optional MP4 encoding (`ffmpeg`).
+- **Studio Workspace, Minimap, Gallery & Output:**
+  - Quick mode and 9-tab Studio workspace with dark, light, and Windows system themes.
+  - Interactive top-down **Minimap** (`Studio → World`) with pan, zoom, expanded modal, and click-to-jump streaming.
+  - Built-in **Gallery** (`Studio → Gallery`) with inline preview, full-screen lightbox (supporting up to 8K PNG/JPG/WebP), rename, notes, and delete.
+  - Stills up to **8K** (PNG, JPG, WebP) with 1–32× accumulation supersampling, Clean / Gallery / Cinema templates, custom branding/logos, transparent PNG matte, Named Shots, and a render-lock overlay while exporting.
+- **Windows Setup & In-App Updates:**
+  - Native per-user Windows x64 installer (`Voxel-0.1.0-win64-setup.exe`) and portable archive (`Voxel-0.1.0-win64-portable.zip`) with `SHA256SUMS.txt`.
+  - Built-in GitHub Releases update checker (`Studio → Settings → About` + top-bar notification pill) with mandatory SHA-256 verification and one-click silent install & restart.
+
+### Requirements
+
+- Windows 10 or Windows 11 (64-bit x64 with AVX2)
+- Direct3D 12 GPU (DXR 1.1 optional for path-traced stills)
+- Local Minecraft: Java Edition installation or compatible resource pack
+
+> **Disclaimer:** NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.
