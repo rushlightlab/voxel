@@ -5316,7 +5316,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         listing.push(")\n")
         li += 1u64
     }
-    if !write_out(listing) { return 1u8 }
+    let _ = write_out(listing)
 
     // 2. Window + device.
     let flags: u32 = gpu.APP_ALLOW_WARP

@@ -2,6 +2,12 @@
 
 All notable changes to Voxel are documented in this file.
 
+## [0.1.1] - 2026-12-26
+
+### Bug Fixes
+
+- **Windows Taskbar & Start Menu launch fix:** Removed a fatal early exit when diagnostic stdout writes fail in GUI mode (`app/app.blood`) and tightened `vx_ensure_stdio_handles` (`gpu/native/vx_win32.c`) so `FILE_TYPE_UNKNOWN` standard handles inherited from Windows Start Menu / Search / Taskbar are always redirected to `NUL`.
+
 ## [0.1.0] - 2026-12-26
 
 First public Windows x64 release of **Voxel** — a native 3D render studio for Minecraft: Java Edition and Bedrock Edition worlds, built in Blood with a native C23 / Direct3D 12 backend.

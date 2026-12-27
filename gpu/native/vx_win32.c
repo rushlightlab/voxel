@@ -17,7 +17,8 @@
 static bool std_handle_valid(DWORD which) {
     HANDLE h = GetStdHandle(which);
     if (!h || h == INVALID_HANDLE_VALUE) return false;
-    return GetFileType(h) != FILE_TYPE_UNKNOWN || GetLastError() == NO_ERROR;
+    DWORD ft = GetFileType(h);
+    return ft == FILE_TYPE_DISK || ft == FILE_TYPE_CHAR || ft == FILE_TYPE_PIPE;
 }
 
 __attribute__((constructor))
