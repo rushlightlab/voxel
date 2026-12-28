@@ -4782,7 +4782,9 @@ pub fn QuickState.on_event(
                     // Popover is informational; clicks inside keep it open.
                 } else {
                     q.help_open = false
-                    if hit(lo.quick_toggle, q.mouse_x, q.mouse_y) {
+                    if hit(status_cam_pill_rect(lo), q.mouse_x, q.mouse_y) {
+                    q.cycle_camera()
+                } else if hit(lo.quick_toggle, q.mouse_x, q.mouse_y) {
                     q.set_studio(false)
                 } else if hit(lo.studio_toggle, q.mouse_x, q.mouse_y) {
                     q.set_studio(true)
@@ -5510,18 +5512,39 @@ pub fn draw_notifications(
     }
 }
 
-/// Status bar (28 px, surface1 + top hairline): adapter/size/fps left, Auto quality right.
-/// Shared by Quick and Studio modes (notifications render as floating cards above the bar).
+/// Permanent camera-mode pill rect centered in the status bar (`Orbit` / `Fly` / `Iso`).
+pub fn status_cam_pill_rect(lo: QuickLayout) -> Rect {
+    let pw: f32 = 76.0f32
+    let ph: f32 = 20.0f32
+    Rect.new((lo.w - pw) * 0.5f32, lo.statusbar.y + (STATUSBAR_H - ph) * 0.5f32, pw, ph)
+}
+
+/// Status bar (28 px, surface1 + top hairline): adapter/size/fps left, clickable camera mode
+/// pill (`Orbit` / `Fly` / `Iso`) center, Auto quality right. Shared by Quick and Studio modes.
 pub fn draw_statusbar(
     app: gpu.App, th: Theme, mut b: gpu.UiBatch, q: QuickState, lo: QuickLayout, status_left: str, status_right: str,
 ) needs { std.mem.Arena, gpu.Vx } {
-    let _ = q
     ui_rect(mut b, 0.0f32, lo.statusbar.y, lo.w, STATUSBAR_H, th.surface1)
     ui_hline(mut b, 0.0f32, lo.statusbar.y, lo.w, th.hairline)
     let status_cy: f32 = lo.statusbar.y + STATUSBAR_H * 0.5f32
-    let (rw, _) = app.text_size(status_right, STATUS_TEXT_PX, gpu.TEXT_REGULAR)
+    let pill: Rect = status_cam_pill_rect(lo)
+    let hov: bool = q.has_mouse && hit(pill, q.mouse_x, q.mouse_y)
+    let mode_lbl: str = match q.camera_mode {
+        .Fly => "Fly",
+        .Iso => "Iso",
+        .Orbit => "Orbit",
+    }
+    let is_special: bool = !(q.camera_mode is .Orbit)
+    let fill: u32 = if hov { th.hover } else if is_special { with_alpha(th.accent, 0.14f32) } else { th.surface2 }
+    let border: u32 = if hov { th.selection_border } else if is_special { with_alpha(th.accent, 0.45f32) } else { th.hairline }
+    let fg: u32 = if is_special { th.accent } else if hov { th.text1 } else { th.text2 }
+    ui_panel(mut b, pill.x, pill.y, pill.w, pill.h, 10.0f32, fill, border)
+    ui_icon(app, mut b, pill.x + 10.0f32, pill.y + (pill.h - 11.0f32) * 0.5f32, 11.0f32, ICON_CAMERA, fg)
+    ui_text_left_mid(app, mut b, pill.x + 26.0f32, status_cy, mode_lbl, 11.0f32, gpu.TEXT_MEDIUM, fg)
+
+    let left_max: f32 = if pill.x > 28.0f32 { pill.x - 28.0f32 } else { 0.0f32 }
+    ui_text_fit_left(app, mut b, 16.0f32, status_cy, left_max, status_left, STATUS_TEXT_PX, gpu.TEXT_REGULAR, th.text3)
     ui_text_right_mid(app, mut b, lo.w - 16.0f32, status_cy, status_right, STATUS_TEXT_PX, gpu.TEXT_REGULAR, th.text3)
-    ui_text_fit_left(app, mut b, 16.0f32, status_cy, lo.w - 32.0f32 - rw - 16.0f32, status_left, STATUS_TEXT_PX, gpu.TEXT_REGULAR, th.text3)
 }
 
 /// Draws the whole Quick-mode shell into `b` (in order: frame guide, top bar, canvas chips,
