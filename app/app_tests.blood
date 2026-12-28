@@ -10659,6 +10659,17 @@ test "gallery: helpers, selection wrap, rows, info and full-screen viewer" {
     assert gallery_viewer_mouse_down(mut q, lo, 640.0f32, 20.0f32) && !q.gallery_viewer
     q.gallery_viewer = true
     assert gallery_viewer_mouse_down(mut q, lo, 1226.0f32 + 6.0f32, 12.0f32 + 6.0f32) && !q.gallery_viewer
+    // Zoom & pan: step zoom, clamp pan, and reset via 100% button.
+    gallery_open_viewer(mut q)
+    assert near(q.gallery_zoom, 1.0f32)
+    gallery_zoom_step(mut q, lo, 2.0f32)
+    assert near(q.gallery_zoom, 2.0f32)
+    q.gallery_pan_x = 9999.0f32
+    gallery_clamp_pan(mut q, lo)
+    assert q.gallery_pan_x < 9999.0f32 && q.gallery_pan_x > 0.0f32
+    let (_, zfit_r, _) = gallery_viewer_zoom_rects(lo.w)
+    assert gallery_viewer_mouse_down(mut q, lo, zfit_r.x + 8.0f32, zfit_r.y + 8.0f32)
+    assert near(q.gallery_zoom, 1.0f32) && near(q.gallery_pan_x, 0.0f32)
 }
 
 // Gallery edit/delete helpers: stem/ext/name validation, notes JSON, inline edit controls.

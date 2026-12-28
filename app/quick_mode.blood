@@ -3289,8 +3289,14 @@ pub struct QuickState {
     pub gallery_preview_ok: bool,
     pub gallery_uploaded_idx: i64,
     pub gallery_error: str,
-    /// Full-screen lightbox viewer open (arrow keys / wheel / Prev-Next browse).
+    /// Full-screen lightbox viewer open (arrow keys / Prev-Next browse, wheel zoom, drag pan).
     pub gallery_viewer: bool,
+    pub gallery_zoom: f32,
+    pub gallery_pan_x: f32,
+    pub gallery_pan_y: f32,
+    pub gallery_pan_drag: bool,
+    pub gallery_pan_last_x: f32,
+    pub gallery_pan_last_y: f32,
     /// Inline edit fields for the selected render: file name (stem without extension) and note /
     /// title metadata (persisted in gallery.json), plus commit / confirm flags drained by the
     /// app loop (filesystem work).
@@ -3620,6 +3626,12 @@ pub fn QuickState.new() -> QuickState {
         gallery_uploaded_idx: -1i64,
         gallery_error: "",
         gallery_viewer: false,
+        gallery_zoom: 1.0f32,
+        gallery_pan_x: 0.0f32,
+        gallery_pan_y: 0.0f32,
+        gallery_pan_drag: false,
+        gallery_pan_last_x: 0.0f32,
+        gallery_pan_last_y: 0.0f32,
         gallery_name_text: "",
         gallery_name_disp: "",
         gallery_note_text: "",
@@ -4570,6 +4582,13 @@ pub fn QuickState.on_event(
             if q.orbit_drag {
                 q.hint_dim = true
             }
+            if q.gallery_viewer && q.gallery_pan_drag {
+                q.gallery_pan_x += q.mouse_x - q.gallery_pan_last_x
+                q.gallery_pan_y += q.mouse_y - q.gallery_pan_last_y
+                q.gallery_pan_last_x = q.mouse_x
+                q.gallery_pan_last_y = q.mouse_y
+                gallery_clamp_pan(mut q, lo)
+            }
             if q.dragging_slider {
                 q.set_time_from_slider(q.mouse_x, lo.slider)
             }
@@ -4691,6 +4710,7 @@ pub fn QuickState.on_event(
             }
             if button == gpu.MOUSE_LEFT {
                 q.dragging_slider = false
+                q.gallery_pan_drag = false
                 // Clip sliders apply on drag end (value changed live while dragging, world
                 // rebuild + cached info label refresh happen here).
                 q.clip_drag_end()
@@ -4707,10 +4727,16 @@ pub fn QuickState.on_event(
             q.mouse_y = y.to_f32()
             q.has_mouse = true
             // Studio: wheel over the rail/panel scrolls the panel (or zooms the minimap / expanded
-            // map modal); the render viewer (modal or Gallery inline preview) browses images.
+            // map modal); full-screen gallery viewer zooms in/out; Gallery inline preview browses.
             let scrolled: bool = false
-            if q.studio && !q.ui_hidden && (q.gallery_viewer
-                || ((q.studio_tab % STUDIO_TAB_COUNT) == GALLERY_TAB && q.mouse_x > lo.panel.right() && !hit(lo.panel, q.mouse_x, q.mouse_y))) {
+            if q.studio && !q.ui_hidden && q.gallery_viewer {
+                if delta != 0i32 {
+                    let factor: f32 = if delta > 0i32 { 1.25f32 } else { 0.8f32 }
+                    gallery_zoom_step(mut q, lo, factor)
+                }
+                scrolled = true
+            } else if q.studio && !q.ui_hidden
+                && ((q.studio_tab % STUDIO_TAB_COUNT) == GALLERY_TAB && q.mouse_x > lo.panel.right() && !hit(lo.panel, q.mouse_x, q.mouse_y)) {
                 if delta != 0i32 {
                     if delta < 0i32 { gallery_step(mut q, 1i64) } else { gallery_step(mut q, -1i64) }
                 }
@@ -4735,6 +4761,7 @@ pub fn QuickState.on_event(
                 q.text_focus = TEXT_FIELD_NONE
                 keys_clear(mut q.keys)
                 q.dragging_slider = false
+                q.gallery_pan_drag = false
                 q.clip_drag_end()
                 if q.studio_drag_id == CID_MINIMAP {
                     q.refresh_clip_label()

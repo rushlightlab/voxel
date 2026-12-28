@@ -309,6 +309,7 @@ pub fn gallery_select(mut q: QuickState, idx: i64) {
     q.gallery_uploaded_idx = -1i64
     q.gallery_error = ""
     q.gallery_load_requested = true
+    gallery_reset_zoom(mut q)
     gallery_refresh_fields(mut q)
 }
 
@@ -324,8 +325,57 @@ pub fn gallery_step(mut q: QuickState, delta: i64) {
 /// Opens the full-screen viewer on the current selection (loads its preview if needed).
 pub fn gallery_open_viewer(mut q: QuickState) {
     if q.gallery_sel < 0i64 || q.gallery_sel.to_u64() >= q.gallery_entries.len() { return }
+    gallery_reset_zoom(mut q)
     q.gallery_viewer = true
     if !q.gallery_preview_ok { q.gallery_load_requested = true }
+}
+
+/// Zoom bounds for the full-screen Gallery viewer (`1.0×` fit to `8.0×`).
+pub const GALLERY_ZOOM_MIN: f32 = 1.0f32;
+pub const GALLERY_ZOOM_MAX: f32 = 8.0f32;
+
+/// Resets full-screen viewer zoom & pan back to 100% fitted view.
+pub fn gallery_reset_zoom(mut q: QuickState) {
+    q.gallery_zoom = 1.0f32
+    q.gallery_pan_x = 0.0f32
+    q.gallery_pan_y = 0.0f32
+    q.gallery_pan_drag = false
+}
+
+/// Clamps viewer pan offsets so the zoomed image stays reachable inside the viewport.
+pub fn gallery_clamp_pan(mut q: QuickState, lo: QuickLayout) {
+    if q.gallery_zoom <= 1.001f32 {
+        q.gallery_pan_x = 0.0f32
+        q.gallery_pan_y = 0.0f32
+        return
+    }
+    let content: Rect = gallery_viewer_content(lo.w, lo.h)
+    let (iw, ih) = gallery_preview_aspect(q)
+    let base: Rect = gallery_fit_in(content, iw, ih)
+    let zw: f32 = base.w * q.gallery_zoom
+    let zh: f32 = base.h * q.gallery_zoom
+    let view_w: f32 = lo.w
+    let view_h: f32 = content.h
+    let mx: f32 = if zw > view_w { (zw - view_w) * 0.5f32 + 32.0f32 } else { (zw - base.w) * 0.5f32 }
+    let my: f32 = if zh > view_h { (zh - view_h) * 0.5f32 + 32.0f32 } else { (zh - base.h) * 0.5f32 }
+    q.gallery_pan_x = std.f32.clamp(q.gallery_pan_x, -mx, mx)
+    q.gallery_pan_y = std.f32.clamp(q.gallery_pan_y, -my, my)
+}
+
+/// Multiplies the full-screen viewer zoom by `factor` (clamped to `[1.0, 8.0]`) and scales pan.
+pub fn gallery_zoom_step(mut q: QuickState, lo: QuickLayout, factor: f32) {
+    let old_z: f32 = if q.gallery_zoom >= GALLERY_ZOOM_MIN { q.gallery_zoom } else { 1.0f32 }
+    let next_z: f32 = std.f32.clamp(old_z * factor, GALLERY_ZOOM_MIN, GALLERY_ZOOM_MAX)
+    let next_z: f32 = if next_z < 1.04f32 { 1.0f32 } else { next_z }
+    if next_z <= 1.001f32 {
+        gallery_reset_zoom(mut q)
+        return
+    }
+    let ratio: f32 = next_z / old_z
+    q.gallery_zoom = next_z
+    q.gallery_pan_x = q.gallery_pan_x * ratio
+    q.gallery_pan_y = q.gallery_pan_y * ratio
+    gallery_clamp_pan(mut q, lo)
 }
 
 /// Fast box-area downscaler for >16 MP renders (e.g. 8K 7680x4320) where `image.resample`'s
@@ -564,6 +614,14 @@ pub fn gallery_viewer_layout(w: f32, h: f32) -> (Rect, Rect, Rect) {
     (close_r, prev_r, next_r)
 }
 
+/// Full-screen viewer zoom controls in the header bar: `(zoom_out, zoom_reset, zoom_in)`.
+pub fn gallery_viewer_zoom_rects(w: f32) -> (Rect, Rect, Rect) {
+    let zin_r = Rect.new(w - 98.0f32, 12.0f32, 32.0f32, 32.0f32)
+    let zfit_r = Rect.new(w - 158.0f32, 12.0f32, 56.0f32, 32.0f32)
+    let zout_r = Rect.new(w - 194.0f32, 12.0f32, 32.0f32, 32.0f32)
+    (zout_r, zfit_r, zin_r)
+}
+
 /// Fits an image of aspect `iw` x `ih` inside `content`, centered (letterboxed).
 pub fn gallery_fit_in(content: Rect, iw: f32, ih: f32) -> Rect {
     let w0: f32 = if iw > 0.01f32 { iw } else { 16.0f32 }
@@ -577,6 +635,17 @@ pub fn gallery_fit_in(content: Rect, iw: f32, ih: f32) -> Rect {
     let w: f32 = w0 * k
     let h: f32 = h0 * k
     Rect.new(content.x + (content.w - w) * 0.5f32, content.y + (content.h - h) * 0.5f32, w, h)
+}
+
+/// Zoomed & panned image rect inside `content`, centered around the fitted rect center.
+pub fn gallery_zoom_rect(content: Rect, iw: f32, ih: f32, zoom: f32, pan_x: f32, pan_y: f32) -> Rect {
+    let base: Rect = gallery_fit_in(content, iw, ih)
+    let z: f32 = if zoom >= GALLERY_ZOOM_MIN { zoom } else { 1.0f32 }
+    let w: f32 = base.w * z
+    let h: f32 = base.h * z
+    let cx: f32 = base.x + base.w * 0.5f32 + pan_x
+    let cy: f32 = base.y + base.h * 0.5f32 + pan_y
+    Rect.new(cx - w * 0.5f32, cy - h * 0.5f32, w, h)
 }
 
 // ---------------------------------------------------------------------------
@@ -648,21 +717,55 @@ pub fn draw_gallery_inline_overlay(
     ui_text_right_mid(app, mut b, a.right() - 24.0f32, cap_cy, right, 11.0f32, gpu.TEXT_REGULAR, th.text3)
 }
 
-/// Full-screen gallery viewer chrome (main Studio batch, drawn above the Studio shell): dark
-/// scrim, file name header, close / prev / next buttons, footer metadata and key hints.
+/// Full-screen gallery viewer backdrop (main Studio batch, drawn above the Studio shell and
+/// below the live image drawn in the overlay pass).
 pub fn draw_gallery_viewer_base(
     app: gpu.App, th: Theme, mut b: gpu.UiBatch, q: QuickState, lo: QuickLayout,
 ) needs { std.mem.Arena, gpu.Vx } {
-    // Opaque themed backdrop so the lightbox is fully isolated from the Studio chrome (top bar /
-    // status bar / panel) behind it (linear-space blending lets bright chrome bleed through even
-    // at 2 % alpha).
+    let _ = app
+    let _ = q
+    // Opaque themed backdrop so the lightbox is fully isolated from the Studio chrome behind it.
     ui_rect(mut b, 0.0f32, 0.0f32, lo.w, lo.h, th.surface0)
-    let (close_r, prev_r, next_r) = gallery_viewer_layout(lo.w, lo.h)
+}
+
+/// Full-screen viewer content + chrome: draws the zoomed/panned image immediately via
+/// `ui_image_draw`, then queues the opaque header/footer bars, zoom buttons, close button, and
+/// prev/next arrows into `b` so they cleanly mask and float above zoomed images.
+pub fn draw_gallery_viewer_overlay(
+    app: gpu.App, th: Theme, mut b: gpu.UiBatch, q: QuickState, lo: QuickLayout,
+) needs { std.mem.Arena, gpu.Vx } {
     let n: u64 = q.gallery_entries.len()
     let has_sel: bool = q.gallery_sel >= 0i64 && q.gallery_sel.to_u64() < n
-    // Header: file name top-left; close button top-right.
+    let content: Rect = gallery_viewer_content(lo.w, lo.h)
+    if !has_sel {
+        ui_text_centered(app, mut b, 0.0f32, lo.h * 0.5f32 - 12.0f32, lo.w, 24.0f32, "No renders to show", 15.0f32, gpu.TEXT_SEMIBOLD, th.text1)
+    } else {
+        let ready: bool = q.gallery_preview_ok && q.gallery_uploaded_idx == q.gallery_sel
+        if ready {
+            let (iw, ih) = gallery_preview_aspect(q)
+            let ir: Rect = gallery_zoom_rect(content, iw, ih, q.gallery_zoom, q.gallery_pan_x, q.gallery_pan_y)
+            let _ = app.ui_image_draw(ir.x, ir.y, ir.w, ir.h, 1.0f32)
+            if q.gallery_zoom <= 1.001f32 {
+                ui_outline_rect(mut b, ir.x - 1.0f32, ir.y - 1.0f32, ir.w + 2.0f32, ir.h + 2.0f32, th.hairline_strong)
+            }
+        } else if q.gallery_error.len() > 0u64 {
+            ui_text_centered(app, mut b, content.x, content.y + content.h * 0.5f32 - 18.0f32, content.w, 22.0f32, "Preview unavailable", 15.0f32, gpu.TEXT_SEMIBOLD, th.text1)
+            ui_text_fit_centered(app, mut b, content.x + 24.0f32, content.y + content.h * 0.5f32 + 6.0f32, content.w - 48.0f32, 20.0f32, q.gallery_error, 12.0f32, gpu.TEXT_REGULAR, th.danger)
+        } else {
+            ui_text_centered(app, mut b, content.x, content.y + content.h * 0.5f32, content.w, 24.0f32, "Loading preview…", 14.0f32, gpu.TEXT_MEDIUM, th.text2)
+        }
+    }
+    // Opaque header & footer bars mask vertical image overflow when zoomed in.
+    ui_rect(mut b, 0.0f32, 0.0f32, lo.w, 56.0f32, th.surface0)
+    ui_rect(mut b, 0.0f32, 55.0f32, lo.w, 1.0f32, th.hairline)
+    ui_rect(mut b, 0.0f32, lo.h - 54.0f32, lo.w, 54.0f32, th.surface0)
+    ui_rect(mut b, 0.0f32, lo.h - 54.0f32, lo.w, 1.0f32, th.hairline)
+
+    let (close_r, prev_r, next_r) = gallery_viewer_layout(lo.w, lo.h)
+    let (zout_r, zfit_r, zin_r) = gallery_viewer_zoom_rects(lo.w)
+    // Header: file name top-left; zoom controls + close button top-right.
     let title: str = if has_sel { q.gallery_entries.view_of()[q.gallery_sel.to_u64()].name.clone() } else { "Render viewer" }
-    let title_fit: str = ui_text_fit(app, title, 13.0f32, gpu.TEXT_SEMIBOLD, close_r.x - 36.0f32)
+    let title_fit: str = ui_text_fit(app, title, 13.0f32, gpu.TEXT_SEMIBOLD, zout_r.x - 36.0f32)
     let tw: f32 = app.text_size(title_fit, 13.0f32, gpu.TEXT_SEMIBOLD).0
     ui_text_left_mid(app, mut b, 20.0f32, 28.0f32, title_fit, 13.0f32, gpu.TEXT_SEMIBOLD, th.text1)
     if has_sel {
@@ -670,12 +773,26 @@ pub fn draw_gallery_viewer_base(
         if en.note.len() > 0u64 {
             let nw: f32 = app.text_size(en.note, 12.0f32, gpu.TEXT_REGULAR).0
             let nx: f32 = 20.0f32 + tw + 18.0f32
-            if nx + nw < close_r.x - 16.0f32 {
+            if nx + nw < zout_r.x - 16.0f32 {
                 ui_circle(mut b, nx - 9.0f32, 28.0f32, 1.8f32, with_alpha(th.text3, 0.9f32))
                 ui_text_left_mid(app, mut b, nx, 28.0f32, en.note, 12.0f32, gpu.TEXT_REGULAR, th.text2)
             }
         }
     }
+    let pct: i32 = (q.gallery_zoom * 100.0f32 + 0.5f32).to_i32()
+    let zout_hov: bool = q.has_mouse && hit(zout_r, q.mouse_x, q.mouse_y)
+    let zfit_hov: bool = q.has_mouse && hit(zfit_r, q.mouse_x, q.mouse_y)
+    let zin_hov: bool = q.has_mouse && hit(zin_r, q.mouse_x, q.mouse_y)
+    ui_round_rect(mut b, zout_r.x, zout_r.y, zout_r.w, zout_r.h, 6.0f32, if zout_hov { th.hover } else { th.surface2 })
+    ui_outline_rect(mut b, zout_r.x, zout_r.y, zout_r.w, zout_r.h, if zout_hov { th.selection_border } else { th.hairline })
+    ui_text_centered(app, mut b, zout_r.x, zout_r.y, zout_r.w, zout_r.h, "−", 14.0f32, gpu.TEXT_SEMIBOLD, if q.gallery_zoom > 1.01f32 { th.text1 } else { th.text3 })
+    ui_round_rect(mut b, zfit_r.x, zfit_r.y, zfit_r.w, zfit_r.h, 6.0f32, if zfit_hov { th.hover } else { th.surface2 })
+    ui_outline_rect(mut b, zfit_r.x, zfit_r.y, zfit_r.w, zfit_r.h, if zfit_hov { th.selection_border } else { th.hairline })
+    ui_text_centered(app, mut b, zfit_r.x, zfit_r.y, zfit_r.w, zfit_r.h, "${pct}%", 11.5f32, gpu.TEXT_MEDIUM, if q.gallery_zoom > 1.01f32 { th.accent } else { th.text2 })
+    ui_round_rect(mut b, zin_r.x, zin_r.y, zin_r.w, zin_r.h, 6.0f32, if zin_hov { th.hover } else { th.surface2 })
+    ui_outline_rect(mut b, zin_r.x, zin_r.y, zin_r.w, zin_r.h, if zin_hov { th.selection_border } else { th.hairline })
+    ui_text_centered(app, mut b, zin_r.x, zin_r.y, zin_r.w, zin_r.h, "+", 14.0f32, gpu.TEXT_SEMIBOLD, if q.gallery_zoom < GALLERY_ZOOM_MAX - 0.05f32 { th.text1 } else { th.text3 })
+
     let chov: bool = q.has_mouse && hit(close_r, q.mouse_x, q.mouse_y)
     ui_round_rect(mut b, close_r.x, close_r.y, close_r.w, close_r.h, 6.0f32, if chov { th.hover } else { th.surface2 })
     ui_outline_rect(mut b, close_r.x, close_r.y, close_r.w, close_r.h, if chov { th.selection_border } else { th.hairline })
@@ -690,9 +807,9 @@ pub fn draw_gallery_viewer_base(
     ui_round_rect(mut b, next_r.x, next_r.y, next_r.w, next_r.h, 8.0f32, with_alpha(if nhov { th.selected } else { th.surface1 }, 0.92f32))
     ui_outline_rect(mut b, next_r.x, next_r.y, next_r.w, next_r.h, if nhov { th.selection_border } else { th.hairline_strong })
     ui_icon_in_rect(app, mut b, next_r, 18.0f32, ICON_CHEVRON_RIGHT, if nhov { th.text1 } else if many { th.text2 } else { th.text3 })
-    // Footer: index + metadata left, navigation hints right.
-    let fcy: f32 = lo.h - 24.0f32
-    let hint: str = "← → or wheel to browse · Esc closes"
+    // Footer: index + metadata left, navigation + zoom hints right.
+    let fcy: f32 = lo.h - 27.0f32
+    let hint: str = "← → browse · Wheel zoom · Drag pan · Esc closes"
     let (hw, _) = app.text_size(hint, 11.0f32, gpu.TEXT_REGULAR)
     if has_sel {
         let e = q.gallery_entries.view_of()[q.gallery_sel.to_u64()]
@@ -703,43 +820,30 @@ pub fn draw_gallery_viewer_base(
     ui_text_right_mid(app, mut b, lo.w - 20.0f32, fcy, hint, 11.0f32, gpu.TEXT_REGULAR, th.text3)
 }
 
-/// Full-screen viewer content: live image drawn into the fitted rect, border, and loading /
-/// error text when the preview is not ready yet.
-pub fn draw_gallery_viewer_overlay(
-    app: gpu.App, th: Theme, mut b: gpu.UiBatch, q: QuickState, lo: QuickLayout,
-) needs { std.mem.Arena, gpu.Vx } {
-    let n: u64 = q.gallery_entries.len()
-    let has_sel: bool = q.gallery_sel >= 0i64 && q.gallery_sel.to_u64() < n
-    if !has_sel {
-        ui_text_centered(app, mut b, 0.0f32, lo.h * 0.5f32 - 12.0f32, lo.w, 24.0f32, "No renders to show", 15.0f32, gpu.TEXT_SEMIBOLD, th.text1)
-        return
-    }
-    let content: Rect = gallery_viewer_content(lo.w, lo.h)
-    let ready: bool = q.gallery_preview_ok && q.gallery_uploaded_idx == q.gallery_sel
-    if ready {
-        let (iw, ih) = gallery_preview_aspect(q)
-        let ir: Rect = gallery_fit_in(content, iw, ih)
-        ui_round_rect(mut b, ir.x - 4.0f32, ir.y - 4.0f32, ir.w + 8.0f32, ir.h + 8.0f32, 3.0f32, rgba(0u8, 0u8, 0u8, 130u8))
-        let _ = app.ui_image_draw(ir.x, ir.y, ir.w, ir.h, 1.0f32)
-        ui_outline_rect(mut b, ir.x - 1.0f32, ir.y - 1.0f32, ir.w + 2.0f32, ir.h + 2.0f32, th.hairline_strong)
-    } else if q.gallery_error.len() > 0u64 {
-        ui_text_centered(app, mut b, content.x, content.y + content.h * 0.5f32 - 18.0f32, content.w, 22.0f32, "Preview unavailable", 15.0f32, gpu.TEXT_SEMIBOLD, th.text1)
-        ui_text_fit_centered(app, mut b, content.x + 24.0f32, content.y + content.h * 0.5f32 + 6.0f32, content.w - 48.0f32, 20.0f32, q.gallery_error, 12.0f32, gpu.TEXT_REGULAR, th.danger)
-    } else {
-        ui_text_centered(app, mut b, content.x, content.y + content.h * 0.5f32, content.w, 24.0f32, "Loading preview…", 14.0f32, gpu.TEXT_MEDIUM, th.text2)
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Interaction
 // ---------------------------------------------------------------------------
 
-/// Left press while the full-screen viewer is open: close button / prev / next buttons, click on
-/// the image is swallowed, click on the surrounding backdrop closes the viewer.
+/// Left press while the full-screen viewer is open: close / zoom / prev / next buttons, drag
+/// starts pan when zoomed in, click on the surrounding backdrop at 100% closes the viewer.
 pub fn gallery_viewer_mouse_down(mut q: QuickState, lo: QuickLayout, mx: f32, my: f32) -> bool {
     let (close_r, prev_r, next_r) = gallery_viewer_layout(lo.w, lo.h)
+    let (zout_r, zfit_r, zin_r) = gallery_viewer_zoom_rects(lo.w)
     if hit(close_r, mx, my) {
         q.gallery_viewer = false
+        gallery_reset_zoom(mut q)
+        return true
+    }
+    if hit(zout_r, mx, my) {
+        gallery_zoom_step(mut q, lo, 0.8f32)
+        return true
+    }
+    if hit(zfit_r, mx, my) {
+        gallery_reset_zoom(mut q)
+        return true
+    }
+    if hit(zin_r, mx, my) {
+        gallery_zoom_step(mut q, lo, 1.25f32)
         return true
     }
     if hit(prev_r, mx, my) {
@@ -750,10 +854,20 @@ pub fn gallery_viewer_mouse_down(mut q: QuickState, lo: QuickLayout, mx: f32, my
         gallery_step(mut q, 1i64)
         return true
     }
+    let content: Rect = gallery_viewer_content(lo.w, lo.h)
     let (iw, ih) = gallery_preview_aspect(q)
-    let ir: Rect = gallery_fit_in(gallery_viewer_content(lo.w, lo.h), iw, ih)
-    if !hit(ir, mx, my) {
+    let ir: Rect = gallery_zoom_rect(content, iw, ih, q.gallery_zoom, q.gallery_pan_x, q.gallery_pan_y)
+    if my >= 56.0f32 && my <= lo.h - 54.0f32 && hit(ir, mx, my) {
+        if q.gallery_zoom > 1.01f32 {
+            q.gallery_pan_drag = true
+            q.gallery_pan_last_x = mx
+            q.gallery_pan_last_y = my
+        }
+        return true
+    }
+    if q.gallery_zoom <= 1.01f32 && !hit(ir, mx, my) {
         q.gallery_viewer = false
+        gallery_reset_zoom(mut q)
     }
     true
 }
