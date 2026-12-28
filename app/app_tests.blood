@@ -3678,14 +3678,14 @@ test "find a shot: set_shots, apply_shot framing, cycling, clamp and Fly/Iso swi
     assert near(q.elevation_deg, 30.0f32) && near(q.distance, 44.0f32)
     assert q.look_id == look_before && !tweaks_any(q.tweaks) && q.filter_idx == 0u64
     assert q.toast_visible() && q.toast_ok && q.toast_text == "White Concrete · 400 blocks"
-    // Next press advances; distance clamps for tiny clusters, pivot Y clamps to base +-40.
+    // Next press advances; distance clamps for tiny clusters, pivot Y clamps to base +-80.
     q.next_shot()
     assert q.shot_idx == 1u64 && q.shot_chip_txt == "Shot 2/5 ▾"
-    assert near(q.distance, 27.0f32) && near(q.pivot[1u64], 104.0f32)
+    assert near(q.distance, 27.0f32) && near(q.pivot[1u64], 144.0f32)
     assert q.toast_text == "Lantern · 9 blocks"
-    // Cycling wraps after the last candidate back to 0 (and Y clamps low).
+    // Cycling wraps after the last candidate back to 0 (and Y within +-80 stays exact).
     q.apply_shot(2u64)
-    assert near(q.pivot[1u64], 24.0f32) // 10 clamped to 64 - 40
+    assert near(q.pivot[1u64], 10.0f32)
     q.apply_shot(4u64)
     q.next_shot()
     assert q.shot_idx == 0u64 && q.shot_chip_txt == "Shot 1/5 ▾"

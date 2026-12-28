@@ -27,18 +27,22 @@ pub fn shot_distance(count: u64) -> f32 {
     d
 }
 
-/// Orbit eye position used when a shot candidate is applied (camera clearance check in the
-/// scout uses the same formula so it never accepts a candidate whose camera starts inside a tree).
-pub fn shot_eye(center: [f32; 3], count: u64) -> [f32; 3] {
-    let az: f32 = SHOT_AZIMUTH_DEG * (std.f32.PI / 180.0f32)
-    let el: f32 = SHOT_ELEVATION_DEG * (std.f32.PI / 180.0f32)
-    let d: f32 = shot_distance(count)
+/// Orbit eye position for an arbitrary azimuth/elevation (degrees) and distance.
+pub fn shot_eye_at(center: [f32; 3], az_deg: f32, el_deg: f32, dist: f32) -> [f32; 3] {
+    let az: f32 = az_deg * (std.f32.PI / 180.0f32)
+    let el: f32 = el_deg * (std.f32.PI / 180.0f32)
     let ce: f32 = std.f32.cos(el)
     [
-        center[0u64] + d * std.f32.cos(az) * ce,
-        center[1u64] + d * std.f32.sin(el),
-        center[2u64] + d * std.f32.sin(az) * ce,
+        center[0u64] + dist * std.f32.cos(az) * ce,
+        center[1u64] + dist * std.f32.sin(el),
+        center[2u64] + dist * std.f32.sin(az) * ce,
     ]
+}
+
+/// Orbit eye position used when a shot candidate is applied (camera clearance check in the
+/// scout uses the same formula so it never accepts a candidate whose camera starts inside a tree).
+priv fn shot_eye(center: [f32; 3], count: u64) -> [f32; 3] {
+    shot_eye_at(center, SHOT_AZIMUTH_DEG, SHOT_ELEVATION_DEG, shot_distance(count))
 }
 
 /// Short block path without namespace or block-state suffix:
@@ -226,6 +230,9 @@ pub struct ShotCandidate {
     pub label: str,
     pub chunk_cx: i32,
     pub chunk_cz: i32,
+    pub azimuth_deg: f32 = SHOT_AZIMUTH_DEG,
+    pub elevation_deg: f32 = SHOT_ELEVATION_DEG,
+    pub distance: f32 = 0.0f32,
 }
 
 /// Per-chunk scout statistic (pure input for `select_shot_indices`): world center, interesting
@@ -313,6 +320,8 @@ priv struct ShotChunkAcc {
     sx: f64,
     sy: f64,
     sz: f64,
+    min_y: i32,
+    max_y: i32,
     top_state: [u64; 6],
     top_count: [u64; 6],
     top_n: u64,
@@ -320,6 +329,7 @@ priv struct ShotChunkAcc {
 
 priv fn add_shot_block(
     mut accs: Vec<ShotChunkAcc>, ci: u64, state: u64, n: u64, sx: f64, sy: f64, sz: f64, w: u64,
+    y_lo: i32, y_hi: i32,
 ) {
     let sv = accs.slice_mut(ci, ci + 1u64)
     let a = sv[0u64].clone()
@@ -328,6 +338,8 @@ priv fn add_shot_block(
     a.sx += sx
     a.sy += sy
     a.sz += sz
+    if y_lo < a.min_y { a.min_y = y_lo }
+    if y_hi > a.max_y { a.max_y = y_hi }
     let found: bool = false
     let ti: u64 = 0u64
     while ti < a.top_n && !found {
@@ -471,6 +483,7 @@ pub fn scan_shots_into(
     let air_flags = airs.view_of()
     let zero_acc = ShotChunkAcc {
         count: 0u64, score: 0u64, sx: 0.0f64, sy: 0.0f64, sz: 0.0f64,
+        min_y: 99999i32, max_y: -99999i32,
         top_state: [0u64; 6], top_count: [0u64; 6], top_n: 0u64,
     }
     let n_chunks: u64 = coords.len()
@@ -502,7 +515,7 @@ pub fn scan_shots_into(
                                                     let bx: f64 = (wx0 + lx).to_f64() + 0.5f64
                                                     let by: f64 = (wy0 + ly).to_f64() + 0.5f64
                                                     let bz: f64 = (wz0 + lz).to_f64() + 0.5f64
-                                                    add_shot_block(mut accs, ci, uid, 1u64, bx, by, bz, w)
+                                                    add_shot_block(mut accs, ci, uid, 1u64, bx, by, bz, w, wy0 + ly, wy0 + ly)
                                                 }
                                                 lx += 1i32
                                             }
@@ -516,7 +529,7 @@ pub fn scan_shots_into(
                                     let bx: f64 = (wx0.to_f64() + 8.0f64) * 4096.0f64
                                     let by: f64 = (wy0.to_f64() + 8.0f64) * 4096.0f64
                                     let bz: f64 = (wz0.to_f64() + 8.0f64) * 4096.0f64
-                                    add_shot_block(mut accs, ci, uid, 4096u64, bx, by, bz, w)
+                                    add_shot_block(mut accs, ci, uid, 4096u64, bx, by, bz, w, wy0, wy0 + 15i32)
                                 }
                             }
                         }
@@ -535,7 +548,7 @@ pub fn scan_shots_into(
                                         let bx: f64 = (wx0 + lx).to_f64() + 0.5f64
                                         let by: f64 = (wy0 + ly).to_f64() + 0.5f64
                                         let bz: f64 = (wz0 + lz).to_f64() + 0.5f64
-                                        add_shot_block(mut accs, ci, s, 1u64, bx, by, bz, w)
+                                        add_shot_block(mut accs, ci, s, 1u64, bx, by, bz, w, wy0 + ly, wy0 + ly)
                                     }
                                 }
                             }
@@ -549,6 +562,7 @@ pub fn scan_shots_into(
         ci += 1u64
     }
     // Per-chunk stats (1:1 with chunk index) + top-5 NMS selection.
+    // Favor vertical, multi-material builds over flat floor slabs.
     let av = accs.view_of()
     let stats: Vec<ShotStat> = Vec.with_capacity<ShotStat>(n_chunks)
     let si: u64 = 0u64
@@ -558,24 +572,54 @@ pub fn scan_shots_into(
             let cx_f: f32 = (a.sx / a.count.to_f64()).to_f32()
             let cy_f: f32 = (a.sy / a.count.to_f64()).to_f32()
             let cz_f: f32 = (a.sz / a.count.to_f64()).to_f32()
-            stats.push(ShotStat { center: [cx_f, cy_f, cz_f], count: a.count, score: a.score })
+            let h_span: i32 = if a.max_y >= a.min_y { a.max_y - a.min_y } else { 0i32 }
+            let adj_score: u64 = if h_span <= 2i32 {
+                let s4: u64 = a.score / 4u64
+                if s4 > 0u64 { s4 } else { 1u64 }
+            } else if h_span >= 8i32 {
+                let hc: u64 = if h_span > 40i32 { 40u64 } else { h_span.to_u64() }
+                (a.score * (100u64 + hc * 3u64 + a.top_n * 15u64)) / 100u64
+            } else {
+                a.score
+            }
+            stats.push(ShotStat { center: [cx_f, cy_f, cz_f], count: a.count, score: adj_score })
         } else {
             stats.push(ShotStat { center: [0.0f32, 0.0f32, 0.0f32], count: 0u64, score: 0u64 })
         }
         si += 1u64
     }
-    // Rank a few extra candidates so candidates whose orbit eye starts inside a canopy/wall can
-    // be skipped while still filling up to SHOT_MAX candidates.
-    let chosen: Vec<u64> = select_shot_indices(stats.view_of(), 16u64, SHOT_NMS_BASE)
+    // Rank extra candidates and probe 8 azimuths per candidate at a height-appropriate elevation
+    // so Find-a-shot frames builds from their clearest 3/4 sightline rather than a fixed angle.
+    let az_ring: [f32; 8] = [35.0f32, 80.0f32, 125.0f32, 170.0f32, 215.0f32, 260.0f32, 305.0f32, 350.0f32]
+    let chosen: Vec<u64> = select_shot_indices(stats.view_of(), 20u64, SHOT_NMS_BASE)
     let chi: u64 = 0u64
     while chi < chosen.len() && out.len() < SHOT_MAX {
         let idx: u64 = chosen[chi]
         chi += 1u64
         let a = av[idx].clone()
         let center: [f32; 3] = stats.view_of()[idx].center
-        let eye: [f32; 3] = shot_eye(center, a.count)
-        if shot_point_blocked(set, air_flags, state_len, eye, clip) { continue }
-        if shot_ray_blocked(set, air_flags, state_len, eye, center, clip) { continue }
+        let h_span: i32 = if a.max_y >= a.min_y { a.max_y - a.min_y } else { 0i32 }
+        let el_deg: f32 = if h_span >= 12i32 { 18.0f32 } else if h_span >= 6i32 { 23.0f32 } else { 28.0f32 }
+        let d_base: f32 = shot_distance(a.count)
+        let d_tall: f32 = h_span.to_f32() * 1.45f32
+        let dist: f32 = if d_tall > d_base { d_tall } else { d_base }
+        if dist < SHOT_DIST_MIN { dist = SHOT_DIST_MIN }
+        if dist > 72.0f32 { dist = 72.0f32 }
+        let best_az: f32 = SHOT_AZIMUTH_DEG
+        let found_clear: bool = false
+        let start_k: u64 = (out.len() * 2u64) % 8u64
+        let ki: u64 = 0u64
+        while ki < 8u64 && !found_clear {
+            let az_try: f32 = az_ring[(start_k + ki) % 8u64]
+            let eye: [f32; 3] = shot_eye_at(center, az_try, el_deg, dist)
+            if !shot_point_blocked(set, air_flags, state_len, eye, clip)
+                && !shot_ray_blocked(set, air_flags, state_len, eye, center, clip) {
+                best_az = az_try
+                found_clear = true
+            }
+            ki += 1u64
+        }
+        if !found_clear { continue }
         // Dominant state = top-list slot with the largest count.
         let dom_state: u64 = a.top_state[0u64]
         let dom_count: u64 = a.top_count[0u64]
@@ -602,6 +646,9 @@ pub fn scan_shots_into(
             label: label,
             chunk_cx: cx,
             chunk_cz: cz,
+            azimuth_deg: best_az,
+            elevation_deg: el_deg,
+            distance: dist,
         })
     }
 }

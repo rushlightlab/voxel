@@ -2520,11 +2520,17 @@ pub fn QuickState.set_shots(mut q: QuickState, cands: [ShotCandidate]) {
             q.shot_counts[i] = c.count
             q.shot_dominant[i] = c.dominant.clone()
             q.shot_labels[i] = c.label.clone()
+            q.shot_azimuths[i] = c.azimuth_deg
+            q.shot_elevs[i] = c.elevation_deg
+            q.shot_dists[i] = if c.distance > 0.0f32 { c.distance } else { shot_distance(c.count) }
         } else {
             q.shot_centers[i] = [0.0f32, 0.0f32, 0.0f32]
             q.shot_counts[i] = 0u64
             q.shot_dominant[i] = ""
             q.shot_labels[i] = ""
+            q.shot_azimuths[i] = SHOT_AZIMUTH_DEG
+            q.shot_elevs[i] = SHOT_ELEVATION_DEG
+            q.shot_dists[i] = SHOT_DIST_MIN
         }
         i += 1u64
     }
@@ -2550,14 +2556,14 @@ pub fn QuickState.apply_shot(mut q: QuickState, idx: u64) {
     }
     let c = q.shot_centers[i]
     let py: f32 = c[1u64]
-    let lo: f32 = q.pivot_base_y - 40.0f32
-    let hi: f32 = q.pivot_base_y + 40.0f32
+    let lo: f32 = q.pivot_base_y - 80.0f32
+    let hi: f32 = q.pivot_base_y + 80.0f32
     if py < lo { py = lo }
     if py > hi { py = hi }
     q.pivot = [c[0u64], py, c[2u64]]
-    q.azimuth = SHOT_AZIMUTH_DEG * (std.f32.PI / 180.0f32)
-    q.elevation_deg = SHOT_ELEVATION_DEG
-    q.distance = shot_distance(q.shot_counts[i])
+    q.azimuth = q.shot_azimuths[i] * (std.f32.PI / 180.0f32)
+    q.elevation_deg = q.shot_elevs[i]
+    q.distance = q.shot_dists[i]
     q.shot_idx = i
     q.shot_applied = true
     q.refresh_shot_chip()
@@ -2919,6 +2925,9 @@ pub struct QuickState {
     pub shot_counts: [u64; 5],
     pub shot_dominant: [str; 5],
     pub shot_labels: [str; 5],
+    pub shot_azimuths: [f32; 5],
+    pub shot_elevs: [f32; 5],
+    pub shot_dists: [f32; 5],
     /// Cached canvas-chip label ("Find a shot" / "Find a shot ▾" / "Shot i/N ▾").
     pub shot_chip_txt: str,
     pub studio: bool,
@@ -3365,6 +3374,9 @@ pub fn QuickState.new() -> QuickState {
         shot_counts: [0u64; 5],
         shot_dominant: ["", "", "", "", ""],
         shot_labels: ["", "", "", "", ""],
+        shot_azimuths: [SHOT_AZIMUTH_DEG; 5],
+        shot_elevs: [SHOT_ELEVATION_DEG; 5],
+        shot_dists: [SHOT_DIST_MIN; 5],
         shot_chip_txt: "Find a shot",
         studio: false,
         dragging_slider: false,
