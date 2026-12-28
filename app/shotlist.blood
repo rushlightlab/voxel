@@ -794,7 +794,7 @@ pub fn shot_apply(mut q: QuickState, sh: NamedShot) -> bool needs { std.sys.Fs }
 /// mode, output folder, recents/last world — are kept from `base`). Used by `--use-shot` /
 /// `--render-shot` so startup applies the shot as the "settings layer" and explicit CLI flags
 /// override it naturally.
-pub fn shot_to_settings(sh: NamedShot, base: AppSettings) -> AppSettings {
+pub fn shot_to_settings(sh: NamedShot, base: Settings) -> Settings {
     let s = normalize_named_shot(sh)
     let out = base.clone()
     out.look = s.look.clone()

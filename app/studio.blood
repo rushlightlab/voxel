@@ -878,9 +878,9 @@ pub fn QuickState.reset_all_settings(mut q: QuickState) {
 
 /// Snapshot of the persisted Studio/Quick settings held in `QuickState` (written to
 /// settings.json when it changes and on exit).
-pub fn QuickState.to_settings(q: QuickState) -> AppSettings {
+pub fn QuickState.to_settings(q: QuickState) -> Settings {
     let tpl: str = if q.has_template_pick { template_name(q.still_template).clone() } else { "" }
-    AppSettings {
+    Settings {
         theme: normalize_appearance(q.appearance).clone(),
         studio_on: q.studio,
         radius: normalize_radius(q.radius),
@@ -967,7 +967,7 @@ pub fn QuickState.to_settings(q: QuickState) -> AppSettings {
 
 /// Restores a persisted camera pose from `s` onto `q` when `s.camera.saved` matches `world_root`.
 /// Returns true when the saved camera was applied.
-pub fn apply_saved_camera(mut q: QuickState, s: AppSettings, world_root: str) -> bool {
+pub fn apply_saved_camera(mut q: QuickState, s: Settings, world_root: str) -> bool {
     let c = s.camera
     if !c.saved || c.world.len() == 0u64 || !path_eq_ci(c.world, world_root) {
         return false

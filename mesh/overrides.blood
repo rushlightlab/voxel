@@ -229,7 +229,7 @@ pub fn MatOverrides.empty() -> MatOverrides {
 /// Builds the per-state selector binding for the current `table`: for every state id, the
 /// indices of rules whose selector matches that state's name, in rule order. Re-run whenever
 /// the table or the rules change; `MatOverrides` with no rules binds to nothing.
-pub fn MatOverrides.bind(mut ov: MatOverrides, table: MeshTable) {
+pub fn MatOverrides.bind(mut ov: MatOverrides, table: Table) {
     ov.state_start.clear()
     ov.flat.clear()
     let entries = table.entries.view_of()
@@ -268,7 +268,7 @@ pub fn mat_state_has_rules(ov: view MatOverrides, state_id: u64) -> bool {
 /// of the state's base classification (`entry`, `base_info`). Cheap: only the rules bound to
 /// this state are inspected, and callers skip states with no bound rules entirely.
 pub fn mat_eval_block(
-    ov: view MatOverrides, table: view MeshTable, state_id: u32, base_info: u32,
+    ov: view MatOverrides, table: view Table, state_id: u32, base_info: u32,
     wx: i32, wy: i32, wz: i32,
 ) -> MatEval {
     let su = state_id.to_u64()
@@ -368,7 +368,7 @@ pub fn mat_eval_block(
 /// queries when overrides are active.
 @inline(always)
 pub fn mat_effective_info(
-    ov: view MatOverrides, table: view MeshTable, state_id: u32, base_info: u32,
+    ov: view MatOverrides, table: view Table, state_id: u32, base_info: u32,
     wx: i32, wy: i32, wz: i32,
 ) -> u32 {
     if !mat_state_has_rules(ov, state_id.to_u64()) { return base_info }

@@ -80,7 +80,7 @@ pub struct SavedCamera {
 }
 
 @derive(std.Json, std.Eq, std.Show)
-pub struct AppSettings {
+pub struct Settings {
     pub theme: str = "system",
     pub studio_on: bool = false,
     /// World streaming / view distance radius in chunks 1..40 (default 16; Studio Camera slider,
@@ -287,8 +287,8 @@ pub fn appearance_summary(appearance: str, system_light: i32) -> str {
 
 /// Normalizes decoded settings: invalid enum-ish strings fall back to defaults, the FX layer
 /// wraps to 0..4, and a half-set or out-of-range still size falls back to the aspect default.
-pub fn normalize_settings(s: AppSettings) -> AppSettings {
-    let out = AppSettings {
+pub fn normalize_settings(s: Settings) -> Settings {
+    let out = Settings {
         theme: s.theme.clone(),
         studio_on: s.studio_on,
         radius: s.radius,
@@ -480,29 +480,29 @@ pub fn normalize_settings(s: AppSettings) -> AppSettings {
 
 /// Encodes settings as compact JSON text (`settings.json`).
 @cold
-pub fn encode_app_settings(s: AppSettings) -> str {
-    std.json.encode<AppSettings>(s)
+pub fn encode_app_settings(s: Settings) -> str {
+    std.json.encode<Settings>(s)
 }
 
 /// Decodes `settings.json` text and reports whether decoding failed (`corrupt == true`).
-/// Valid documents are normalized; malformed documents return `(AppSettings {}, true)`.
+/// Valid documents are normalized; malformed documents return `(Settings {}, true)`.
 @cold
-pub fn decode_app_settings_checked(text: str) -> (AppSettings, bool) {
-    let res: Result<AppSettings, bool> = try {
-        .Ok(std.json.decode<AppSettings>(text)?)
+pub fn decode_app_settings_checked(text: str) -> (Settings, bool) {
+    let res: Result<Settings, bool> = try {
+        .Ok(std.json.decode<Settings>(text)?)
     } catch {
         std.json.Bad { .. } => .Err(true),
     }
     match res {
         .Ok(parsed) => (normalize_settings(parsed), false),
-        .Err(_) => (AppSettings {}, true),
+        .Err(_) => (Settings {}, true),
     }
 }
 
 /// Decodes `settings.json` text: malformed documents (or wrong field types) return the
 /// defaults; valid documents are normalized. Never fails.
 @cold
-priv fn decode_app_settings(text: str) -> AppSettings {
+priv fn decode_app_settings(text: str) -> Settings {
     let (s, _) = decode_app_settings_checked(text)
     s
 }
@@ -546,11 +546,11 @@ pub fn settings_file_path() -> str needs { std.sys.Env } {
 /// Missing/unreadable files return `(defaults, false)`; invalid UTF-8 or malformed JSON return
 /// `(defaults, true)`.
 @cold
-pub fn load_app_settings_checked(path: str) -> (AppSettings, bool) needs { std.sys.Fs } {
-    if path.len() == 0u64 { return (AppSettings {}, false) }
+pub fn load_app_settings_checked(path: str) -> (Settings, bool) needs { std.sys.Fs } {
+    if path.len() == 0u64 { return (Settings {}, false) }
     let text: str = std.sys.Fs.read_text(path) catch {
-        std.sys.IoError { .. } => { return (AppSettings {}, false) },
-        std.Malformed { .. } => { return (AppSettings {}, true) },
+        std.sys.IoError { .. } => { return (Settings {}, false) },
+        std.Malformed { .. } => { return (Settings {}, true) },
     }
     decode_app_settings_checked(text)
 }
@@ -558,7 +558,7 @@ pub fn load_app_settings_checked(path: str) -> (AppSettings, bool) needs { std.s
 /// Writes settings to `path` (creating `%LOCALAPPDATA%\Voxel` when needed). Returns false
 /// when `path` is empty or the write fails.
 @cold
-pub fn save_app_settings(path: str, s: AppSettings) -> bool needs { std.sys.Fs } {
+pub fn save_app_settings(path: str, s: Settings) -> bool needs { std.sys.Fs } {
     if path.len() == 0u64 { return false }
     let dir: str = path_dir(path)
     if dir.len() > 0u64 {

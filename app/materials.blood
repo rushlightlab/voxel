@@ -590,7 +590,7 @@ pub fn extra_material_textures(rules: [MaterialRule]) -> Vec<str> {
 /// Compiles the app rules into the mesher's `MatOverrides` bound to `table`: only enabled rules
 /// that affect the mesh take part; texture names resolve to table layers (a texture that is not
 /// in the bank is ignored); connected rules with no positions are skipped.
-pub fn compile_material_overrides(rules: [MaterialRule], table: view mesh.MeshTable) -> mesh.MatOverrides {
+pub fn compile_material_overrides(rules: [MaterialRule], table: view mesh.Table) -> mesh.MatOverrides {
     let ov = mesh.MatOverrides.empty()
     let i: u64 = 0u64
     while i < rules.len() {
@@ -1183,7 +1183,7 @@ priv fn raycast_blocks_clip(
 /// geometry where the cursor actually aims. Full-cube/missing-entry fallbacks keep the coarse
 /// cell behaviour. Returns the exact hit point + face normal.
 pub fn raycast_blocks_shape_clip(
-    set: mesh.ChunkSet, registry: mcdata.BlockStateRegistry, table: mesh.MeshTable,
+    set: mesh.ChunkSet, registry: mcdata.BlockStateRegistry, table: mesh.Table,
     origin: [f32; 3], dir: [f32; 3], max_dist: f32, clip: ClipRegion,
 ) -> Option<MatPickHit> {
     let d = vec3_norm(dir)
@@ -1346,7 +1346,7 @@ pub fn raycast_blocks_shape_clip(
 
 /// Unclipped shape-aware DDA pick (equivalent to `raycast_blocks_shape_clip(..., off)`).
 priv fn raycast_blocks_shape(
-    set: mesh.ChunkSet, registry: mcdata.BlockStateRegistry, table: mesh.MeshTable,
+    set: mesh.ChunkSet, registry: mcdata.BlockStateRegistry, table: mesh.Table,
     origin: [f32; 3], dir: [f32; 3], max_dist: f32,
 ) -> Option<MatPickHit> {
     raycast_blocks_shape_clip(set, registry, table, origin, dir, max_dist, ClipRegion.off())
@@ -2117,7 +2117,7 @@ pub fn mat_slider_reset(mut q: QuickState, id: u32) {
 /// (or box corner A) returns false.
 pub fn apply_material_pick_clip(
     mut q: QuickState, set: mesh.ChunkSet, registry: mcdata.BlockStateRegistry,
-    table: mesh.MeshTable, w: f32, h: f32, clip: ClipRegion,
+    table: mesh.Table, w: f32, h: f32, clip: ClipRegion,
 ) -> bool {
     let mode: u32 = q.mat_pick_mode
     if mode == MAT_PICK_NONE { return false }
@@ -2237,7 +2237,7 @@ pub fn apply_material_pick_clip(
 /// Processes a pending viewport pick using `q.clip_region()` as the active diorama clip.
 priv fn apply_material_pick(
     mut q: QuickState, set: mesh.ChunkSet, registry: mcdata.BlockStateRegistry,
-    table: mesh.MeshTable, w: f32, h: f32,
+    table: mesh.Table, w: f32, h: f32,
 ) -> bool {
     let clip: ClipRegion = q.clip_region()
     apply_material_pick_clip(mut q, set, registry, table, w, h, clip)

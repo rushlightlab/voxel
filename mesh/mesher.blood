@@ -45,7 +45,7 @@ pub struct ChunkSet {
 /// `trans_max_y` cover translucent vertices the same way. Bounds are conservative inclusive
 /// block-Y AABB limits; when `quads == 0` the opaque bounds are `(0, 0)` and must be ignored,
 /// likewise `(trans_min_y, trans_max_y) == (0, 0)` when `translucent_quads == 0`.
-pub struct MeshBuffers {
+pub struct Buffers {
     pub vertices: Vec<gpu.WorldVertex>,
     pub indices: Vec<u32>,
     pub quads: u64,
@@ -115,7 +115,7 @@ pub struct TintLookup {
 }
 
 /// Per-state bake cache + the texture bank built from every referenced texture.
-pub struct MeshTable {
+pub struct Table {
     pub entries: Vec<StateMesh>,
     /// Dense per-state packed info indexed by state id: bit 0 opaque, bit 1 translucent, bit 2
     /// cutout, bit 3 greedy-mergeable full cube, bits 8.. = translucent cull group (same-name
@@ -818,7 +818,7 @@ priv fn bake_registry_quads(
 
 priv fn finish_mesh_table(
     registry: mcdata.BlockStateRegistry, move data: BakedRegistry, move bank: TextureBank,
-) -> MeshTable {
+) -> Table {
     let n = registry.len()
     let entries: Vec<StateMesh> = Vec.with_capacity<StateMesh>(n)
     let state_info: Vec<u32> = Vec.with_capacity<u32>(n + 1u64)
@@ -922,7 +922,7 @@ priv fn finish_mesh_table(
     }
     // Sentinel for missing neighbors (air-like: 0).
     state_info.push(0u32)
-    MeshTable {
+    Table {
         entries: entries, state_info: state_info, textures: bank,
         missing_models: data.missing_models, missing_model_names: data.missing_model_names,
     }
@@ -930,7 +930,7 @@ priv fn finish_mesh_table(
 
 /// Bakes every state in `registry`, falls back to a magenta-checker cube for missing models,
 /// collects unique texture names (skipping unresolved `#vars`) and builds the texture bank.
-pub fn bake_registry(pack: mcdata.Pack, registry: mcdata.BlockStateRegistry) -> MeshTable needs { std.sys.Fs } {
+pub fn bake_registry(pack: mcdata.Pack, registry: mcdata.BlockStateRegistry) -> Table needs { std.sys.Fs } {
     let none: [str] = []
     bake_registry_with_textures(pack, registry, none)
 }
@@ -941,7 +941,7 @@ pub fn bake_registry(pack: mcdata.Pack, registry: mcdata.BlockStateRegistry) -> 
 /// duplicates are ignored.
 pub fn bake_registry_with_textures(
     pack: mcdata.Pack, registry: mcdata.BlockStateRegistry, extra_names: [str],
-) -> MeshTable needs { std.sys.Fs } {
+) -> Table needs { std.sys.Fs } {
     let data = bake_registry_quads(pack, registry, extra_names)
     let bank = TextureBank.from_names(pack, data.names.view_of())
     finish_mesh_table(registry, move data, move bank)
@@ -953,54 +953,54 @@ pub fn bake_registry_with_textures(
 /// keep using `bake_registry_with_textures` (deterministic serial fallback).
 pub fn bake_registry_with_textures_par(
     pack: mcdata.Pack, registry: mcdata.BlockStateRegistry, extra_names: [str],
-) -> MeshTable needs { std.sys.Fs, std.tasks.Tasks } {
+) -> Table needs { std.sys.Fs, std.tasks.Tasks } {
     let data = bake_registry_quads(pack, registry, extra_names)
     let bank = TextureBank.from_names_par(pack, data.names.view_of())
     finish_mesh_table(registry, move data, move bank)
 }
 
-pub fn MeshTable.state_count(table: MeshTable) -> u64 {
+pub fn Table.state_count(table: Table) -> u64 {
     table.entries.len()
 }
 
-pub fn MeshTable.entry_view(table: MeshTable, id: u32) -> Option<view StateMesh> {
+pub fn Table.entry_view(table: Table, id: u32) -> Option<view StateMesh> {
     table.entries.get_view(id.to_u64())
 }
 
-pub fn MeshTable.state_is_air(table: MeshTable, id: u32) -> bool {
+pub fn Table.state_is_air(table: Table, id: u32) -> bool {
     match table.entries.get_view(id.to_u64()) {
         .Some(e) => e.is_air,
         .None => true,
     }
 }
 
-pub fn MeshTable.state_is_opaque(table: MeshTable, id: u32) -> bool {
+pub fn Table.state_is_opaque(table: Table, id: u32) -> bool {
     match table.entries.get_view(id.to_u64()) {
         .Some(e) => e.opaque,
         .None => false,
     }
 }
 
-pub fn MeshTable.state_is_translucent(table: MeshTable, id: u32) -> bool {
+pub fn Table.state_is_translucent(table: Table, id: u32) -> bool {
     match table.entries.get_view(id.to_u64()) {
         .Some(e) => e.translucent,
         .None => false,
     }
 }
 
-pub fn MeshTable.state_name(table: MeshTable, id: u32) -> str {
+pub fn Table.state_name(table: Table, id: u32) -> str {
     match table.entries.get_view(id.to_u64()) {
         .Some(e) => e.name,
         .None => "",
     }
 }
 
-pub fn MeshTable.layer_has_cutout(table: MeshTable, layer: u32) -> bool {
+pub fn Table.layer_has_cutout(table: Table, layer: u32) -> bool {
     table.textures.layer_has_cutout(layer)
 }
 
 /// Counts sections across loaded chunks that contain at least one non-air cell.
-pub fn count_nonempty_sections(set: ChunkSet, table: MeshTable) -> u64 {
+pub fn count_nonempty_sections(set: ChunkSet, table: Table) -> u64 {
     let count: u64 = 0u64
     let keys = set.chunks.keys_view()
     let ki: u64 = 0u64
@@ -1078,8 +1078,8 @@ priv fn neighbor_info(
     sec: view SectionData, chunk: view ChunkData, world: ChunkSet,
     grid: [u32], uniform_info: u32, info_table: [u32],
     lx: i32, ly: i32, lz: i32,
-    ov: view MatOverrides, ov_on: bool, table: view MeshTable,
-    clip: MeshClip, clip_on: bool,
+    ov: view MatOverrides, ov_on: bool, table: view Table,
+    clip: Clip, clip_on: bool,
     chunk_wx0: i32, sec_wy0: i32, chunk_wz0: i32,
 ) -> u32 {
     if lx >= 0i32 && lx < 16i32 && ly >= 0i32 && ly < 16i32 && lz >= 0i32 && lz < 16i32 {
@@ -1098,7 +1098,7 @@ priv fn neighbor_info(
     let wx = chunk_wx0 + lx
     let wy = sec_wy0 + ly
     let wz = chunk_wz0 + lz
-    if clip_on && !MeshClip.contains(clip, wx, wy, wz) {
+    if clip_on && !Clip.contains(clip, wx, wy, wz) {
         return 0u32
     }
     match neighbor_state(chunk, world, wx, wy, wz) {
@@ -1128,8 +1128,8 @@ priv fn neighbor_info_cached(
     grid: [u32], uniform_info: u32, info_table: [u32],
     lx: i32, ly: i32, lz: i32, face: u8,
     mut cache: [u32],
-    ov: view MatOverrides, ov_on: bool, table: view MeshTable,
-    clip: MeshClip, clip_on: bool,
+    ov: view MatOverrides, ov_on: bool, table: view Table,
+    clip: Clip, clip_on: bool,
     chunk_wx0: i32, sec_wy0: i32, chunk_wz0: i32,
 ) -> u32 {
     let slot: u8 = if face < 6u8 { face } else { 5u8 }
@@ -1157,8 +1157,8 @@ priv fn sec_opaque_at(
     sec: view SectionData, chunk: view ChunkData, world: ChunkSet,
     grid: [u32], uniform_info: u32, info_table: [u32],
     lx: i32, ly: i32, lz: i32,
-    ov: view MatOverrides, ov_on: bool, table: view MeshTable,
-    clip: MeshClip, clip_on: bool,
+    ov: view MatOverrides, ov_on: bool, table: view Table,
+    clip: Clip, clip_on: bool,
     chunk_wx0: i32, sec_wy0: i32, chunk_wz0: i32,
 ) -> bool {
     let ni = neighbor_info(
@@ -1200,8 +1200,8 @@ priv fn ao_level(
     sec: view SectionData, chunk: view ChunkData, world: ChunkSet,
     grid: [u32], uniform_info: u32, info_table: [u32],
     lx: i32, ly: i32, lz: i32, dir_code: u8, px: f32, py: f32, pz: f32,
-    ov: view MatOverrides, ov_on: bool, table: view MeshTable,
-    clip: MeshClip, clip_on: bool,
+    ov: view MatOverrides, ov_on: bool, table: view Table,
+    clip: Clip, clip_on: bool,
     chunk_wx0: i32, sec_wy0: i32, chunk_wz0: i32,
 ) -> u8 {
     let dx: i32 = if dir_code == 4u8 { -1i32 } else if dir_code == 5u8 { 1i32 } else { 0i32 }
@@ -1961,8 +1961,8 @@ priv fn greedy_emit_chunk(
 }
 
 /// Empty result buffers (absent chunk or a chunk fully outside the clip).
-priv fn empty_mesh_buffers() -> MeshBuffers {
-    MeshBuffers {
+priv fn empty_mesh_buffers() -> Buffers {
+    Buffers {
         vertices: Vec.new<gpu.WorldVertex>(), indices: Vec.new<u32>(), quads: 0u64,
         min_y: 0i32, max_y: 0i32,
         translucent_vertices: Vec.new<gpu.WorldVertex>(),
@@ -1990,11 +1990,11 @@ pub fn mesh_buffer_caps(section_count: u64) -> (u64, u64, u64, u64) {
 /// get per-vertex AO levels; translucent blocks (water/ice/glass/...) go to the second buffer
 /// with the translucent flag and full-bright AO.
 pub fn mesh_chunk(
-    chunk: view ChunkData, world: ChunkSet, table: MeshTable, tint: TintLookup,
-) -> MeshBuffers {
+    chunk: view ChunkData, world: ChunkSet, table: Table, tint: TintLookup,
+) -> Buffers {
     let empty = MatOverrides.empty()
     let ev: view MatOverrides = empty
-    mesh_chunk_impl(chunk, world, table, tint, ev, MeshClip.none())
+    mesh_chunk_impl(chunk, world, table, tint, ev, Clip.none())
 }
 
 /// Low-level chunk mesher with material overrides: blocks matched by a rule are classified
@@ -2002,9 +2002,9 @@ pub fn mesh_chunk(
 /// multiplier, emissive/metal/foliage flags, forced-solid Snow/Stone) while neighbours cull
 /// against the effective classification. Pass a bound `MatOverrides` (`MatOverrides.bind`).
 pub fn mesh_chunk_ov(
-    chunk: view ChunkData, world: ChunkSet, table: MeshTable, tint: TintLookup, ov: view MatOverrides,
-) -> MeshBuffers {
-    mesh_chunk_impl(chunk, world, table, tint, ov, MeshClip.none())
+    chunk: view ChunkData, world: ChunkSet, table: Table, tint: TintLookup, ov: view MatOverrides,
+) -> Buffers {
+    mesh_chunk_impl(chunk, world, table, tint, ov, Clip.none())
 }
 
 /// Chunk mesher with material overrides AND a diorama clip: blocks outside `clip` behave exactly
@@ -2012,17 +2012,17 @@ pub fn mesh_chunk_ov(
 /// override-effective neighbours), so cut boundary blocks emit faces on the cut side. Fully
 /// outside chunks / sections skip early.
 pub fn mesh_chunk_clip(
-    chunk: view ChunkData, world: ChunkSet, table: MeshTable, tint: TintLookup, clip: MeshClip,
+    chunk: view ChunkData, world: ChunkSet, table: Table, tint: TintLookup, clip: Clip,
     ov: view MatOverrides,
-) -> MeshBuffers {
+) -> Buffers {
     mesh_chunk_impl(chunk, world, table, tint, ov, clip)
 }
 
 @overflow(wrap)
 priv fn mesh_chunk_impl(
-    chunk: view ChunkData, world: ChunkSet, table: MeshTable, tint: TintLookup,
-    ov: view MatOverrides, clip: MeshClip,
-) -> MeshBuffers {
+    chunk: view ChunkData, world: ChunkSet, table: Table, tint: TintLookup,
+    ov: view MatOverrides, clip: Clip,
+) -> Buffers {
     let clip_on: bool = clip.enabled
     // Whole chunk outside the clip's XZ footprint: nothing can be emitted (and no scan inside
     // this chunk should be visible to other chunks either, handled by neighbour_info).
@@ -2119,7 +2119,7 @@ priv fn mesh_chunk_impl(
                     let cwx = chunk_wx0 + (ci & 15u64).to_i32()
                     let cwy = world_y0 + ((ci >> 8u64) & 15u64).to_i32()
                     let cwz = chunk_wz0 + ((ci >> 4u64) & 15u64).to_i32()
-                    if !MeshClip.contains(clip, cwx, cwy, cwz) {
+                    if !Clip.contains(clip, cwx, cwy, cwz) {
                         0u32
                     } else if ov_on && su < entry_count && ov_start[su] != ov_start[su + 1u64] {
                         let cev = mat_eval_block(ov, table, sid, info, cwx, cwy, cwz)
@@ -2225,7 +2225,7 @@ priv fn mesh_chunk_impl(
             let ly = ((k >> 8u64) & 15u64).to_i32()
             // Clipped-out block: treated exactly like air (never emitted; its neighbours see
             // cell info 0 through `neighbor_info`, so their faces toward the cut are kept).
-            if clip_on && !MeshClip.contains(clip, chunk_wx0 + lx, world_y0 + ly, chunk_wz0 + lz) {
+            if clip_on && !Clip.contains(clip, chunk_wx0 + lx, world_y0 + ly, chunk_wz0 + lz) {
                 k += 1u64
                 continue
             }
@@ -2504,7 +2504,7 @@ priv fn mesh_chunk_impl(
     let max_y: i32 = if op_has { std.f32.ceil(op_max_f).to_i32() } else { 0i32 }
     let trans_min_y: i32 = if tr_has { std.f32.floor(tr_min_f).to_i32() } else { 0i32 }
     let trans_max_y: i32 = if tr_has { std.f32.ceil(tr_max_f).to_i32() } else { 0i32 }
-    MeshBuffers {
+    Buffers {
         vertices: vertices, indices: indices, quads: quad_count,
         min_y: min_y, max_y: max_y,
         translucent_vertices: t_vertices, translucent_indices: t_indices,
@@ -2515,32 +2515,32 @@ priv fn mesh_chunk_impl(
 
 /// Meshes the chunk at `(cx, cz)` from a `ChunkSet`; returns empty buffers when absent.
 pub fn mesh_chunk_at(
-    world: ChunkSet, cx: i32, cz: i32, table: MeshTable, tint: TintLookup,
-) -> MeshBuffers {
-    mesh_chunk_at_impl(world, cx, cz, table, tint, .None, MeshClip.none())
+    world: ChunkSet, cx: i32, cz: i32, table: Table, tint: TintLookup,
+) -> Buffers {
+    mesh_chunk_at_impl(world, cx, cz, table, tint, .None, Clip.none())
 }
 
 /// Meshes the chunk at `(cx, cz)` with material overrides bound to `table` (same contract as
 /// `mesh_chunk_ov`); returns empty buffers when the chunk is absent.
 pub fn mesh_chunk_at_ov(
-    world: ChunkSet, cx: i32, cz: i32, table: MeshTable, tint: TintLookup, ov: view MatOverrides,
-) -> MeshBuffers {
-    mesh_chunk_at_impl(world, cx, cz, table, tint, .Some(ov), MeshClip.none())
+    world: ChunkSet, cx: i32, cz: i32, table: Table, tint: TintLookup, ov: view MatOverrides,
+) -> Buffers {
+    mesh_chunk_at_impl(world, cx, cz, table, tint, .Some(ov), Clip.none())
 }
 
 /// Meshes the chunk at `(cx, cz)` with a diorama clip AND material overrides (same contract as
 /// `mesh_chunk_clip`); returns empty buffers when the chunk is absent or fully outside the clip.
 pub fn mesh_chunk_at_clip(
-    world: ChunkSet, cx: i32, cz: i32, table: MeshTable, tint: TintLookup, clip: MeshClip,
+    world: ChunkSet, cx: i32, cz: i32, table: Table, tint: TintLookup, clip: Clip,
     ov: view MatOverrides,
-) -> MeshBuffers {
+) -> Buffers {
     mesh_chunk_at_impl(world, cx, cz, table, tint, .Some(ov), clip)
 }
 
 priv fn mesh_chunk_at_impl(
-    world: ChunkSet, cx: i32, cz: i32, table: MeshTable, tint: TintLookup,
-    ov_opt: Option<view MatOverrides>, clip: MeshClip,
-) -> MeshBuffers {
+    world: ChunkSet, cx: i32, cz: i32, table: Table, tint: TintLookup,
+    ov_opt: Option<view MatOverrides>, clip: Clip,
+) -> Buffers {
     let .Some(chunk) = world.chunks.get_view(ChunkKey { cx: cx, cz: cz }) else {
         return empty_mesh_buffers()
     }

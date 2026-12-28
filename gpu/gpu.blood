@@ -1128,7 +1128,7 @@ priv fn scene_params_raw(p: SceneParams) -> SceneParamsRaw {
 
 /// Errors returned by `App.create` / `App.mesh_upload` / `App.texarray_create` / `App.still_render`.
 @derive(Eq, Show)
-pub enum GpuError {
+pub enum Error {
     /// Window/device/swapchain creation failed; the message comes from `vx_last_error()`.
     CreateFailed(str),
     /// A mesh or texture-array upload failed; the message comes from `vx_last_error()`.
@@ -1181,7 +1181,7 @@ pub struct StillInput {
 /// then reads back synchronously (waits for the GPU fence). `input.overlay` is atlas-sampled UI
 /// (glyphs/fills); `input.image_*` + `input.image_quads` draw a logo image (straight RGBA8,
 /// top-down) with the same UI PSO. Call between frames. Requires `gpu.Vx`.
-pub fn App.still_render(a: App, tex: TexArrayId, input: StillInput) -> Result<Vec<u8>, GpuError> needs { Vx } {
+pub fn App.still_render(a: App, tex: TexArrayId, input: StillInput) -> Result<Vec<u8>, Error> needs { Vx } {
     // StillDraw / UiVertex are @repr(C) and match VxStillDraw / VxUiVertex byte-for-byte:
     // the Vec slices pass straight to the shim (no conversion copies or scratch Vecs).
     let out_len: u64 = input.width.to_u64() * input.height.to_u64() * 4u64
@@ -1194,7 +1194,7 @@ pub fn App.still_render(a: App, tex: TexArrayId, input: StillInput) -> Result<Ve
         mut out.slice_mut(0u64, out_len), out_len,
     )
     if written != out_len {
-        return .Err(GpuError.StillFailed(last_error_msg()))
+        return .Err(Error.StillFailed(last_error_msg()))
     }
     .Ok(out)
 }
@@ -1270,20 +1270,20 @@ priv fn last_error_msg() -> str needs { Vx } {
 
 /// Creates a "Voxel" window + D3D12 device/swapchain: `adapter_index` is an index from
 /// `gpu.adapters()` or `-1` for the high-performance default. Allows WARP fallback, vsync on.
-pub fn App.create(title: str, width: u32, height: u32, adapter_index: i32) -> Result<App, GpuError> needs { std.mem.Arena, Vx } {
+pub fn App.create(title: str, width: u32, height: u32, adapter_index: i32) -> Result<App, Error> needs { std.mem.Arena, Vx } {
     App.create_with_flags(title, width, height, adapter_index, APP_FLAGS_DEFAULT)
 }
 
 /// Like `App.create` but with explicit `APP_*` flags (e.g. `APP_ALLOW_TEARING` for vsync off).
 pub fn App.create_with_flags(
     title: str, width: u32, height: u32, adapter_index: i32, flags: u32,
-) -> Result<App, GpuError> needs { std.mem.Arena, Vx } {
+) -> Result<App, Error> needs { std.mem.Arena, Vx } {
     let title_c = std.ffi.CStr.from_str(title) catch {
-        std.Malformed { .. } => { return .Err(GpuError.CreateFailed("title contains a NUL byte")) }
+        std.Malformed { .. } => { return .Err(Error.CreateFailed("title contains a NUL byte")) }
     }
     let h = Vx.app_create(title_c, width, height, adapter_index, flags)
     if h == 0u64 {
-        return .Err(GpuError.CreateFailed(last_error_msg()))
+        return .Err(Error.CreateFailed(last_error_msg()))
     }
     .Ok(App { handle: h })
 }
@@ -1365,10 +1365,10 @@ pub fn App.upload_end(a: App) -> bool needs { Vx } {
 
 /// Uploads a static world mesh (32-byte `WorldVertex` + uint32 indices) to DEFAULT-heap GPU
 /// buffers. Call between frames (not between `frame_begin` and `frame_end`).
-pub fn App.mesh_upload(a: App, vertices: [WorldVertex], indices: [u32]) -> Result<MeshId, GpuError> needs { Vx } {
+pub fn App.mesh_upload(a: App, vertices: [WorldVertex], indices: [u32]) -> Result<MeshId, Error> needs { Vx } {
     let id = Vx.mesh_upload(a.handle, vertices, indices)
     if id == 0u64 {
-        return .Err(GpuError.UploadFailed(last_error_msg()))
+        return .Err(Error.UploadFailed(last_error_msg()))
     }
     .Ok(MeshId { raw: id })
 }
@@ -1380,10 +1380,10 @@ pub fn App.mesh_destroy(a: App, id: MeshId) -> bool needs { Vx } {
 
 /// Creates an R8G8B8A8_UNORM_SRGB Texture2DArray (`layers` tightly packed `width*height*4`
 /// RGBA8 slices, full mip chain generated on the CPU) and its SRV. Call between frames.
-pub fn App.texarray_create(a: App, width: u32, height: u32, layers: u32, rgba: [u8]) -> Result<TexArrayId, GpuError> needs { Vx } {
+pub fn App.texarray_create(a: App, width: u32, height: u32, layers: u32, rgba: [u8]) -> Result<TexArrayId, Error> needs { Vx } {
     let id = Vx.texarray_create(a.handle, width, height, layers, rgba)
     if id == 0u64 {
-        return .Err(GpuError.UploadFailed(last_error_msg()))
+        return .Err(Error.UploadFailed(last_error_msg()))
     }
     .Ok(TexArrayId { raw: id })
 }
@@ -1432,12 +1432,12 @@ pub fn App.begin_scene(a: App, tex: TexArrayId, params: SceneParams) -> bool nee
 /// Registers a custom `.vxshader` effect card in PSO `slot` (0..15) from runtime-compiled
 /// ps_6_0 DXIL bytes (entry `main`, DXBC container; see `app/style.blood`). Replaces any PSO
 /// previously registered in that slot (waits for GPU idle first). Must be called between frames.
-pub fn App.register_custom_style(a: App, slot: u32, dxil: Vec<u8>) -> Result<(), GpuError> needs { Vx } {
+pub fn App.register_custom_style(a: App, slot: u32, dxil: Vec<u8>) -> Result<(), Error> needs { Vx } {
     if slot >= CUSTOM_STYLE_MAX_SLOTS {
-        return .Err(GpuError.StyleFailed("custom style slot out of range (0..15)"))
+        return .Err(Error.StyleFailed("custom style slot out of range (0..15)"))
     }
     if !Vx.style_register_custom(a.handle, slot, dxil.view_of()) {
-        return .Err(GpuError.StyleFailed(last_error_msg()))
+        return .Err(Error.StyleFailed(last_error_msg()))
     }
     .Ok(())
 }
@@ -1450,15 +1450,15 @@ pub fn App.clear_custom_styles(a: App) -> bool needs { Vx } {
 /// Uploads a 3D LUT cube as an N x N*N RGBA8 strip (`rgba.len() == N*N*N*4`, `.cube` order: red
 /// varies fastest, then green, then blue; RGB = display-referred 0..255 output). `size` = N,
 /// 2..64. Rebinds SRV heap slot 77 (post composite t5). Call between frames; blocks on a fence.
-pub fn App.set_lut(a: App, rgba: Vec<u8>, size: u32) -> Result<(), GpuError> needs { Vx } {
+pub fn App.set_lut(a: App, rgba: Vec<u8>, size: u32) -> Result<(), Error> needs { Vx } {
     if size < LUT_MIN_SIZE || size > LUT_MAX_SIZE {
-        return .Err(GpuError.StyleFailed("LUT size must be 2..64"))
+        return .Err(Error.StyleFailed("LUT size must be 2..64"))
     }
     if rgba.len() != size.to_u64() * size.to_u64() * size.to_u64() * 4u64 {
-        return .Err(GpuError.StyleFailed("LUT buffer must be size^3 x 4 bytes"))
+        return .Err(Error.StyleFailed("LUT buffer must be size^3 x 4 bytes"))
     }
     if !Vx.set_lut(a.handle, rgba.view_of(), size) {
-        return .Err(GpuError.StyleFailed(last_error_msg()))
+        return .Err(Error.StyleFailed(last_error_msg()))
     }
     .Ok(())
 }
@@ -1472,16 +1472,16 @@ pub fn App.clear_lut(a: App) -> bool needs { Vx } {
 /// SRV heap slot 78 (post composite t6). `rgba.len()` must be `w * h * 4`, each side 1..16384.
 /// Replaces the previous image; call between frames (blocks on a fence). Composite samples it
 /// only when `SceneParams.overlay_enabled > 0.5` and `overlay_opacity > 0.0005`.
-pub fn App.set_overlay_image(a: App, rgba: [u8], w: u32, h: u32) -> Result<(), GpuError> needs { Vx } {
+pub fn App.set_overlay_image(a: App, rgba: [u8], w: u32, h: u32) -> Result<(), Error> needs { Vx } {
     if w < 1u32 || h < 1u32 || w > 16384u32 || h > 16384u32 {
-        return .Err(GpuError.UploadFailed("overlay image size must be 1..16384 per side"))
+        return .Err(Error.UploadFailed("overlay image size must be 1..16384 per side"))
     }
     let need: u64 = w.to_u64() * h.to_u64() * 4u64
     if rgba.len() != need {
-        return .Err(GpuError.UploadFailed("overlay image buffer must be w*h*4 bytes"))
+        return .Err(Error.UploadFailed("overlay image buffer must be w*h*4 bytes"))
     }
     if !Vx.set_overlay_image(a.handle, rgba, w, h) {
-        return .Err(GpuError.UploadFailed(last_error_msg()))
+        return .Err(Error.UploadFailed(last_error_msg()))
     }
     .Ok(())
 }
@@ -1516,14 +1516,14 @@ pub fn App.end_scene(a: App) -> bool needs { Vx } {
 /// `begin_scene`). Call between frames, before `begin_scene`. `SceneParams.light_count` can cap
 /// the active count for a single frame (0 = use all). `SceneParams.emissive_gain` scales the
 /// emissive surface glow separately from these lights. Requires `gpu.Vx`.
-pub fn App.set_lights(a: App, lights: [Light]) -> Result<(), GpuError> needs { Vx } {
+pub fn App.set_lights(a: App, lights: [Light]) -> Result<(), Error> needs { Vx } {
     let n: u64 = lights.len()
     if n > MAX_LIGHTS.to_u64() {
-        return .Err(GpuError.LightFailed("too many lights"))
+        return .Err(Error.LightFailed("too many lights"))
     }
     // `Light` is @repr(C) and identical to VxLight: pass the slice directly (zero copy).
     if !Vx.set_lights(a.handle, lights) {
-        return .Err(GpuError.LightFailed(last_error_msg()))
+        return .Err(Error.LightFailed(last_error_msg()))
     }
     .Ok(())
 }
@@ -1534,10 +1534,10 @@ pub fn App.set_lights(a: App, lights: [Light]) -> Result<(), GpuError> needs { V
 /// replaces any previous one and persists across frames and `App.still_render` calls (the raster
 /// still path draws it at `SceneParams.time_seconds`; DXR path-traced stills ignore emitters).
 /// Only the CPU list is stored here — no GPU work until `App.draw_fx`. Requires `gpu.Vx`.
-pub fn App.set_fx_emitters(a: App, emitters: [FxEmitter]) -> Result<(), GpuError> needs { Vx } {
+pub fn App.set_fx_emitters(a: App, emitters: [FxEmitter]) -> Result<(), Error> needs { Vx } {
     let n: u64 = emitters.len()
     if n > MAX_FX_EMITTERS.to_u64() {
-        return .Err(GpuError.FxFailed("too many FX emitters"))
+        return .Err(Error.FxFailed("too many FX emitters"))
     }
     // VxFxEmitter is 80 B (the public FxEmitter plus a reserved pad[2]); marshal into a fixed
     // stack array (max 16 emitters) so this never allocates on the heap.
@@ -1558,7 +1558,7 @@ pub fn App.set_fx_emitters(a: App, emitters: [FxEmitter]) -> Result<(), GpuError
         i += 1u64
     }
     if !Vx.set_fx_emitters(a.handle, raw[0u64..n]) {
-        return .Err(GpuError.FxFailed(last_error_msg()))
+        return .Err(Error.FxFailed(last_error_msg()))
     }
     .Ok(())
 }

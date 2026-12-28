@@ -3029,7 +3029,7 @@ test "studio controls: preset/fx/size/theme/template/particle/dof/home buttons" 
 }
 
 test "settings json: round-trip, defaults, corrupt and partial input" {
-    let s = AppSettings {
+    let s = Settings {
         theme: "light",
         studio_on: true,
         look: "noir",
@@ -3047,7 +3047,7 @@ test "settings json: round-trip, defaults, corrupt and partial input" {
     assert back.out_dir == "C:\\out\\voxel" && back.theme == "light" && back.fx_layer == 2u32
     // View distance / radius: default 16, accepts 1..40, out-of-range falls back to the default,
     // and QuickState -> to_settings round-trips it.
-    assert AppSettings {}.radius == 16u32
+    assert Settings {}.radius == 16u32
     assert decode_app_settings("{\"radius\":7}").radius == 7u32
     assert decode_app_settings("{\"radius\":1}").radius == 1u32
     assert decode_app_settings("{\"radius\":16}").radius == 16u32
@@ -3065,16 +3065,16 @@ test "settings json: round-trip, defaults, corrupt and partial input" {
 
     // Corrupt / empty / unknown-key documents fall back to the defaults.
     let d = decode_app_settings("not json at all {{{")
-    assert d == AppSettings {}
+    assert d == Settings {}
     assert d.theme == "system" && !d.studio_on && d.look == "golden_hour" && d.filter == "natural"
     assert d.fx_layer == 0u32 && d.aspect == "16:9" && d.template == "" && d.still_w == 0u32 && d.still_h == 0u32
-    assert decode_app_settings("{}") == AppSettings {}
-    assert decode_app_settings("") == AppSettings {}
-    assert decode_app_settings("[1, 2, 3]") == AppSettings {}
+    assert decode_app_settings("{}") == Settings {}
+    assert decode_app_settings("") == Settings {}
+    assert decode_app_settings("[1, 2, 3]") == Settings {}
     let part = decode_app_settings("{\"theme\":\"light\",\"studio_on\":true,\"future_key\":123}")
     assert part.theme == "light" && part.studio_on && part.look == "golden_hour" && part.filter == "natural"
     // Wrong field type -> defaults.
-    assert decode_app_settings("{\"theme\":5}") == AppSettings {}
+    assert decode_app_settings("{\"theme\":5}") == Settings {}
 
     // Out-of-range / unknown values normalize.
     let bad = decode_app_settings("{\"theme\":\"neon\",\"look\":\"nope\",\"filter\":\"nope\",\"fx_layer\":9,\"aspect\":\"4:3\",\"template\":\"nope\",\"still_w\":100,\"still_h\":0}")
@@ -3106,7 +3106,7 @@ test "settings json: round-trip, defaults, corrupt and partial input" {
     q.still_w = 1920u32
     q.still_h = 1080u32
     q.out_dir = "D:\\shots"
-    let snap: AppSettings = q.to_settings()
+    let snap: Settings = q.to_settings()
     assert snap.theme == "light" && snap.studio_on && snap.look == "golden_hour"
     assert snap.filter == "tungsten_800" && snap.fx_layer == 2u32 && snap.aspect == "1:1"
     assert snap.template == "cinema" && snap.still_w == 1920u32 && snap.still_h == 1080u32 && snap.out_dir == "D:\\shots"
@@ -5173,7 +5173,7 @@ test "apply_material_pick: single, connected and box captures through the pick r
     assert hy == 63i32 && hx == 0i32
     // Single pick on the centre pixel: selects the glass state and creates a Single rule there.
     // Empty shape table -> missing entries fall back to the coarse full-cube cell pick.
-    let table = mesh.MeshTable {
+    let table = mesh.Table {
         entries: Vec.new<mesh.StateMesh>(), state_info: Vec.new<u32>(),
         textures: mesh.TextureBank.new(), missing_models: 0u64, missing_model_names: Vec.new<str>(),
     }
@@ -5321,13 +5321,13 @@ test "clip model: active, contains, bounds, chunk intersect, from_pivot, same, d
     let bx2 = clip_region_make(true, CLIP_SHAPE_BOX, 0.0f32, 0.0f32, 0.0f32, 28.0f32, 21.0f32, 0i32, 10i32)
     assert !clip_same(bx1, bx2)
 
-    // MeshClip conversion: disabled clip -> MesClip.none (mesher fast path); active carries radius^2.
+    // Clip conversion: disabled clip -> MesClip.none (mesher fast path); active carries radius^2.
     assert !clip_to_mesh(off).enabled
     let mc = clip_to_mesh(d)
     assert mc.enabled && mc.shape == CLIP_SHAPE_CYLINDER && mc.cx == 122.7f32 && mc.cz == -33.1f32
     assert near(mc.radius_sq, 26.0f32 * 26.0f32) && mc.bottom_y == 56i32 && mc.top_y == 104i32
-    assert mesh.MeshClip.contains(mc, 122i32, 70i32, -34i32) == clip_contains(d, 122i32, 70i32, -34i32)
-    assert mesh.MeshClip.contains(mc, 150i32, 70i32, -34i32) == clip_contains(d, 150i32, 70i32, -34i32)
+    assert mesh.Clip.contains(mc, 122i32, 70i32, -34i32) == clip_contains(d, 122i32, 70i32, -34i32)
+    assert mesh.Clip.contains(mc, 150i32, 70i32, -34i32) == clip_contains(d, 150i32, 70i32, -34i32)
 
     // Log / info description.
     assert clip_describe(d) == "cylinder r=26 center=(122.7,-33.1) y=[56..104]"
@@ -5550,7 +5550,7 @@ test "clip recipe + studio controls: diorama_card enables cylinder 24, others di
 }
 
 test "clip settings: persistence round-trip + normalization + QuickState snapshot" {
-    let s = AppSettings {
+    let s = Settings {
         clip_enabled: true,
         clip_shape: "box",
         clip_radius: 30.0f32,
@@ -5565,7 +5565,7 @@ test "clip settings: persistence round-trip + normalization + QuickState snapsho
     assert near(back.clip_half_w, 12.5f32) && near(back.clip_half_d, 9.0f32)
     assert back.clip_bottom_off == -20i32 && back.clip_top_off == 40i32
     // Fresh install defaults: clip off, cylinder, 26 / 28 / 22, -14..34.
-    let d = AppSettings {}
+    let d = Settings {}
     assert !d.clip_enabled && d.clip_shape == "cylinder" && near(d.clip_radius, 26.0f32)
     assert near(d.clip_half_w, 28.0f32) && near(d.clip_half_d, 22.0f32) && d.clip_bottom_off == -14i32 && d.clip_top_off == 34i32
     assert decode_app_settings("{}") == d
@@ -5591,7 +5591,7 @@ test "clip settings: persistence round-trip + normalization + QuickState snapsho
     q.clip_half_d = 10.0f32
     q.clip_bottom_off = -18i32
     q.clip_top_off = 36i32
-    let snap: AppSettings = q.to_settings()
+    let snap: Settings = q.to_settings()
     assert snap.clip_enabled && snap.clip_shape == "box" && near(snap.clip_half_w, 14.0f32) && near(snap.clip_half_d, 10.0f32)
     assert snap.clip_bottom_off == -18i32 && snap.clip_top_off == 36i32
     let rt = decode_app_settings(encode_app_settings(snap))
@@ -6479,14 +6479,14 @@ test "style state: studio controls, rows, filter pass-through, recipes, settings
     assert q.style_kind == 0u64 && q.style_outline == 0u64 && q.style_rgb == [0.0f32, 0.0f32, 0.0f32]
 
     // Settings round-trip + normalization: kind/amount/param/outline clamped/wrapped.
-    let ds = AppSettings {}
+    let ds = Settings {}
     assert ds.style_kind == 0u32 && near(ds.style_amount, 0.8f32) && near(ds.style_param, 0.5f32) && ds.style_outline == 0u32
     q.style_kind = 4u64
     q.style_amount = 0.65f32
     q.style_param = 0.35f32
     q.style_outline = 2u64
     q.style_rgb = style_outline_rgb(2u64)
-    let snap: AppSettings = q.to_settings()
+    let snap: Settings = q.to_settings()
     assert snap.style_kind == 4u32 && near(snap.style_amount, 0.65f32) && near(snap.style_param, 0.35f32) && snap.style_outline == 2u32
     let rt = decode_app_settings(encode_app_settings(snap))
     assert rt == snap && rt.style_kind == 4u32 && near(rt.style_amount, 0.65f32) && near(rt.style_param, 0.35f32) && rt.style_outline == 2u32
@@ -6800,14 +6800,14 @@ test "m22 recent worlds: add/dedupe/cap/order + path compare" {
 }
 
 test "m22 settings: last_world + recent_worlds round-trip, defaults for old files" {
-    let d = AppSettings {}
+    let d = Settings {}
     assert d.last_world == "" && d.recent_worlds.len() == 0u64
     // Missing keys in an older settings file default to none/empty.
     let old = decode_app_settings("{\"theme\":\"light\"}")
     assert old.last_world == "" && old.recent_worlds.len() == 0u64 && old.theme == "light"
-    assert decode_app_settings("{\"recent_worlds\":\"oops\"}") == AppSettings {}
-    assert decode_app_settings("{\"last_world\":5}") == AppSettings {}
-    let s = AppSettings {
+    assert decode_app_settings("{\"recent_worlds\":\"oops\"}") == Settings {}
+    assert decode_app_settings("{\"last_world\":5}") == Settings {}
+    let s = Settings {
         theme: "system",
         last_world: "C:\\worlds\\B\\",
         recent_worlds: ["C:\\worlds\\B\\", "c:/worlds/b", "C:\\worlds\\A", "", "C:\\w\\1", "C:\\w\\2", "C:\\w\\3", "C:\\w\\4", "C:\\w\\5", "C:\\w\\6", "C:\\w\\7"],
@@ -7929,7 +7929,7 @@ test "m25 fx pick placement, settings persistence and normalization" {
     }
     let set = mesh.ChunkSet.new()
     set.insert(mesh.ChunkData { cx: 0i32, cz: 0i32, sections: [sec] })
-    let table = mesh.MeshTable {
+    let table = mesh.Table {
         entries: Vec.new<mesh.StateMesh>(), state_info: Vec.new<u32>(),
         textures: mesh.TextureBank.new(), missing_models: 0u64, missing_model_names: Vec.new<str>(),
     }
@@ -8030,7 +8030,7 @@ test "m25 fx pick placement, settings persistence and normalization" {
     let old = decode_app_settings("{\"theme\":\"dark\"}")
     assert old.fx_emitters.len() == 0u64
     // Corrupt field type -> defaults (empty list).
-    assert decode_app_settings("{\"fx_emitters\":\"oops\"}") == AppSettings {}
+    assert decode_app_settings("{\"fx_emitters\":\"oops\"}") == Settings {}
     // Partial save heals missing/zero fields from the preset.
     let h = fx_inst_from_save(FxEmitterSave {})
     assert h.kind is .Sparks && h.preset_id == "ember_burst" && h.count == 96u32 && near(h.radius, 0.40f32)
@@ -8070,9 +8070,9 @@ test "m25 fx pick placement, settings persistence and normalization" {
     }
     assert tot == 4096u32
     // Settings normalization itself applies the same caps.
-    let app_s = AppSettings { fx_emitters: many }
+    let app_s = Settings { fx_emitters: many }
     assert normalize_settings(app_s).fx_emitters.len() == 16u64
-    let app_bad = decode_app_settings(encode_app_settings(AppSettings { fx_emitters: fat }))
+    let app_bad = decode_app_settings(encode_app_settings(Settings { fx_emitters: fat }))
     assert app_bad.fx_emitters.len() == 8u64
 }
 
@@ -8256,13 +8256,13 @@ test "branding still layout: scales stay inside the frame, defaults match still_
 }
 
 test "settings: branding + display-effects fields round-trip and normalize" {
-    let d = AppSettings {}
+    let d = Settings {}
     assert d.credits_text == "credits" && d.mark_text == "logo"
     assert d.logo_path == "" && d.logo_scale == 1.0f32 && d.logo_opacity == 1.0f32
     assert d.credits_scale == 1.0f32 && d.credits_opacity == 1.0f32 && d.lens_dirt == 0.0f32
     assert d.overlay_image == "" && d.overlay_opacity == 1.0f32
     assert d.overlay_blend == "normal" && d.overlay_fit == "fit"
-    let s = AppSettings {
+    let s = Settings {
         credits_text: "TITLE | BY AUTHOR",
         mark_text: "ACME",
         logo_path: "C:\\art\\logo.png",
@@ -8881,7 +8881,7 @@ test "named shot settings mapping + Studio Render Shots rows" {
         credits_scale: 0.9f32, credits_opacity: 0.8f32, lens_dirt: 0.5f32, overlay_opacity: 0.25f32,
         overlay_blend: "add", overlay_fit: "fill", fx_emitters: [FxEmitterSave { kind: "orbs", preset: "fireflies", count: 64u32 }],
     }
-    let base = AppSettings { theme: "light", studio_on: true, out_dir: "C:\\out", last_world: "C:\\world", recent_worlds: ["C:\\world"] }
+    let base = Settings { theme: "light", studio_on: true, out_dir: "C:\\out", last_world: "C:\\world", recent_worlds: ["C:\\world"] }
     let st = shot_to_settings(sh, base)
     // Non-shot preferences stay from the base settings.
     assert st.theme == "light" && st.studio_on && st.out_dir == "C:\\out" && st.last_world == "C:\\world"
@@ -8978,7 +8978,7 @@ test "bedrock app helpers: error labels, pivot Y/clamp, display fallback and set
     assert list[1u64] == "C:\\saves\\JavaWorld"
     let list2 = recent_worlds_add(list.view_of(), "C:\\worlds\\THE-GREAT-CHEESE-II.MCWORLD")
     assert list2.len() == 2u64 && list2[0u64] == "C:\\worlds\\THE-GREAT-CHEESE-II.MCWORLD"
-    let s = AppSettings {
+    let s = Settings {
         last_world: "C:\\worlds\\The-Great-Cheese-II.mcworld",
         recent_worlds: list2.clone(),
     }
@@ -9068,7 +9068,7 @@ test "studio_on_mouse_down: RK_CYCLE hits left arrow zone on the right-aligned c
 }
 
 test "checked settings and materials decoders flag corrupt JSON without losing valid docs" {
-    let valid_s = encode_app_settings(AppSettings { theme: "light", studio_on: true })
+    let valid_s = encode_app_settings(Settings { theme: "light", studio_on: true })
     let (s_ok, s_bad) = decode_app_settings_checked(valid_s)
     assert !s_bad && s_ok.theme == "light" && s_ok.studio_on
     let (s_def, s_corrupt) = decode_app_settings_checked("{not valid json")
@@ -9384,9 +9384,9 @@ priv fn test_mm_quad(tintindex: i32) -> mcdata.BakedQuad {
     }
 }
 
-priv fn test_mm_table(entries: Vec<mesh.StateMesh>) -> mesh.MeshTable {
+priv fn test_mm_table(entries: Vec<mesh.StateMesh>) -> mesh.Table {
     let n: u64 = entries.len()
-    mesh.MeshTable {
+    mesh.Table {
         entries: entries.clone(),
         state_info: Vec.with_capacity<u32>(n + 1u64),
         textures: mesh.TextureBank.new(),
@@ -10411,7 +10411,7 @@ test "ui polish: render cost, folder actions, and transient UX flags" {
     assert studio_button_label(CID_B_OPEN_ISSUES, 0u32) == "Report issue"
     assert studio_button_label(CID_B_GO_HOME, 0u32) == "Home screen"
     assert studio_button_label(CID_B_CLEAR_RECENTS, 0u32) == "Clear recent worlds"
-    // Persisted camera pose round-trips through AppSettings and only restores for the matching world.
+    // Persisted camera pose round-trips through Settings and only restores for the matching world.
     q.last_world = "C:\\worlds\\MyBuild"
     q.camera_mode = CameraMode.Fly
     q.fly_pos = [12.5f32, 94.0f32, -33.25f32]

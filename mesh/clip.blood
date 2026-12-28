@@ -14,7 +14,7 @@ pub const CLIP_SHAPE_CYLINDER: u8 = 0u8;
 pub const CLIP_SHAPE_BOX: u8 = 1u8;
 
 @derive(Eq, Show, Copy)
-pub struct MeshClip {
+pub struct Clip {
     /// False = no clip (`contains` is always true, chunks never skip).
     pub enabled: bool,
     /// 0 = cylinder, 1 = box.
@@ -34,8 +34,8 @@ pub struct MeshClip {
 
 /// Disabled clip: `contains` is true everywhere and every chunk intersects (the mesher's
 /// no-clip fast path).
-pub fn MeshClip.none() -> MeshClip {
-    MeshClip {
+pub fn Clip.none() -> Clip {
+    Clip {
         enabled: false,
         shape: CLIP_SHAPE_CYLINDER,
         cx: 0.0f32,
@@ -51,7 +51,7 @@ pub fn MeshClip.none() -> MeshClip {
 /// True when world block cell `(x, y, z)` (whose centre is `(x + 0.5, y + 0.5, z + 0.5)`) lies
 /// inside the clip. Disabled clips contain every block.
 @inline(always)
-pub fn MeshClip.contains(c: MeshClip, x: i32, y: i32, z: i32) -> bool {
+pub fn Clip.contains(c: Clip, x: i32, y: i32, z: i32) -> bool {
     if !c.enabled { return true }
     if y < c.bottom_y || y > c.top_y { return false }
     let dx: f32 = (x.to_f32() + 0.5f32) - c.cx
@@ -67,7 +67,7 @@ pub fn MeshClip.contains(c: MeshClip, x: i32, y: i32, z: i32) -> bool {
 /// True when the chunk footprint `[cx*16, cx*16 + 16] x [cz*16, cz*16 + 16]` overlaps the clip
 /// shape (conservative: a boundary-touching chunk may still mesh zero blocks). Disabled clips
 /// intersect every chunk.
-pub fn MeshClip.chunk_intersects(c: MeshClip, chunk_cx: i32, chunk_cz: i32) -> bool {
+pub fn Clip.chunk_intersects(c: Clip, chunk_cx: i32, chunk_cz: i32) -> bool {
     if !c.enabled { return true }
     let x0: f32 = (chunk_cx * 16i32).to_f32()
     let z0: f32 = (chunk_cz * 16i32).to_f32()

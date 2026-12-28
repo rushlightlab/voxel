@@ -127,7 +127,7 @@ pub struct BakedModel {
 /// Shared memoization used while baking a whole registry: parsed blockstate/raw-model JSON,
 /// baked model quads, and baked state results keyed by canonical paths / state keys. The pack
 /// must not change while a cache is in use. All fields are private; use the cached helpers
-/// (`bake_model_cached`, `bake_state_cached`, ...) or `MeshTable` baking.
+/// (`bake_model_cached`, `bake_state_cached`, ...) or `Table` baking.
 pub struct BakeCache {
     priv blockstates: Map<str, Option<BlockstateDef>>,
     priv raw_models: Map<str, Option<RawModel>>,

@@ -628,7 +628,7 @@ pub fn fx_arm_place(mut q: QuickState) {
 /// moved (disarms placement).
 pub fn apply_fx_pick_clip(
     mut q: QuickState, set: mesh.ChunkSet, registry: mcdata.BlockStateRegistry,
-    table: mesh.MeshTable, w: f32, h: f32, clip: ClipRegion,
+    table: mesh.Table, w: f32, h: f32, clip: ClipRegion,
 ) -> bool {
     if !q.fx_place_armed { return false }
     let sel: i64 = fx_active(q)
@@ -661,7 +661,7 @@ pub fn apply_fx_pick_clip(
 /// Applies a pending viewport pick using `q.clip_region()` as the active diorama clip.
 priv fn apply_fx_pick(
     mut q: QuickState, set: mesh.ChunkSet, registry: mcdata.BlockStateRegistry,
-    table: mesh.MeshTable, w: f32, h: f32,
+    table: mesh.Table, w: f32, h: f32,
 ) -> bool {
     let clip: ClipRegion = q.clip_region()
     apply_fx_pick_clip(mut q, set, registry, table, w, h, clip)

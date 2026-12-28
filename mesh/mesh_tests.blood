@@ -438,7 +438,7 @@ priv fn custom_tints() -> mcdata.Tints {
     }
 }
 
-priv fn flags_of_face(mb: MeshBuffers, axis_y: i8) -> (u32, u32) {
+priv fn flags_of_face(mb: Buffers, axis_y: i8) -> (u32, u32) {
     // Returns (count, OR of flags) over opaque vertices whose normal.y == axis_y.
     let count: u32 = 0u32
     let bits: u32 = 0u32
@@ -1418,18 +1418,18 @@ test "override: rule order — later matching rule wins for the same aspect, uns
 }
 
 // ---------------------------------------------------------------------------
-// Diorama clip (MeshClip + mesh_chunk_at_clip)
+// Diorama clip (Clip + mesh_chunk_at_clip)
 // ---------------------------------------------------------------------------
 
-priv fn mk_clip_cyl(cx: f32, cz: f32, r: f32, bottom: i32, top: i32) -> MeshClip {
-    MeshClip {
+priv fn mk_clip_cyl(cx: f32, cz: f32, r: f32, bottom: i32, top: i32) -> Clip {
+    Clip {
         enabled: true, shape: CLIP_SHAPE_CYLINDER, cx: cx, cz: cz, radius_sq: r * r,
         half_w: 0.0f32, half_d: 0.0f32, bottom_y: bottom, top_y: top,
     }
 }
 
-priv fn mk_clip_box(cx: f32, cz: f32, hw: f32, hd: f32, bottom: i32, top: i32) -> MeshClip {
-    MeshClip {
+priv fn mk_clip_box(cx: f32, cz: f32, hw: f32, hd: f32, bottom: i32, top: i32) -> Clip {
+    Clip {
         enabled: true, shape: CLIP_SHAPE_BOX, cx: cx, cz: cz, radius_sq: 0.0f32,
         half_w: hw, half_d: hd, bottom_y: bottom, top_y: top,
     }
@@ -1448,34 +1448,34 @@ priv fn count_dir(vs: [gpu.WorldVertex], nx: i8, ny: i8, nz: i8) -> u64 {
 
 test "mesh clip predicate: cylinder/box containment, Y range, boundary cells, disabled, chunk intersect" {
     // Disabled clip: contains everything, every chunk intersects.
-    let off = MeshClip.none()
+    let off = Clip.none()
     assert !off.enabled
-    assert MeshClip.contains(off, 0i32, 0i32, 0i32)
-    assert MeshClip.contains(off, -500i32, -64i32, 12345i32)
+    assert Clip.contains(off, 0i32, 0i32, 0i32)
+    assert Clip.contains(off, -500i32, -64i32, 12345i32)
     assert off.chunk_intersects(10i32, -3i32)
     assert off.chunk_intersects(1000i32, 1000i32)
 
     // Cylinder r=2 around (8.5, 8.5), y in [10..20]: cell centres (x+0.5, z+0.5).
     let c = mk_clip_cyl(8.5f32, 8.5f32, 2.0f32, 10i32, 20i32)
-    assert MeshClip.contains(c, 8i32, 10i32, 8i32)
-    assert MeshClip.contains(c, 8i32, 20i32, 8i32)
+    assert Clip.contains(c, 8i32, 10i32, 8i32)
+    assert Clip.contains(c, 8i32, 20i32, 8i32)
     // Boundary cell: centre (10.5, 8.5) is exactly radius 2 away -> kept (<=).
-    assert MeshClip.contains(c, 10i32, 15i32, 8i32)
+    assert Clip.contains(c, 10i32, 15i32, 8i32)
     // One more block out (centre 11.5 -> dx=3) and diagonals outside the circle (2.5, 2.5).
-    assert !MeshClip.contains(c, 11i32, 15i32, 8i32)
-    assert !MeshClip.contains(c, 10i32, 15i32, 10i32)
-    assert !MeshClip.contains(c, 5i32, 15i32, 8i32)
+    assert !Clip.contains(c, 11i32, 15i32, 8i32)
+    assert !Clip.contains(c, 10i32, 15i32, 10i32)
+    assert !Clip.contains(c, 5i32, 15i32, 8i32)
     // Y range is inclusive on both ends.
-    assert !MeshClip.contains(c, 8i32, 9i32, 8i32)
-    assert !MeshClip.contains(c, 8i32, 21i32, 8i32)
+    assert !Clip.contains(c, 8i32, 9i32, 8i32)
+    assert !Clip.contains(c, 8i32, 21i32, 8i32)
 
     // Box half extents 1.5 x 0.5 around (8.0, 8.0), y in [-5..5].
     let b = mk_clip_box(8.0f32, 8.0f32, 1.5f32, 0.5f32, -5i32, 5i32)
-    assert MeshClip.contains(b, 6i32, 0i32, 7i32)   // centre (6.5, 0.5): dx -1.5, dz 0.5
-    assert MeshClip.contains(b, 8i32, 0i32, 8i32)   // centre (8.5, 8.5): dx 0.5, dz 0.5
-    assert !MeshClip.contains(b, 5i32, 0i32, 7i32)  // dx -2.0
-    assert !MeshClip.contains(b, 7i32, 0i32, 9i32)  // centre (7.5, 9.5): dz 1.5 > 0.5
-    assert !MeshClip.contains(b, 7i32, 6i32, 7i32)
+    assert Clip.contains(b, 6i32, 0i32, 7i32)   // centre (6.5, 0.5): dx -1.5, dz 0.5
+    assert Clip.contains(b, 8i32, 0i32, 8i32)   // centre (8.5, 8.5): dx 0.5, dz 0.5
+    assert !Clip.contains(b, 5i32, 0i32, 7i32)  // dx -2.0
+    assert !Clip.contains(b, 7i32, 0i32, 9i32)  // centre (7.5, 9.5): dz 1.5 > 0.5
+    assert !Clip.contains(b, 7i32, 6i32, 7i32)
 
     // Chunk XZ intersection: 16-block chunks.
     assert c.chunk_intersects(0i32, 0i32)     // chunk [0..16] holds (8.5, 8.5)
@@ -1565,8 +1565,8 @@ test "clip: cylinder keeps only inside blocks and emits faces on the cut side (s
     }
     assert cut_quads == 6u64
 
-    // Clip disabled via MeshClip.none() equals the plain (greedy-merged) path: 6 quads.
-    let m0 = mesh_chunk_at_clip(set, 0i32, 0i32, table, TintLookup.none(), MeshClip.none(), ov)
+    // Clip disabled via Clip.none() equals the plain (greedy-merged) path: 6 quads.
+    let m0 = mesh_chunk_at_clip(set, 0i32, 0i32, table, TintLookup.none(), Clip.none(), ov)
     assert m0.quads == 6u64
     }
 }
@@ -1908,7 +1908,7 @@ test "bake_state_compat picks subset models in legacy descending-bitmask order" 
     }
 }
 
-test "MeshBuffers sizing scales with sections and Y bounds are conservative" {
+test "Buffers sizing scales with sections and Y bounds are conservative" {
     provide { std.sys.SystemFs } {
     let c0 = mesh_buffer_caps(0u64)
     assert c0 == (0u64, 0u64, 0u64, 0u64)

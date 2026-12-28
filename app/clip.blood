@@ -251,9 +251,9 @@ pub fn clip_same(a: ClipRegion, b: ClipRegion) -> bool {
 
 /// Converts the app clip model into the mesher's precomputed predicate (disabled when the clip
 /// is not active so the mesher takes its no-clip fast path).
-pub fn clip_to_mesh(c: ClipRegion) -> mesh.MeshClip {
-    if !clip_active(c) { return mesh.MeshClip.none() }
-    mesh.MeshClip {
+pub fn clip_to_mesh(c: ClipRegion) -> mesh.Clip {
+    if !clip_active(c) { return mesh.Clip.none() }
+    mesh.Clip {
         enabled: true,
         shape: c.shape,
         cx: c.cx,

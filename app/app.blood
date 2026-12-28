@@ -705,7 +705,7 @@ priv fn cleanup_draws(
 }
 
 /// Conservative world-space chunk AABB from its chunk origin `(cx*16, 0, cz*16)` and the
-/// mesher's world-space block-Y extents (`MeshBuffers.min_y..max_y` inclusive for opaque/cutout,
+/// mesher's world-space block-Y extents (`Buffers.min_y..max_y` inclusive for opaque/cutout,
 /// `trans_min_y..trans_max_y` for translucent). X/Z cover the full 16x16 chunk footprint and Y
 /// maps inclusive block extents to `[min_y, max_y + 1]`, with a tiny outward pad.
 pub fn chunk_aabb_from_y(origin: [f32; 3], min_y: i32, max_y: i32) -> ([f32; 3], [f32; 3]) {
@@ -1993,7 +1993,7 @@ priv fn batch_restore(mut q: QuickState, s: view BatchState) {
 priv struct RegionState {
     registry: mcdata.BlockStateRegistry,
     set: mesh.ChunkSet,
-    table: mesh.MeshTable,
+    table: mesh.Table,
     chunk_coords: Vec<(i32, i32)>,
     tex_id: gpu.TexArrayId,
     /// Prebuilt opaque / translucent chunk draw entries (matrix + AABB) for culling and sorting.
@@ -2629,7 +2629,7 @@ priv fn build_region_resources(
         rs.missing_textures = rs.table.textures.missing.len()
         rs.missing_models = rs.table.missing_models
         rs.nonempty = mesh.count_nonempty_sections(rs.set, rs.table)
-        rs.state_total = mesh.MeshTable.state_count(rs.table)
+        rs.state_total = mesh.Table.state_count(rs.table)
         // Materials texture-cycle list: valid bank layers ordered by layer index (layer 0 = checker).
         if full {
             rs.tex_names.clear()
@@ -2676,19 +2676,19 @@ priv fn build_region_resources(
         }
     }
     // Compile the material rules into the mesher's override set bound to the (new or reused) table.
-    let table_ov: view mesh.MeshTable = rs.table
+    let table_ov: view mesh.Table = rs.table
     rs.mat_ov = compile_material_overrides(rs.rules.view_of(), table_ov)
 
-    // Parallel chunk meshing + upload in waves: caps transient CPU MeshBuffers and GPU staging to
+    // Parallel chunk meshing + upload in waves: caps transient CPU Buffers and GPU staging to
     // one 64-chunk wave instead of materializing all chunk meshes + staging buffers at once
     // (at radius 16 that was ~2 GB of peak working set / commit during upload; radius 40 has
     // 6,561 chunks, so the wave cap matters even more).
     let need_tex: bool = !reuse_bake
     let set_view: view mesh.ChunkSet = rs.set
-    let table_view: view mesh.MeshTable = rs.table
+    let table_view: view mesh.Table = rs.table
     let tint_view: view mesh.TintLookup = tint_lookup
     let ov_view: view mesh.MatOverrides = rs.mat_ov
-    let mesh_clip: mesh.MeshClip = clip_to_mesh(clip)
+    let mesh_clip: mesh.Clip = clip_to_mesh(clip)
     if need_tex {
         let t_tx0 = std.sys.Clock.now()
         if !app.upload_begin() {
@@ -2722,7 +2722,7 @@ priv fn build_region_resources(
         let t_mesh = std.sys.Clock.now()
         let chunk_meshes = std.tasks.par_map(
             wave_coords,
-            |pair: (i32, i32)| -> mesh.MeshBuffers {
+            |pair: (i32, i32)| -> mesh.Buffers {
                 let (cx, cz) = pair
                 mesh.mesh_chunk_at_clip(set_view, cx, cz, table_view, tint_view, mesh_clip, ov_view)
             },
@@ -2831,7 +2831,7 @@ priv fn build_region_resources(
 }
 
 /// True when any chunk produced a non-empty opaque or translucent mesh.
-priv fn try_scan_meshes(meshes: [mesh.MeshBuffers]) -> bool {
+priv fn try_scan_meshes(meshes: [mesh.Buffers]) -> bool {
     let i: u64 = 0u64
     while i < meshes.len() {
         let mb = meshes[i]
@@ -3160,8 +3160,8 @@ priv fn anim_render_next(
 // pick/recent rows and live world switching from the world chip / Studio -> World)
 // ---------------------------------------------------------------------------
 
-/// Detail message of a `gpu.GpuError`.
-priv fn gpu_err_detail(e: gpu.GpuError) -> str {
+/// Detail message of a `gpu.Error`.
+priv fn gpu_err_detail(e: gpu.Error) -> str {
     match e {
         .CreateFailed(m) => m.clone(),
         .UploadFailed(m) => m.clone(),
@@ -5248,7 +5248,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     // Precedence: CLI flag > loaded settings > built-in default.
     let settings_path: str = if no_settings { "" } else { settings_file_path() }
     let (loaded_settings_base, settings_corrupt) = if no_settings {
-        (AppSettings {}, false)
+        (Settings {}, false)
     } else {
         load_app_settings_checked(settings_path)
     }
@@ -5257,7 +5257,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     }
     // Named shot startup layer (`--use-shot` / `--render-shot`): the shot's persisted render
     // settings replace the settings layer; explicit CLI flags applied below still win on top.
-    let loaded_settings: AppSettings = if has_active_shot {
+    let loaded_settings: Settings = if has_active_shot {
         shot_to_settings(active_shot, loaded_settings_base.clone())
     } else {
         loaded_settings_base.clone()
@@ -5632,7 +5632,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     }
     q.clip_dirty = false
     q.refresh_clip_label()
-    // Named shot extras (M27): state not carried by AppSettings — clip center, camera pose/mode,
+    // Named shot extras (M27): state not carried by Settings — clip center, camera pose/mode,
     // time/tweaks, effect-card params and camera path. Applied here (after the settings layer and
     // before the explicit CLI override blocks below, so explicit flags still tweak the shot).
     let shot_style_custom_name: str = ""
@@ -8430,7 +8430,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         // a rendered shot's look/frame into the user's settings.json).
         let persist_now: bool = persist_settings_ok && !(shot_job_cli && shot_jobs.len() > 0u64)
         if persist_now && q.settings_rev != last_settings_rev {
-            let snap: AppSettings = q.to_settings()
+            let snap: Settings = q.to_settings()
             let _ = save_app_settings(settings_path, snap)
             last_settings_rev = q.settings_rev
             settings_modified = true
@@ -8441,7 +8441,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     // LOCALAPPDATA is unset; leave corrupt files untouched unless modified during the run).
     if persist_settings_ok {
         if !settings_corrupt || settings_modified || q.settings_rev != last_settings_rev {
-            let snap: AppSettings = q.to_settings()
+            let snap: Settings = q.to_settings()
             let _ = save_app_settings(settings_path, snap)
         }
         if !materials_corrupt || materials_modified || q.mat_dirty {

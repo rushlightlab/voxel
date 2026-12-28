@@ -251,7 +251,7 @@ pub fn minimap_effective_tint(tint_kind: u8, quads: [mcdata.BakedQuad]) -> u8 {
 /// CPU texture bytes are released). Prefers the `+Y` top face when present (full-cube `face_quad[1]`
 /// or any quad with `face == 1u8`) so grass/mycelium/podzol show their top rather than an average
 /// diluted by 5 side/bottom faces; falls back to all layers otherwise.
-pub fn minimap_state_colors(table: mesh.MeshTable, layer_colors: [u32]) -> Vec<u32> {
+pub fn minimap_state_colors(table: mesh.Table, layer_colors: [u32]) -> Vec<u32> {
     let entries = table.entries.view_of()
     let out: Vec<u32> = Vec.with_capacity<u32>(entries.len())
     let lc: u64 = layer_colors.len()
@@ -362,7 +362,7 @@ pub fn minimap_column_top(
 /// Builds the top-down minimap of the region described by `coords` (decoded chunk XZ pairs),
 /// `set`, `table` and per-state colours. Empty `coords` returns an invalid empty map.
 priv fn minimap_build(
-    set: mesh.ChunkSet, table: mesh.MeshTable, coords: [(i32, i32)], state_colors: [u32],
+    set: mesh.ChunkSet, table: mesh.Table, coords: [(i32, i32)], state_colors: [u32],
 ) -> Minimap {
     let n: u64 = coords.len()
     if n == 0u64 {
