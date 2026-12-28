@@ -8360,9 +8360,9 @@ test "studio overlay editor + finishing stack overview (M26): rows, state, toggl
         if r.kind == RK_CYCLE && r.id == CID_C_TEMPLATE { has_tmpl = true }
         ri += 1u64
     }
-    assert has_c && has_m && has_load && has_clear && has_logo_info
+    assert has_c && !has_m && has_load && has_clear && has_logo_info
     assert has_lscale && has_lop && has_cscale && has_cop && has_aspect && has_tmpl
-    assert text_field_label(TEXT_FIELD_CREDITS) == "Credits" && text_field_label(TEXT_FIELD_MARK) == "Mark"
+    assert text_field_label(TEXT_FIELD_CREDITS) == "Credits"
 
     // Text editing helpers on the state caches (as routed from Event.Char / Backspace).
     q.credits_text = ""

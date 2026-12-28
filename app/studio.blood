@@ -3561,22 +3561,18 @@ priv fn build_overlay_rows(q: QuickState, mut rb: RowBuilder) {
     }
     rb_section(mut rb, SEC_OV_BRAND)
     if section_open(q, SEC_OV_BRAND) {
-        // Editable branding: Credits / Mark inline text fields (click to focus, type, Esc /
-        // Enter / click elsewhere blurs), corner placement, logo image picker + sliders.
+        // Credits text + placement/size/opacity, followed by image-only Logo picker + placement/size/opacity.
         rb_row(mut rb, RK_TEXT, TEXT_FIELD_CREDITS, 0u32, 46.0f32)
         rb_row(mut rb, RK_CYCLE, CID_C_CREDITS_POS, 0u32, STUDIO_ROW_H)
-        rb_row(mut rb, RK_TEXT, TEXT_FIELD_MARK, 0u32, 46.0f32)
-        rb_row(mut rb, RK_CYCLE, CID_C_LOGO_POS, 0u32, STUDIO_ROW_H)
-        rb.y += 4.0f32
+        rb_row(mut rb, RK_SLIDER, CID_T_CREDITS_SCALE, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_SLIDER, CID_T_CREDITS_OPACITY, 0u32, STUDIO_ROW_H)
+        rb.y += 6.0f32
         rb_grid(mut rb, RK_BUTTON, CID_B_LOGO_LOAD, 0u32, 2u64, 2u64, 26.0f32, 6.0f32)
         rb.y += 8.0f32
         rb_row(mut rb, RK_INFO, I_LOGO, 0u32, STUDIO_INFO_H)
+        rb_row(mut rb, RK_CYCLE, CID_C_LOGO_POS, 0u32, STUDIO_ROW_H)
         rb_row(mut rb, RK_SLIDER, CID_T_LOGO_SCALE, 0u32, STUDIO_ROW_H)
         rb_row(mut rb, RK_SLIDER, CID_T_LOGO_OPACITY, 0u32, STUDIO_ROW_H)
-        rb_row(mut rb, RK_SLIDER, CID_T_CREDITS_SCALE, 0u32, STUDIO_ROW_H)
-        rb_row(mut rb, RK_SLIDER, CID_T_CREDITS_OPACITY, 0u32, STUDIO_ROW_H)
-        rb.y += 4.0f32
-        rb_row(mut rb, RK_INFO, I_PLACEHOLDER, 0u32, STUDIO_INFO_H)
         rb.y += 6.0f32
     }
 }

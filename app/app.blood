@@ -6614,6 +6614,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                             .Ok(pv) => {
                                 let ok: bool = app.set_ui_image(pv.rgba.view_of(), pv.w, pv.h)
                                 if ok {
+                                    q.logo_ui_uploaded = false
                                     q.gallery_preview_w = pv.w
                                     q.gallery_preview_h = pv.h
                                     q.gallery_orig_w = pv.orig_w
@@ -7439,6 +7440,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                     q.minimap = mm
                     if mm_ok {
                         q.minimap.pixels = Vec.new<u8>()
+                        q.logo_ui_uploaded = false
                         // The minimap map now owns the shared UI image texture: the gallery preview
                         // must re-upload the next time the Gallery tab / viewer is shown.
                         q.gallery_preview_ok = false
@@ -7703,10 +7705,16 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                             draw_notifications(app, theme, mut ui_overlay_batch, q, lo)
                             draw_render_busy_overlay(app, theme, mut ui_overlay_batch, q, lo)
                             let _ = app.ui_draw(ui_overlay_batch)
+                            if !q.render_busy {
+                                draw_logo_preview_image(app, mut q, lo)
+                            }
                         } else {
                             draw_quick(app, theme, mut ui_batch, q, lo, status_left, "Auto quality: High")
                             draw_render_busy_overlay(app, theme, mut ui_batch, q, lo)
                             let _ = app.ui_draw(ui_batch)
+                            if !q.render_busy {
+                                draw_logo_preview_image(app, mut q, lo)
+                            }
                         }
                     },
                     .None => {},

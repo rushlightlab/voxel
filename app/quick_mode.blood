@@ -3143,6 +3143,8 @@ pub struct QuickState {
     pub logo: LogoImage,
     pub logo_path: str,
     pub logo_info: str,
+    /// True while `q.logo` is currently uploaded in the shared UI image texture slot.
+    pub logo_ui_uploaded: bool,
     pub logo_scale: f32,
     pub logo_opacity: f32,
     pub credits_scale: f32,
@@ -3528,6 +3530,7 @@ pub fn QuickState.new() -> QuickState {
         logo: empty_logo(),
         logo_path: "",
         logo_info: "none",
+        logo_ui_uploaded: false,
         logo_scale: 1.0f32,
         logo_opacity: 1.0f32,
         credits_scale: 1.0f32,
@@ -3686,6 +3689,7 @@ pub fn QuickState.set_logo_image(mut q: QuickState, move img: LogoImage, path: s
     q.logo = img
     q.logo_path = path.clone()
     q.logo_info = info
+    q.logo_ui_uploaded = false
     q.settings_rev += 1u64
 }
 
@@ -3694,6 +3698,7 @@ pub fn QuickState.clear_logo(mut q: QuickState) {
     q.logo = empty_logo()
     q.logo_path = ""
     q.logo_info = "none"
+    q.logo_ui_uploaded = false
     q.settings_rev += 1u64
 }
 
@@ -5044,7 +5049,6 @@ pub fn draw_frame_guide(
     let top_cy: f32 = if bar_h > 14.0f32 { f.y + bar_h * 0.5f32 } else { f.y + inset + 20.0f32 }
     let soft: u32 = rgba(255u8, 255u8, 255u8, 220u8)
     let cpos: u32 = q.credits_pos % 4u32
-    let lpos: u32 = q.logo_pos % 4u32
 
     if still_show_credits(tpl, q.credits_text) {
         let ctext: str = if q.credits_disp.len() > 0u64 { q.credits_disp } else { STILL_CREDITS_PLACEHOLDER }
@@ -5058,24 +5062,57 @@ pub fn draw_frame_guide(
         }
     }
 
-    let lsz: f32 = 12.0f32 * clamp_logo_scale(q.logo_scale)
-    let ly: f32 = if lpos == BRAND_CORNER_TL || lpos == BRAND_CORNER_TR { top_cy } else { bot_cy }
-    let lcol: u32 = still_alpha_mul(soft, clamp_logo_opacity(q.logo_opacity))
-    if q.logo.w > 0u32 {
-        let lh: f32 = 22.0f32 * clamp_logo_scale(q.logo_scale)
-        let la: f32 = if q.logo.h > 0u32 { q.logo.w.to_f32() / q.logo.h.to_f32() } else { 1.0f32 }
-        let lw: f32 = lh * la
-        let lx: f32 = if lpos == BRAND_CORNER_BL || lpos == BRAND_CORNER_TL { f.x + margin } else { f.right() - margin - lw }
-        ui_panel(mut b, lx, ly - lh * 0.5f32, lw, lh, 4.0f32, rgba(255u8, 255u8, 255u8, 45u8), lcol)
-        ui_text_centered(app, mut b, lx, ly - lh * 0.5f32, lw, lh, "LOGO", 9.5f32, gpu.TEXT_SEMIBOLD, lcol)
-    } else if still_show_mark(tpl, q.mark_text) {
-        let mtext: str = if q.mark_disp.len() > 0u64 { q.mark_disp } else { STILL_MARK_PLACEHOLDER }
-        if lpos == BRAND_CORNER_BL || lpos == BRAND_CORNER_TL {
-            ui_text_left_mid(app, mut b, f.x + margin, ly, mtext, lsz, gpu.TEXT_MEDIUM, lcol)
-        } else {
-            ui_text_right_mid(app, mut b, f.right() - margin, ly, mtext, lsz, gpu.TEXT_MEDIUM, lcol)
-        }
+    // Logo image is drawn directly via `draw_logo_preview_image` after the overlay batch so the
+    // real RGBA logo renders cleanly on top of frame bars and matches the rendered still.
+}
+
+/// Draws the loaded logo RGBA image onto the live viewport preview at the chosen corner, scale,
+/// and opacity using the shared UI image slot (skipped while the World minimap owns the slot).
+pub fn draw_logo_preview_image(
+    app: gpu.App, mut q: QuickState, lo: QuickLayout,
+) needs { gpu.Vx } {
+    let show_studio_preview: bool = q.studio && (q.overlay_preview || (q.studio_tab % STUDIO_TAB_COUNT) == TAB_OVERLAY)
+    if !show_studio_preview && !q.overlay_preview { return }
+    if q.logo.w == 0u32 || q.logo.h == 0u32 || q.logo.rgba.len() == 0u64 { return }
+    // Avoid clobbering the shared UI image slot while the World minimap or Gallery owns it.
+    if q.studio && !q.studio_panel_collapsed && (q.studio_tab % STUDIO_TAB_COUNT) == TAB_WORLD { return }
+    if q.gallery_viewer || q.mm_expanded || (q.studio && (q.studio_tab % STUDIO_TAB_COUNT) == GALLERY_TAB) { return }
+    let c: Rect = if q.studio {
+        let left: f32 = if q.studio_panel_collapsed { lo.rail.right() } else { lo.panel.right() }
+        let cw: f32 = if lo.w > left { lo.w - left } else { 0.0f32 }
+        Rect.new(left, lo.topbar.bottom(), cw, lo.statusbar.y - lo.topbar.bottom())
+    } else {
+        lo.canvas
     }
+    if c.w < 40.0f32 || c.h < 40.0f32 { return }
+    let f: Rect = if q.studio { frame_rect(c, q.aspect, c.bottom() - 12.0f32) } else { lo.frame }
+    if f.w <= 0.0f32 || f.h <= 0.0f32 { return }
+    if !q.logo_ui_uploaded {
+        if !app.set_ui_image(q.logo.rgba.view_of(), q.logo.w, q.logo.h) { return }
+        q.logo_ui_uploaded = true
+        q.mm_dirty = true
+        q.gallery_preview_ok = false
+        q.gallery_uploaded_idx = -1i64
+    }
+    let tpl: StillTemplate = q.effective_template()
+    let m: f32 = if f.w < f.h { f.w } else { f.h }
+    let inset: f32 = m * 0.03f32
+    let bar_h: f32 = 0.0f32
+    if tpl is .Cinema {
+        let target_h: f32 = f.w / 2.39f32
+        if target_h < f.h - 2.0f32 { bar_h = (f.h - target_h) * 0.5f32 }
+    }
+    let margin: f32 = m * 0.055f32
+    let bot_cy: f32 = if bar_h > 14.0f32 { f.bottom() - bar_h * 0.5f32 } else { f.bottom() - inset - 28.0f32 }
+    let top_cy: f32 = if bar_h > 14.0f32 { f.y + bar_h * 0.5f32 } else { f.y + inset + 28.0f32 }
+    let lpos: u32 = q.logo_pos % 4u32
+    let lh: f32 = m * 0.06f32 * clamp_logo_scale(q.logo_scale)
+    let lh: f32 = if lh < 18.0f32 { 18.0f32 } else { lh }
+    let la: f32 = q.logo.w.to_f32() / q.logo.h.to_f32()
+    let lw: f32 = lh * la
+    let lx: f32 = if lpos == BRAND_CORNER_BL || lpos == BRAND_CORNER_TL { f.x + margin } else { f.right() - margin - lw }
+    let ly: f32 = if lpos == BRAND_CORNER_TL || lpos == BRAND_CORNER_TR { top_cy - lh * 0.5f32 } else { bot_cy - lh * 0.5f32 }
+    let _ = app.ui_image_draw(lx, ly, lw, lh, clamp_logo_opacity(q.logo_opacity))
 }
 
 /// Top bar (48 px, surface1 + bottom hairline): mark, wordmark, world chip, look chip,
