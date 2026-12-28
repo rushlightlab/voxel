@@ -2823,7 +2823,7 @@ test "studio slider mapping: value from x, set, reset, camera + Light sliders" {
     studio_slider_reset(mut q, CID_T_ISO_SIZE)
     assert near(q.iso_size, 60.0f32)
     studio_slider_reset(mut q, CID_T_FLY_SPEED)
-    assert near(q.fly_speed, 20.0f32)
+    assert near(q.fly_speed, 45.0f32)
     // View distance / streaming radius slider (chunks, 1..8, integer snap, persisted) + Orbit
     // Distance slider (blocks, 12..120, same range as mouse-wheel zoom).
     assert studio_slider_label(CID_T_VIEW_RADIUS) == "View distance"

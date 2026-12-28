@@ -162,7 +162,7 @@ pub const ISO_SIZE_DEFAULT: f32 = 60.0f32
 /// Fly move speed in blocks/second: wheel changes it 2..120, default 20.
 pub const FLY_SPEED_MIN: f32 = 2.0f32
 pub const FLY_SPEED_MAX: f32 = 120.0f32
-pub const FLY_SPEED_DEFAULT: f32 = 20.0f32
+pub const FLY_SPEED_DEFAULT: f32 = 45.0f32
 /// Fly pitch clamp (+-89 degrees) and mouse-look sensitivity (radians per pixel).
 pub const FLY_PITCH_MAX_DEG: f32 = 89.0f32
 pub const FLY_LOOK_SENS: f32 = 0.0025f32
