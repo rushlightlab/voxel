@@ -3154,6 +3154,8 @@ pub struct QuickState {
     /// When true, draws a live preview of the frame aspect, template border/bars, credits and
     /// logo/mark directly over the viewport (also active automatically on Studio → Overlay).
     pub overlay_preview: bool,
+    /// Master toggle for Overlay frame, credits, and logo in renders & preview (on by default).
+    pub branding_enabled: bool,
     /// Procedural lens dirt strength 0..1.2 (0 = off; persisted in settings).
     pub lens_dirt: f32,
     /// User overlay image (w == 0 = none), path, cached basename + info row, opacity 0..1,
@@ -3540,6 +3542,7 @@ pub fn QuickState.new() -> QuickState {
         credits_pos: BRAND_CORNER_BL,
         logo_pos: BRAND_CORNER_BR,
         overlay_preview: false,
+        branding_enabled: true,
         lens_dirt: 0.0f32,
         overlay: empty_overlay_image(),
         overlay_image: "",
@@ -5008,8 +5011,8 @@ priv fn hovered(q: QuickState, r: Rect) -> bool {
 pub fn draw_frame_guide(
     app: gpu.App, th: Theme, mut b: gpu.UiBatch, q: QuickState, lo: QuickLayout,
 ) needs { std.mem.Arena, gpu.Vx } {
-    let show_studio_preview: bool = q.studio && q.overlay_preview
-    if !show_studio_preview && !q.overlay_preview && (q.aspect is .Wide16x9) { return }
+    let show_studio_preview: bool = q.studio && q.overlay_preview && q.branding_enabled
+    if !show_studio_preview && !(q.overlay_preview && q.branding_enabled) && (q.aspect is .Wide16x9) { return }
     let c: Rect = if q.studio {
         let left: f32 = if q.studio_panel_collapsed { lo.rail.right() } else { lo.panel.right() }
         let cw: f32 = if lo.w > left { lo.w - left } else { 0.0f32 }
@@ -5077,8 +5080,8 @@ pub fn draw_frame_guide(
 pub fn draw_logo_preview_image(
     app: gpu.App, mut q: QuickState, lo: QuickLayout,
 ) needs { gpu.Vx } {
-    let show_studio_preview: bool = q.studio && q.overlay_preview
-    if !show_studio_preview && !q.overlay_preview { return }
+    let show_studio_preview: bool = q.studio && q.overlay_preview && q.branding_enabled
+    if !show_studio_preview && !(q.overlay_preview && q.branding_enabled) { return }
     if q.logo.w == 0u32 || q.logo.h == 0u32 || q.logo.rgba.len() == 0u64 { return }
     // Avoid clobbering the shared UI image slot while the World minimap or Gallery owns it.
     if q.studio && !q.studio_panel_collapsed && (q.studio_tab % STUDIO_TAB_COUNT) == TAB_WORLD { return }

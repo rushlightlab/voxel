@@ -3011,10 +3011,12 @@ priv fn render_current_still(
         }
         ti += 1u64
     }
-    let has_logo: bool = q.logo.w > 0u32
+    let eff_tpl: StillTemplate = if q.branding_enabled { template } else { StillTemplate.Clean }
+    let eff_credits: str = if q.branding_enabled { q.credits_text } else { "" }
+    let has_logo: bool = q.branding_enabled && q.logo.w > 0u32
     render_still_encoded(
-        app, tex_id, width, height, params, opaque.view_of(), trans.view_of(), template,
-        q.credits_text, q.mark_text, has_logo, q.logo.w, q.logo.h, q.logo.rgba.view_of(),
+        app, tex_id, width, height, params, opaque.view_of(), trans.view_of(), eff_tpl,
+        eff_credits, "", has_logo, q.logo.w, q.logo.h, q.logo.rgba.view_of(),
         q.credits_scale, q.credits_opacity, q.logo_scale, q.logo_opacity, q.credits_pos, q.logo_pos,
         q.still_format, q.quality, q.samples, q.transparent,
     )
@@ -5386,6 +5388,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     }
     if !no_settings {
         q.gpu_adapter = loaded_settings.gpu_adapter
+        q.branding_enabled = loaded_settings.branding_enabled
     }
     if settings_corrupt {
         q.show_warning("Settings file was unreadable — using defaults", 5.0f32)

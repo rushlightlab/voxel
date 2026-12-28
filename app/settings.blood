@@ -143,6 +143,8 @@ pub struct Settings {
     pub time_hours: f32 = 17.3f32,
     /// Preferred GPU adapter index (`-1` = Auto/Default, `0..N-1` = specific DXGI adapter).
     pub gpu_adapter: i32 = -1i32,
+    /// Master toggle for Overlay frame, credits, and logo in renders & preview (on by default).
+    pub branding_enabled: bool = true,
 }
 
 /// Max recent worlds kept in settings.json (most recent first).
@@ -475,6 +477,7 @@ pub fn normalize_settings(s: Settings) -> Settings {
     out.time_custom = s.time_custom
     out.time_hours = clamp_time_hours(s.time_hours)
     out.gpu_adapter = if s.gpu_adapter < -1i32 || s.gpu_adapter > 32i32 { -1i32 } else { s.gpu_adapter }
+    out.branding_enabled = s.branding_enabled
     out
 }
 

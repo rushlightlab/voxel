@@ -287,6 +287,7 @@ pub const CID_G_PATH_PREVIEW: u32 = 208u32;
 // Render tab toggle: path-trace a-trous denoiser (On/Off, persisted as settings pt_denoise).
 pub const CID_G_PT_DENOISE: u32 = 209u32;
 pub const CID_G_OVERLAY_PREVIEW: u32 = 210u32;
+pub const CID_G_BRANDING_ENABLED: u32 = 211u32;
 // Buttons. Preset / FX / size buttons encode the index in both id + arg.
 // Look presets: 22 buttons at ids 300..321 (arg = 0..21 cycle index: 12 Featured then 10 Classics);
 // the range moved here so it no longer collides with the FX/theme/size button ids.
@@ -963,6 +964,7 @@ pub fn QuickState.to_settings(q: QuickState) -> Settings {
         time_custom: q.time_mode_custom,
         time_hours: q.time_hours,
         gpu_adapter: q.gpu_adapter,
+        branding_enabled: q.branding_enabled,
     }
 }
 
@@ -2294,6 +2296,11 @@ pub fn studio_control_click(mut q: QuickState, id: u32, arg: u32, prev: bool) {
         q.overlay_preview = !q.overlay_preview
         return
     }
+    if id == CID_G_BRANDING_ENABLED {
+        q.branding_enabled = !q.branding_enabled
+        q.settings_rev += 1u64
+        return
+    }
     if id == CID_G_DOF {
         let t = q.tweaks.clone()
         t.has_dof_enabled = true
@@ -3117,6 +3124,7 @@ pub fn studio_toggle_label(id: u32) -> str {
     if id == CID_G_PATH_PREVIEW { return "Preview path" }
     if id == CID_G_PT_DENOISE { return "PT denoise" }
     if id == CID_G_OVERLAY_PREVIEW { return "Preview on viewport" }
+    if id == CID_G_BRANDING_ENABLED { return "Overlay enabled" }
     "Toggle"
 }
 
@@ -3557,9 +3565,10 @@ priv fn build_overlay_rows(q: QuickState, mut rb: RowBuilder) {
     // ---- Overlay -----------------------------------------------------
     rb_section(mut rb, SEC_OV_FRAME)
     if section_open(q, SEC_OV_FRAME) {
+        rb_row(mut rb, RK_TOGGLE, CID_G_BRANDING_ENABLED, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_TOGGLE, CID_G_OVERLAY_PREVIEW, 0u32, STUDIO_ROW_H)
         rb_row(mut rb, RK_CYCLE, CID_C_ASPECT, 0u32, STUDIO_ROW_H)
         rb_row(mut rb, RK_CYCLE, CID_C_TEMPLATE, 0u32, STUDIO_ROW_H)
-        rb_row(mut rb, RK_TOGGLE, CID_G_OVERLAY_PREVIEW, 0u32, STUDIO_ROW_H)
         rb.y += 6.0f32
     }
     rb_section(mut rb, SEC_OV_BRAND)
@@ -4189,6 +4198,7 @@ priv fn draw_studio_row(
             else if r.id == CID_G_PATH_PREVIEW { q.path_preview }
             else if r.id == CID_G_PT_DENOISE { q.pt_denoise }
             else if r.id == CID_G_OVERLAY_PREVIEW { q.overlay_preview }
+            else if r.id == CID_G_BRANDING_ENABLED { q.branding_enabled }
             else { false }
         panel_toggle(app, th, mut b, r.rect, studio_toggle_label(r.id), on, hov)
     } else if r.kind == RK_CYCLE {
