@@ -10411,6 +10411,27 @@ test "ui polish: render cost, folder actions, and transient UX flags" {
     assert studio_button_label(CID_B_OPEN_ISSUES, 0u32) == "Report issue"
     assert studio_button_label(CID_B_GO_HOME, 0u32) == "Home screen"
     assert studio_button_label(CID_B_CLEAR_RECENTS, 0u32) == "Clear recent worlds"
+    // Persisted camera pose round-trips through AppSettings and only restores for the matching world.
+    q.last_world = "C:\\worlds\\MyBuild"
+    q.camera_mode = CameraMode.Fly
+    q.fly_pos = [12.5f32, 94.0f32, -33.25f32]
+    q.fly_yaw = 1.25f32
+    q.fly_pitch = -0.2f32
+    q.fly_speed = 60.0f32
+    q.time_mode_custom = true
+    q.time_hours = 6.5f32
+    let cam_snap = q.to_settings()
+    let (cam_dec, cam_bad) = decode_app_settings_checked(encode_app_settings(cam_snap))
+    assert !cam_bad
+    assert cam_dec.camera.saved
+    assert cam_dec.camera.mode == "fly"
+    assert near(cam_dec.camera.fly_y, 94.0f32)
+    assert cam_dec.time_custom
+    assert near(cam_dec.time_hours, 6.5f32)
+    let q_other = QuickState.new()
+    assert !apply_saved_camera(mut q_other, cam_dec, "C:\\worlds\\OtherWorld")
+    assert apply_saved_camera(mut q_other, cam_dec, "c:/worlds/mybuild/")
+    assert q_other.camera_mode is .Fly && near(q_other.fly_pos[0u64], 12.5f32) && near(q_other.fly_speed, 60.0f32)
     assert studio_button_label(CID_B_UPDATE_INSTALL, 0u32) == "Download & install update"
     assert studio_info_label(I_ABOUT_VERSION) == "Version"
     assert studio_info_label(I_ABOUT_UPDATE) == "Updates"

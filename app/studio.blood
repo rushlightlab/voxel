@@ -928,7 +928,55 @@ pub fn QuickState.to_settings(q: QuickState) -> AppSettings {
         overlay_opacity: q.overlay_opacity,
         overlay_blend: overlay_blend_id(q.overlay_blend).clone(),
         overlay_fit: overlay_fit_id(q.overlay_fit).clone(),
+        camera: SavedCamera {
+            saved: q.last_world.len() > 0u64,
+            world: q.last_world.clone(),
+            mode: match q.camera_mode { .Fly => "fly", .Iso => "iso", .Orbit => "orbit" },
+            pivot_x: q.pivot[0u64],
+            pivot_y: q.pivot[1u64],
+            pivot_z: q.pivot[2u64],
+            az: q.azimuth,
+            elev: q.elevation_deg,
+            dist: q.distance,
+            fly_x: q.fly_pos[0u64],
+            fly_y: q.fly_pos[1u64],
+            fly_z: q.fly_pos[2u64],
+            fly_yaw: q.fly_yaw,
+            fly_pitch: q.fly_pitch,
+            fly_speed: q.fly_speed,
+            iso_size: q.iso_size,
+            fov: q.fov_deg,
+        },
+        time_custom: q.time_mode_custom,
+        time_hours: q.time_hours,
     }
+}
+
+/// Restores a persisted camera pose from `s` onto `q` when `s.camera.saved` matches `world_root`.
+/// Returns true when the saved camera was applied.
+pub fn apply_saved_camera(mut q: QuickState, s: AppSettings, world_root: str) -> bool {
+    let c = s.camera
+    if !c.saved || c.world.len() == 0u64 || !path_eq_ci(c.world, world_root) {
+        return false
+    }
+    q.camera_mode = if c.mode == "fly" {
+        CameraMode.Fly
+    } else if c.mode == "iso" {
+        CameraMode.Iso
+    } else {
+        CameraMode.Orbit
+    }
+    q.pivot = [c.pivot_x, c.pivot_y, c.pivot_z]
+    q.azimuth = c.az
+    q.elevation_deg = c.elev
+    q.distance = c.dist
+    q.fly_pos = [c.fly_x, c.fly_y, c.fly_z]
+    q.fly_yaw = c.fly_yaw
+    q.fly_pitch = c.fly_pitch
+    q.fly_speed = c.fly_speed
+    q.iso_size = c.iso_size
+    q.fov_deg = c.fov
+    true
 }
 
 // ---------------------------------------------------------------------------

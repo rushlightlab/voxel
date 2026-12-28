@@ -56,6 +56,29 @@ namespace app
 ///   overlay_opacity / overlay_blend / overlay_fit  overlay image opacity 0..1, blend mode id
 ///                 ("normal" | "screen" | "add" | "multiply" | "overlay" | "softlight") and fit
 ///                 ("fit" | "fill" | "stretch")
+/// Persisted camera pose (keyed to `world`) so reopening the same world puts the user back
+/// where they left off.
+@derive(std.Json, std.Eq, std.Show)
+pub struct SavedCamera {
+    pub saved: bool = false,
+    pub world: str = "",
+    pub mode: str = "orbit",
+    pub pivot_x: f32 = 0.0f32,
+    pub pivot_y: f32 = 64.0f32,
+    pub pivot_z: f32 = 0.0f32,
+    pub az: f32 = 0.72f32,
+    pub elev: f32 = 38.0f32,
+    pub dist: f32 = 40.0f32,
+    pub fly_x: f32 = 0.0f32,
+    pub fly_y: f32 = 80.0f32,
+    pub fly_z: f32 = 0.0f32,
+    pub fly_yaw: f32 = 0.0f32,
+    pub fly_pitch: f32 = -0.35f32,
+    pub fly_speed: f32 = 45.0f32,
+    pub iso_size: f32 = 60.0f32,
+    pub fov: f32 = 45.0f32,
+}
+
 @derive(std.Json, std.Eq, std.Show)
 pub struct AppSettings {
     pub theme: str = "system",
@@ -113,6 +136,9 @@ pub struct AppSettings {
     pub overlay_opacity: f32 = 1.0f32,
     pub overlay_blend: str = "normal",
     pub overlay_fit: str = "fit",
+    pub camera: SavedCamera = SavedCamera {},
+    pub time_custom: bool = false,
+    pub time_hours: f32 = 17.3f32,
 }
 
 /// Max recent worlds kept in settings.json (most recent first).
@@ -420,6 +446,28 @@ pub fn normalize_settings(s: AppSettings) -> AppSettings {
         .Some(f) => { out.overlay_fit = overlay_fit_id(f).clone() },
         .None => { out.overlay_fit = overlay_fit_id(OVERLAY_FIT_CONTAIN).clone() },
     }
+    let c = s.camera.clone()
+    out.camera = SavedCamera {
+        saved: c.saved,
+        world: path_trim_trailing(c.world),
+        mode: if c.mode == "fly" || c.mode == "iso" { c.mode.clone() } else { "orbit" },
+        pivot_x: c.pivot_x,
+        pivot_y: c.pivot_y,
+        pivot_z: c.pivot_z,
+        az: c.az,
+        elev: if c.elev < -5.0f32 { -5.0f32 } else if c.elev > 85.0f32 { 85.0f32 } else { c.elev },
+        dist: if c.dist < 12.0f32 { 12.0f32 } else if c.dist > 120.0f32 { 120.0f32 } else { c.dist },
+        fly_x: c.fly_x,
+        fly_y: c.fly_y,
+        fly_z: c.fly_z,
+        fly_yaw: c.fly_yaw,
+        fly_pitch: c.fly_pitch,
+        fly_speed: if c.fly_speed < 2.0f32 { 2.0f32 } else if c.fly_speed > 120.0f32 { 120.0f32 } else { c.fly_speed },
+        iso_size: if c.iso_size < 20.0f32 { 20.0f32 } else if c.iso_size > 200.0f32 { 200.0f32 } else { c.iso_size },
+        fov: if c.fov < 25.0f32 { 25.0f32 } else if c.fov > 80.0f32 { 80.0f32 } else { c.fov },
+    }
+    out.time_custom = s.time_custom
+    out.time_hours = clamp_time_hours(s.time_hours)
     out
 }
 

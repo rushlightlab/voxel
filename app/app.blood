@@ -6046,13 +6046,25 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         let shot_opts_center: bool = has_active_shot && !has_center_arg && !has_center_chunk_arg && !has_fly_arg
         let shot_opts_chunk: bool = shot_opts_center && active_shot.has_region
         let shot_opts_center_xy: bool = shot_opts_center && !active_shot.has_region
+        let saved_cam_match: bool = !no_settings && !has_active_shot && !has_center_arg && !has_center_chunk_arg
+            && !has_fly_arg && loaded_settings_base.camera.saved && path_eq_ci(loaded_settings_base.camera.world, pw.root)
+        let saved_cx_i: i64 = if loaded_settings_base.camera.mode == "fly" {
+            floor_to_i32(loaded_settings_base.camera.fly_x.to_f64()).to_i64()
+        } else {
+            floor_to_i32(loaded_settings_base.camera.pivot_x.to_f64()).to_i64()
+        }
+        let saved_cz_i: i64 = if loaded_settings_base.camera.mode == "fly" {
+            floor_to_i32(loaded_settings_base.camera.fly_z.to_f64()).to_i64()
+        } else {
+            floor_to_i32(loaded_settings_base.camera.pivot_z.to_f64()).to_i64()
+        }
         let shot_cx_i: i64 = floor_to_i32(active_shot.pivot_x.to_f64()).to_i64()
         let shot_cz_i: i64 = floor_to_i32(active_shot.pivot_z.to_f64()).to_i64()
         let init_opts: WorldOpts = WorldOpts {
             radius: radius.to_i32(),
-            has_center: has_center_arg || shot_opts_center_xy,
-            center_x: if has_center_arg { center_x } else { shot_cx_i },
-            center_z: if has_center_arg { center_z } else { shot_cz_i },
+            has_center: has_center_arg || shot_opts_center_xy || saved_cam_match,
+            center_x: if has_center_arg { center_x } else if shot_opts_center_xy { shot_cx_i } else { saved_cx_i },
+            center_z: if has_center_arg { center_z } else if shot_opts_center_xy { shot_cz_i } else { saved_cz_i },
             has_center_chunk: has_center_chunk_arg || shot_opts_chunk,
             center_chunk_x: if has_center_chunk_arg { center_chunk_x } else { active_shot.region_cx.to_i64() },
             center_chunk_z: if has_center_chunk_arg { center_chunk_z } else { active_shot.region_cz.to_i64() },
@@ -6085,6 +6097,19 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 bsrc = rt.bsrc
                 world_bedrock = bsrc is .Some(_)
                 let _ = write_out(world_report)
+                // Restore persisted camera pose + custom time-of-day when reopening the same world
+                // (explicit CLI camera/time flags and named shots take precedence).
+                if saved_cam_match {
+                    let _ = apply_saved_camera(mut q, loaded_settings_base, world_dir)
+                    if camera_arg_set { q.camera_mode = camera_arg }
+                    if has_elev_arg { q.elevation_deg = elev_deg }
+                    if has_azimuth_arg { q.azimuth = azimuth_deg * (std.f32.PI / 180.0f32) }
+                }
+                if !no_settings && !has_active_shot && !has_time_arg && !has_preset_arg && !has_recipe_arg
+                    && loaded_settings_base.time_custom {
+                    q.time_mode_custom = true
+                    q.time_hours = loaded_settings_base.time_hours
+                }
                 // Named shot startup (M27): restore the shot's exact pivot, camera pose / fly pose
                 // and (when the same world is loaded) its region anchor on top of commit_world's
                 // world-derived framing; explicit --center/--camera/--fly flags still win.
