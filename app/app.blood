@@ -6796,18 +6796,30 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                     }
                 },
                 .OpenDemo => {
-                    let demo_msg: str = ""
-                    match init_mesh_demo(app, mut demo_msg) {
-                        .Ok(d) => {
-                            tex_id = d.tex_id
-                            platform_id = d.platform_id
-                            props_id = d.props_id
-                            total_verts = d.verts
-                            total_indices = d.indices
-                            let _ = write_out(demo_msg)
+                    match load_demo_scene(mut rs, app) {
+                        .Ok(_) => {
+                            world_dir = ""
+                            world_name = "Demo Sanctuary"
+                            q.set_world_name(world_name)
+                            q.camera_mode = CameraMode.Orbit
+                            q.pivot = [DEMO_PIVOT_X, DEMO_PIVOT_Y, DEMO_PIVOT_Z]
+                            q.home_spawn = q.pivot
+                            q.has_player = false
+                            q.distance = DEMO_DIST
+                            q.azimuth = DEMO_AZIMUTH_DEG
+                            q.elevation_deg = DEMO_ELEV_DEG
+                            q.fly_pos = [DEMO_PIVOT_X + 14.0f32, DEMO_PIVOT_Y + 8.0f32, DEMO_PIVOT_Z + 18.0f32]
+                            q.fly_yaw = 2.4f32
+                            q.fly_pitch = -0.35f32
+                            q.iso_size = 30.0f32
+                            q.set_shots(Vec.new<ShotCandidate>())
+                            q.mm_dirty = false
                             home_mode = false
-                            is_mesh = true
-                            let _ = app.set_title("Voxel · demo mesh")
+                            is_mesh = false
+                            world_mode = true
+                            studio_info_dirty = true
+                            let _ = app.set_title("Voxel · Demo Sanctuary")
+                            q.show_info("Demo Sanctuary loaded — orbit with right-drag, or click Home to open a world", 4.5f32)
                         },
                         .Err(m) => {
                             let _ = err_line(m)
@@ -7024,6 +7036,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             let drag_busy: bool = q.orbit_drag || q.studio_drag_id != 0u32 || q.dragging_slider
             if q.mat_dirty && !drag_busy {
                 q.mat_dirty = false
+                if world_dir.len() > 0u64 {
                 let t_m0 = std.sys.Clock.now()
                 let rm = remesh_region(mut rs, app, pack, tint_lookup, focus, q.mat_rules.view_of(), q.clip_region())
                 let m_ms: u64 = (std.sys.Clock.now() - t_m0) / 1_000_000u64
@@ -7045,6 +7058,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                         running = false
                     },
                 }
+                }
             }
             if !running { break }
             // Diorama clip region: when the resolved clip differs from the one the loaded meshes
@@ -7053,7 +7067,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             // uploads WITHOUT re-decoding chunks. Camera / look / time stay untouched. Deferred
             // while a drag is active so the world only re-cuts when the drag ends.
             let want_clip: ClipRegion = q.clip_region()
-            if !drag_busy && !clip_same(rs.clip, want_clip) {
+            if world_dir.len() > 0u64 && !drag_busy && !clip_same(rs.clip, want_clip) {
                 let t_c0 = std.sys.Clock.now()
                 let rc = remesh_region(mut rs, app, pack, tint_lookup, focus, q.mat_rules.view_of(), want_clip)
                 let c_ms: u64 = (std.sys.Clock.now() - t_c0) / 1_000_000u64
@@ -7083,7 +7097,9 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             q.reload_requested = false
             let want_radius: i64 = q.radius.to_i64()
             let radius_changed: bool = want_radius != loaded_radius
-            let reload_to: Option<(i32, i32)> = if radius_changed {
+            let reload_to: Option<(i32, i32)> = if world_dir.len() == 0u64 {
+                .None
+            } else if radius_changed {
                 // View distance slider changed: reload around the camera focus chunk at the new
                 // radius. Deferred while the slider drag is active so it applies on release.
                 if drag_busy {

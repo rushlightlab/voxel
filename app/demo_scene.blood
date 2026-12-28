@@ -1,0 +1,642 @@
+/// `app.demo_scene`: Handcrafted procedural Floating Sanctuary Island for "Try a demo scene".
+/// Built from 11 original 16x16 procedural textures (zero Minecraft assets) and loaded directly
+/// into `RegionState` (`world_mode = true`), so the user gets the full static camera (Orbit /
+/// Fly / Iso), Quick & Studio editor, Home button, 22 Looks, water reflections, shadows,
+/// emissive lantern glow, backlit foliage, and still/animation rendering out of the box.
+namespace app
+
+priv const DEMO_W: i32 = 21i32
+priv const DEMO_H: i32 = 22i32
+priv const DEMO_D: i32 = 21i32
+priv const DEMO_TEX_SIZE: u32 = 16u32
+priv const DEMO_TEX_LAYERS: u32 = 11u32
+
+// Block ids inside the procedural 21x22x21 sanctuary grid.
+priv const DB_AIR: u8 = 0u8
+priv const DB_GRASS: u8 = 1u8
+priv const DB_STONE: u8 = 2u8
+priv const DB_BRICK: u8 = 3u8
+priv const DB_PLANKS: u8 = 4u8
+priv const DB_LOG: u8 = 5u8
+priv const DB_ROOF: u8 = 6u8
+priv const DB_LEAVES: u8 = 7u8
+priv const DB_LANTERN: u8 = 8u8
+priv const DB_WATER: u8 = 9u8
+priv const DB_GLASS: u8 = 10u8
+
+/// Hero framing for the Floating Sanctuary Island (static 3/4 view showing tower, pond,
+/// waterfall, arch bridge, trees, and lanterns).
+pub const DEMO_PIVOT_X: f32 = 10.5f32
+pub const DEMO_PIVOT_Y: f32 = 8.5f32
+pub const DEMO_PIVOT_Z: f32 = 10.5f32
+pub const DEMO_DIST: f32 = 27.0f32
+pub const DEMO_AZIMUTH_DEG: f32 = 38.0f32
+pub const DEMO_ELEV_DEG: f32 = 25.0f32
+
+@overflow(wrap)
+priv fn demo_hash(x: u32, y: u32, seed: u32) -> u32 {
+    let h: u32 = x * 374761393u32 + y * 668265263u32 + seed * 1442695041u32
+    let h: u32 = (h ^ (h >> 13u32)) * 1274126177u32
+    h ^ (h >> 16u32)
+}
+
+priv fn demo_clamp_u8(v: i32) -> u8 {
+    if v < 0i32 { return 0u8 }
+    if v > 255i32 { return 255u8 }
+    v.to_u8()
+}
+
+priv fn demo_px(mut out: Vec<u8>, r: i32, g: i32, b: i32, a: u8) {
+    out.push(demo_clamp_u8(r))
+    out.push(demo_clamp_u8(g))
+    out.push(demo_clamp_u8(b))
+    out.push(a)
+}
+
+/// Generates 11 crisp 16x16 sRGB RGBA8 procedural pixel-art textures (layers 0..10).
+priv fn build_demo_textures() -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity<u8>(
+        DEMO_TEX_LAYERS.to_u64() * DEMO_TEX_SIZE.to_u64() * DEMO_TEX_SIZE.to_u64() * 4u64,
+    )
+    // 0: Grass top (organic moss/emerald variation)
+    let y: u32 = 0u32
+    while y < DEMO_TEX_SIZE {
+        let x: u32 = 0u32
+        while x < DEMO_TEX_SIZE {
+            let n: u32 = demo_hash(x, y, 11u32)
+            let j: i32 = ((n >> 8u32) & 31u32).to_i32() - 16i32
+            let tuft: i32 = if (n & 7u32) == 0u32 { 14i32 } else { 0i32 }
+            demo_px(mut out, 86i32 + j / 2i32 + tuft / 2i32, 152i32 + j + tuft, 64i32 + j / 2i32, 255u8)
+            x += 1u32
+        }
+        y += 1u32
+    }
+    // 1: Grass side (lush top lip over warm earth)
+    y = 0u32
+    while y < DEMO_TEX_SIZE {
+        let x: u32 = 0u32
+        while x < DEMO_TEX_SIZE {
+            let n: u32 = demo_hash(x, y, 17u32)
+            let j: i32 = ((n >> 8u32) & 23u32).to_i32() - 12i32
+            let lip: u32 = 3u32 + (demo_hash(x, 0u32, 19u32) & 3u32)
+            if y < lip {
+                demo_px(mut out, 82i32 + j / 2i32, 146i32 + j, 60i32 + j / 2i32, 255u8)
+            } else {
+                let peb: i32 = if (n & 15u32) == 0u32 { -18i32 } else { 0i32 }
+                demo_px(mut out, 128i32 + j + peb, 92i32 + j + peb, 64i32 + j / 2i32 + peb, 255u8)
+            }
+            x += 1u32
+        }
+        y += 1u32
+    }
+    // 2: Layered cliff stone
+    y = 0u32
+    while y < DEMO_TEX_SIZE {
+        let x: u32 = 0u32
+        while x < DEMO_TEX_SIZE {
+            let n: u32 = demo_hash(x, y, 23u32)
+            let j: i32 = ((n >> 8u32) & 23u32).to_i32() - 12i32
+            let band: i32 = if ((y >> 2u32) & 1u32) == 0u32 { 6i32 } else { -6i32 }
+            let crack: i32 = if (n & 31u32) == 0u32 { -26i32 } else { 0i32 }
+            let v: i32 = 122i32 + j + band + crack
+            demo_px(mut out, v - 2i32, v, v + 6i32, 255u8)
+            x += 1u32
+        }
+        y += 1u32
+    }
+    // 3: Architectural stone bricks (clean mortar joints)
+    y = 0u32
+    while y < DEMO_TEX_SIZE {
+        let x: u32 = 0u32
+        while x < DEMO_TEX_SIZE {
+            let n: u32 = demo_hash(x, y, 31u32)
+            let j: i32 = ((n >> 8u32) & 15u32).to_i32() - 8i32
+            let row: u32 = y >> 2u32
+            let sx: u32 = (x + (row & 1u32) * 4u32) & 7u32
+            let mortar: bool = (y & 3u32) == 0u32 || sx == 0u32
+            let base: i32 = if mortar { 86i32 } else { 148i32 + j }
+            demo_px(mut out, base + 2i32, base + 1i32, base - 2i32, 255u8)
+            x += 1u32
+        }
+        y += 1u32
+    }
+    // 4: Warm timber planks
+    y = 0u32
+    while y < DEMO_TEX_SIZE {
+        let x: u32 = 0u32
+        while x < DEMO_TEX_SIZE {
+            let n: u32 = demo_hash(x >> 1u32, y, 41u32)
+            let grain: i32 = ((n >> 8u32) & 15u32).to_i32() - 8i32
+            let seam: bool = (y & 3u32) == 0u32
+            let s: i32 = if seam { -28i32 } else { 0i32 }
+            demo_px(mut out, 178i32 + grain + s, 134i32 + grain + s, 88i32 + grain / 2i32 + s, 255u8)
+            x += 1u32
+        }
+        y += 1u32
+    }
+    // 5: Dark oak timber pillar / bark
+    y = 0u32
+    while y < DEMO_TEX_SIZE {
+        let x: u32 = 0u32
+        while x < DEMO_TEX_SIZE {
+            let n: u32 = demo_hash(x, y >> 1u32, 47u32)
+            let ridge: i32 = if (x & 3u32) == 0u32 { -14i32 } else { 6i32 }
+            let j: i32 = ((n >> 8u32) & 15u32).to_i32() - 8i32
+            demo_px(mut out, 94i32 + ridge + j, 66i32 + ridge + j, 46i32 + ridge / 2i32 + j / 2i32, 255u8)
+            x += 1u32
+        }
+        y += 1u32
+    }
+    // 6: Shingled terracotta roof
+    y = 0u32
+    while y < DEMO_TEX_SIZE {
+        let x: u32 = 0u32
+        while x < DEMO_TEX_SIZE {
+            let n: u32 = demo_hash(x, y, 53u32)
+            let j: i32 = ((n >> 8u32) & 15u32).to_i32() - 8i32
+            let row: u32 = y >> 2u32
+            let sx: u32 = (x + (row & 1u32) * 2u32) & 3u32
+            let edge: i32 = if (y & 3u32) == 3u32 { -26i32 } else if sx == 0u32 { -12i32 } else { 0i32 }
+            demo_px(mut out, 178i32 + j + edge, 82i32 + j / 2i32 + edge, 62i32 + j / 2i32 + edge, 255u8)
+            x += 1u32
+        }
+        y += 1u32
+    }
+    // 7: Lush foliage canopy
+    y = 0u32
+    while y < DEMO_TEX_SIZE {
+        let x: u32 = 0u32
+        while x < DEMO_TEX_SIZE {
+            let n: u32 = demo_hash(x, y, 61u32)
+            let j: i32 = ((n >> 8u32) & 31u32).to_i32() - 16i32
+            let dark: i32 = if (n & 3u32) == 0u32 { -24i32 } else { 8i32 }
+            demo_px(mut out, 58i32 + j / 2i32 + dark / 2i32, 132i32 + j + dark, 56i32 + j / 2i32 + dark / 2i32, 255u8)
+            x += 1u32
+        }
+        y += 1u32
+    }
+    // 8: Glowing warm amber lantern (frame border + luminous core)
+    y = 0u32
+    while y < DEMO_TEX_SIZE {
+        let x: u32 = 0u32
+        while x < DEMO_TEX_SIZE {
+            let frame: bool = x <= 1u32 || x >= 14u32 || y <= 1u32 || y >= 14u32
+            if frame {
+                demo_px(mut out, 68i32, 54i32, 46i32, 255u8)
+            } else {
+                let dx: i32 = x.to_i32() - 8i32
+                let dy: i32 = y.to_i32() - 8i32
+                let d2: i32 = dx * dx + dy * dy
+                let hot: i32 = if d2 < 18i32 { 255i32 } else { 240i32 }
+                let g: i32 = if d2 < 18i32 { 232i32 } else { 184i32 }
+                let b: i32 = if d2 < 18i32 { 150i32 } else { 78i32 }
+                demo_px(mut out, hot, g, b, 255u8)
+            }
+            x += 1u32
+        }
+        y += 1u32
+    }
+    // 9: Clear water (translucent teal-azure)
+    y = 0u32
+    while y < DEMO_TEX_SIZE {
+        let x: u32 = 0u32
+        while x < DEMO_TEX_SIZE {
+            let n: u32 = demo_hash(x, y, 71u32)
+            let j: i32 = ((n >> 8u32) & 15u32).to_i32() - 8i32
+            demo_px(mut out, 48i32 + j / 2i32, 138i32 + j, 192i32 + j, 185u8)
+            x += 1u32
+        }
+        y += 1u32
+    }
+    // 10: Architectural glass (subtle mullion + specular highlight)
+    y = 0u32
+    while y < DEMO_TEX_SIZE {
+        let x: u32 = 0u32
+        while x < DEMO_TEX_SIZE {
+            let border: bool = x == 0u32 || x == 15u32 || y == 0u32 || y == 15u32
+            let diag: bool = (x + y == 7u32 || x + y == 8u32) && x >= 2u32 && x <= 6u32
+            if border {
+                demo_px(mut out, 175i32, 200i32, 215i32, 210u8)
+            } else if diag {
+                demo_px(mut out, 235i32, 248i32, 255i32, 145u8)
+            } else {
+                demo_px(mut out, 185i32, 224i32, 245i32, 76u8)
+            }
+            x += 1u32
+        }
+        y += 1u32
+    }
+    out
+}
+
+priv fn dg_idx(x: i32, y: i32, z: i32) -> u64 {
+    ((y * DEMO_D + z) * DEMO_W + x).to_u64()
+}
+
+priv fn dg_in(x: i32, y: i32, z: i32) -> bool {
+    x >= 0i32 && x < DEMO_W && y >= 0i32 && y < DEMO_H && z >= 0i32 && z < DEMO_D
+}
+
+priv fn dg_get(grid: [u8], x: i32, y: i32, z: i32) -> u8 {
+    if !dg_in(x, y, z) { return DB_AIR }
+    grid[dg_idx(x, y, z)]
+}
+
+priv fn dg_set(mut grid: Vec<u8>, x: i32, y: i32, z: i32, b: u8) {
+    if !dg_in(x, y, z) { return }
+    grid.items[dg_idx(x, y, z)] = b
+}
+
+priv fn dg_fill(mut grid: Vec<u8>, x0: i32, y0: i32, z0: i32, x1: i32, y1: i32, z1: i32, b: u8) {
+    let y: i32 = y0
+    while y <= y1 {
+        let z: i32 = z0
+        while z <= z1 {
+            let x: i32 = x0
+            while x <= x1 {
+                dg_set(mut grid, x, y, z, b)
+                x += 1i32
+            }
+            z += 1i32
+        }
+        y += 1i32
+    }
+}
+
+priv fn dg_tree(mut grid: Vec<u8>, cx: i32, base_y: i32, cz: i32, trunk_h: i32) {
+    let ty: i32 = 0i32
+    while ty < trunk_h {
+        dg_set(mut grid, cx, base_y + ty, cz, DB_LOG)
+        ty += 1i32
+    }
+    let top: i32 = base_y + trunk_h
+    let dy: i32 = -1i32
+    while dy <= 2i32 {
+        let rad: i32 = if dy == 2i32 { 1i32 } else { 2i32 }
+        let dz: i32 = -rad
+        while dz <= rad {
+            let dx: i32 = -rad
+            while dx <= rad {
+                let corner: bool = (dx == -rad || dx == rad) && (dz == -rad || dz == rad)
+                if !(corner && (dy == -1i32 || dy == 1i32 || dy == 2i32)) {
+                    if !(dx == 0i32 && dz == 0i32 && dy < 0i32) {
+                        dg_set(mut grid, cx + dx, top + dy, cz + dz, DB_LEAVES)
+                    }
+                }
+                dx += 1i32
+            }
+            dz += 1i32
+        }
+        dy += 1i32
+    }
+}
+
+/// Builds the 21x22x21 Floating Sanctuary Island voxel grid and its emissive light list.
+priv fn build_demo_grid() -> (Vec<u8>, Vec<EmissiveCandidate>) {
+    let total: u64 = (DEMO_W * DEMO_H * DEMO_D).to_u64()
+    let grid: Vec<u8> = Vec.filled<u8>(total, DB_AIR)
+    let lights: Vec<EmissiveCandidate> = Vec.new<EmissiveCandidate>()
+
+    // 1. Tapered floating island body (y = 0..6): rounded rocky underside, grass top at y = 6.
+    let y: i32 = 0i32
+    while y <= 6i32 {
+        let max_r: f32 = if y == 6i32 { 9.2f32 }
+            else if y == 5i32 { 8.6f32 }
+            else if y == 4i32 { 7.4f32 }
+            else if y == 3i32 { 6.0f32 }
+            else if y == 2i32 { 4.4f32 }
+            else if y == 1i32 { 2.8f32 }
+            else { 1.4f32 }
+        let z: i32 = 0i32
+        while z < DEMO_D {
+            let x: i32 = 0i32
+            while x < DEMO_W {
+                let dx: f32 = (x - 10i32).to_f32()
+                let dz: f32 = (z - 10i32).to_f32()
+                let wob: f32 = ((demo_hash(x.to_u32(), z.to_u32(), 91u32) & 15u32).to_f32() - 7.5f32) * 0.08f32
+                let d2: f32 = dx * dx + dz * dz
+                if d2 <= (max_r + wob) * (max_r + wob) {
+                    let b: u8 = if y == 6i32 { DB_GRASS } else { DB_STONE }
+                    dg_set(mut grid, x, y, z, b)
+                }
+                x += 1i32
+            }
+            z += 1i32
+        }
+        y += 1i32
+    }
+
+    // 2. Sunken crystal water pond (front-right) + cascading waterfall off the front cliff.
+    dg_fill(mut grid, 11i32, 5i32, 10i32, 16i32, 6i32, 16i32, DB_WATER)
+    dg_fill(mut grid, 12i32, 6i32, 9i32, 15i32, 6i32, 9i32, DB_WATER)
+    // Stone basin floor underneath the pond so refraction sees sunlit stone.
+    dg_fill(mut grid, 11i32, 4i32, 10i32, 16i32, 4i32, 16i32, DB_STONE)
+    // Waterfall spilling off the front edge (z = 17..18, y = 1..6).
+    dg_fill(mut grid, 13i32, 1i32, 17i32, 14i32, 6i32, 17i32, DB_WATER)
+
+    // 3. Stone-brick courtyard terrace & arched footbridge across the pond.
+    dg_fill(mut grid, 5i32, 6i32, 5i32, 11i32, 6i32, 12i32, DB_BRICK)
+    dg_fill(mut grid, 9i32, 6i32, 12i32, 10i32, 6i32, 16i32, DB_BRICK)
+    // Arch bridge spanning x = 11..16 along z = 12..13.
+    dg_fill(mut grid, 11i32, 7i32, 12i32, 11i32, 7i32, 13i32, DB_BRICK)
+    dg_fill(mut grid, 12i32, 8i32, 12i32, 15i32, 8i32, 13i32, DB_PLANKS)
+    dg_fill(mut grid, 16i32, 7i32, 12i32, 16i32, 7i32, 13i32, DB_BRICK)
+
+    // 4. Two-story Timber & Stone Sanctuary Pavilion (x = 4..10, z = 4..10, y = 7..17).
+    // Foundation plinth
+    dg_fill(mut grid, 4i32, 7i32, 4i32, 10i32, 7i32, 10i32, DB_BRICK)
+    // Hollow interior ground & upper floor
+    dg_fill(mut grid, 5i32, 7i32, 5i32, 9i32, 7i32, 9i32, DB_PLANKS)
+    // Walls (y = 8..12)
+    dg_fill(mut grid, 4i32, 8i32, 4i32, 10i32, 12i32, 10i32, DB_PLANKS)
+    dg_fill(mut grid, 5i32, 8i32, 5i32, 9i32, 12i32, 9i32, DB_AIR)
+    // Dark oak corner pillars
+    let py: i32 = 7i32
+    while py <= 13i32 {
+        dg_set(mut grid, 4i32, py, 4i32, DB_LOG)
+        dg_set(mut grid, 10i32, py, 4i32, DB_LOG)
+        dg_set(mut grid, 4i32, py, 10i32, DB_LOG)
+        dg_set(mut grid, 10i32, py, 10i32, DB_LOG)
+        py += 1i32
+    }
+    // Timber cross-beam belt at y = 10
+    dg_fill(mut grid, 4i32, 10i32, 4i32, 10i32, 10i32, 4i32, DB_LOG)
+    dg_fill(mut grid, 4i32, 10i32, 10i32, 10i32, 10i32, 10i32, DB_LOG)
+    dg_fill(mut grid, 4i32, 10i32, 4i32, 4i32, 10i32, 10i32, DB_LOG)
+    dg_fill(mut grid, 10i32, 10i32, 4i32, 10i32, 10i32, 10i32, DB_LOG)
+    // Front doorway facing +Z (x = 7, y = 8..9, z = 10)
+    dg_set(mut grid, 7i32, 8i32, 10i32, DB_AIR)
+    dg_set(mut grid, 7i32, 9i32, 10i32, DB_AIR)
+    // Tall glass windows on all 4 walls (ground + upper gallery)
+    dg_fill(mut grid, 6i32, 11i32, 10i32, 8i32, 12i32, 10i32, DB_GLASS)
+    dg_fill(mut grid, 6i32, 8i32, 4i32, 8i32, 9i32, 4i32, DB_GLASS)
+    dg_fill(mut grid, 6i32, 11i32, 4i32, 8i32, 12i32, 4i32, DB_GLASS)
+    dg_fill(mut grid, 10i32, 8i32, 6i32, 10i32, 9i32, 8i32, DB_GLASS)
+    dg_fill(mut grid, 10i32, 11i32, 6i32, 10i32, 12i32, 8i32, DB_GLASS)
+    dg_fill(mut grid, 4i32, 8i32, 6i32, 4i32, 9i32, 8i32, DB_GLASS)
+    dg_fill(mut grid, 4i32, 11i32, 6i32, 4i32, 12i32, 8i32, DB_GLASS)
+    // Stepped overhanging terracotta pagoda roof (y = 13..17) + spire finial
+    dg_fill(mut grid, 3i32, 13i32, 3i32, 11i32, 13i32, 11i32, DB_ROOF)
+    dg_fill(mut grid, 4i32, 14i32, 4i32, 10i32, 14i32, 10i32, DB_ROOF)
+    dg_fill(mut grid, 5i32, 15i32, 5i32, 9i32, 15i32, 9i32, DB_ROOF)
+    dg_fill(mut grid, 6i32, 16i32, 6i32, 8i32, 16i32, 8i32, DB_ROOF)
+    dg_set(mut grid, 7i32, 17i32, 7i32, DB_LANTERN)
+    dg_set(mut grid, 7i32, 18i32, 7i32, DB_BRICK)
+
+    // 5. Warm glowing lanterns (interior chandelier, doorway sconces, bridge piers)
+    dg_set(mut grid, 7i32, 11i32, 7i32, DB_LANTERN)
+    dg_set(mut grid, 6i32, 9i32, 11i32, DB_LANTERN)
+    dg_set(mut grid, 8i32, 9i32, 11i32, DB_LANTERN)
+    dg_set(mut grid, 11i32, 8i32, 11i32, DB_LOG)
+    dg_set(mut grid, 11i32, 9i32, 11i32, DB_LANTERN)
+    dg_set(mut grid, 16i32, 8i32, 14i32, DB_LOG)
+    dg_set(mut grid, 16i32, 9i32, 14i32, DB_LANTERN)
+
+    // 6. Two stylized voxel trees framing the sanctuary
+    dg_tree(mut grid, 15i32, 7i32, 6i32, 4i32)
+    dg_tree(mut grid, 5i32, 7i32, 15i32, 3i32)
+
+    // Collect local emissive point lights from every DB_LANTERN block.
+    let ly: i32 = 0i32
+    while ly < DEMO_H {
+        let lz: i32 = 0i32
+        while lz < DEMO_D {
+            let lx: i32 = 0i32
+            while lx < DEMO_W {
+                if dg_get(grid.view_of(), lx, ly, lz) == DB_LANTERN {
+                    lights.push(EmissiveCandidate {
+                        pos: [lx.to_f32() + 0.5f32, ly.to_f32() + 0.5f32, lz.to_f32() + 0.5f32],
+                        color: [1.0f32, 0.72f32, 0.34f32],
+                        radius: 12.0f32,
+                        intensity: 1.45f32,
+                    })
+                }
+                lx += 1i32
+            }
+            lz += 1i32
+        }
+        ly += 1i32
+    }
+    (grid, lights)
+}
+
+priv fn demo_is_trans(b: u8) -> bool {
+    b == DB_WATER || b == DB_GLASS
+}
+
+priv fn demo_face_layer(b: u8, face: u32) -> u32 {
+    if b == DB_GRASS {
+        if face == 2u32 { return 0u32 } // +Y grass top
+        if face == 3u32 { return 2u32 } // -Y stone underside
+        return 1u32                     // side grass-earth
+    }
+    if b == DB_STONE { return 2u32 }
+    if b == DB_BRICK { return 3u32 }
+    if b == DB_PLANKS { return 4u32 }
+    if b == DB_LOG { return 5u32 }
+    if b == DB_ROOF { return 6u32 }
+    if b == DB_LEAVES { return 7u32 }
+    if b == DB_LANTERN { return 8u32 }
+    if b == DB_WATER { return 9u32 }
+    if b == DB_GLASS { return 10u32 }
+    2u32
+}
+
+priv fn demo_face_flags(b: u8) -> u8 {
+    if b == DB_WATER { return gpu.VERTEX_AO_MAX | gpu.VERTEX_TRANSLUCENT | gpu.VERTEX_WATER }
+    if b == DB_GLASS { return gpu.VERTEX_AO_MAX | gpu.VERTEX_TRANSLUCENT }
+    if b == DB_LANTERN { return gpu.VERTEX_AO_MAX | gpu.VERTEX_EMISSIVE }
+    if b == DB_LEAVES { return gpu.VERTEX_AO_MAX | gpu.VERTEX_LEAF }
+    gpu.VERTEX_AO_MAX
+}
+
+priv fn demo_push_quad(
+    mut verts: Vec<gpu.WorldVertex>,
+    mut idxs: Vec<u32>,
+    p0: [f32; 3], p1: [f32; 3], p2: [f32; 3], p3: [f32; 3],
+    n: [i8; 3], flags: u8, layer: u32,
+) {
+    let base: u32 = verts.len().to_u32()
+    verts.push(gpu.WorldVertex.with_flags(p0, n, flags, [0.0f32, 1.0f32], layer, gpu.TINT_WHITE))
+    verts.push(gpu.WorldVertex.with_flags(p1, n, flags, [1.0f32, 1.0f32], layer, gpu.TINT_WHITE))
+    verts.push(gpu.WorldVertex.with_flags(p2, n, flags, [1.0f32, 0.0f32], layer, gpu.TINT_WHITE))
+    verts.push(gpu.WorldVertex.with_flags(p3, n, flags, [0.0f32, 0.0f32], layer, gpu.TINT_WHITE))
+    idxs.push(base)
+    idxs.push(base + 1u32)
+    idxs.push(base + 2u32)
+    idxs.push(base)
+    idxs.push(base + 2u32)
+    idxs.push(base + 3u32)
+}
+
+/// Meshes the procedural sanctuary grid into opaque + translucent GPU buffers with neighbor culling.
+priv fn mesh_demo_grid(
+    grid: [u8],
+) -> (Vec<gpu.WorldVertex>, Vec<u32>, Vec<gpu.WorldVertex>, Vec<u32>) {
+    let ov: Vec<gpu.WorldVertex> = Vec.with_capacity<gpu.WorldVertex>(4096u64)
+    let oi: Vec<u32> = Vec.with_capacity<u32>(6144u64)
+    let tv: Vec<gpu.WorldVertex> = Vec.with_capacity<gpu.WorldVertex>(512u64)
+    let ti: Vec<u32> = Vec.with_capacity<u32>(768u64)
+
+    let y: i32 = 0i32
+    while y < DEMO_H {
+        let z: i32 = 0i32
+        while z < DEMO_D {
+            let x: i32 = 0i32
+            while x < DEMO_W {
+                let b: u8 = dg_get(grid, x, y, z)
+                if b == DB_AIR {
+                    x += 1i32
+                    continue
+                }
+                let tr: bool = demo_is_trans(b)
+                let fl: u8 = demo_face_flags(b)
+                let x0: f32 = x.to_f32()
+                let x1: f32 = x0 + 1.0f32
+                let y0: f32 = y.to_f32()
+                let y1: f32 = if b == DB_WATER && dg_get(grid, x, y + 1i32, z) != DB_WATER {
+                    y0 + 0.88f32
+                } else { y0 + 1.0f32 }
+                let z0: f32 = z.to_f32()
+                let z1: f32 = z0 + 1.0f32
+
+                // 6 faces: 0=+X, 1=-X, 2=+Y, 3=-Y, 4=+Z, 5=-Z
+                let f: u32 = 0u32
+                while f < 6u32 {
+                    let nx: i32 = if f == 0u32 { x + 1i32 } else if f == 1u32 { x - 1i32 } else { x }
+                    let ny: i32 = if f == 2u32 { y + 1i32 } else if f == 3u32 { y - 1i32 } else { y }
+                    let nz: i32 = if f == 4u32 { z + 1i32 } else if f == 5u32 { z - 1i32 } else { z }
+                    let nb: u8 = dg_get(grid, nx, ny, nz)
+                    let show: bool = if tr {
+                        nb != b && (nb == DB_AIR || demo_is_trans(nb))
+                    } else {
+                        nb == DB_AIR || demo_is_trans(nb)
+                    }
+                    if show {
+                        let lay: u32 = demo_face_layer(b, f)
+                        let p0: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
+                        let p1: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
+                        let p2: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
+                        let p3: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
+                        let nm: [i8; 3] = [0i8, 0i8, 0i8]
+                        if f == 0u32 {
+                            p0 = [x1, y0, z1]; p1 = [x1, y0, z0]; p2 = [x1, y1, z0]; p3 = [x1, y1, z1]
+                            nm = [127i8, 0i8, 0i8]
+                        } else if f == 1u32 {
+                            p0 = [x0, y0, z0]; p1 = [x0, y0, z1]; p2 = [x0, y1, z1]; p3 = [x0, y1, z0]
+                            nm = [-127i8, 0i8, 0i8]
+                        } else if f == 2u32 {
+                            p0 = [x0, y1, z1]; p1 = [x1, y1, z1]; p2 = [x1, y1, z0]; p3 = [x0, y1, z0]
+                            nm = [0i8, 127i8, 0i8]
+                        } else if f == 3u32 {
+                            p0 = [x0, y0, z0]; p1 = [x1, y0, z0]; p2 = [x1, y0, z1]; p3 = [x0, y0, z1]
+                            nm = [0i8, -127i8, 0i8]
+                        } else if f == 4u32 {
+                            p0 = [x0, y0, z1]; p1 = [x1, y0, z1]; p2 = [x1, y1, z1]; p3 = [x0, y1, z1]
+                            nm = [0i8, 0i8, 127i8]
+                        } else {
+                            p0 = [x1, y0, z0]; p1 = [x0, y0, z0]; p2 = [x0, y1, z0]; p3 = [x1, y1, z0]
+                            nm = [0i8, 0i8, -127i8]
+                        }
+                        if tr {
+                            demo_push_quad(mut tv, mut ti, p0, p1, p2, p3, nm, fl, lay)
+                        } else {
+                            demo_push_quad(mut ov, mut oi, p0, p1, p2, p3, nm, fl, lay)
+                        }
+                    }
+                    f += 1u32
+                }
+                x += 1i32
+            }
+            z += 1i32
+        }
+        y += 1i32
+    }
+    (ov, oi, tv, ti)
+}
+
+/// Uploads the procedural Floating Sanctuary Island directly into `rs` so it runs inside the
+/// full interactive `world_mode` editor (static Orbit/Fly/Iso camera, Home button, Quick &
+/// Studio UI, Render still, 22 Looks, water reflections, emissive lanterns, backlit foliage).
+priv fn load_demo_scene(mut rs: RegionState, app: gpu.App) -> Result<(), str> needs { std.mem.Arena, gpu.Vx } {
+    cleanup_draws(app, rs.opaque_draws, rs.trans_draws, rs.tex_id, true)
+    rs.opaque_draws = Vec.new<ChunkDraw>()
+    rs.trans_draws = Vec.new<ChunkDraw>()
+    rs.tex_id = gpu.TexArrayId { raw: 0u64 }
+    rs.chunk_coords = Vec.new<(i32, i32)>()
+
+    let rgba = build_demo_textures()
+    let (grid, lights) = build_demo_grid()
+    let (ov, oi, tv, ti) = mesh_demo_grid(grid.view_of())
+
+    if !app.upload_begin() {
+        return .Err("demo upload begin failed: ${gpu.last_error()}")
+    }
+    let tex_id = gpu.TexArrayId { raw: 0u64 }
+    match app.texarray_create(DEMO_TEX_SIZE, DEMO_TEX_SIZE, DEMO_TEX_LAYERS, rgba.view_of()) {
+        .Ok(t) => { tex_id = t },
+        .Err(e) => {
+            let _ = app.upload_end()
+            return .Err("demo texture upload failed: ${gpu_err_detail(e)}")
+        },
+    }
+    let op_id = gpu.MeshId { raw: 0u64 }
+    match app.mesh_upload(ov.view_of(), oi.view_of()) {
+        .Ok(m) => { op_id = m },
+        .Err(e) => {
+            let _ = app.upload_end()
+            let _ = app.texarray_destroy(tex_id)
+            return .Err("demo opaque mesh upload failed: ${gpu_err_detail(e)}")
+        },
+    }
+    let tr_id = gpu.MeshId { raw: 0u64 }
+    if tv.len() > 0u64 {
+        match app.mesh_upload(tv.view_of(), ti.view_of()) {
+            .Ok(m) => { tr_id = m },
+            .Err(e) => {
+                let _ = app.upload_end()
+                let _ = app.mesh_destroy(op_id)
+                let _ = app.texarray_destroy(tex_id)
+                return .Err("demo translucent mesh upload failed: ${gpu_err_detail(e)}")
+            },
+        }
+    }
+    if !app.upload_end() {
+        let detail: str = gpu.last_error()
+        let _ = app.mesh_destroy(op_id)
+        if tr_id.raw != 0u64 { let _ = app.mesh_destroy(tr_id) }
+        let _ = app.texarray_destroy(tex_id)
+        return .Err("demo upload end failed: ${detail}")
+    }
+
+    let id_mat = mat4_translate(0.0f32, 0.0f32, 0.0f32)
+    let bmin: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
+    let bmax: [f32; 3] = [DEMO_W.to_f32(), DEMO_H.to_f32(), DEMO_D.to_f32()]
+    rs.tex_id = tex_id
+    rs.opaque_draws.push(ChunkDraw { mesh: op_id, origin: bmin, model: id_mat, min: bmin, max: bmax })
+    if tr_id.raw != 0u64 {
+        rs.trans_draws.push(ChunkDraw { mesh: tr_id, origin: bmin, model: id_mat, min: bmin, max: bmax })
+    }
+    rs.draw_rev += 1u64
+    rs.region_rev += 1u64
+    rs.bake_valid = false
+    rs.chunks_loaded = 1u64
+    rs.chunks_meshed = 1u64
+    rs.sections = 2u64
+    rs.nonempty = 2u64
+    rs.quads = oi.len() / 6u64
+    rs.verts = ov.len()
+    rs.indices = oi.len()
+    rs.trans_quads = ti.len() / 6u64
+    rs.trans_verts = tv.len()
+    rs.layers = DEMO_TEX_LAYERS
+    rs.light_cands = lights
+    rs.lights_total = rs.light_cands.len()
+    rs.lights_uploaded = 0u64
+    rs.light_types = "lantern"
+    rs.has_water = true
+    rs.water_level_y = 6.88f32
+    rs.water_blocks = 84u64
+    rs.metal_blocks = 0u64
+    .Ok(())
+}
