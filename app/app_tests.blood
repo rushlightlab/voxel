@@ -10788,7 +10788,9 @@ test "Settings GPU label and adapter selector cycle and persist" {
     assert studio_cycle_label(CID_C_GPU_ADAPTER) == "Preferred GPU"
     let q = QuickState.new()
     q.gpu_adapter_names.push("RTX 3060 (discrete)")
+    q.gpu_adapter_indices.push(0i32)
     q.gpu_adapter_names.push("Radeon Graphics (integrated)")
+    q.gpu_adapter_indices.push(1i32)
     assert studio_cycle_value(q, CID_C_GPU_ADAPTER) == "Auto (Default)"
     assert !studio_cycle_active(q, CID_C_GPU_ADAPTER)
     studio_cycle_step(mut q, CID_C_GPU_ADAPTER, false)

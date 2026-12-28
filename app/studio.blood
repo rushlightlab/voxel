@@ -1852,8 +1852,15 @@ pub fn studio_cycle_value(q: QuickState, id: u32) -> str {
     if id == CID_C_CREDITS_POS { return brand_corner_label(q.credits_pos) }
     if id == CID_C_LOGO_POS { return brand_corner_label(q.logo_pos) }
     if id == CID_C_GPU_ADAPTER {
-        if q.gpu_adapter >= 0i32 && q.gpu_adapter.to_u64() < q.gpu_adapter_names.len() {
-            return brief_text(q.gpu_adapter_names.view_of()[q.gpu_adapter.to_u64()], 22u64)
+        let i: u64 = 0u64
+        while i < q.gpu_adapter_names.len() {
+            let idx: i32 = if i < q.gpu_adapter_indices.len() {
+                q.gpu_adapter_indices.view_of()[i]
+            } else { i.to_i32() }
+            if idx == q.gpu_adapter {
+                return brief_text(q.gpu_adapter_names.view_of()[i], 22u64)
+            }
+            i += 1u64
         }
         return "Auto (Default)"
     }
@@ -2003,15 +2010,28 @@ pub fn studio_cycle_step(mut q: QuickState, id: u32, prev: bool) {
         q.logo_pos = if prev { (q.logo_pos + 3u32) % 4u32 } else { (q.logo_pos + 1u32) % 4u32 }
         q.settings_rev += 1u64
     } else if id == CID_C_GPU_ADAPTER {
-        let total: i64 = q.gpu_adapter_names.len().to_i64() + 1i64
+        let n: i64 = q.gpu_adapter_names.len().to_i64()
+        let total: i64 = n + 1i64
         if total > 1i64 {
-            let cur: i64 = if q.gpu_adapter < 0i32 || q.gpu_adapter.to_i64() >= q.gpu_adapter_names.len().to_i64() {
-                0i64
-            } else {
-                q.gpu_adapter.to_i64() + 1i64
+            let cur: i64 = 0i64
+            let i: u64 = 0u64
+            while i < q.gpu_adapter_names.len() {
+                let idx: i32 = if i < q.gpu_adapter_indices.len() {
+                    q.gpu_adapter_indices.view_of()[i]
+                } else { i.to_i32() }
+                if idx == q.gpu_adapter {
+                    cur = i.to_i64() + 1i64
+                    break
+                }
+                i += 1u64
             }
             let next: i64 = if prev { (cur + total - 1i64) % total } else { (cur + 1i64) % total }
-            q.gpu_adapter = if next == 0i64 { -1i32 } else { (next - 1i64).to_i32() }
+            q.gpu_adapter = if next == 0i64 {
+                -1i32
+            } else {
+                let ni: u64 = (next - 1i64).to_u64()
+                if ni < q.gpu_adapter_indices.len() { q.gpu_adapter_indices.view_of()[ni] } else { ni.to_i32() }
+            }
             q.settings_rev += 1u64
             q.show_info("Preferred GPU saved — restart Voxel to switch", 4.5f32)
         }
