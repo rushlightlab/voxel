@@ -5512,37 +5512,45 @@ pub fn draw_notifications(
     }
 }
 
-/// Permanent camera-mode pill rect centered in the status bar (`Orbit` / `Fly` / `Iso`).
+/// Clickable camera-mode indicator hit rect centered in the status bar (`Camera: Orbit/Fly/Iso`).
 pub fn status_cam_pill_rect(lo: QuickLayout) -> Rect {
-    let pw: f32 = 76.0f32
-    let ph: f32 = 20.0f32
+    let pw: f32 = 104.0f32
+    let ph: f32 = 22.0f32
     Rect.new((lo.w - pw) * 0.5f32, lo.statusbar.y + (STATUSBAR_H - ph) * 0.5f32, pw, ph)
 }
 
-/// Status bar (28 px, surface1 + top hairline): adapter/size/fps left, clickable camera mode
-/// pill (`Orbit` / `Fly` / `Iso`) center, Auto quality right. Shared by Quick and Studio modes.
+/// Status bar (28 px, surface1 + top hairline): adapter/size/fps left, quiet clickable camera
+/// mode readout (`Camera: Orbit / Fly / Iso`) center, Auto quality right.
 pub fn draw_statusbar(
     app: gpu.App, th: Theme, mut b: gpu.UiBatch, q: QuickState, lo: QuickLayout, status_left: str, status_right: str,
 ) needs { std.mem.Arena, gpu.Vx } {
     ui_rect(mut b, 0.0f32, lo.statusbar.y, lo.w, STATUSBAR_H, th.surface1)
     ui_hline(mut b, 0.0f32, lo.statusbar.y, lo.w, th.hairline)
     let status_cy: f32 = lo.statusbar.y + STATUSBAR_H * 0.5f32
-    let pill: Rect = status_cam_pill_rect(lo)
-    let hov: bool = q.has_mouse && hit(pill, q.mouse_x, q.mouse_y)
     let mode_lbl: str = match q.camera_mode {
         .Fly => "Fly",
         .Iso => "Iso",
         .Orbit => "Orbit",
     }
-    let is_special: bool = !(q.camera_mode is .Orbit)
-    let fill: u32 = if hov { th.hover } else if is_special { with_alpha(th.accent, 0.14f32) } else { th.surface2 }
-    let border: u32 = if hov { th.selection_border } else if is_special { with_alpha(th.accent, 0.45f32) } else { th.hairline }
-    let fg: u32 = if is_special { th.accent } else if hov { th.text1 } else { th.text2 }
-    ui_panel(mut b, pill.x, pill.y, pill.w, pill.h, 10.0f32, fill, border)
-    ui_icon(app, mut b, pill.x + 10.0f32, pill.y + (pill.h - 11.0f32) * 0.5f32, 11.0f32, ICON_CAMERA, fg)
-    ui_text_left_mid(app, mut b, pill.x + 26.0f32, status_cy, mode_lbl, 11.0f32, gpu.TEXT_MEDIUM, fg)
+    let full_lbl: str = "Camera: ${mode_lbl}"
+    let (tw, _) = app.text_size(full_lbl, STATUS_TEXT_PX, gpu.TEXT_MEDIUM)
+    let item_w: f32 = tw + 24.0f32
+    let item_x: f32 = (lo.w - item_w) * 0.5f32
+    let item_r = Rect.new(item_x, lo.statusbar.y + 3.0f32, item_w, STATUSBAR_H - 6.0f32)
+    let hov: bool = q.has_mouse && hit(status_cam_pill_rect(lo), q.mouse_x, q.mouse_y)
+    if hov {
+        ui_round_rect(mut b, item_r.x, item_r.y, item_r.w, item_r.h, 4.0f32, th.hover)
+    }
+    let dot_col: u32 = match q.camera_mode {
+        .Fly => th.accent,
+        .Iso => rgb(0x5DA9F6u32),
+        .Orbit => th.text3,
+    }
+    let fg: u32 = if hov { th.text1 } else if q.camera_mode is .Orbit { th.text2 } else { dot_col }
+    ui_circle(mut b, item_r.x + 9.0f32, status_cy, 2.8f32, dot_col)
+    ui_text_left_mid(app, mut b, item_r.x + 17.0f32, status_cy, full_lbl, STATUS_TEXT_PX, gpu.TEXT_MEDIUM, fg)
 
-    let left_max: f32 = if pill.x > 28.0f32 { pill.x - 28.0f32 } else { 0.0f32 }
+    let left_max: f32 = if item_r.x > 28.0f32 { item_r.x - 28.0f32 } else { 0.0f32 }
     ui_text_fit_left(app, mut b, 16.0f32, status_cy, left_max, status_left, STATUS_TEXT_PX, gpu.TEXT_REGULAR, th.text3)
     ui_text_right_mid(app, mut b, lo.w - 16.0f32, status_cy, status_right, STATUS_TEXT_PX, gpu.TEXT_REGULAR, th.text3)
 }
