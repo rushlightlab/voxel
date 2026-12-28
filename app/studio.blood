@@ -387,6 +387,7 @@ pub const CID_B_GAL_DELETE: u32 = 547u32;
 pub const CID_B_GAL_NOTE_SAVE: u32 = 548u32;
 pub const CID_B_GAL_PAGE_PREV: u32 = 549u32;
 pub const CID_B_GAL_PAGE_NEXT: u32 = 550u32;
+pub const CID_B_GPU_RESTART: u32 = 551u32;
 
 // Info row ids (RK_INFO / RK_INFO2).
 pub const I_WORLD_TITLE: u32 = 1u32;
@@ -2087,6 +2088,7 @@ pub fn studio_button_label(id: u32, arg: u32) -> str {
     if id == CID_B_GAL_NOTE_SAVE { return "Save note" }
     if id == CID_B_GAL_PAGE_PREV { return "‹ Prev page" }
     if id == CID_B_GAL_PAGE_NEXT { return "Next page ›" }
+    if id == CID_B_GPU_RESTART { return "Restart to apply GPU" }
     if id == CID_B_MAT_PREV { return "‹ Prev" }
     if id == CID_B_MAT_NEXT { return "Next ›" }
     if id == CID_B_MAT_PICK_BLOCK { return "Pick block" }
@@ -2277,6 +2279,7 @@ pub fn studio_control_click(mut q: QuickState, id: u32, arg: u32, prev: bool) {
     if id == CID_B_GAL_NOTE_SAVE { q.gallery_note_commit = true; return }
     if id == CID_B_GAL_PAGE_PREV { gallery_page_step(mut q, -1i64); return }
     if id == CID_B_GAL_PAGE_NEXT { gallery_page_step(mut q, 1i64); return }
+    if id == CID_B_GPU_RESTART { q.restart_requested = true; return }
     if id == CID_G_TRANSPARENT {
         q.transparent = !q.transparent
         q.settings_rev += 1u64
@@ -3670,6 +3673,15 @@ priv fn build_settings_rows(q: QuickState, mut rb: RowBuilder) {
     if section_open(q, SEC_SET_APP) {
         rb_row(mut rb, RK_INFO, I_DEVICE, 0u32, STUDIO_INFO_H)
         rb_row(mut rb, RK_CYCLE, CID_C_GPU_ADAPTER, 0u32, STUDIO_ROW_H)
+        let gpu_pending: bool = q.gpu_active_adapter >= 0i32 && (
+            (q.gpu_adapter >= 0i32 && q.gpu_adapter != q.gpu_active_adapter)
+            || (q.gpu_adapter < 0i32 && q.gpu_active_adapter != 0i32)
+        )
+        if gpu_pending {
+            rb.y += 4.0f32
+            rb_row(mut rb, RK_PRIMARY, CID_B_GPU_RESTART, 0u32, STUDIO_PRIMARY_H)
+            rb.y += 4.0f32
+        }
         rb_row(mut rb, RK_INFO, I_QUALITY, 0u32, STUDIO_INFO_H)
         rb_row(mut rb, RK_INFO, I_ACCENT, 0u32, STUDIO_INFO_H)
         rb.y += 6.0f32

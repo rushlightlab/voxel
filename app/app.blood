@@ -5375,6 +5375,9 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     let ai_q: u64 = 0u64
     while ai_q < list.len() {
         let ad = list[ai_q]
+        if ad.name == st0.adapter_name {
+            q.gpu_active_adapter = ad.index.to_i32()
+        }
         if (ad.flags & gpu.ADAPTER_SOFTWARE) == 0u32 {
             q.gpu_adapter_names.push("${short_adapter(ad.name)} (${adapter_kind(ad.flags)})")
             q.gpu_adapter_indices.push(ad.index.to_i32())
@@ -7936,6 +7939,24 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         }
 
         // --- Background GitHub Releases updater (check / poll / one-click install & restart). ---
+        if q.restart_requested {
+            q.restart_requested = false
+            if !no_settings && settings_path.len() > 0u64 {
+                let _ = save_app_settings(settings_path, q.to_settings())
+            }
+            match std.sys.Env.arg(0u64) {
+                .Some(exe) => {
+                    if exe.len() > 0u64 && app.open_folder(exe) {
+                        running = false
+                    } else {
+                        q.show_warning("Saved GPU preference — please close and reopen Voxel", 5.0f32)
+                    }
+                },
+                .None => {
+                    q.show_warning("Saved GPU preference — please close and reopen Voxel", 5.0f32)
+                },
+            }
+        }
         if q.update_check_requested {
             q.update_check_requested = false
             if gpu.update_check(VOXEL_GITHUB_REPO, VOXEL_VERSION, false) {

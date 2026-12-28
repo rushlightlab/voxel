@@ -3323,10 +3323,12 @@ pub struct QuickState {
     pub gallery_filtered_n: u64,
     pub gallery_page: u64,
     pub gallery_page_label: str,
-    /// Preferred GPU adapter index (`-1` = Auto/Default) and available hardware DXGI adapters.
+    /// Preferred GPU adapter index (`-1` = Auto/Default), active DXGI adapter index, and hardware list.
     pub gpu_adapter: i32,
+    pub gpu_active_adapter: i32,
     pub gpu_adapter_names: Vec<str>,
     pub gpu_adapter_indices: Vec<i32>,
+    pub restart_requested: bool,
     // --- Background GitHub Releases updater (gpu.update_*) ---
     pub update_state: u32,
     pub update_latest: str,
@@ -3660,8 +3662,10 @@ pub fn QuickState.new() -> QuickState {
         gallery_page: 0u64,
         gallery_page_label: "0 renders",
         gpu_adapter: -1i32,
+        gpu_active_adapter: -1i32,
         gpu_adapter_names: Vec.new<str>(),
         gpu_adapter_indices: Vec.new<i32>(),
+        restart_requested: false,
         update_state: gpu.UPDATE_IDLE,
         update_latest: "",
         update_error: "",
@@ -5002,7 +5006,7 @@ priv fn hovered(q: QuickState, r: Rect) -> bool {
 pub fn draw_frame_guide(
     app: gpu.App, th: Theme, mut b: gpu.UiBatch, q: QuickState, lo: QuickLayout,
 ) needs { std.mem.Arena, gpu.Vx } {
-    let show_studio_preview: bool = q.studio && (q.overlay_preview || (q.studio_tab % STUDIO_TAB_COUNT) == TAB_OVERLAY)
+    let show_studio_preview: bool = q.studio && q.overlay_preview
     if !show_studio_preview && !q.overlay_preview && (q.aspect is .Wide16x9) { return }
     let c: Rect = if q.studio {
         let left: f32 = if q.studio_panel_collapsed { lo.rail.right() } else { lo.panel.right() }
@@ -5071,7 +5075,7 @@ pub fn draw_frame_guide(
 pub fn draw_logo_preview_image(
     app: gpu.App, mut q: QuickState, lo: QuickLayout,
 ) needs { gpu.Vx } {
-    let show_studio_preview: bool = q.studio && (q.overlay_preview || (q.studio_tab % STUDIO_TAB_COUNT) == TAB_OVERLAY)
+    let show_studio_preview: bool = q.studio && q.overlay_preview
     if !show_studio_preview && !q.overlay_preview { return }
     if q.logo.w == 0u32 || q.logo.h == 0u32 || q.logo.rgba.len() == 0u64 { return }
     // Avoid clobbering the shared UI image slot while the World minimap or Gallery owns it.
