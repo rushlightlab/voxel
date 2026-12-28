@@ -403,7 +403,7 @@ priv fn minimap_build(
         let lz: i32 = bz - cz * 16i32
         // Consecutive pixels share a chunk for ~10 samples at radius 16 (step 1.65), so cache
         // the last chunk view across the row instead of a HashMap lookup per pixel.
-        let cached_ch: Option<view mesh.ChunkData> = Option.None
+        let cached_ch: Option<view mesh.ChunkData> = .None
         let cached_cx: i32 = 0i32
         let have_cache: bool = false
         let pu: u32 = 0u32
@@ -671,7 +671,7 @@ pub fn MapCache.new() -> MapCache {
 pub fn MapCache.tile_view(cache: MapCache, cx: i32, cz: i32) -> Option<view MapTile> {
     match cache.index.lookup(map_tile_key(cx, cz)) {
         .Some(ti) => cache.tiles.get_view(ti),
-        .None => Option.None,
+        .None => .None,
     }
 }
 
@@ -755,7 +755,7 @@ pub fn minimap_build_view(
         let bz: i32 = minimap_floor_i32(wz)
         let cz: i32 = minimap_div16(bz)
         let lz: i32 = bz - cz * 16i32
-        let cached: Option<view MapTile> = Option.None
+        let cached: Option<view MapTile> = .None
         let cached_cx: i32 = 0i32
         let have_cache: bool = false
         let pu: u32 = 0u32

@@ -35,7 +35,7 @@ priv fn quad_at(bm: BakedModel, i: u64) -> BakedQuad {
                 positions: [0.0f32; 12],
                 normal: [0.0f32; 3],
                 face: 0u8,
-                cullface: Option.None,
+                cullface: .None,
                 uv: [0.0f32; 8],
                 texture: "",
                 tintindex: -1i32,

@@ -836,8 +836,8 @@ pub fn material_light_for(
         if rule.em_power > 0.0f32 { power_mul = mat_clamp(rule.em_power, 0.05f32, 10.0f32) }
         if rule.em_intensity > 0.0f32 { intensity = mat_clamp(rule.em_intensity, 0.05f32, 8.0f32) }
     }
-    if !on { return Option.None }
-    Option.Some(mcdata.EmissiveSpec { r: r, g: g, b: b, power: power * power_mul * intensity, radius: radius })
+    if !on { return .None }
+    .Some(mcdata.EmissiveSpec { r: r, g: g, b: b, power: power * power_mul * intensity, radius: radius })
 }
 
 /// Per-state light-scan flags: `(touched, possible)`. `possible` = the block may be an emitter
@@ -1068,20 +1068,20 @@ priv fn ray_tri_t(
     let py: f32 = d[2u64] * e2x - d[0u64] * e2z
     let pz: f32 = d[0u64] * e2y - d[1u64] * e2x
     let det: f32 = e1x * px + e1y * py + e1z * pz
-    if det > -1.0e-7f32 && det < 1.0e-7f32 { return Option.None }
+    if det > -1.0e-7f32 && det < 1.0e-7f32 { return .None }
     let inv: f32 = 1.0f32 / det
     let tx: f32 = o[0u64] - ax
     let ty: f32 = o[1u64] - ay
     let tz: f32 = o[2u64] - az
     let u: f32 = (tx * px + ty * py + tz * pz) * inv
-    if u < -1.0e-5f32 || u > 1.0f32 + 1.0e-5f32 { return Option.None }
+    if u < -1.0e-5f32 || u > 1.0f32 + 1.0e-5f32 { return .None }
     let qx: f32 = ty * e1z - tz * e1y
     let qy: f32 = tz * e1x - tx * e1z
     let qz: f32 = tx * e1y - ty * e1x
     let v: f32 = (d[0u64] * qx + d[1u64] * qy + d[2u64] * qz) * inv
-    if v < -1.0e-5f32 || u + v > 1.0f32 + 1.0e-5f32 { return Option.None }
+    if v < -1.0e-5f32 || u + v > 1.0f32 + 1.0e-5f32 { return .None }
     let t: f32 = (e2x * qx + e2y * qy + e2z * qz) * inv
-    if t > 1.0e-4f32 { Option.Some(t) } else { Option.None }
+    if t > 1.0e-4f32 { .Some(t) } else { .None }
 }
 
 priv fn mat_floor_f32(v: f32) -> i32 {
@@ -1098,7 +1098,7 @@ priv fn raycast_blocks_clip(
     origin: [f32; 3], dir: [f32; 3], max_dist: f32, clip: ClipRegion,
 ) -> Option<MatPickHit> {
     let d = vec3_norm(dir)
-    if d[0u64] == 0.0f32 && d[1u64] == 0.0f32 && d[2u64] == 0.0f32 { return Option.None }
+    if d[0u64] == 0.0f32 && d[1u64] == 0.0f32 && d[2u64] == 0.0f32 { return .None }
     let clip_on: bool = clip_active(clip)
     let ox: f32 = origin[0u64]
     let oy: f32 = origin[1u64]
@@ -1140,7 +1140,7 @@ priv fn raycast_blocks_clip(
                         .Some(st) => {
                             if !mesh.name_is_air(st.name) {
                                 let n = dda_entry_normal(enter_axis, enter_sign, d)
-                                return Option.Some(MatPickHit {
+                                return .Some(MatPickHit {
                                     x: x, y: y, z: z, state_id: sid,
                                     px: ox + d[0u64] * t, py: oy + d[1u64] * t, pz: oz + d[2u64] * t,
                                     nx: n[0u64], ny: n[1u64], nz: n[2u64],
@@ -1174,7 +1174,7 @@ priv fn raycast_blocks_clip(
         }
         i += 1u64
     }
-    Option.None
+    .None
 }
 
 /// Shape-aware voxel DDA pick: full-cube states hit at the block cell boundary; non-full states
@@ -1187,7 +1187,7 @@ pub fn raycast_blocks_shape_clip(
     origin: [f32; 3], dir: [f32; 3], max_dist: f32, clip: ClipRegion,
 ) -> Option<MatPickHit> {
     let d = vec3_norm(dir)
-    if d[0u64] == 0.0f32 && d[1u64] == 0.0f32 && d[2u64] == 0.0f32 { return Option.None }
+    if d[0u64] == 0.0f32 && d[1u64] == 0.0f32 && d[2u64] == 0.0f32 { return .None }
     let clip_on: bool = clip_active(clip)
     let ox: f32 = origin[0u64]
     let oy: f32 = origin[1u64]
@@ -1291,7 +1291,7 @@ pub fn raycast_blocks_shape_clip(
                                                         ny = -ny
                                                         nz = -nz
                                                     }
-                                                    return Option.Some(MatPickHit {
+                                                    return .Some(MatPickHit {
                                                         x: x, y: y, z: z, state_id: sid,
                                                         px: ox + d[0u64] * best_t,
                                                         py: oy + d[1u64] * best_t,
@@ -1306,7 +1306,7 @@ pub fn raycast_blocks_shape_clip(
                                 }
                                 if cube_hit {
                                     let n = dda_entry_normal(enter_axis, enter_sign, d)
-                                    return Option.Some(MatPickHit {
+                                    return .Some(MatPickHit {
                                         x: x, y: y, z: z, state_id: sid,
                                         px: ox + d[0u64] * t, py: oy + d[1u64] * t, pz: oz + d[2u64] * t,
                                         nx: n[0u64], ny: n[1u64], nz: n[2u64],
@@ -1341,7 +1341,7 @@ pub fn raycast_blocks_shape_clip(
         }
         i += 1u64
     }
-    Option.None
+    .None
 }
 
 /// Unclipped shape-aware DDA pick (equivalent to `raycast_blocks_shape_clip(..., off)`).
@@ -1593,11 +1593,11 @@ pub fn mat_rule_summary(r: MaterialRule) -> str {
 
 /// Returns the currently edited rule, or `.None` when no rule is selected (new-rule state).
 pub fn mat_active_rule(q: QuickState) -> Option<MaterialRule> {
-    if q.mat_rule_idx < 0i64 { return Option.None }
+    if q.mat_rule_idx < 0i64 { return .None }
     let i = q.mat_rule_idx.to_u64()
     match q.mat_rules.get_view(i) {
-        .Some(r) => Option.Some(r.to_owned()),
-        .None => Option.None,
+        .Some(r) => .Some(r.to_owned()),
+        .None => .None,
     }
 }
 

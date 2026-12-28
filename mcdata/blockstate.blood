@@ -310,13 +310,13 @@ priv fn parse_blockstate(bytes: [u8]) -> Option<BlockstateDef> {
                                             .Some(wv) => {
                                                 match parse_condition(wv) {
                                                     .Some(cond) => {
-                                                        multipart.push(MultipartPart { when: Option.Some(cond), model: model, rot: rot })
+                                                        multipart.push(MultipartPart { when: .Some(cond), model: model, rot: rot })
                                                     },
                                                     .None => {}
                                                 }
                                             },
                                             .None => {
-                                                multipart.push(MultipartPart { when: Option.None, model: model, rot: rot })
+                                                multipart.push(MultipartPart { when: .None, model: model, rot: rot })
                                             },
                                         }
                                     },
@@ -389,7 +389,7 @@ priv fn ensure_blockstate_cached(
     let asset = "blockstates/${path}.json"
     let parsed: Option<BlockstateDef> = match pack.read_asset(ns, asset) {
         .Some(bytes) => parse_blockstate(bytes.view_of()),
-        .None => Option.None,
+        .None => .None,
     }
     cache.blockstates.insert(key.clone(), parsed)
     key
@@ -658,7 +658,7 @@ pub fn bake_state_subset_fallback_cached(
     let def_present: bool = false
     let is_multipart: bool = false
     let candidates: Vec<SubsetCandidate> = []
-    let empty_variant: Option<ModelRef> = Option.None
+    let empty_variant: Option<ModelRef> = .None
     let duplicate_state_keys: bool = false
     match cache.blockstates.get_view(key) {
         .Some(entry) => {
@@ -678,7 +678,7 @@ pub fn bake_state_subset_fallback_cached(
                         let seen_masks: Map<u64, bool> = Map.new()
                         for v in def.variants.view_of() {
                             if v.key.len() == 0u64 && empty_variant.is_none() {
-                                empty_variant = Option.Some(clone_model(v.model))
+                                empty_variant = .Some(clone_model(v.model))
                             }
                             match variant_subset_mask(state, v.properties.view_of()) {
                                 .Some(m) => {

@@ -424,16 +424,16 @@ priv fn custom_tints() -> mcdata.Tints {
     let bt = mcdata.BiomeTable.new()
     bt.biomes.insert("minecraft:plains", mcdata.BiomeClimate {
         temperature: 0.8f32, downfall: 0.4f32,
-        grass_color: Option.Some(0x112233u32), foliage_color: Option.Some(0x445566u32),
-        water_color: Option.Some(0x778899u32),
+        grass_color: .Some(0x112233u32), foliage_color: .Some(0x445566u32),
+        water_color: .Some(0x778899u32),
     })
     bt.biomes.insert("minecraft:snowy_plains", mcdata.BiomeClimate {
         temperature: 0.0f32, downfall: 0.5f32,
-        grass_color: Option.Some(0xAABBCCu32), foliage_color: Option.Some(0xDDEEFFu32),
-        water_color: Option.Some(0x123456u32),
+        grass_color: .Some(0xAABBCCu32), foliage_color: .Some(0xDDEEFFu32),
+        water_color: .Some(0x123456u32),
     })
     mcdata.Tints {
-        grass_colormap: Option.None, foliage_colormap: Option.None, biomes: bt,
+        grass_colormap: .None, foliage_colormap: .None, biomes: bt,
         grass_fallback: mcdata.TINT_GRASS_FALLBACK, foliage_fallback: mcdata.TINT_FOLIAGE_FALLBACK,
     }
 }

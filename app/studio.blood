@@ -4501,7 +4501,7 @@ pub fn draw_studio_overlays(
 pub fn clip_segment_to_rect(
     x0: f32, y0: f32, x1: f32, y1: f32, mr: Rect,
 ) -> Option<(f32, f32, f32, f32)> {
-    if mr.w <= 0.0f32 || mr.h <= 0.0f32 { return Option.None }
+    if mr.w <= 0.0f32 || mr.h <= 0.0f32 { return .None }
     let dx: f32 = x1 - x0
     let dy: f32 = y1 - y0
     let t0: f32 = 0.0f32
@@ -4513,20 +4513,20 @@ pub fn clip_segment_to_rect(
         let pi: f32 = p[i]
         let qi: f32 = q[i]
         if pi == 0.0f32 {
-            if qi < 0.0f32 { return Option.None }
+            if qi < 0.0f32 { return .None }
         } else {
             let r: f32 = qi / pi
             if pi < 0.0f32 {
-                if r > t1 { return Option.None }
+                if r > t1 { return .None }
                 if r > t0 { t0 = r }
             } else {
-                if r < t0 { return Option.None }
+                if r < t0 { return .None }
                 if r < t1 { t1 = r }
             }
         }
         i += 1u64
     }
-    Option.Some((x0 + t0 * dx, y0 + t0 * dy, x0 + t1 * dx, y0 + t1 * dy))
+    .Some((x0 + t0 * dx, y0 + t0 * dy, x0 + t1 * dx, y0 + t1 * dy))
 }
 
 /// Thick line segment clipped to `mr` so wide diorama outlines never bleed outside the minimap.

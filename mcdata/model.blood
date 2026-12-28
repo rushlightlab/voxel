@@ -424,12 +424,12 @@ priv fn parse_raw_model(bytes: [u8]) -> Option<RawModel> {
                         }
                         i += 1u64
                     }
-                    Option.Some(list)
+                    .Some(list)
                 },
-                _ => Option.None,
+                _ => .None,
             }
         },
-        .None => Option.None,
+        .None => .None,
     }
     .Some(RawModel { parent: parent, textures: textures, elements: elements })
 }
@@ -576,7 +576,7 @@ pub fn append_model_rotated_cached(
         .None => {}
     }
     if !ensure_baked_model(pack, model_ref, mut cache) {
-        cache.rotated_models.insert(rot_key, Option.None)
+        cache.rotated_models.insert(rot_key, .None)
         return false
     }
     let base_key = model_ref.canonical()
@@ -597,7 +597,7 @@ pub fn append_model_rotated_cached(
         .None => {}
     }
     if !found {
-        cache.rotated_models.insert(rot_key, Option.None)
+        cache.rotated_models.insert(rot_key, .None)
         return false
     }
     // Clone into the caller first, then move the owned quads into the cache.
@@ -606,7 +606,7 @@ pub fn append_model_rotated_cached(
         quads.push(clone_quad(q))
         stored.push(clone_quad(q))
     }
-    cache.rotated_models.insert(rot_key, Option.Some(BakedModel { quads: stored }))
+    cache.rotated_models.insert(rot_key, .Some(BakedModel { quads: stored }))
     true
 }
 
@@ -618,10 +618,10 @@ pub fn ensure_baked_model(
     let root_key = model_ref.canonical()
     let already: Option<bool> = match cache.baked_models.get_view(root_key) {
         .Some(entry) => match entry {
-            .Some(_) => Option.Some(true),
-            .None => Option.Some(false),
+            .Some(_) => .Some(true),
+            .None => .Some(false),
         },
-        .None => Option.None,
+        .None => .None,
     }
     match already {
         .Some(ok) => return ok,
@@ -630,7 +630,7 @@ pub fn ensure_baked_model(
 
     let merged: Map<str, str> = Map.new()
     let visited: Map<str, bool> = Map.new()
-    let elements_key: Option<str> = Option.None
+    let elements_key: Option<str> = .None
     let current = ModelRef { ns: model_ref.ns.clone(), path: model_ref.path.clone() }
     let depth: u32 = 0u32
     let first: bool = true
@@ -646,11 +646,11 @@ pub fn ensure_baked_model(
             let asset = "models/${current.path}.json"
             let parsed: Option<RawModel> = match pack.read_asset(current.ns, asset) {
                 .Some(bytes) => parse_raw_model(bytes.view_of()),
-                .None => Option.None,
+                .None => .None,
             }
             cache.raw_models.insert(raw_key.clone(), parsed)
         }
-        let parent_next: Option<ModelRef> = Option.None
+        let parent_next: Option<ModelRef> = .None
         let raw_missing: bool = false
         match cache.raw_models.get_view(raw_key) {
             .Some(entry) => {
@@ -667,10 +667,10 @@ pub fn ensure_baked_model(
                             }
                         }
                         if elements_key.is_none() && raw.elements is .Some(_) {
-                            elements_key = Option.Some(raw_key.clone())
+                            elements_key = .Some(raw_key.clone())
                         }
                         match raw.parent {
-                            .Some(p) => parent_next = Option.Some(ModelRef.clone_ref(p)),
+                            .Some(p) => parent_next = .Some(ModelRef.clone_ref(p)),
                             .None => {}
                         }
                     },
@@ -696,7 +696,7 @@ pub fn ensure_baked_model(
     }
 
     if failed_root {
-        cache.baked_models.insert(root_key, Option.None)
+        cache.baked_models.insert(root_key, .None)
         return false
     }
 
@@ -732,7 +732,7 @@ pub fn ensure_baked_model(
     for q in quads.view_of() {
         stored.push(clone_quad(q))
     }
-    cache.baked_models.insert(root_key, Option.Some(BakedModel { quads: stored }))
+    cache.baked_models.insert(root_key, .Some(BakedModel { quads: stored }))
     true
 }
 
@@ -1255,8 +1255,8 @@ pub fn rotate_baked_quad(q: BakedQuad, rot: ModelRot) -> BakedQuad {
     ]
     let new_face: u8 = rotate_face(q.face, m)
     let new_cull: Option<u8> = match q.cullface {
-        .Some(cf) => Option.Some(rotate_face(cf, m)),
-        .None => Option.None,
+        .Some(cf) => .Some(rotate_face(cf, m)),
+        .None => .None,
     }
     if rot.uvlock {
         let deg = uvlock_rotation_degrees(q.face, m)

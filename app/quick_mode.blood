@@ -4424,8 +4424,8 @@ pub fn ensure_layout(
         },
         .None => {},
     }
-    cache = Option.Some(QuickLayout.compute(app, q, w, h))
-    key = Option.Some(layout_key_of(q, w, h))
+    cache = .Some(QuickLayout.compute(app, q, w, h))
+    key = .Some(layout_key_of(q, w, h))
 }
 
 

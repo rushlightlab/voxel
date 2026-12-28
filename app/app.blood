@@ -909,7 +909,7 @@ priv fn collect_emissive_into(
                         if uid < state_len && pview[uid] {
                             if tview[uid] {
                                 // Rule-touched state: evaluate per block (scoped light overrides).
-                                let base_sp: Option<mcdata.EmissiveSpec> = if fview[uid] != 0u8 { Option.Some(sview[uid]) } else { Option.None }
+                                let base_sp: Option<mcdata.EmissiveSpec> = if fview[uid] != 0u8 { .Some(sview[uid]) } else { .None }
                                 let nm = names.view_of()[uid].clone()
                                 let ly: i32 = 0i32
                                 while ly < 16i32 {
@@ -991,7 +991,7 @@ priv fn collect_emissive_into(
                                 let ly = ((k >> 8u64) & 15u64).to_i32()
                                 if !clip_on || clip_contains(clip, wx0 + lx, wy0 + ly, wz0 + lz) {
                                     if tview[s] {
-                                        let base_sp: Option<mcdata.EmissiveSpec> = if fview[s] != 0u8 { Option.Some(sview[s]) } else { Option.None }
+                                        let base_sp: Option<mcdata.EmissiveSpec> = if fview[s] != 0u8 { .Some(sview[s]) } else { .None }
                                         match material_light_for(rules, names.view_of()[s], wx0 + lx, wy0 + ly, wz0 + lz, base_sp) {
                                             .Some(sp) => {
                                                 let cand = make_emissive_candidate(wx0 + lx, wy0 + ly, wz0 + lz, sp)
@@ -3402,7 +3402,7 @@ priv fn prepare_world(picked: str, jar_override: str) -> Result<PreparedWorld, s
         e => { return .Err("regions: ${anvil_err_label(e)}") },
     }
     let rdir: str = anvil.region_dir_of(root)
-    let no_bsrc: Option<BedrockSource> = Option.None
+    let no_bsrc: Option<BedrockSource> = .None
     .Ok(PreparedWorld {
         root: root, info: info, jar: jar, pack: pack, tints: tints, regions: regions, region_dir: rdir,
         bsrc: no_bsrc,
@@ -3500,7 +3500,7 @@ priv fn prepare_bedrock_world(picked: str, jar_override: str) -> Result<Prepared
         inventory_version: w_inv.clone(),
         spawn_y_valid: w_sy_valid,
     }
-    let some_bsrc: Option<BedrockSource> = Option.Some(bsrc)
+    let some_bsrc: Option<BedrockSource> = .Some(bsrc)
     let regions: Vec<anvil.RegionFile> = Vec.new<anvil.RegionFile>()
     .Ok(PreparedWorld {
         root: picked.clone(), info: linfo, jar: mut_jar, pack: pack, tints: tints, regions: regions,
@@ -3975,13 +3975,13 @@ priv fn map_region_get(
         }
         ri += 1u64
     }
-    if !found { return Option.None }
+    if !found { return .None }
     let raw = std.sys.Fs.read(std.path.join(region_dir, fname)) catch {
-        std.sys.IoError { .. } => return Option.None,
+        std.sys.IoError { .. } => return .None,
     }
-    if raw.len() < 4096u64 { return Option.None }
+    if raw.len() < 4096u64 { return .None }
     let locs = anvil.index_region_header(raw.view_of(), rx, rz) catch {
-        anvil.Error.Io | anvil.Error.Nbt | anvil.Error.NotAWorld | anvil.Error.AmbiguousWorld | anvil.Error.RegionTooSmall | anvil.Error.BadChunkHeader | anvil.Error.BadCompression(_) | anvil.Error.ChunkTooLarge => return Option.None,
+        anvil.Error.Io | anvil.Error.Nbt | anvil.Error.NotAWorld | anvil.Error.AmbiguousWorld | anvil.Error.RegionTooSmall | anvil.Error.BadChunkHeader | anvil.Error.BadCompression(_) | anvil.Error.ChunkTooLarge => return .None,
     }
     let loc_map: Map<u64, anvil.ChunkLoc> = Map.new<u64, anvil.ChunkLoc>()
     let li: u64 = 0u64
@@ -6047,7 +6047,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     let loaded_radius: i64 = radius
     let region_anchor_y: f32 = 0.0f32
     let world_bedrock: bool = false
-    let bsrc: Option<BedrockSource> = Option.None
+    let bsrc: Option<BedrockSource> = .None
     // World-mood suggestion muting: an explicit --preset, --recipe or loaded shot counts as an
     // explicit choice.
     let suggest_muted: bool = has_preset_arg || has_recipe_arg || has_active_shot
@@ -6369,8 +6369,8 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     let trans_sort_eye: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
     // Cached QuickLayout shared by the event hit-test pass and the draw pass (recomputed only
     // when size or a layout-affecting state field changed).
-    let lo_cache: Option<QuickLayout> = Option.None
-    let lo_key: Option<LayoutKey> = Option.None
+    let lo_cache: Option<QuickLayout> = .None
+    let lo_key: Option<LayoutKey> = .None
     // 3D FX emitters: hoisted 16-slot stack array (gpu.FxEmitter values, no heap) + whether the
     // GPU pending list currently holds emitters (cleared once when the last emitter is deleted).
     let fx_live: bool = false
@@ -7084,15 +7084,15 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 // View distance slider changed: reload around the camera focus chunk at the new
                 // radius. Deferred while the slider drag is active so it applies on release.
                 if drag_busy {
-                    Option.None
+                    .None
                 } else {
-                    Option.Some((
+                    .Some((
                         floor_div16(floor_to_i32(focus[0u64].to_f64())),
                         floor_div16(floor_to_i32(focus[2u64].to_f64())),
                     ))
                 }
             } else if force_reload {
-                Option.Some((
+                .Some((
                     floor_div16(floor_to_i32(focus[0u64].to_f64())),
                     floor_div16(floor_to_i32(focus[2u64].to_f64())),
                 ))

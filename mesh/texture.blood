@@ -168,7 +168,7 @@ pub fn TextureBank.from_names(pack: mcdata.Pack, names: [str]) -> TextureBank ne
         let layer: u32 = bank.layer_count()
         let decoded: Option<Vec<u8>> = match pack.read_texture(name) {
             .Some(png) => decode_texture_frame(png.view_of()),
-            .None => Option.None,
+            .None => .None,
         }
         match decoded {
             .Some(frame) => {
@@ -195,7 +195,7 @@ priv struct TextureDecodeInput {
 priv fn decode_texture_input(input: TextureDecodeInput) -> Option<Vec<u8>> {
     match input.png {
         .Some(bytes) => decode_texture_frame(bytes.view_of()),
-        .None => Option.None,
+        .None => .None,
     }
 }
 

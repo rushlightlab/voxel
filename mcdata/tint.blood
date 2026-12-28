@@ -180,9 +180,9 @@ pub fn BiomeClimate.default() -> BiomeClimate {
     BiomeClimate {
         temperature: BIOME_DEFAULT_TEMPERATURE,
         downfall: BIOME_DEFAULT_DOWNFALL,
-        grass_color: Option.None,
-        foliage_color: Option.None,
-        water_color: Option.None,
+        grass_color: .None,
+        foliage_color: .None,
+        water_color: .None,
     }
 }
 
@@ -245,9 +245,9 @@ pub fn parse_biome_climate(bytes: [u8]) -> Option<BiomeClimate> {
     let climate = BiomeClimate {
         temperature: json_float(doc, "temperature", BIOME_DEFAULT_TEMPERATURE),
         downfall: json_float(doc, "downfall", BIOME_DEFAULT_DOWNFALL),
-        grass_color: Option.None,
-        foliage_color: Option.None,
-        water_color: Option.None,
+        grass_color: .None,
+        foliage_color: .None,
+        water_color: .None,
     }
     match doc.get_view("effects") {
         .Some(eff) => {
@@ -315,7 +315,7 @@ pub fn water_color_override(biome: str) -> Option<u32> {
     {
         .Some(0x3938C9u32)
     } else {
-        Option.None
+        .None
     }
 }
 
@@ -331,8 +331,8 @@ pub struct Tints {
 /// A tints service with flat fallback colors and no biome table (no pack needed).
 pub fn Tints.flat() -> Tints {
     Tints {
-        grass_colormap: Option.None,
-        foliage_colormap: Option.None,
+        grass_colormap: .None,
+        foliage_colormap: .None,
         biomes: BiomeTable.new(),
         grass_fallback: TINT_GRASS_FALLBACK,
         foliage_fallback: TINT_FOLIAGE_FALLBACK,
@@ -345,11 +345,11 @@ pub fn Tints.flat() -> Tints {
 pub fn Tints.from_pack(pack: Pack) -> Tints needs { std.sys.Fs } {
     let grass_cmap: Option<Colormap> = match pack.read("textures/colormap/grass.png") {
         .Some(bytes) => decode_colormap(bytes.view_of()),
-        .None => Option.None,
+        .None => .None,
     }
     let foliage_cmap: Option<Colormap> = match pack.read("textures/colormap/foliage.png") {
         .Some(bytes) => decode_colormap(bytes.view_of()),
-        .None => Option.None,
+        .None => .None,
     }
     Tints {
         grass_colormap: grass_cmap,

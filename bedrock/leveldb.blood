@@ -1404,9 +1404,9 @@ pub fn Store.scan_next_key_into(mut store: Store, mut out: Vec<u8>) -> bool {
 pub fn Store.scan_next_key(mut store: Store) -> Option<Vec<u8>> {
     let out: Vec<u8> = []
     if store.scan_next_key_into(mut out) {
-        Option.Some(out)
+        .Some(out)
     } else {
-        Option.None
+        .None
     }
 }
 

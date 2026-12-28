@@ -2066,7 +2066,7 @@ test "env gated real Bedrock mapping coverage + chunk bridge (VOXEL_BEDROCK_DIR)
                 mut_jar = cand
             }
         }
-        let mut_known: Option<KnownNames> = Option.None
+        let mut_known: Option<KnownNames> = .None
         if mut_jar.len() > 0u64 {
             let jb = std.sys.Fs.read(mut_jar) catch { std.sys.IoError { .. } => Vec.new<u8>() }
             if jb.len() > 0u64 {

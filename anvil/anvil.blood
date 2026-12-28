@@ -189,7 +189,7 @@ priv fn player_pos_from_dir(world_dir: str) -> Option<(f64, f64, f64)> needs { s
     let d1 = std.path.join(world_dir, "players")
     let d2 = std.path.join(d1, "data")
     let entries = list_dir(d2) catch {
-        e => { let _ = e; return Option.None },
+        e => { let _ = e; return .None },
     }
     for e in entries {
         if e.kind is .File {
@@ -209,14 +209,14 @@ priv fn player_pos_from_dir(world_dir: str) -> Option<(f64, f64, f64)> needs { s
                             let x = list.items[0u64].as_f64() ?? 0.0f64
                             let y = list.items[1u64].as_f64() ?? 0.0f64
                             let z = list.items[2u64].as_f64() ?? 0.0f64
-                            return Option.Some((x, y, z))
+                            return .Some((x, y, z))
                         }
                     }
                 }
             }
         }
     }
-    Option.None
+    .None
 }
 
 /// Cleans a `LevelName` for display: strips Minecraft formatting codes (`§` + the code point

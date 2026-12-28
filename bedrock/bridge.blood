@@ -137,15 +137,15 @@ priv fn biome_from_data(data3d: Option<Vec<u8>>, data2d: Option<Vec<u8>>) -> (i3
 /// Dominant biome id for one chunk column: Data3D's paletted 3D biome sections (skipping
 /// the 512-byte heightmap), else legacy Data2D's 256 trailing u8 ids, else plains (-1).
 pub fn chunk_biome(world: World, cx: i32, cz: i32, dim: i32) -> (i32, str) {
-    let mut_d3: Option<Vec<u8>> = Option.None
+    let mut_d3: Option<Vec<u8>> = .None
     let k3 = chunk_key(cx, cz, dim, KEY_DATA3D, false, 0i32)
     if world.store.get(k3.view_of()) is .Some(v3) {
-        mut_d3 = Option.Some(v3)
+        mut_d3 = .Some(v3)
     }
-    let mut_d2: Option<Vec<u8>> = Option.None
+    let mut_d2: Option<Vec<u8>> = .None
     let k2 = chunk_key(cx, cz, dim, KEY_DATA2D, false, 0i32)
     if world.store.get(k2.view_of()) is .Some(v2) {
-        mut_d2 = Option.Some(v2)
+        mut_d2 = .Some(v2)
     }
     biome_from_data(mut_d3, mut_d2)
 }
@@ -343,8 +343,8 @@ pub fn decode_chunk(world: World, index: ChunkIndex, cx: i32, cz: i32, dim: i32)
     let prefix = chunk_prefix(cx, cz, dim)
     let records = world.store.get_prefix(prefix.view_of())
     let subs: Vec<(i32, Vec<u8>)> = []
-    let mut_d3: Option<Vec<u8>> = Option.None
-    let mut_d2: Option<Vec<u8>> = Option.None
+    let mut_d3: Option<Vec<u8>> = .None
+    let mut_d2: Option<Vec<u8>> = .None
     for rec in move records {
         let info = parse_key(rec.0.view_of())
         if !info.is_chunk || info.x != cx || info.z != cz || info.dim != dim {
@@ -355,9 +355,9 @@ pub fn decode_chunk(world: World, index: ChunkIndex, cx: i32, cz: i32, dim: i32)
         } else if info.tag == KEY_LEGACY_TERRAIN {
             has_legacy = true
         } else if info.tag == KEY_DATA3D {
-            mut_d3 = Option.Some(move rec.1)
+            mut_d3 = .Some(move rec.1)
         } else if info.tag == KEY_DATA2D {
-            mut_d2 = Option.Some(move rec.1)
+            mut_d2 = .Some(move rec.1)
         }
     }
     subs.sort_by(|a: (i32, Vec<u8>), b: (i32, Vec<u8>)| -> Ordering {
@@ -630,7 +630,7 @@ pub fn nearest_decodable_chunk(index: ChunkIndex, cx: i32, cz: i32, dim: i32) ->
         }
         i += 1u64
     }
-    if found { Option.Some((bx, bz)) } else { Option.None }
+    if found { .Some((bx, bz)) } else { .None }
 }
 
 /// World-wide overworld chunk counts: `(decodable, legacy_only)` where legacy-only chunks have
@@ -686,8 +686,8 @@ pub fn nearby_top_subchunk(index: ChunkIndex, cx: i32, cz: i32, rad: i32, dim: i
             }
             xv += 1i64
         }
-        if found { return Option.Some(best) }
-        return Option.None
+        if found { return .Some(best) }
+        return .None
     }
     let i: u64 = 0u64
     while i < index.entries.len() {
@@ -706,7 +706,7 @@ pub fn nearby_top_subchunk(index: ChunkIndex, cx: i32, cz: i32, rad: i32, dim: i
         }
         i += 1u64
     }
-    if found { Option.Some(best) } else { Option.None }
+    if found { .Some(best) } else { .None }
 }
 
 // ---------------------------------------------------------------------------
