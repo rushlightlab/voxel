@@ -3321,6 +3321,9 @@ pub struct QuickState {
     pub gallery_filtered_n: u64,
     pub gallery_page: u64,
     pub gallery_page_label: str,
+    /// Preferred GPU adapter index (`-1` = Auto/Default) and available DXGI adapter labels.
+    pub gpu_adapter: i32,
+    pub gpu_adapter_names: Vec<str>,
     // --- Background GitHub Releases updater (gpu.update_*) ---
     pub update_state: u32,
     pub update_latest: str,
@@ -3652,6 +3655,8 @@ pub fn QuickState.new() -> QuickState {
         gallery_filtered_n: 0u64,
         gallery_page: 0u64,
         gallery_page_label: "0 renders",
+        gpu_adapter: -1i32,
+        gpu_adapter_names: Vec.new<str>(),
         update_state: gpu.UPDATE_IDLE,
         update_latest: "",
         update_error: "",

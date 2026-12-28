@@ -5318,6 +5318,12 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     }
     let _ = write_out(listing)
 
+    // Saved GPU preference applies when no explicit --adapter CLI override was passed.
+    if adapter_index < 0i32 && !no_settings && loaded_settings.gpu_adapter >= 0i32
+        && loaded_settings.gpu_adapter.to_u64() < list.len() {
+        adapter_index = loaded_settings.gpu_adapter
+    }
+
     // 2. Window + device.
     let flags: u32 = gpu.APP_ALLOW_WARP
     if tearing { flags = flags | gpu.APP_ALLOW_TEARING }
@@ -5367,6 +5373,19 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     // the filter/FX/time/tweaks; filter, FX layer, aspect, template, still size, Studio mode,
     // appearance and the output-folder override follow.
     let q = QuickState.new()
+    // Populate available GPU adapters for Studio → Settings → Application → Preferred GPU.
+    let ai_q: u64 = 0u64
+    while ai_q < list.len() {
+        let ad = list[ai_q]
+        q.gpu_adapter_names.push("${short_adapter(ad.name)} (${adapter_kind(ad.flags)})")
+        ai_q += 1u64
+    }
+    if !no_settings {
+        q.gpu_adapter = loaded_settings.gpu_adapter
+    }
+    if settings_corrupt {
+        q.show_warning("Settings file was unreadable — using defaults", 5.0f32)
+    }
     // Saved named shots list (M27) + cached summaries for Studio → Render → Shots.
     q.shots = initial_shots.clone()
     shot_refresh_cache(mut q)

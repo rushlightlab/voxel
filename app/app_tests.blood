@@ -10782,3 +10782,24 @@ test "floating notification cards stack, dedupe, dismiss, and expire" {
     q.tick_notices(6.0f32)
     assert q.notices.len() == 0u64 && !q.toast_visible()
 }
+
+test "Settings GPU label and adapter selector cycle and persist" {
+    assert studio_info_label(I_DEVICE) == "Graphics GPU"
+    assert studio_cycle_label(CID_C_GPU_ADAPTER) == "Preferred GPU"
+    let q = QuickState.new()
+    q.gpu_adapter_names.push("RTX 3060 (discrete)")
+    q.gpu_adapter_names.push("Radeon Graphics (integrated)")
+    assert studio_cycle_value(q, CID_C_GPU_ADAPTER) == "Auto (Default)"
+    assert !studio_cycle_active(q, CID_C_GPU_ADAPTER)
+    studio_cycle_step(mut q, CID_C_GPU_ADAPTER, false)
+    assert q.gpu_adapter == 0i32 && studio_cycle_active(q, CID_C_GPU_ADAPTER)
+    assert studio_cycle_value(q, CID_C_GPU_ADAPTER) == "RTX 3060 (discrete)"
+    studio_cycle_step(mut q, CID_C_GPU_ADAPTER, false)
+    assert q.gpu_adapter == 1i32
+    studio_cycle_step(mut q, CID_C_GPU_ADAPTER, false)
+    assert q.gpu_adapter == -1i32
+    q.gpu_adapter = 1i32
+    let enc = encode_app_settings(q.to_settings())
+    let (dec, corrupt) = decode_app_settings_checked(enc)
+    assert !corrupt && dec.gpu_adapter == 1i32
+}
