@@ -93,7 +93,7 @@ priv fn sub_str(root: LeRoot, key: str, fallback: str) -> str {
     v.as_str() ?? fallback.clone()
 }
 
-fn version_value_to_str(v: LeValue) -> str {
+priv fn version_value_to_str(v: LeValue) -> str {
     match v {
         .List(list) => {
             let out: str = ""
@@ -182,7 +182,7 @@ pub fn is_chunk_tag(tag: u8) -> bool {
     (tag >= 0x2bu8 && tag <= 0x45u8) || tag == 0x76u8 || tag == 0x77u8
 }
 
-fn all_printable_ascii(key: [u8]) -> bool {
+priv fn all_printable_ascii(key: [u8]) -> bool {
     let i: u64 = 0u64
     while i < key.len() {
         let b = key[i]
@@ -192,7 +192,7 @@ fn all_printable_ascii(key: [u8]) -> bool {
     true
 }
 
-fn coord_plausible(v: i32) -> bool {
+priv fn coord_plausible(v: i32) -> bool {
     let w = v.to_i64()
     w >= -10_000_000i64 && w <= 10_000_000i64
 }
@@ -339,7 +339,7 @@ pub fn BlockDef.state_key(def: BlockDef) -> str {
     s
 }
 
-fn nbt_scalar_str(v: LeValue) -> str {
+priv fn nbt_scalar_str(v: LeValue) -> str {
     match v {
         .Str(s) => return s.clone(),
         .Byte(b) => {
@@ -894,7 +894,7 @@ pub fn new_inventory() -> Inventory {
     }
 }
 
-fn is_air_name(name: str) -> bool {
+priv fn is_air_name(name: str) -> bool {
     return name == "minecraft:air" || name == "minecraft:cave_air" || name == "minecraft:void_air"
 }
 

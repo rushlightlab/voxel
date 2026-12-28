@@ -33,12 +33,6 @@ namespace app
 priv const DEFAULT_W: u32 = 1280u32
 priv const DEFAULT_H: u32 = 720u32
 
-priv fn num(v: u64) -> str {
-    let s: str = ""
-    s.push_u64(v)
-    return s
-}
-
 /// Formats tenths (`v / 10`) as "d.d".
 priv fn tenths(v: u64) -> str {
     let s: str = ""
@@ -761,12 +755,12 @@ priv struct DrawItem {
 
 /// Local light intensity scale applied to `mcdata.EmissiveSpec.power` when building light
 /// candidates (HDR diffuse multiplier at the block center).
-const LIGHT_INTENSITY_SCALE: f32 = 0.50f32
+priv const LIGHT_INTENSITY_SCALE: f32 = 0.50f32
 /// Maximum emissive block candidates kept (nearest to the world pivot); the per-frame selector
 /// picks the nearest 64 to the camera from these.
-const LIGHT_CANDIDATE_CAP: u64 = 512u64
+priv const LIGHT_CANDIDATE_CAP: u64 = 512u64
 /// Maximum lights uploaded per frame (== gpu.MAX_LIGHTS).
-const LIGHT_UPLOAD_MAX: u64 = 64u64
+priv const LIGHT_UPLOAD_MAX: u64 = 64u64
 
 /// One emissive block candidate found while scanning the loaded sections: world-space block
 /// center + local-light parameters derived from `mcdata.EmissiveSpec`.
@@ -7724,7 +7718,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             // Home / empty state: gradient demo backdrop + centered themed card drawn with the UI
             // batch in the same frame (no world / GPU meshes required). Same System/Light/Dark
             // theme resolution as the world UI.
-            let _ = app.draw(elapsed_s);
+            let _ = app.draw(elapsed_s)
             let hl: HomeLayout = home_layout(cur_w.to_f32(), cur_h.to_f32(), hs.error_show.len() > 0u64, q.recent_worlds.len())
             ui_batch.clear()
             let theme: Theme = theme_for(resolve_theme_name(q.appearance, q.system_light))
@@ -8558,7 +8552,7 @@ priv fn write_run_summary(
     let _ = write_out(summary)
 }
 
-fn main() -> u8 {
+pub fn main() -> u8 {
     provide {
         std.sys.SystemEnv,
         std.sys.SystemFs,

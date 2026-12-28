@@ -799,7 +799,7 @@ pub struct StoreStats {
     pub failed_logs: u64 = 0u64,
 }
 
-struct TableCursor {
+priv struct TableCursor {
     table: Table,
     next_block: u64,
     entries: Vec<InternalEntry>,
@@ -830,7 +830,7 @@ pub struct Store {
     key_primed: bool,
 }
 
-fn cursor_fill(mut c: TableCursor, max_block_bytes: u64) {
+priv fn cursor_fill(mut c: TableCursor, max_block_bytes: u64) {
     while c.pos >= c.entries.len() {
         if c.done { return }
         if c.next_block >= c.table.block_count() {

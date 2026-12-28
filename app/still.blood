@@ -126,7 +126,7 @@ pub const PT_SAMPLE_CHOICES: [u32; 4] = [8u32, 16u32, 32u32, 64u32];
 /// Studio PT-bounces cycle choices: 1 / 2 / 3.
 pub const PT_BOUNCE_CHOICES: [u32; 3] = [1u32, 2u32, 3u32];
 
-fn cycle_choice(choices: [u32], cur: u32, prev: bool) -> u64 {
+priv fn cycle_choice(choices: [u32], cur: u32, prev: bool) -> u64 {
     let n: u64 = choices.len()
     let at: u64 = 0u64
     let best: u64 = 0u64

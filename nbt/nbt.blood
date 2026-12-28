@@ -169,7 +169,7 @@ pub fn decompress_zlib(data: [u8], max_out: u64) -> Vec<u8> fails { Error } {
 // ---------------------------------------------------------------------------
 
 @derive(Copy)
-struct Reader {
+priv struct Reader {
     data: [u8],
     pos: u64,
     depth: u32,

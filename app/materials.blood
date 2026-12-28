@@ -545,12 +545,6 @@ pub fn load_material_rules_checked(path: str) -> (Vec<MaterialRule>, bool) needs
     decode_material_rules_checked(text)
 }
 
-/// Loads rules from `path`: missing/unreadable files and corrupt JSON give an empty list.
-pub fn load_material_rules(path: str) -> Vec<MaterialRule> needs { std.sys.Fs } {
-    let (rules, _) = load_material_rules_checked(path)
-    rules
-}
-
 /// Writes rules to `path` (creating the Voxel data folder when needed). Returns false when
 /// `path` is empty or the write fails.
 pub fn save_material_rules(path: str, rules: [MaterialRule]) -> bool needs { std.sys.Fs } {

@@ -132,11 +132,6 @@ pub fn ui_outline_rect(mut b: gpu.UiBatch, x: f32, y: f32, w: f32, h: f32, color
 // Text helpers
 // ---------------------------------------------------------------------------
 
-/// Text size (width, line height) in px for a single line.
-pub fn ui_text_size(app: gpu.App, text: str, size_px: f32, weight: u32) -> (f32, f32) needs { std.mem.Arena, gpu.Vx } {
-    app.text_size(text, size_px, weight)
-}
-
 /// Draws one line of text with its line-box top-left at (x, y).
 pub fn ui_text(
     app: gpu.App, mut b: gpu.UiBatch, x: f32, y: f32, text: str, size_px: f32, weight: u32, color: u32,

@@ -152,7 +152,7 @@ pub struct NamedShotFile {
 // ---------------------------------------------------------------------------
 
 /// Trims spaces/tabs/CR/LF around `s`.
-fn shot_trim(s: str) -> str {
+priv fn shot_trim(s: str) -> str {
     let b: [u8] = s
     let a: u64 = 0u64
     let e: u64 = b.len
@@ -353,7 +353,7 @@ pub fn normalize_named_shot(sh: NamedShot) -> NamedShot {
     s
 }
 
-fn mat_clamp_i(v: i32, lo: i32, hi: i32) -> i32 {
+priv fn mat_clamp_i(v: i32, lo: i32, hi: i32) -> i32 {
     if v < lo { return lo }
     if v > hi { return hi }
     v
@@ -447,13 +447,13 @@ pub fn save_named_shots(path: str, shots: [NamedShot]) -> bool needs { std.sys.F
 // State <-> shot capture / apply
 // ---------------------------------------------------------------------------
 
-fn shot_camera_mode_name(m: CameraMode) -> str {
+priv fn shot_camera_mode_name(m: CameraMode) -> str {
     if m is .Fly { return "fly" }
     if m is .Iso { return "iso" }
     "orbit"
 }
 
-fn shot_path_ease_name(e: PathEase) -> str {
+priv fn shot_path_ease_name(e: PathEase) -> str {
     if e is .Linear { return "linear" }
     "smooth"
 }

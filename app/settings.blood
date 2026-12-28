@@ -555,13 +555,6 @@ pub fn load_app_settings_checked(path: str) -> (AppSettings, bool) needs { std.s
     decode_app_settings_checked(text)
 }
 
-/// Loads settings from `path`: missing/unreadable files and corrupt JSON give the defaults.
-@cold
-pub fn load_app_settings(path: str) -> AppSettings needs { std.sys.Fs } {
-    let (s, _) = load_app_settings_checked(path)
-    s
-}
-
 /// Writes settings to `path` (creating `%LOCALAPPDATA%\Voxel` when needed). Returns false
 /// when `path` is empty or the write fails.
 @cold

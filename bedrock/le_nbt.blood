@@ -129,7 +129,7 @@ pub fn LeRoot.get(r: LeRoot, key: str) -> Option<view LeValue> {
 // ---------------------------------------------------------------------------
 
 @derive(Copy)
-struct LeReader {
+priv struct LeReader {
     data: [u8],
     pos: u64,
     depth: u32,

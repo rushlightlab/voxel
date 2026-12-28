@@ -94,10 +94,6 @@ pub fn clip_abs(v: f32) -> f32 {
     if v < 0.0f32 { -v } else { v }
 }
 
-pub fn clip_clamp(v: f32, lo: f32, hi: f32) -> f32 {
-    if v < lo { lo } else if v > hi { hi } else { v }
-}
-
 pub fn clip_clamp_i(v: i32, lo: i32, hi: i32) -> i32 {
     if v < lo { lo } else if v > hi { hi } else { v }
 }

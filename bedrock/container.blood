@@ -53,7 +53,7 @@ pub fn is_junk_path(path: str) -> bool {
     false
 }
 
-fn all_digits(s: str) -> bool {
+priv fn all_digits(s: str) -> bool {
     if s.len() == 0u64 { return false }
     let i: u64 = 0u64
     while i < s.len() {
@@ -80,7 +80,7 @@ pub fn is_db_file_name(name: str) -> bool {
     false
 }
 
-fn decode_text(raw: [u8]) -> str {
+priv fn decode_text(raw: [u8]) -> str {
     let s = std.text.from_utf8_lossy(raw)
     return std.text.trim(s)
 }
