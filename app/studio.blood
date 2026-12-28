@@ -275,6 +275,8 @@ pub const CID_C_FX_COLOR: u32 = 271u32;
 // Finishing -> Overlay image blend / fit cycles (M26).
 pub const CID_C_OVERLAY_BLEND: u32 = 280u32;
 pub const CID_C_OVERLAY_FIT: u32 = 281u32;
+pub const CID_C_CREDITS_POS: u32 = 282u32;
+pub const CID_C_LOGO_POS: u32 = 283u32;
 // Toggles.
 pub const CID_G_DOF: u32 = 50u32;
 pub const CID_G_TRANSPARENT: u32 = 51u32;
@@ -283,6 +285,7 @@ pub const CID_G_CLIP: u32 = 206u32;
 pub const CID_G_PATH_PREVIEW: u32 = 208u32;
 // Render tab toggle: path-trace a-trous denoiser (On/Off, persisted as settings pt_denoise).
 pub const CID_G_PT_DENOISE: u32 = 209u32;
+pub const CID_G_OVERLAY_PREVIEW: u32 = 210u32;
 // Buttons. Preset / FX / size buttons encode the index in both id + arg.
 // Look presets: 22 buttons at ids 300..321 (arg = 0..21 cycle index: 12 Featured then 10 Classics);
 // the range moved here so it no longer collides with the FX/theme/size button ids.
@@ -857,6 +860,9 @@ pub fn QuickState.reset_all_settings(mut q: QuickState) {
     q.logo_opacity = 1.0f32
     q.credits_scale = 1.0f32
     q.credits_opacity = 1.0f32
+    q.credits_pos = BRAND_CORNER_BL
+    q.logo_pos = BRAND_CORNER_BR
+    q.overlay_preview = false
     q.lens_dirt = 0.0f32
     q.clear_overlay_state()
     q.overlay_opacity = 1.0f32
@@ -923,6 +929,8 @@ pub fn QuickState.to_settings(q: QuickState) -> AppSettings {
         logo_opacity: q.logo_opacity,
         credits_scale: q.credits_scale,
         credits_opacity: q.credits_opacity,
+        credits_pos: q.credits_pos % 4u32,
+        logo_pos: q.logo_pos % 4u32,
         lens_dirt: q.lens_dirt,
         overlay_image: q.overlay_image.clone(),
         overlay_opacity: q.overlay_opacity,
@@ -1777,6 +1785,8 @@ pub fn studio_cycle_label(id: u32) -> str {
     if id == CID_C_FX_COLOR { return "Colour" }
     if id == CID_C_OVERLAY_BLEND { return "Blend" }
     if id == CID_C_OVERLAY_FIT { return "Fit" }
+    if id == CID_C_CREDITS_POS { return "Credits pos" }
+    if id == CID_C_LOGO_POS { return "Logo pos" }
     "Cycle"
 }
 
@@ -1833,6 +1843,8 @@ pub fn studio_cycle_value(q: QuickState, id: u32) -> str {
     }
     if id == CID_C_OVERLAY_BLEND { return overlay_blend_title(q.overlay_blend) }
     if id == CID_C_OVERLAY_FIT { return overlay_fit_title(q.overlay_fit) }
+    if id == CID_C_CREDITS_POS { return brand_corner_label(q.credits_pos) }
+    if id == CID_C_LOGO_POS { return brand_corner_label(q.logo_pos) }
     ""
 }
 
@@ -1880,6 +1892,8 @@ pub fn studio_cycle_active(q: QuickState, id: u32) -> bool {
     if id == CID_C_FX_PRESET || id == CID_C_FX_COLOR { return fx_active(q) >= 0i64 }
     if id == CID_C_OVERLAY_BLEND { return q.overlay_blend != OVERLAY_BLEND_NORMAL }
     if id == CID_C_OVERLAY_FIT { return q.overlay_fit != OVERLAY_FIT_CONTAIN }
+    if id == CID_C_CREDITS_POS { return q.credits_pos != BRAND_CORNER_BL }
+    if id == CID_C_LOGO_POS { return q.logo_pos != BRAND_CORNER_BR }
     false
 }
 
@@ -1968,6 +1982,12 @@ pub fn studio_cycle_step(mut q: QuickState, id: u32, prev: bool) {
         q.settings_rev += 1u64
     } else if id == CID_C_OVERLAY_FIT {
         q.overlay_fit = if prev { prev_overlay_fit(q.overlay_fit) } else { next_overlay_fit(q.overlay_fit) }
+        q.settings_rev += 1u64
+    } else if id == CID_C_CREDITS_POS {
+        q.credits_pos = if prev { (q.credits_pos + 3u32) % 4u32 } else { (q.credits_pos + 1u32) % 4u32 }
+        q.settings_rev += 1u64
+    } else if id == CID_C_LOGO_POS {
+        q.logo_pos = if prev { (q.logo_pos + 3u32) % 4u32 } else { (q.logo_pos + 1u32) % 4u32 }
         q.settings_rev += 1u64
     }
 }
@@ -2217,6 +2237,10 @@ pub fn studio_control_click(mut q: QuickState, id: u32, arg: u32, prev: bool) {
         q.settings_rev += 1u64
         return
     }
+    if id == CID_G_OVERLAY_PREVIEW {
+        q.overlay_preview = !q.overlay_preview
+        return
+    }
     if id == CID_G_DOF {
         let t = q.tweaks.clone()
         t.has_dof_enabled = true
@@ -2295,7 +2319,8 @@ pub fn studio_control_click(mut q: QuickState, id: u32, arg: u32, prev: bool) {
         || id == CID_C_STYLE_CARD || id == CID_C_STYLE_OUTLINE || id == CID_C_LUT
         || id == CID_C_SPLIT_SHADOW || id == CID_C_SPLIT_HIGHLIGHT
         || id == CID_C_FX_PRESET || id == CID_C_FX_COLOR
-        || id == CID_C_OVERLAY_BLEND || id == CID_C_OVERLAY_FIT {
+        || id == CID_C_OVERLAY_BLEND || id == CID_C_OVERLAY_FIT
+        || id == CID_C_CREDITS_POS || id == CID_C_LOGO_POS {
         studio_cycle_step(mut q, id, prev)
     }
 }
@@ -3035,6 +3060,7 @@ pub fn studio_toggle_label(id: u32) -> str {
     if id == CID_G_CLIP { return "Clip region" }
     if id == CID_G_PATH_PREVIEW { return "Preview path" }
     if id == CID_G_PT_DENOISE { return "PT denoise" }
+    if id == CID_G_OVERLAY_PREVIEW { return "Preview on viewport" }
     "Toggle"
 }
 
@@ -3477,14 +3503,17 @@ priv fn build_overlay_rows(q: QuickState, mut rb: RowBuilder) {
     if section_open(q, SEC_OV_FRAME) {
         rb_row(mut rb, RK_CYCLE, CID_C_ASPECT, 0u32, STUDIO_ROW_H)
         rb_row(mut rb, RK_CYCLE, CID_C_TEMPLATE, 0u32, STUDIO_ROW_H)
+        rb_row(mut rb, RK_TOGGLE, CID_G_OVERLAY_PREVIEW, 0u32, STUDIO_ROW_H)
         rb.y += 6.0f32
     }
     rb_section(mut rb, SEC_OV_BRAND)
     if section_open(q, SEC_OV_BRAND) {
         // Editable branding: Credits / Mark inline text fields (click to focus, type, Esc /
-        // Enter / click elsewhere blurs), logo image picker + sliders, placeholder info.
+        // Enter / click elsewhere blurs), corner placement, logo image picker + sliders.
         rb_row(mut rb, RK_TEXT, TEXT_FIELD_CREDITS, 0u32, 46.0f32)
+        rb_row(mut rb, RK_CYCLE, CID_C_CREDITS_POS, 0u32, STUDIO_ROW_H)
         rb_row(mut rb, RK_TEXT, TEXT_FIELD_MARK, 0u32, 46.0f32)
+        rb_row(mut rb, RK_CYCLE, CID_C_LOGO_POS, 0u32, STUDIO_ROW_H)
         rb.y += 4.0f32
         rb_grid(mut rb, RK_BUTTON, CID_B_LOGO_LOAD, 0u32, 2u64, 2u64, 26.0f32, 6.0f32)
         rb.y += 8.0f32
@@ -4073,6 +4102,7 @@ priv fn draw_studio_row(
             else if r.id == CID_G_CLIP { q.clip_enabled }
             else if r.id == CID_G_PATH_PREVIEW { q.path_preview }
             else if r.id == CID_G_PT_DENOISE { q.pt_denoise }
+            else if r.id == CID_G_OVERLAY_PREVIEW { q.overlay_preview }
             else { false }
         panel_toggle(app, th, mut b, r.rect, studio_toggle_label(r.id), on, hov)
     } else if r.kind == RK_CYCLE {

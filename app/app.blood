@@ -3021,8 +3021,8 @@ priv fn render_current_still(
     render_still_encoded(
         app, tex_id, width, height, params, opaque.view_of(), trans.view_of(), template,
         q.credits_text, q.mark_text, has_logo, q.logo.w, q.logo.h, q.logo.rgba.view_of(),
-        q.credits_scale, q.credits_opacity, q.logo_scale, q.logo_opacity, q.still_format, q.quality,
-        q.samples, q.transparent,
+        q.credits_scale, q.credits_opacity, q.logo_scale, q.logo_opacity, q.credits_pos, q.logo_pos,
+        q.still_format, q.quality, q.samples, q.transparent,
     )
 }
 
@@ -5733,6 +5733,8 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         q.logo_opacity = clamp_logo_opacity(loaded_settings.logo_opacity)
         q.credits_scale = clamp_credits_scale(loaded_settings.credits_scale)
         q.credits_opacity = clamp_credits_opacity(loaded_settings.credits_opacity)
+        q.credits_pos = loaded_settings.credits_pos % 4u32
+        q.logo_pos = loaded_settings.logo_pos % 4u32
         q.lens_dirt = clamp_lens_dirt(loaded_settings.lens_dirt)
         q.overlay_opacity = clamp_overlay_opacity(loaded_settings.overlay_opacity)
         q.overlay_blend = resolve_overlay_blend_arg(loaded_settings.overlay_blend) ?? OVERLAY_BLEND_NORMAL
@@ -7669,6 +7671,9 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                                 draw_studio_minimap_overlay(app, theme, mut ui_overlay_batch, mut q, mm_rect)
                             }
                             draw_studio_overlays(app, theme, mut ui_overlay_batch, q, lo)
+                            if !q.gallery_viewer && !on_gallery && !q.mm_expanded {
+                                draw_frame_guide(app, theme, mut ui_overlay_batch, q, lo)
+                            }
                             draw_render_busy_overlay(app, theme, mut ui_overlay_batch, q, lo)
                             let _ = app.ui_draw(ui_overlay_batch)
                         } else {

@@ -1007,11 +1007,26 @@ priv fn still_text_shadow(
 ///   - Gallery always shows credits (default "credits") and a mark/logo (default "logo").
 ///   - Clean / Cinema show credits only when `credits` is non-empty and the mark only when
 ///     `mark` is non-empty (or a logo image is supplied).
+/// Corner position presets for branding credits and logo/mark (0=BL, 1=BR, 2=TL, 3=TR).
+pub const BRAND_CORNER_BL: u32 = 0u32;
+pub const BRAND_CORNER_BR: u32 = 1u32;
+pub const BRAND_CORNER_TL: u32 = 2u32;
+pub const BRAND_CORNER_TR: u32 = 3u32;
+
+pub fn brand_corner_label(c: u32) -> str {
+    let k: u32 = c % 4u32
+    if k == BRAND_CORNER_BR { return "Bottom-Right" }
+    if k == BRAND_CORNER_TL { return "Top-Left" }
+    if k == BRAND_CORNER_TR { return "Top-Right" }
+    "Bottom-Left"
+}
+
 /// `has_logo` swaps the mark placeholder for the logo image box (`logo_w` x `logo_h` RGBA8).
+/// `credits_pos` / `logo_pos` place credits and logo/mark in any of the 4 corners (`BRAND_CORNER_*`).
 pub fn build_still_overlay(
     app: gpu.App, w: f32, h: f32, template: StillTemplate, credits: str, mark: str, has_logo: bool,
     logo_w: u32, logo_h: u32, credits_scale: f32, credits_opacity: f32, logo_scale: f32,
-    logo_opacity: f32,
+    logo_opacity: f32, credits_pos: u32, logo_pos: u32,
 ) -> (gpu.UiBatch, gpu.UiBatch) needs { std.mem.Arena, gpu.Vx } {
     let aspect: f32 = if logo_w > 0u32 && logo_h > 0u32 { logo_w.to_f32() / logo_h.to_f32() } else { 1.0f32 }
     let cop: f32 = clamp_credits_opacity(credits_opacity)
@@ -1048,6 +1063,19 @@ pub fn build_still_overlay(
         ui_rect(mut overlay, lo.border.right() - t, lo.border.y + t, t, lo.border.h - 2.0f32 * t, bc)
     }
 
+    let left_x: f32 = lo.credits_x
+    let right_x: f32 = lo.logo.right()
+    let bot_cy: f32 = lo.credits_cy
+    let top_cy: f32 = if lo.border_thickness > 0.0f32 {
+        lo.border.y + (lo.border.bottom() - lo.credits_cy)
+    } else if lo.bar_top.h > 0.0f32 {
+        lo.bar_top.h * 0.5f32
+    } else {
+        h - lo.credits_cy
+    }
+    let cpos: u32 = credits_pos % 4u32
+    let lpos: u32 = logo_pos % 4u32
+
     // Gallery always shows credits/mark (empty text falls back to the "credits"/"logo"
     // placeholders). Clean/Cinema draw a layer only when its text is set and differs from the
     // placeholder, so the default state keeps the historical clean stills unchanged.
@@ -1055,16 +1083,20 @@ pub fn build_still_overlay(
     if show_credits {
         let ctext: str = if credits.len() > 0u64 { credits } else { STILL_CREDITS_PLACEHOLDER }
         let color: u32 = rgba(255u8, 255u8, 255u8, 242u8)
-        let (_, th) = app.text_size(ctext, lo.credits_size, gpu.TEXT_MEDIUM)
+        let (tw, th) = app.text_size(ctext, lo.credits_size, gpu.TEXT_MEDIUM)
+        let cx: f32 = if cpos == BRAND_CORNER_BR || cpos == BRAND_CORNER_TR { right_x - tw } else { left_x }
+        let cy: f32 = if cpos == BRAND_CORNER_TL || cpos == BRAND_CORNER_TR { top_cy } else { bot_cy }
         still_text_shadow(
-            app, mut overlay, lo.credits_x, lo.credits_cy - th * 0.5f32, ctext, lo.credits_size,
+            app, mut overlay, cx, cy - th * 0.5f32, ctext, lo.credits_size,
             gpu.TEXT_MEDIUM, color, lo.scale * 1.4f32, cop,
         )
     }
+    let lx: f32 = if lpos == BRAND_CORNER_BL || lpos == BRAND_CORNER_TL { left_x } else { right_x - lo.logo.w }
+    let ly: f32 = if lpos == BRAND_CORNER_TL || lpos == BRAND_CORNER_TR { top_cy - lo.logo.h * 0.5f32 } else { lo.logo.y }
     if has_logo {
         let ia: u32 = (255.0f32 * lop + 0.5f32).to_u32()
         images.quad(
-            lo.logo.x, lo.logo.y, lo.logo.w, lo.logo.h, 0.0f32, 0.0f32, 1.0f32, 1.0f32,
+            lx, ly, lo.logo.w, lo.logo.h, 0.0f32, 0.0f32, 1.0f32, 1.0f32,
             rgba(255u8, 255u8, 255u8, ia.to_u8()),
         )
     } else {
@@ -1073,8 +1105,8 @@ pub fn build_still_overlay(
             let mtext: str = if mark.len() > 0u64 { mark } else { STILL_MARK_PLACEHOLDER }
             let color: u32 = rgba(255u8, 255u8, 255u8, 242u8)
             let (tw, th) = app.text_size(mtext, lo.mark_size, gpu.TEXT_MEDIUM)
-            let mx: f32 = lo.logo.right() - tw
-            let my: f32 = lo.logo.y + (lo.logo.h - th) * 0.5f32
+            let mx: f32 = if lpos == BRAND_CORNER_BL || lpos == BRAND_CORNER_TL { left_x } else { right_x - tw }
+            let my: f32 = ly + (lo.logo.h - th) * 0.5f32
             still_text_shadow(
                 app, mut overlay, mx, my, mtext, lo.mark_size, gpu.TEXT_MEDIUM, color,
                 lo.scale * 1.4f32, lop,
@@ -1118,8 +1150,8 @@ priv fn render_still_encoded(
     app: gpu.App, tex: gpu.TexArrayId, width: u32, height: u32, params: view gpu.SceneParams,
     base_opaque: [gpu.StillDraw], base_translucent: [gpu.StillDraw], template: StillTemplate, credits: str,
     mark: str, has_logo: bool, logo_w: u32, logo_h: u32, logo_rgba: [u8], credits_scale: f32,
-    credits_opacity: f32, logo_scale: f32, logo_opacity: f32, format: StillFormat,
-    quality: u32, samples: u32, transparent: bool,
+    credits_opacity: f32, logo_scale: f32, logo_opacity: f32, credits_pos: u32, logo_pos: u32,
+    format: StillFormat, quality: u32, samples: u32, transparent: bool,
 ) -> Result<Vec<u8>, str> needs { std.mem.Arena, gpu.Vx } {
     // Path-traced stills (params.pt_samples >= 1): the GPU accumulates pt_samples per pixel
     // internally, so the CPU-side raster `samples` loop / view-proj jitter is skipped (one call).
@@ -1130,7 +1162,7 @@ priv fn render_still_encoded(
     let backdrop: u32 = if transparent { gpu.BACKDROP_TRANSPARENT } else { params.backdrop_kind }
     let (overlay, image_quads) = build_still_overlay(
         app, width.to_f32(), height.to_f32(), template, credits, mark, has_logo, logo_w, logo_h,
-        credits_scale, credits_opacity, logo_scale, logo_opacity,
+        credits_scale, credits_opacity, logo_scale, logo_opacity, credits_pos, logo_pos,
     )
     let has_image: bool = image_quads.verts.len() > 0u64 && logo_rgba.len() > 0u64
     let img_rgba: Vec<u8> = Vec.new<u8>()

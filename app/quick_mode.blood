@@ -3145,6 +3145,11 @@ pub struct QuickState {
     pub logo_opacity: f32,
     pub credits_scale: f32,
     pub credits_opacity: f32,
+    pub credits_pos: u32,
+    pub logo_pos: u32,
+    /// When true, draws a live preview of the frame aspect, template border/bars, credits and
+    /// logo/mark directly over the viewport (also active automatically on Studio → Overlay).
+    pub overlay_preview: bool,
     /// Procedural lens dirt strength 0..1.2 (0 = off; persisted in settings).
     pub lens_dirt: f32,
     /// User overlay image (w == 0 = none), path, cached basename + info row, opacity 0..1,
@@ -3507,6 +3512,9 @@ pub fn QuickState.new() -> QuickState {
         logo_opacity: 1.0f32,
         credits_scale: 1.0f32,
         credits_opacity: 1.0f32,
+        credits_pos: BRAND_CORNER_BL,
+        logo_pos: BRAND_CORNER_BR,
+        overlay_preview: false,
         lens_dirt: 0.0f32,
         overlay: empty_overlay_image(),
         overlay_image: "",
@@ -4807,48 +4815,91 @@ priv fn hovered(q: QuickState, r: Rect) -> bool {
     q.has_mouse && hit(r, q.mouse_x, q.mouse_y)
 }
 
-/// Frame guide for non-16:9 crops (Quick mode only; Studio skips it): dims the canvas outside
-/// the centered aspect frame (left/right for narrower aspects, top/bottom for 2.39:1), draws the
-/// 1 px gallery hairline border inset 3% of the frame's shorter side and the credits/logo
-/// placeholders inside the frame. 16:9 is the full viewport (no dim, no guide).
+/// Live frame & branding preview drawn over the viewport (used in Quick mode for non-16:9
+/// crops and in Studio whenever `q.overlay_preview` is enabled or the Overlay tab is active).
+/// Shows the exact aspect crop, Gallery border or Cinema 2.39:1 bars, credits text and logo/mark
+/// placed at their chosen corners (`q.credits_pos`, `q.logo_pos`) with live scale & opacity.
 pub fn draw_frame_guide(
     app: gpu.App, th: Theme, mut b: gpu.UiBatch, q: QuickState, lo: QuickLayout,
 ) needs { std.mem.Arena, gpu.Vx } {
-    if q.aspect is .Wide16x9 { return }
-    let c = lo.canvas
-    let f = lo.frame
+    let show_studio_preview: bool = q.studio && (q.overlay_preview || (q.studio_tab % STUDIO_TAB_COUNT) == TAB_OVERLAY)
+    if !show_studio_preview && !q.overlay_preview && (q.aspect is .Wide16x9) { return }
+    let c: Rect = if q.studio {
+        let left: f32 = if q.studio_panel_collapsed { lo.rail.right() } else { lo.panel.right() }
+        let cw: f32 = if lo.w > left { lo.w - left } else { 0.0f32 }
+        Rect.new(left, lo.topbar.bottom(), cw, lo.statusbar.y - lo.topbar.bottom())
+    } else {
+        lo.canvas
+    }
+    if c.w < 40.0f32 || c.h < 40.0f32 { return }
+    let f: Rect = if q.studio {
+        frame_rect(c, q.aspect, c.bottom() - 12.0f32)
+    } else {
+        lo.frame
+    }
     if f.w <= 0.0f32 || f.h <= 0.0f32 { return }
     let dim: u32 = rgba(0u8, 0u8, 0u8, 140u8)
     ui_rect(mut b, c.x, c.y, c.w, f.y - c.y, dim)
     ui_rect(mut b, c.x, f.bottom(), c.w, c.bottom() - f.bottom(), dim)
     ui_rect(mut b, c.x, f.y, f.x - c.x, f.h, dim)
     ui_rect(mut b, f.right(), f.y, c.right() - f.right(), f.h, dim)
+
+    let tpl: StillTemplate = q.effective_template()
     let m: f32 = if f.w < f.h { f.w } else { f.h }
     let inset: f32 = m * 0.03f32
-    let border: u32 = rgba(255u8, 255u8, 255u8, 150u8)
-    ui_outline_rect(mut b, f.x + inset, f.y + inset, f.w - 2.0f32 * inset, f.h - 2.0f32 * inset, border)
-    let margin: f32 = m * 0.055f32
-    let cy: f32 = f.bottom() - inset - 20.0f32
-    let soft: u32 = rgba(255u8, 255u8, 255u8, 185u8)
-    // Real branding text from the state (cached truncated strings, no per-frame builds): credits
-    // bottom-left, mark bottom-right; a loaded logo dims the "logo" placeholder instead of the
-    // mark text (the live guide skips the image; stills draw it).
-    let ctext: str = if q.credits_disp.len() > 0u64 { q.credits_disp } else { STILL_CREDITS_PLACEHOLDER }
-    let csz: f32 = 12.0f32 * clamp_credits_scale(q.credits_scale)
-    ui_text_left_mid(
-        app, mut b, f.x + margin, cy, ctext, csz, gpu.TEXT_MEDIUM,
-        still_alpha_mul(soft, clamp_credits_opacity(q.credits_opacity)),
-    )
-    let lsz: f32 = 12.0f32 * clamp_logo_scale(q.logo_scale)
-    if q.logo.w > 0u32 {
-        let dim: u32 = still_alpha_mul(soft, clamp_logo_opacity(q.logo_opacity) * 0.45f32)
-        ui_text_right_mid(app, mut b, f.right() - margin, cy, "logo", lsz, gpu.TEXT_MEDIUM, dim)
+    let bar_h: f32 = 0.0f32
+    if tpl is .Cinema {
+        let target_h: f32 = f.w / 2.39f32
+        if target_h < f.h - 2.0f32 {
+            bar_h = (f.h - target_h) * 0.5f32
+            let blk: u32 = rgba(0u8, 0u8, 0u8, 230u8)
+            ui_rect(mut b, f.x, f.y, f.w, bar_h, blk)
+            ui_rect(mut b, f.x, f.bottom() - bar_h, f.w, bar_h, blk)
+        }
+    } else if tpl is .Gallery {
+        let border: u32 = rgba(255u8, 255u8, 255u8, 175u8)
+        ui_outline_rect(mut b, f.x + inset, f.y + inset, f.w - 2.0f32 * inset, f.h - 2.0f32 * inset, border)
     } else {
+        let hairline: u32 = rgba(255u8, 255u8, 255u8, 95u8)
+        ui_outline_rect(mut b, f.x, f.y, f.w, f.h, hairline)
+    }
+
+    let margin: f32 = m * 0.055f32
+    let bot_cy: f32 = if bar_h > 14.0f32 { f.bottom() - bar_h * 0.5f32 } else { f.bottom() - inset - 20.0f32 }
+    let top_cy: f32 = if bar_h > 14.0f32 { f.y + bar_h * 0.5f32 } else { f.y + inset + 20.0f32 }
+    let soft: u32 = rgba(255u8, 255u8, 255u8, 220u8)
+    let cpos: u32 = q.credits_pos % 4u32
+    let lpos: u32 = q.logo_pos % 4u32
+
+    if still_show_credits(tpl, q.credits_text) {
+        let ctext: str = if q.credits_disp.len() > 0u64 { q.credits_disp } else { STILL_CREDITS_PLACEHOLDER }
+        let csz: f32 = 12.0f32 * clamp_credits_scale(q.credits_scale)
+        let ccol: u32 = still_alpha_mul(soft, clamp_credits_opacity(q.credits_opacity))
+        let cy: f32 = if cpos == BRAND_CORNER_TL || cpos == BRAND_CORNER_TR { top_cy } else { bot_cy }
+        if cpos == BRAND_CORNER_BR || cpos == BRAND_CORNER_TR {
+            ui_text_right_mid(app, mut b, f.right() - margin, cy, ctext, csz, gpu.TEXT_MEDIUM, ccol)
+        } else {
+            ui_text_left_mid(app, mut b, f.x + margin, cy, ctext, csz, gpu.TEXT_MEDIUM, ccol)
+        }
+    }
+
+    let lsz: f32 = 12.0f32 * clamp_logo_scale(q.logo_scale)
+    let ly: f32 = if lpos == BRAND_CORNER_TL || lpos == BRAND_CORNER_TR { top_cy } else { bot_cy }
+    let lcol: u32 = still_alpha_mul(soft, clamp_logo_opacity(q.logo_opacity))
+    if q.logo.w > 0u32 {
+        let lh: f32 = 22.0f32 * clamp_logo_scale(q.logo_scale)
+        let la: f32 = if q.logo.h > 0u32 { q.logo.w.to_f32() / q.logo.h.to_f32() } else { 1.0f32 }
+        let lw: f32 = lh * la
+        let lx: f32 = if lpos == BRAND_CORNER_BL || lpos == BRAND_CORNER_TL { f.x + margin } else { f.right() - margin - lw }
+        ui_panel(mut b, lx, ly - lh * 0.5f32, lw, lh, 4.0f32, rgba(255u8, 255u8, 255u8, 45u8), lcol)
+        ui_text_centered(app, mut b, lx, ly - lh * 0.5f32, lw, lh, "LOGO", 9.5f32, gpu.TEXT_SEMIBOLD, lcol)
+    } else if still_show_mark(tpl, q.mark_text) {
         let mtext: str = if q.mark_disp.len() > 0u64 { q.mark_disp } else { STILL_MARK_PLACEHOLDER }
-        ui_text_right_mid(
-            app, mut b, f.right() - margin, cy, mtext, lsz, gpu.TEXT_MEDIUM,
-            still_alpha_mul(soft, clamp_logo_opacity(q.logo_opacity)),
-        )
+        if lpos == BRAND_CORNER_BL || lpos == BRAND_CORNER_TL {
+            ui_text_left_mid(app, mut b, f.x + margin, ly, mtext, lsz, gpu.TEXT_MEDIUM, lcol)
+        } else {
+            ui_text_right_mid(app, mut b, f.right() - margin, ly, mtext, lsz, gpu.TEXT_MEDIUM, lcol)
+        }
     }
 }
 

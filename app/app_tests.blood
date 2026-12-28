@@ -10437,6 +10437,13 @@ test "ui polish: render cost, folder actions, and transient UX flags" {
     assert studio_info_label(I_ABOUT_UPDATE) == "Updates"
     assert studio_info_value(q, info, I_ABOUT_VERSION) == "${VOXEL_VERSION} (Windows x64)"
     assert studio_info_value(q, info, I_ABOUT_REPO) == "github.com/rushlightlab/voxel"
+    assert brand_corner_label(BRAND_CORNER_BL) == "Bottom-Left" && brand_corner_label(BRAND_CORNER_TR) == "Top-Right"
+    studio_cycle_step(mut q, CID_C_CREDITS_POS, false)
+    assert q.credits_pos == BRAND_CORNER_BR
+    studio_control_click(mut q, CID_G_OVERLAY_PREVIEW, 0u32, false)
+    assert q.overlay_preview
+    q.overlay_preview = false
+    q.credits_pos = BRAND_CORNER_BL
     assert update_pill_label(q) == ""
     q.update_state = gpu.UPDATE_AVAILABLE
     q.update_latest = "0.2.0"

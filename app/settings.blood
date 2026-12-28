@@ -131,6 +131,8 @@ pub struct AppSettings {
     pub logo_opacity: f32 = 1.0f32,
     pub credits_scale: f32 = 1.0f32,
     pub credits_opacity: f32 = 1.0f32,
+    pub credits_pos: u32 = 0u32,
+    pub logo_pos: u32 = 1u32,
     pub lens_dirt: f32 = 0.0f32,
     pub overlay_image: str = "",
     pub overlay_opacity: f32 = 1.0f32,
@@ -435,6 +437,8 @@ pub fn normalize_settings(s: AppSettings) -> AppSettings {
     out.logo_opacity = clamp_logo_opacity(s.logo_opacity)
     out.credits_scale = clamp_credits_scale(s.credits_scale)
     out.credits_opacity = clamp_credits_opacity(s.credits_opacity)
+    out.credits_pos = s.credits_pos % 4u32
+    out.logo_pos = s.logo_pos % 4u32
     out.lens_dirt = clamp_lens_dirt(s.lens_dirt)
     out.overlay_image = path_trim_trailing(s.overlay_image)
     out.overlay_opacity = clamp_overlay_opacity(s.overlay_opacity)
