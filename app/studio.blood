@@ -384,6 +384,8 @@ pub const CID_B_GAL_CLOSE: u32 = 545u32;
 pub const CID_B_GAL_RENAME: u32 = 546u32;
 pub const CID_B_GAL_DELETE: u32 = 547u32;
 pub const CID_B_GAL_NOTE_SAVE: u32 = 548u32;
+pub const CID_B_GAL_PAGE_PREV: u32 = 549u32;
+pub const CID_B_GAL_PAGE_NEXT: u32 = 550u32;
 
 // Info row ids (RK_INFO / RK_INFO2).
 pub const I_WORLD_TITLE: u32 = 1u32;
@@ -451,6 +453,7 @@ pub const I_ABOUT_LICENSE: u32 = 65u32;
 pub const I_ABOUT_REPO: u32 = 66u32;
 pub const I_ABOUT_LEGAL: u32 = 67u32;
 pub const I_ABOUT_UPDATE: u32 = 68u32;
+pub const I_GAL_PAGE: u32 = 69u32;
 // Rig-info row ids (Finishing → Active effects; RK_RIGINFO).
 pub const R_STYLE: u32 = 10u32;
 pub const R_FILTER: u32 = 1u32;
@@ -2039,6 +2042,8 @@ pub fn studio_button_label(id: u32, arg: u32) -> str {
     if id == CID_B_GAL_RENAME { return "Rename" }
     if id == CID_B_GAL_DELETE { return "Delete render" }
     if id == CID_B_GAL_NOTE_SAVE { return "Save note" }
+    if id == CID_B_GAL_PAGE_PREV { return "‹ Prev page" }
+    if id == CID_B_GAL_PAGE_NEXT { return "Next page ›" }
     if id == CID_B_MAT_PREV { return "‹ Prev" }
     if id == CID_B_MAT_NEXT { return "Next ›" }
     if id == CID_B_MAT_PICK_BLOCK { return "Pick block" }
@@ -2227,6 +2232,8 @@ pub fn studio_control_click(mut q: QuickState, id: u32, arg: u32, prev: bool) {
     if id == CID_B_GAL_RENAME { q.gallery_rename_requested = true; return }
     if id == CID_B_GAL_DELETE { q.gallery_delete_requested = true; return }
     if id == CID_B_GAL_NOTE_SAVE { q.gallery_note_commit = true; return }
+    if id == CID_B_GAL_PAGE_PREV { gallery_page_step(mut q, -1i64); return }
+    if id == CID_B_GAL_PAGE_NEXT { gallery_page_step(mut q, 1i64); return }
     if id == CID_G_TRANSPARENT {
         q.transparent = !q.transparent
         q.settings_rev += 1u64
@@ -2547,6 +2554,7 @@ pub fn text_field_label(id: u32) -> str {
     if id == TEXT_FIELD_MAT_FILTER { return "Find block state" }
     if id == TEXT_FIELD_GAL_NAME { return "Name (without extension)" }
     if id == TEXT_FIELD_GAL_NOTE { return "Note / title" }
+    if id == TEXT_FIELD_GAL_SEARCH { return "Search renders" }
     "Text"
 }
 
@@ -2709,6 +2717,7 @@ pub fn studio_info_label(id: u32) -> str {
     if id == I_GAL_FILE { return "File" }
     if id == I_GAL_EMPTY { return "Gallery" }
     if id == I_GAL_ERR { return "Preview error" }
+    if id == I_GAL_PAGE { return "Page" }
     if id == I_LAST_SAVED { return "Last saved" }
     if id == I_THEME { return "Resolved theme" }
     if id == I_QUALITY { return "Quality" }
@@ -2803,6 +2812,7 @@ pub fn studio_info_value(q: QuickState, info: StudioInfo, id: u32) -> str {
     }
     if id == I_GAL_EMPTY { return "No renders yet — press F9 or use Render still" }
     if id == I_GAL_ERR { return non_empty(q.gallery_error) }
+    if id == I_GAL_PAGE { return non_empty(q.gallery_page_label) }
     if id == I_RENDER_COST {
         let (tw, th) = still_target_size(q.aspect, q.still_w > 0u32 && q.still_h > 0u32, q.still_w, q.still_h)
         let mp: f32 = (tw.to_f32() * th.to_f32()) / 1000000.0f32
@@ -3784,21 +3794,45 @@ priv fn build_gallery_rows(q: QuickState, mut rb: RowBuilder) {
         rb_row(mut rb, RK_INFO2, I_GAL_SCAN, 0u32, STUDIO_INFO2_H)
         rb.y += 4.0f32
         rb_grid(mut rb, RK_BUTTON, CID_B_GAL_REFRESH, 0u32, 2u64, 2u64, 26.0f32, 6.0f32)
-        rb.y += 8.0f32
+        rb.y += 6.0f32
+        rb_row(mut rb, RK_TEXT, TEXT_FIELD_GAL_SEARCH, 0u32, 46.0f32)
+        rb.y += 4.0f32
         let n: u64 = q.gallery_entries.len()
         if n == 0u64 {
             rb_row(mut rb, RK_INFO2, I_GAL_EMPTY, 0u32, STUDIO_INFO2_H)
             rb.y += 6.0f32
         } else {
-            let lim: u64 = if n > GALLERY_MAX_ENTRIES { GALLERY_MAX_ENTRIES } else { n }
-            let i: u64 = 0u64
-            while i < lim {
-                let rh: f32 = if q.gallery_entries.view_of()[i].note.len() > 0u64 { 52.0f32 } else { 40.0f32 }
-                rb_row(mut rb, RK_GALITEM, i.to_u32(), i.to_u32(), rh)
-                rb.y += 2.0f32
-                i += 1u64
+            let shown_n: u64 = if q.gallery_search_low.len() > 0u64 { q.gallery_filtered_n } else { n }
+            if shown_n == 0u64 {
+                rb_row(mut rb, RK_INFO, I_GAL_PAGE, 0u32, STUDIO_INFO_H)
+                rb.y += 6.0f32
+            } else {
+                let pages: u64 = (shown_n + GALLERY_PER_PAGE - 1u64) / GALLERY_PER_PAGE
+                let start: u64 = (q.gallery_page % pages) * GALLERY_PER_PAGE
+                let seen: u64 = 0u64
+                let emitted: u64 = 0u64
+                let i: u64 = 0u64
+                while i < n && emitted < GALLERY_PER_PAGE {
+                    let e = q.gallery_entries.view_of()[i]
+                    if gallery_entry_matches(e, q.gallery_search_low) {
+                        if seen >= start {
+                            let rh: f32 = if e.note.len() > 0u64 { 52.0f32 } else { 40.0f32 }
+                            rb_row(mut rb, RK_GALITEM, i.to_u32(), i.to_u32(), rh)
+                            rb.y += 2.0f32
+                            emitted += 1u64
+                        }
+                        seen += 1u64
+                    }
+                    i += 1u64
+                }
+                rb.y += 4.0f32
+                if shown_n > GALLERY_PER_PAGE {
+                    rb_grid(mut rb, RK_BUTTON, CID_B_GAL_PAGE_PREV, 0u32, 2u64, 2u64, 26.0f32, 6.0f32)
+                    rb.y += 6.0f32
+                    rb_row(mut rb, RK_INFO, I_GAL_PAGE, 0u32, STUDIO_INFO_H)
+                }
+                rb.y += 6.0f32
             }
-            rb.y += 6.0f32
         }
     }
 }
@@ -4178,6 +4212,7 @@ priv fn draw_studio_row(
             else if r.id == TEXT_FIELD_MAT_FILTER { q.mat_filter_disp.clone() }
             else if r.id == TEXT_FIELD_GAL_NAME { q.gallery_name_disp.clone() }
             else if r.id == TEXT_FIELD_GAL_NOTE { q.gallery_note_disp.clone() }
+            else if r.id == TEXT_FIELD_GAL_SEARCH { q.gallery_search_disp.clone() }
             else { q.shot_name_disp.clone() }
         ui_text_fit_left(app, mut b, r.rect.x, r.rect.y + 8.0f32, r.rect.w, label, 11.0f32, gpu.TEXT_REGULAR,
                          if focused { th.text2 } else { th.text3 })
@@ -4201,6 +4236,7 @@ priv fn draw_studio_row(
             else if r.id == TEXT_FIELD_MAT_FILTER { "filter states..." }
             else if r.id == TEXT_FIELD_GAL_NAME { "file name" }
             else if r.id == TEXT_FIELD_GAL_NOTE { "add a note / title..." }
+            else if r.id == TEXT_FIELD_GAL_SEARCH { "search by name or note..." }
             else { "type text..." }
         let shown_fit: str = ui_text_fit(app, shown, 12.0f32, gpu.TEXT_REGULAR, bw - 16.0f32)
         ui_text_left_mid(app, mut b, tx, cy, shown_fit, 12.0f32, gpu.TEXT_REGULAR, fg)

@@ -8,8 +8,10 @@ namespace app
 
 /// Studio tab index of the Gallery page (0-based, after Render).
 pub const GALLERY_TAB: u64 = 7u64;
-/// Most gallery rows listed (keeps the Studio row budget under `STUDIO_MAX_ROWS`).
-pub const GALLERY_MAX_ENTRIES: u64 = 120u64;
+/// Most gallery rows scanned from the output folder (paginated in `GALLERY_PER_PAGE` pages).
+pub const GALLERY_MAX_ENTRIES: u64 = 500u64;
+/// Number of render rows shown per page in Studio → Gallery → Renders.
+pub const GALLERY_PER_PAGE: u64 = 10u64;
 /// Longest preview edge uploaded for the viewer (<= 2048 UI image limit; sharp for 4K stills).
 pub const GALLERY_PREVIEW_MAX: u32 = 1600u32;
 
@@ -227,6 +229,50 @@ pub fn gallery_rescan(mut q: QuickState, dir: str) needs { std.sys.Fs, std.sys.C
     q.gallery_error = ""
     q.gallery_load_requested = sel >= 0i64
     gallery_refresh_fields(mut q)
+    gallery_filter_refresh(mut q)
+}
+
+/// True when `e` matches the lowered Gallery search query (empty query matches everything;
+/// otherwise checks filename and note substring case-insensitively).
+pub fn gallery_entry_matches(e: GalleryEntry, query_low: str) -> bool {
+    if query_low.len() == 0u64 { return true }
+    if std.text.lower(e.name).contains(query_low) { return true }
+    if e.note.len() > 0u64 && std.text.lower(e.note).contains(query_low) { return true }
+    false
+}
+
+/// Recomputes Gallery search match count, clamps `gallery_page`, and updates cached display labels.
+pub fn gallery_filter_refresh(mut q: QuickState) {
+    let low: str = std.text.lower(std.text.trim(q.gallery_search_text))
+    q.gallery_search_low = low.clone()
+    q.gallery_search_disp = brief_text(q.gallery_search_text, 42u64)
+    let matched: u64 = 0u64
+    let i: u64 = 0u64
+    while i < q.gallery_entries.len() {
+        if gallery_entry_matches(q.gallery_entries.view_of()[i], low) {
+            matched += 1u64
+        }
+        i += 1u64
+    }
+    q.gallery_filtered_n = matched
+    let pages: u64 = if matched == 0u64 { 1u64 } else { (matched + GALLERY_PER_PAGE - 1u64) / GALLERY_PER_PAGE }
+    if q.gallery_page >= pages { q.gallery_page = pages - 1u64 }
+    if matched == 0u64 {
+        q.gallery_page_label = if low.len() > 0u64 { "No matching renders" } else { "0 renders" }
+    } else {
+        q.gallery_page_label = "${q.gallery_page + 1u64} / ${pages} (${matched} shown)"
+    }
+}
+
+/// Steps the Gallery render list page backward (`delta = -1`) or forward (`delta = +1`).
+pub fn gallery_page_step(mut q: QuickState, delta: i64) {
+    let matched: u64 = if q.gallery_search_low.len() > 0u64 { q.gallery_filtered_n } else { q.gallery_entries.len() }
+    let pages: u64 = if matched == 0u64 { 1u64 } else { (matched + GALLERY_PER_PAGE - 1u64) / GALLERY_PER_PAGE }
+    if pages <= 1u64 { return }
+    let cur: i64 = (q.gallery_page % pages).to_i64()
+    let next: i64 = ((cur + delta) % pages.to_i64() + pages.to_i64()) % pages.to_i64()
+    q.gallery_page = next.to_u64()
+    q.gallery_page_label = "${q.gallery_page + 1u64} / ${pages} (${matched} shown)"
 }
 
 /// Refreshes the cached inline edit fields (Name stem + Note) for the selected render and clears

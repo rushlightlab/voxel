@@ -10722,6 +10722,16 @@ test "gallery edit/delete helpers: stem, ext, name validation, notes JSON, edit 
     assert near(note_h, 52.0f32) // entries with a note use a taller 3-line row
     assert text_field_label(TEXT_FIELD_GAL_NAME) == "Name (without extension)"
     assert text_field_label(TEXT_FIELD_GAL_NOTE) == "Note / title"
+    assert text_field_label(TEXT_FIELD_GAL_SEARCH) == "Search renders"
+    q.gallery_search_text = "snowman"
+    gallery_filter_refresh(mut q)
+    assert q.gallery_filtered_n == 1u64
+    q.gallery_search_text = "zzz_no_match"
+    gallery_filter_refresh(mut q)
+    assert q.gallery_filtered_n == 0u64
+    q.gallery_search_text = ""
+    gallery_filter_refresh(mut q)
+    assert q.gallery_filtered_n == 1u64
     assert studio_button_label(CID_B_GAL_RENAME, 0u32) == "Rename"
     assert studio_button_label(CID_B_GAL_DELETE, 0u32) == "Delete render"
     assert studio_button_label(CID_B_GAL_NOTE_SAVE, 0u32) == "Save note"

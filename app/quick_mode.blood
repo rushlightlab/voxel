@@ -3306,6 +3306,13 @@ pub struct QuickState {
     pub gallery_notes: Map<str, str>,
     pub gallery_notes_loaded: bool,
     pub gallery_notes_dirty: bool,
+    /// Gallery search filter & pagination state (Studio → Gallery → Renders).
+    pub gallery_search_text: str,
+    pub gallery_search_low: str,
+    pub gallery_search_disp: str,
+    pub gallery_filtered_n: u64,
+    pub gallery_page: u64,
+    pub gallery_page_label: str,
     // --- Background GitHub Releases updater (gpu.update_*) ---
     pub update_state: u32,
     pub update_latest: str,
@@ -3624,6 +3631,12 @@ pub fn QuickState.new() -> QuickState {
         gallery_notes: Map.new<str, str>(),
         gallery_notes_loaded: false,
         gallery_notes_dirty: false,
+        gallery_search_text: "",
+        gallery_search_low: "",
+        gallery_search_disp: "",
+        gallery_filtered_n: 0u64,
+        gallery_page: 0u64,
+        gallery_page_label: "0 renders",
         update_state: gpu.UPDATE_IDLE,
         update_latest: "",
         update_error: "",
@@ -4390,6 +4403,10 @@ pub fn QuickState.on_event(
                     } else if q.text_focus == TEXT_FIELD_GAL_NOTE {
                         q.gallery_note_text = text_drop_last_cp(q.gallery_note_text)
                         q.gallery_note_disp = brief_text(q.gallery_note_text, 42u64)
+                    } else if q.text_focus == TEXT_FIELD_GAL_SEARCH {
+                        q.gallery_search_text = text_drop_last_cp(q.gallery_search_text)
+                        q.gallery_page = 0u64
+                        gallery_filter_refresh(mut q)
                     }
                 }
             } else if vk == gpu.KEY_ESCAPE {
@@ -4531,6 +4548,14 @@ pub fn QuickState.on_event(
                 if capped != q.gallery_note_text {
                     q.gallery_note_text = capped
                     q.gallery_note_disp = brief_text(q.gallery_note_text, 42u64)
+                }
+            } else if q.text_focus == TEXT_FIELD_GAL_SEARCH {
+                let next: str = text_append_cp(q.gallery_search_text, cp)
+                let capped: str = utf8_truncate(next, 48u64)
+                if capped != q.gallery_search_text {
+                    q.gallery_search_text = capped
+                    q.gallery_page = 0u64
+                    gallery_filter_refresh(mut q)
                 }
             }
         }
