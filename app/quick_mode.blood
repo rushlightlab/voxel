@@ -3398,7 +3398,7 @@ pub fn QuickState.new() -> QuickState {
         toast_text: "",
         toast_ok: true,
         toast_secs: 0.0f32,
-        studio_tab: 1u64,
+        studio_tab: TAB_LOOK,
         studio_scroll: 0.0f32,
         studio_scroll_max: 0.0f32,
         studio_collapsed: STUDIO_DEFAULT_COLLAPSED,

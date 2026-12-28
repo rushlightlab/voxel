@@ -6,8 +6,8 @@
 /// minimap marks itself dirty so it re-uploads its map after the gallery borrowed the slot.
 namespace app
 
-/// Studio tab index of the Gallery page (0-based, after Materials).
-pub const GALLERY_TAB: u64 = 8u64;
+/// Studio tab index of the Gallery page (0-based, after Render).
+pub const GALLERY_TAB: u64 = 7u64;
 /// Most gallery rows listed (keeps the Studio row budget under `STUDIO_MAX_ROWS`).
 pub const GALLERY_MAX_ENTRIES: u64 = 120u64;
 /// Longest preview edge uploaded for the viewer (<= 2048 UI image limit; sharp for 4K stills).

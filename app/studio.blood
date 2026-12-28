@@ -30,14 +30,23 @@ pub const STUDIO_SCROLL_STEP: f32 = 42.0f32;
 /// Slider row track geometry: label left, track in the middle, right-aligned value.
 pub const STUDIO_TRACK_X: f32 = 108.0f32;
 pub const STUDIO_TRACK_R: f32 = 66.0f32;
-/// Panel tab count (World..Settings) and their labels / rail marker letters.
+/// Panel tab count and workflow order: World → Camera → Materials → Look → Finishing → Overlay → Render → Gallery → Settings.
 pub const STUDIO_TAB_COUNT: u64 = 9u64;
-pub const STUDIO_TAB_LABELS: [str; 9] = ["World", "Look", "Camera", "Finishing", "Overlay", "Render", "Settings", "Materials", "Gallery"];
+pub const TAB_WORLD: u64 = 0u64;
+pub const TAB_CAMERA: u64 = 1u64;
+pub const TAB_MATERIALS: u64 = 2u64;
+pub const TAB_LOOK: u64 = 3u64;
+pub const TAB_FINISHING: u64 = 4u64;
+pub const TAB_OVERLAY: u64 = 5u64;
+pub const TAB_RENDER: u64 = 6u64;
+pub const TAB_GALLERY: u64 = 7u64;
+pub const TAB_SETTINGS: u64 = 8u64;
+pub const STUDIO_TAB_LABELS: [str; 9] = ["World", "Camera", "Materials", "Look", "Finishing", "Overlay", "Render", "Gallery", "Settings"];
 pub const STUDIO_TAB_ICONS: [u32; 9] = [
-    ICON_WORLD, ICON_LOOK, ICON_CAMERA, ICON_FINISHING, ICON_OVERLAY,
-    ICON_RENDER, ICON_SETTINGS, ICON_MATERIALS, ICON_GALLERY,
+    ICON_WORLD, ICON_CAMERA, ICON_MATERIALS, ICON_LOOK, ICON_FINISHING,
+    ICON_OVERLAY, ICON_RENDER, ICON_GALLERY, ICON_SETTINGS,
 ];
-pub const STUDIO_TAB_TITLES: [str; 9] = ["World", "Look", "Camera", "Finishing", "Overlay", "Render", "Settings", "Materials", "Gallery"];
+pub const STUDIO_TAB_TITLES: [str; 9] = ["World", "Camera", "Materials", "Look", "Finishing", "Overlay", "Render", "Gallery", "Settings"];
 
 // Row kinds.
 pub const RK_SECTION: u32 = 1u32;
@@ -3731,24 +3740,24 @@ pub fn studio_build_rows(q: QuickState, panel: Rect, view: Rect) -> StudioRows {
         pad: STUDIO_PAD,
     }
     let tab: u64 = q.studio_tab % STUDIO_TAB_COUNT
-    if tab == 0u64 {
+    if tab == TAB_WORLD {
         build_world_rows(q, mut rb)
-    } else if tab == 1u64 {
-        build_look_rows(q, mut rb)
-    } else if tab == 2u64 {
+    } else if tab == TAB_CAMERA {
         build_camera_rows(q, mut rb)
-    } else if tab == 3u64 {
-        build_finishing_rows(q, mut rb)
-    } else if tab == 4u64 {
-        build_overlay_rows(q, mut rb)
-    } else if tab == 5u64 {
-        build_render_rows(q, mut rb)
-    } else if tab == 6u64 {
-        build_settings_rows(q, mut rb)
-    } else if tab == 7u64 {
+    } else if tab == TAB_MATERIALS {
         build_materials_rows(q, mut rb)
-    } else {
+    } else if tab == TAB_LOOK {
+        build_look_rows(q, mut rb)
+    } else if tab == TAB_FINISHING {
+        build_finishing_rows(q, mut rb)
+    } else if tab == TAB_OVERLAY {
+        build_overlay_rows(q, mut rb)
+    } else if tab == TAB_RENDER {
+        build_render_rows(q, mut rb)
+    } else if tab == TAB_GALLERY {
         build_gallery_rows(q, mut rb)
+    } else {
+        build_settings_rows(q, mut rb)
     }
     let content_h: f32 = rb.y + 12.0f32
     let max_scroll: f32 = if content_h > view.h { content_h - view.h } else { 0.0f32 }

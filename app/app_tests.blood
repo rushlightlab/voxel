@@ -2643,7 +2643,7 @@ test "look tweaks reset on preset/reset, survive the Light slider, apply before 
 
 test "studio tabs, sections, row layout and scroll clamp" {
     let q = QuickState.new()
-    assert q.studio_tab == 1u64 && !q.studio
+    assert q.studio_tab == TAB_LOOK && !q.studio
     q.set_studio(true)
     assert q.studio
     // Tab index wraps around 0..8 (World..Materials, Gallery).
@@ -2662,7 +2662,7 @@ test "studio tabs, sections, row layout and scroll clamp" {
     q.studio_scroll = 50.0f32
     q.set_studio_tab(3u64)
     assert q.studio_scroll == 0.0f32
-    q.set_studio_tab(1u64)
+    q.set_studio_tab(TAB_LOOK)
 
     // Default collapsed sections: Look → Advanced closed, Essentials open.
     assert section_open(q, SEC_LOOK_ESSENTIALS)
@@ -3857,7 +3857,7 @@ test "pathtrace renderer: parsing, clamping, studio cycles, settings, dxr label"
     let bad2 = decode_app_settings("{\"renderer\":\"pt\",\"pt_samples\":0,\"pt_bounces\":9}")
     assert bad2.renderer == "pathtrace" && bad2.pt_samples == 1u32 && bad2.pt_bounces == 4u32
     // Studio Render tab rows: Renderer + DXR info always; PT samples/bounces only in PT mode.
-    q.studio_tab = 5u64
+    q.studio_tab = TAB_RENDER
     q.studio_scroll = 0.0f32
     let panel = Rect.new(48.0f32, 48.0f32, 320.0f32, 644.0f32)
     let view = Rect.new(48.0f32, 88.0f32, 320.0f32, 605.0f32)
@@ -3919,7 +3919,7 @@ test "pathtrace denoise: parsing, clamping, studio toggle, settings" {
     assert decode_app_settings("{\"pt_denoise\":false}").pt_denoise == false
     assert decode_app_settings("{\"pt_denoise\":true}").pt_denoise
     // Studio Render tab: the PT denoise row only appears while the renderer is PathTrace.
-    q.studio_tab = 5u64
+    q.studio_tab = TAB_RENDER
     q.studio_scroll = 0.0f32
     let panel = Rect.new(48.0f32, 48.0f32, 320.0f32, 644.0f32)
     let view = Rect.new(48.0f32, 88.0f32, 320.0f32, 605.0f32)
@@ -4180,7 +4180,7 @@ test "studio render tab: format/samples/transparent/batch/copy/open controls" {
     studio_control_click(mut q, CID_B_BATCH, 0u32, false)
     assert q.batch_active && q.batch_pos == 0u64 && q.batch_saved == 0u64 && studio_button_active(q, CID_B_BATCH, 0u32)
     // Render tab rows include all new controls (full 605 px viewport).
-    q.studio_tab = 5u64
+    q.studio_tab = TAB_RENDER
     q.studio_scroll = 0.0f32
     let panel = Rect.new(48.0f32, 48.0f32, 320.0f32, 644.0f32)
     let view = Rect.new(48.0f32, 88.0f32, 320.0f32, 605.0f32)
@@ -5084,7 +5084,7 @@ test "studio Materials editor: state selection, live rule edits, scopes, delete/
     // Row layout of the Materials tab: 8 rows of inventory first (paged), editor + scope + rules.
     let q2 = QuickState.new()
     q2.set_material_context(states.view_of(), tex.view_of())
-    q2.studio_tab = 7u64
+    q2.studio_tab = TAB_MATERIALS
     let panel = Rect.new(48.0f32, 48.0f32, 320.0f32, 644.0f32)
     let view = Rect.new(48.0f32, 88.0f32, 320.0f32, 600.0f32)
     let rows = studio_build_rows(q2, panel, view)
@@ -5415,7 +5415,7 @@ test "clip recipe + studio controls: diorama_card enables cylinder 24, others di
     q.clip_dirty = false
 
     // Studio Camera tab: Clip region section rows (toggle, shape, radius, bottom, top, center, label).
-    q.set_studio_tab(2u64)
+    q.set_studio_tab(TAB_CAMERA)
     let panel = Rect.new(48.0f32, 48.0f32, 320.0f32, 660.0f32)
     let view = Rect.new(49.0f32, 88.0f32, 318.0f32, 600.0f32)
     let rows = studio_build_rows(q, panel, view)
@@ -6090,7 +6090,7 @@ test "timeline: path-keys parser, duration rescale, animation frame plan and ffm
 
 test "timeline: Studio camera-path controls, rows and button/cycle/slider wiring" {
     let q = QuickState.new()
-    q.set_studio_tab(2u64)
+    q.set_studio_tab(TAB_CAMERA)
     q.studio_scroll = 0.0f32
     let panel = Rect.new(48.0f32, 48.0f32, 320.0f32, 600.0f32)
     let view = Rect.new(48.0f32, 88.0f32, 320.0f32, 520.0f32)
@@ -6337,7 +6337,7 @@ test "style state: studio controls, rows, filter pass-through, recipes, settings
     assert near(q.style_param2, 0.5f32)
     // Finishing tab: Effect card section at the top with the Card cycle + summary row (no
     // strength/param/outline rows while None).
-    q.set_studio_tab(3u64)
+    q.set_studio_tab(TAB_FINISHING)
     let panel = Rect.new(48.0f32, 48.0f32, 320.0f32, 660.0f32)
     let view = Rect.new(49.0f32, 88.0f32, 318.0f32, 600.0f32)
     let rows = studio_build_rows(q, panel, view)
@@ -6579,7 +6579,7 @@ test "world-mood suggestion: QuickState offer/apply/gate, Studio rows and 22-pre
     // Studio → Look → Preset: 22 buttons in 12 Featured + 10 Classics, "For this world" row,
     // Apply suggestion button only while a suggestion is live.
     let qs = QuickState.new()
-    qs.studio_tab = 1u64
+    qs.studio_tab = TAB_LOOK
     let panel = Rect.new(48.0f32, 48.0f32, 320.0f32, 644.0f32)
     let view = Rect.new(48.0f32, 88.0f32, 320.0f32, 605.0f32)
     let rows0 = studio_build_rows(qs, panel, view)
@@ -6618,7 +6618,7 @@ test "world-mood suggestion: QuickState offer/apply/gate, Studio rows and 22-pre
     assert qs.look_id == "neon_night" && studio_button_active(qs, CID_B_PRESET0 + 19u32, 19u32)
     // Fresh state (no look picked this session): a live suggestion adds the Apply suggestion row.
     let qs2 = QuickState.new()
-    qs2.studio_tab = 1u64
+    qs2.studio_tab = TAB_LOOK
     qs2.offer_suggestion("snow_spires", gate_on)
     let rows1 = studio_build_rows(qs2, panel, view)
     let has_apply1: bool = false
@@ -7167,7 +7167,7 @@ test "custom effect cards: selection cycle, rig stamping, Studio rows/sliders, i
     assert near(q.style_param, 0.6f32) && near(q.style_param2, 0.5f32)
     // Rows: custom card shows Amount + one slider per declared param (no built-in Param / Outline),
     // plus Reload button, custom info row and shader error row.
-    q.set_studio_tab(3u64)
+    q.set_studio_tab(TAB_FINISHING)
     let panel = Rect.new(48.0f32, 48.0f32, 320.0f32, 660.0f32)
     let view = Rect.new(49.0f32, 88.0f32, 318.0f32, 600.0f32)
     let rows = studio_build_rows(q, panel, view)
@@ -7297,7 +7297,7 @@ test "LUT + split tone + sharpen/clarity: cycles, sliders, rig stamping, setting
     q.lut_files.push("C:\\luts\\warm_film.cube")
     q.lut_refresh()
     assert q.lut_info_txt == "LUT: none (2 files)" && studio_cycle_value(q, CID_C_LUT) == "None" && !studio_cycle_active(q, CID_C_LUT)
-    q.set_studio_tab(3u64)
+    q.set_studio_tab(TAB_FINISHING)
     let panel = Rect.new(48.0f32, 48.0f32, 320.0f32, 660.0f32)
     let view = Rect.new(49.0f32, 88.0f32, 318.0f32, 600.0f32)
     let rows0 = studio_build_rows(q, panel, view)
@@ -7634,7 +7634,7 @@ test "m25 fx CLI parser: --fx-emitter SPEC valid and invalid cases" {
 
 test "m25 fx list editing, Studio FX emitters section, rows, cycles and sliders" {
     let q = QuickState.new()
-    q.set_studio_tab(3u64)
+    q.set_studio_tab(TAB_FINISHING)
     q.pivot = [10.5f32, 64.5f32, 20.5f32]
     let panel = Rect.new(48.0f32, 48.0f32, 320.0f32, 660.0f32)
     let view = Rect.new(49.0f32, 88.0f32, 318.0f32, 600.0f32)
@@ -8331,7 +8331,7 @@ test "studio overlay editor + finishing stack overview (M26): rows, state, toggl
     assert q.text_focus == TEXT_FIELD_NONE && !q.logo_pick_requested && !q.overlay_pick_requested
 
     // Overlay tab: inline Credits / Mark fields, Load/Clear logo buttons, info, sliders, cycles.
-    q.set_studio_tab(4u64)
+    q.set_studio_tab(TAB_OVERLAY)
     let orows = studio_build_rows(q, panel, view)
     let has_c: bool = false
     let has_m: bool = false
@@ -8415,7 +8415,7 @@ test "studio overlay editor + finishing stack overview (M26): rows, state, toggl
     assert near(q.logo_scale, 1.0f32)
 
     // Finishing tab: stack overview section first, 9 rows, lens dirt + overlay image sections.
-    q.set_studio_tab(3u64)
+    q.set_studio_tab(TAB_FINISHING)
     let frows = studio_build_rows(q, panel, view)
     let first_sec: u32 = if frows.n > 0u64 { frows.items[0u64].id } else { 0u32 }
     assert first_sec == SEC_FIN_STACK && studio_section_label(SEC_FIN_STACK) == "Finishing stack"
@@ -8469,7 +8469,7 @@ test "studio overlay editor + finishing stack overview (M26): rows, state, toggl
     assert q.overlay_blend == OVERLAY_BLEND_SCREEN
     studio_control_click(mut q, CID_C_OVERLAY_FIT, 0u32, false)
     assert q.overlay_fit == OVERLAY_FIT_COVER && studio_cycle_value(q, CID_C_OVERLAY_FIT) == "Fill"
-    q.set_studio_tab(4u64)
+    q.set_studio_tab(TAB_OVERLAY)
     studio_control_click(mut q, CID_B_OVERLAY_CLEAR, 0u32, false)
     assert q.overlay.w == 0u32 && q.overlay_info == "none" && q.overlay_dirty && q.overlay_image == ""
 
@@ -8901,7 +8901,7 @@ test "named shot settings mapping + Studio Render Shots rows" {
     // Studio → Render tab: Shots section is first; empty state, then shot row + 4 buttons + Render all.
     let q = QuickState.new()
     q.studio = true
-    q.set_studio_tab(5u64)
+    q.set_studio_tab(TAB_RENDER)
     let panel = Rect.new(48.0f32, 48.0f32, 320.0f32, 900.0f32)
     let view = Rect.new(48.0f32, 88.0f32, 320.0f32, 860.0f32)
     let rows0: StudioRows = studio_build_rows(q, panel, view)
@@ -9034,7 +9034,7 @@ test "studio_on_mouse_down: RK_CYCLE hits left arrow zone on the right-aligned c
     }
     let q = QuickState.new()
     q.studio = true
-    q.set_studio_tab(4u64)
+    q.set_studio_tab(TAB_OVERLAY)
     let rows = studio_build_rows(q, panel, view)
     let found: bool = false
     let r_rect = z
@@ -10252,11 +10252,11 @@ test "ui polish: selection tokens and rail marks" {
     assert d.text3 > rgba(0x80u8, 0x80u8, 0x80u8, 255u8)
     assert l.text3 < rgba(0x80u8, 0x80u8, 0x80u8, 255u8)
     assert STUDIO_TAB_ICONS.len() == 9u64
-    assert STUDIO_TAB_ICONS[0u64] == ICON_WORLD && STUDIO_TAB_ICONS[7u64] == ICON_MATERIALS && STUDIO_TAB_ICONS[8u64] == ICON_GALLERY
+    assert STUDIO_TAB_ICONS[TAB_WORLD] == ICON_WORLD && STUDIO_TAB_ICONS[TAB_MATERIALS] == ICON_MATERIALS && STUDIO_TAB_ICONS[TAB_GALLERY] == ICON_GALLERY
     let ti: u64 = 0u64
     while ti < 9u64 { assert STUDIO_TAB_ICONS[ti] < ICON_COUNT; ti += 1u64 }
     assert ICON_COUNT == 16u32 && ICON_CHEVRON_DOWN < ICON_COUNT && ICON_X < ICON_COUNT
-    assert STUDIO_TAB_LABELS[8u64] == "Gallery" && GALLERY_TAB == 8u64
+    assert STUDIO_TAB_LABELS[TAB_GALLERY] == "Gallery" && GALLERY_TAB == TAB_GALLERY
     assert LOOK_SWATCHES.len() == LOOK_COUNT
     assert LOOK_SWATCHES[18u64] == 0x8DA6BCu32
 }
@@ -10294,7 +10294,7 @@ test "ui polish: collapsed panel and sticky section header" {
         panel: panel, panel_view: view,
         rail_collapse_btn: Rect.new(8.0f32, 450.0f32, 32.0f32, 28.0f32),
     }
-    q.studio_tab = 2u64 // Camera: many sections
+    q.studio_tab = TAB_CAMERA // Camera: many sections
     let rows = studio_build_rows(q, panel, view)
     assert rows.section_n >= 4u64
     assert !rows.sticky.vis
@@ -10361,7 +10361,7 @@ test "ui polish: materials count separators, search filter, pick hint" {
     assert format_count_sep(14195911u64) == "14,195,911"
     assert format_count_sep(1000u64) == "1,000"
     let q = QuickState.new()
-    q.studio_tab = 7u64
+    q.studio_tab = TAB_MATERIALS
     q.mat_states.push(MatStateCount { name: "minecraft:deepslate", short: "deepslate", count: 14195911u64, label: "deepslate · 14,195,911" })
     q.mat_states.push(MatStateCount { name: "minecraft:stone", short: "stone", count: 13938302u64, label: "stone · 13,938,302" })
     q.mat_states.push(MatStateCount { name: "minecraft:blue_stained_glass", short: "blue_stained_glass", count: 680179u64, label: "blue_stained_glass · 680,179" })
@@ -10461,7 +10461,7 @@ test "ui polish: render cost, folder actions, and transient UX flags" {
     assert !q.hint_dim && !q.help_open && !q.studio_panel_collapsed
     assert q.dock_idle == 0.0f32 && q.reset_confirm == 0.0f32
     // Finishing empty states expose drop-in folder actions.
-    q.studio_tab = 3u64
+    q.studio_tab = TAB_FINISHING
     let panel = Rect.new(48.0f32, 48.0f32, 320.0f32, 644.0f32)
     let view = Rect.new(48.0f32, 88.0f32, 320.0f32, 605.0f32)
     let rows = studio_build_rows(q, panel, view)
