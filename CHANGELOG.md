@@ -2,6 +2,20 @@
 
 All notable changes to Voxel are documented in this file.
 
+## [0.2.1] - 2026-12-28
+
+### Added
+
+- **Interactive Floating Sanctuary Demo Scene:** Replaced the bare-bones spinning 3-cube demo with a handcrafted **Floating Sanctuary Island** (stone cliffs, crystal pond & waterfall, arch bridge, two-story timber pavilion with glass windows, glowing lanterns, and voxel trees) loaded directly into the full static Quick & Studio editor with camera controls, looks, rendering, and the Home button.
+- **Master Overlay Toggle (`Overlay enabled`):** Added an **Overlay enabled** toggle (On by default) in **Studio → Overlay → Frame** so you can toggle frame/credits/logo off and on in one click to render clean and branded variants quickly.
+- **Status-Bar Camera Mode Indicator:** Added a clean, clickable `• Camera: Orbit / Fly / Iso` readout centered in the bottom status bar so you can always see and switch camera modes at a glance.
+
+### Fixed
+
+- **Gallery Inline Preview Brightness:** Removed an unintended dark shadow rectangle that drew on top of the Gallery inline preview image, so the inline preview now matches the true rendered image and full-screen viewer.
+- **Image-Only Logo Branding:** Removed the legacy text `mark_text` fallback from rendered stills so only an uploaded logo image appears in the logo corner.
+- **Studio Rail Polish:** Removed the left-edge indicator bar on active Studio sidebar tabs for a cleaner rail silhouette.
+
 ## [0.2.0] - 2026-12-27
 
 ### Added
