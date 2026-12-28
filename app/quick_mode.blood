@@ -5298,13 +5298,35 @@ pub fn draw_path_overlay(
     ui_circle(mut b, tx + played, cy, 4.5f32, th.text1)
 }
 
-/// Layout rect of floating notification card `idx` (0 = newest, bottom-most above status bar).
-pub fn notice_card_rect(lo: QuickLayout, stack_pos: u64) -> Rect {
-    let cw: f32 = if lo.w > 400.0f32 { 340.0f32 } else { lo.w - 32.0f32 }
-    let ch: f32 = 58.0f32
+/// True when the pointer is hovering over the Sonner notification stack (expands stacked cards).
+priv fn notices_stack_hovered(q: QuickState, lo: QuickLayout) -> bool {
+    let n: u64 = q.notices.len()
+    if n == 0u64 || !q.has_mouse { return false }
+    let cw: f32 = if lo.w > 400.0f32 { 332.0f32 } else { lo.w - 32.0f32 }
+    let ch: f32 = 44.0f32
     let gap: f32 = 8.0f32
     let x: f32 = lo.w - 16.0f32 - cw
-    let y: f32 = lo.statusbar.y - 16.0f32 - ch - stack_pos.to_f32() * (ch + gap)
+    let bottom_y: f32 = lo.statusbar.y - 14.0f32
+    let top_y: f32 = bottom_y - n.to_f32() * ch - (n - 1u64).to_f32() * gap - 8.0f32
+    let zone = Rect.new(x - 6.0f32, top_y, cw + 12.0f32, bottom_y - top_y + 6.0f32)
+    hit(zone, q.mouse_x, q.mouse_y)
+}
+
+/// Layout rect of Sonner-style notification card `stack_pos` (0 = newest, front-most).
+/// Collapsed: older cards peek 9 px above with subtle width inset for depth; expanded on hover.
+pub fn notice_card_rect(lo: QuickLayout, stack_pos: u64, expanded: bool) -> Rect {
+    let base_w: f32 = if lo.w > 400.0f32 { 332.0f32 } else { lo.w - 32.0f32 }
+    let ch: f32 = 44.0f32
+    let base_x: f32 = lo.w - 16.0f32 - base_w
+    let base_y: f32 = lo.statusbar.y - 14.0f32 - ch
+    if expanded {
+        let y: f32 = base_y - stack_pos.to_f32() * (ch + 8.0f32)
+        return Rect.new(base_x, y, base_w, ch)
+    }
+    let inset: f32 = stack_pos.to_f32() * 7.0f32
+    let cw: f32 = if base_w > inset * 2.0f32 + 120.0f32 { base_w - inset * 2.0f32 } else { base_w }
+    let x: f32 = base_x + (base_w - cw) * 0.5f32
+    let y: f32 = base_y - stack_pos.to_f32() * 9.0f32
     Rect.new(x, y, cw, ch)
 }
 
@@ -5312,10 +5334,11 @@ pub fn notice_card_rect(lo: QuickLayout, stack_pos: u64) -> Rect {
 pub fn notifications_mouse_down(mut q: QuickState, lo: QuickLayout, mx: f32, my: f32) -> bool {
     let n: u64 = q.notices.len()
     if n == 0u64 { return false }
+    let exp: bool = notices_stack_hovered(q, lo)
     let k: u64 = 0u64
     while k < n {
         let idx: u64 = n - 1u64 - k
-        let r: Rect = notice_card_rect(lo, k)
+        let r: Rect = notice_card_rect(lo, k, exp)
         if hit(r, mx, my) {
             q.dismiss_notice(idx)
             return true
@@ -5325,59 +5348,76 @@ pub fn notifications_mouse_down(mut q: QuickState, lo: QuickLayout, mx: f32, my:
     false
 }
 
-/// Severity label and accent color for a floating notification card.
+/// Status glyph and accent color for a Sonner-style notification badge.
 priv fn notice_style(th: Theme, level: u32) -> (str, u32) {
-    if level == NOTIFY_ERROR { return ("Error", th.danger) }
-    if level == NOTIFY_WARNING { return ("Warning", th.accent) }
-    if level == NOTIFY_INFO { return ("Info", rgb(0x5DA9F6u32)) }
-    ("Done", th.success)
+    if level == NOTIFY_ERROR { return ("!", th.danger) }
+    if level == NOTIFY_WARNING { return ("!", th.accent) }
+    if level == NOTIFY_INFO { return ("i", rgb(0x5DA9F6u32)) }
+    ("✓", th.success)
 }
 
-/// Floating notification cards (bottom-right above the status bar, newest at the bottom).
-/// Supports Info, Done (Success), Warning, and Error cards with left accent bar, dismiss ×,
-/// and subtle remaining-time progress bar.
+/// Sleek Sonner-style stacked floating notifications (bottom-right above the status bar).
+/// Compact single-row cards with soft elevation, tinted status icon badge, crisp message text,
+/// subtle × dismiss, smooth fade-in/out, and hover-to-expand stacked depth.
 pub fn draw_notifications(
     app: gpu.App, th: Theme, mut b: gpu.UiBatch, q: QuickState, lo: QuickLayout,
 ) needs { std.mem.Arena, gpu.Vx } {
     if !q.toast_visible() { return }
     let n: u64 = q.notices.len()
     if n == 0u64 { return }
-    let k: u64 = 0u64
-    while k < n {
+    let exp: bool = notices_stack_hovered(q, lo)
+    // Draw back-to-front so the newest toast (stack_pos = 0) renders cleanly on top.
+    let rev: u64 = n
+    while rev > 0u64 {
+        rev -= 1u64
+        let k: u64 = rev
         let idx: u64 = n - 1u64 - k
         let it = q.notices.view_of()[idx]
-        let r: Rect = notice_card_rect(lo, k)
-        let (title, fg) = notice_style(th, it.level)
+        let r0: Rect = notice_card_rect(lo, k, exp)
+        // Smooth fade-in (0.14 s) + subtle slide-up, and smooth fade-out (0.22 s).
+        let age: f32 = it.total_secs - it.secs
+        let fin: f32 = if age < 0.14f32 { clamp01(age / 0.14f32) } else { 1.0f32 }
+        let fout: f32 = if it.secs < 0.22f32 { clamp01(it.secs / 0.22f32) } else { 1.0f32 }
+        let depth_a: f32 = if exp { 1.0f32 } else if k == 0u64 { 1.0f32 } else if k == 1u64 { 0.88f32 } else { 0.72f32 }
+        let alpha: f32 = fin * fout * depth_a
+        let slide_y: f32 = (1.0f32 - fin) * 8.0f32
+        let r = Rect.new(r0.x, r0.y + slide_y, r0.w, r0.h)
+        let (glyph, fg) = notice_style(th, it.level)
         let hov: bool = q.has_mouse && hit(r, q.mouse_x, q.mouse_y)
-        // Soft drop shadow behind card.
-        ui_round_rect(mut b, r.x - 2.0f32, r.y + 2.0f32, r.w + 4.0f32, r.h + 4.0f32, 10.0f32, rgba(0u8, 0u8, 0u8, 95u8))
-        let border: u32 = if it.level == NOTIFY_ERROR || it.level == NOTIFY_WARNING {
-            with_alpha(fg, 0.50f32)
-        } else if hov {
-            th.selection_border
-        } else {
-            th.hairline_strong
+        // Layered soft shadow for floating Sonner elevation.
+        ui_round_rect(mut b, r.x - 1.0f32, r.y + 4.0f32, r.w + 2.0f32, r.h + 2.0f32, 11.0f32, rgba(0u8, 0u8, 0u8, (55.0f32 * alpha).to_u8()))
+        ui_round_rect(mut b, r.x, r.y + 1.0f32, r.w, r.h + 1.0f32, 10.0f32, rgba(0u8, 0u8, 0u8, (40.0f32 * alpha).to_u8()))
+        let bg: u32 = with_alpha(if hov { th.surface2 } else { th.surface1 }, 0.96f32 * alpha)
+        let border: u32 = with_alpha(
+            if it.level == NOTIFY_ERROR { fg }
+            else if it.level == NOTIFY_WARNING { fg }
+            else if hov { th.selection_border }
+            else { th.hairline_strong },
+            if it.level == NOTIFY_ERROR || it.level == NOTIFY_WARNING { 0.42f32 * alpha } else { 0.85f32 * alpha },
+        )
+        ui_panel(mut b, r.x, r.y, r.w, r.h, 10.0f32, bg, border)
+        // Only draw full foreground content on front card or when expanded.
+        let cy: f32 = r.y + r.h * 0.5f32
+        if k == 0u64 || exp {
+            // Leading circular status icon badge (18 px).
+            let icx: f32 = r.x + 21.0f32
+            ui_circle(mut b, icx, cy, 9.0f32, with_alpha(fg, 0.16f32 * alpha))
+            if it.level == NOTIFY_ERROR {
+                let er = Rect.new(icx - 9.0f32, cy - 9.0f32, 18.0f32, 18.0f32)
+                ui_icon_in_rect(app, mut b, er, 9.0f32, ICON_X, with_alpha(fg, alpha))
+            } else {
+                ui_text_centered(app, mut b, icx - 9.0f32, cy - 9.0f32, 18.0f32, 18.0f32, glyph, 11.0f32, gpu.TEXT_SEMIBOLD, with_alpha(fg, alpha))
+            }
+            // Subtle right-side dismiss × button.
+            let close_r = Rect.new(r.right() - 28.0f32, cy - 10.0f32, 20.0f32, 20.0f32)
+            let chov: bool = q.has_mouse && hit(close_r, q.mouse_x, q.mouse_y)
+            if chov {
+                ui_round_rect(mut b, close_r.x, close_r.y, close_r.w, close_r.h, 5.0f32, with_alpha(th.hover, alpha))
+            }
+            ui_icon_in_rect(app, mut b, close_r, 10.0f32, ICON_X, with_alpha(if chov { th.text1 } else { th.text3 }, alpha))
+            // Single-line crisp message text.
+            ui_text_fit_left(app, mut b, r.x + 38.0f32, cy, r.w - 72.0f32, it.text, 12.0f32, gpu.TEXT_MEDIUM, with_alpha(th.text1, alpha))
         }
-        ui_panel(mut b, r.x, r.y, r.w, r.h, 8.0f32, th.surface1, border)
-        // Left severity accent stripe.
-        ui_round_rect(mut b, r.x + 1.0f32, r.y + 6.0f32, 3.0f32, r.h - 12.0f32, 1.5f32, fg)
-        // Header row: severity title left + dismiss × button right.
-        let close_r = Rect.new(r.right() - 26.0f32, r.y + 6.0f32, 20.0f32, 20.0f32)
-        let chov: bool = q.has_mouse && hit(close_r, q.mouse_x, q.mouse_y)
-        if chov {
-            ui_round_rect(mut b, close_r.x, close_r.y, close_r.w, close_r.h, 4.0f32, th.hover)
-        }
-        ui_icon_in_rect(app, mut b, close_r, 11.0f32, ICON_X, if chov { th.text1 } else { th.text3 })
-        ui_text_left_mid(app, mut b, r.x + 14.0f32, r.y + 18.0f32, title, 11.0f32, gpu.TEXT_SEMIBOLD, fg)
-        // Message line.
-        ui_text_fit_left(app, mut b, r.x + 14.0f32, r.y + 38.0f32, r.w - 28.0f32, it.text, 12.0f32, gpu.TEXT_REGULAR, th.text1)
-        // Subtle remaining-duration progress bar along the bottom edge.
-        let frac: f32 = if it.total_secs > 0.01f32 { clamp01(it.secs / it.total_secs) } else { 0.0f32 }
-        let pw: f32 = (r.w - 16.0f32) * frac
-        if pw > 1.0f32 {
-            ui_rect(mut b, r.x + 8.0f32, r.bottom() - 3.0f32, pw, 2.0f32, with_alpha(fg, 0.55f32))
-        }
-        k += 1u64
     }
 }
 
