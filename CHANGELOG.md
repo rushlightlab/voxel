@@ -2,6 +2,25 @@
 
 All notable changes to Voxel are documented in this file.
 
+## [0.2.0] - 2026-12-27
+
+### Added
+
+- **Camera & Time Persistence:** Automatically saves and restores your per-world camera position/mode and custom time of day so reopening a world puts you right back where you left off.
+- **Home Button & Recent Worlds Management:** Replaced the redundant top-bar Look chip with a **Home** button (with house icon) to return to the fresh Home screen anytime, plus **Clear recent worlds** on both Home and **Studio → World → Open world**.
+- **Overlay Placement & Live Viewport Preview:** Added **Credits pos** and **Logo pos** (4 corners) plus a **Preview on viewport** toggle in **Studio → Overlay** that renders aspect crops, Gallery/Cinema frames, credits, and the actual loaded RGBA logo live on the viewport.
+- **Gallery Search, Pagination & Lightbox Zoom/Pan:** Added a **Search renders** filter (by filename or note) and 10-per-page pagination (up to 500 renders) to **Studio → Gallery → Renders**, plus `100%–800%` mouse-wheel/button zoom and left-drag panning in the full-screen render viewer.
+- **Sonner-Style Stacked Notifications:** Replaced the small status-bar badge with sleek floating notification cards (`Done`, `Info`, `Warning`, `Error`) featuring tinted status icons, automatic 2-line wrapping for longer messages, click-to-dismiss, smooth fade/slide animations, and hover-to-expand stacked depth.
+- **GPU Adapter Selector & 1-Click Restart:** Renamed `"Renderer"` to **Graphics GPU** and added a persisted **Preferred GPU** selector (listing discrete and integrated hardware GPUs, excluding software WARP) with a 1-click **Restart to apply GPU** button in **Studio → Settings → Application**.
+
+### Improved
+
+- **Workflow-Ordered Studio Sidebar:** Reordered tabs to **World → Camera → Materials → Look → Finishing → Overlay → Render → Gallery → Settings**.
+- **Smarter Find-a-Shot Framing:** Added vertical build-height scoring (penalizing flat ground slabs, favoring tall varied structures) and 8-direction clear-sightline probing with height-fitted elevation and distance.
+- **Faster Default Fly Speed:** Raised default Fly camera speed to `45 b/s`.
+- **Image-Only Logo Branding:** Removed the legacy `"Mark"` text input from **Studio → Overlay → Branding** and grouped Credits and Logo controls cleanly.
+- **Blood Best Practices & Lexicon Lint:** Enabled `blood-lint.json` (`{"lexicon": true}`), removed namespace-stuttering type names (`gpu.Error`, `app.Settings`, `mesh.Buffers`, `mesh.Clip`, `mesh.Table`), standardized explicit `pub`/`priv` visibility and leading-dot `.Some`/`.None` variants, and removed unused helpers.
+
 ## [0.1.1] - 2026-12-26
 
 ### Bug Fixes
