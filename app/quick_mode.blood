@@ -2982,10 +2982,12 @@ pub struct QuickState {
     pub has_mouse: bool,
     /// Set by the Render button click (and drained by the app loop, which renders the still).
     pub render_requested: bool,
-    /// Transient status-bar toast for the latest still save (text, ok/error color, seconds left).
+    /// Transient notification state (latest message mirrored in `toast_*` for compatibility,
+    /// full floating card stack in `notices`).
     pub toast_text: str,
     pub toast_ok: bool,
     pub toast_secs: f32,
+    pub notices: Vec<NoticeItem>,
     // --- Studio workspace state (app/studio.blood) ---
     /// Active Studio tab: 0 World, 1 Look, 2 Camera, 3 Finishing, 4 Overlay, 5 Render, 6 Settings.
     pub studio_tab: u64,
@@ -3431,6 +3433,7 @@ pub fn QuickState.new() -> QuickState {
         toast_text: "",
         toast_ok: true,
         toast_secs: 0.0f32,
+        notices: Vec.new<NoticeItem>(),
         studio_tab: TAB_LOOK,
         studio_scroll: 0.0f32,
         studio_scroll_max: 0.0f32,
@@ -3711,16 +3714,130 @@ pub fn QuickState.clear_overlay_state(mut q: QuickState) {
     q.settings_rev += 1u64
 }
 
-/// Shows a transient status-bar toast for `secs` seconds (success = green, error = red).
-pub fn QuickState.show_toast(mut q: QuickState, text: str, ok: bool, secs: f32) {
-    q.toast_text = text.clone()
-    q.toast_ok = ok
-    q.toast_secs = if secs > 0.0f32 { secs } else { 0.0f32 }
+/// Notification severity levels for floating notification cards.
+pub const NOTIFY_INFO: u32 = 0u32;
+pub const NOTIFY_SUCCESS: u32 = 1u32;
+pub const NOTIFY_WARNING: u32 = 2u32;
+pub const NOTIFY_ERROR: u32 = 3u32;
+pub const NOTIFY_MAX_STACK: u64 = 3u64;
+
+/// One floating notification card in the viewport corner.
+@derive(Eq, Show)
+pub struct NoticeItem {
+    pub text: str,
+    pub level: u32,
+    pub secs: f32,
+    pub total_secs: f32,
 }
 
-/// True while the still-save toast is visible.
+/// Syncs the legacy `toast_*` mirror fields from the newest active notification.
+priv fn sync_toast_mirror(mut q: QuickState) {
+    let n: u64 = q.notices.len()
+    if n == 0u64 {
+        q.toast_text = ""
+        q.toast_ok = true
+        q.toast_secs = 0.0f32
+        return
+    }
+    let last = q.notices.view_of()[n - 1u64]
+    q.toast_text = last.text.clone()
+    q.toast_ok = last.level != NOTIFY_ERROR && last.level != NOTIFY_WARNING
+    q.toast_secs = last.secs
+}
+
+/// Pushes a floating notification card (`NOTIFY_INFO` / `SUCCESS` / `WARNING` / `ERROR`).
+/// Deduplicates an identical active message by refreshing its timer, and caps the visible stack
+/// at `NOTIFY_MAX_STACK`.
+pub fn QuickState.push_notice(mut q: QuickState, level: u32, text: str, secs: f32) {
+    if text.len() == 0u64 { return }
+    if secs <= 0.0f32 {
+        q.notices = Vec.new<NoticeItem>()
+        q.toast_text = text.clone()
+        q.toast_ok = level != NOTIFY_ERROR && level != NOTIFY_WARNING
+        q.toast_secs = 0.0f32
+        return
+    }
+    let dur: f32 = secs
+    let next: Vec<NoticeItem> = Vec.with_capacity<NoticeItem>(NOTIFY_MAX_STACK)
+    let i: u64 = 0u64
+    while i < q.notices.len() {
+        let it = q.notices.view_of()[i]
+        if it.text != text {
+            next.push(it.clone())
+        }
+        i += 1u64
+    }
+    while next.len() >= NOTIFY_MAX_STACK {
+        let trimmed: Vec<NoticeItem> = Vec.with_capacity<NoticeItem>(NOTIFY_MAX_STACK)
+        let j: u64 = 1u64
+        while j < next.len() {
+            trimmed.push(next.view_of()[j].clone())
+            j += 1u64
+        }
+        next = trimmed
+    }
+    next.push(NoticeItem { text: text.clone(), level: level, secs: dur, total_secs: dur })
+    q.notices = next
+    sync_toast_mirror(mut q)
+}
+
+/// Dismisses one floating notification card by index.
+pub fn QuickState.dismiss_notice(mut q: QuickState, idx: u64) {
+    if idx >= q.notices.len() { return }
+    let next: Vec<NoticeItem> = Vec.with_capacity<NoticeItem>(q.notices.len())
+    let i: u64 = 0u64
+    while i < q.notices.len() {
+        if i != idx { next.push(q.notices.view_of()[i].clone()) }
+        i += 1u64
+    }
+    q.notices = next
+    sync_toast_mirror(mut q)
+}
+
+/// Shows a transient floating notification card (success = green, error = red).
+pub fn QuickState.show_toast(mut q: QuickState, text: str, ok: bool, secs: f32) {
+    q.push_notice(if ok { NOTIFY_SUCCESS } else { NOTIFY_ERROR }, text, secs)
+}
+
+/// Shows an informational floating notification card (blue accent).
+pub fn QuickState.show_info(mut q: QuickState, text: str, secs: f32) {
+    q.push_notice(NOTIFY_INFO, text, secs)
+}
+
+/// Shows a warning floating notification card (amber accent).
+pub fn QuickState.show_warning(mut q: QuickState, text: str, secs: f32) {
+    q.push_notice(NOTIFY_WARNING, text, secs)
+}
+
+/// Advances notification timers by `dt` seconds, dropping expired cards.
+pub fn QuickState.tick_notices(mut q: QuickState, dt: f32) {
+    if q.notices.len() > 0u64 {
+        let kept: Vec<NoticeItem> = Vec.with_capacity<NoticeItem>(q.notices.len())
+        let ni: u64 = 0u64
+        while ni < q.notices.len() {
+            let it = q.notices.view_of()[ni]
+            let rem: f32 = it.secs - dt
+            if rem > 0.0f32 {
+                kept.push(NoticeItem {
+                    text: it.text.clone(),
+                    level: it.level,
+                    secs: rem,
+                    total_secs: it.total_secs,
+                })
+            }
+            ni += 1u64
+        }
+        q.notices = kept
+        sync_toast_mirror(mut q)
+    } else if q.toast_secs > 0.0f32 {
+        q.toast_secs -= dt
+        if q.toast_secs < 0.0f32 { q.toast_secs = 0.0f32 }
+    }
+}
+
+/// True while at least one floating notification is visible.
 pub fn QuickState.toast_visible(q: QuickState) -> bool {
-    q.toast_secs > 0.0f32 && q.toast_text.len() > 0u64
+    q.notices.len() > 0u64 || (q.toast_secs > 0.0f32 && q.toast_text.len() > 0u64)
 }
 
 /// Drains the Render click request (true once per click).
@@ -4623,6 +4740,8 @@ pub fn QuickState.on_event(
                 if q.ui_hidden {
                     q.help_open = false
                     // UI is hidden: no invisible hit targets.
+                } else if notifications_mouse_down(mut q, lo, q.mouse_x, q.mouse_y) {
+                    // Dismissed a floating notification card.
                 } else if q.gallery_viewer && q.studio {
                     // Full-screen render viewer modal owns all clicks (Close / Prev / Next / outside).
                     q.help_open = false
@@ -4844,10 +4963,7 @@ pub fn QuickState.tick(mut q: QuickState, app: gpu.App, dt: f32) needs { std.mem
             q.press_id = 0u32
         }
     }
-    if q.toast_secs > 0.0f32 {
-        q.toast_secs -= dt
-        if q.toast_secs < 0.0f32 { q.toast_secs = 0.0f32 }
-    }
+    q.tick_notices(dt)
     q.dock_idle = q.dock_idle + dt
     if q.reset_confirm > 0.0f32 {
         q.reset_confirm -= dt
@@ -5175,36 +5291,101 @@ pub fn draw_path_overlay(
     ui_circle(mut b, tx + played, cy, 4.5f32, th.text1)
 }
 
-/// Status bar (28 px, surface1 + top hairline): adapter/size/fps left, Auto quality or the
-/// still-save toast pill right. Shared by Quick and Studio modes.
+/// Layout rect of floating notification card `idx` (0 = newest, bottom-most above status bar).
+pub fn notice_card_rect(lo: QuickLayout, stack_pos: u64) -> Rect {
+    let cw: f32 = if lo.w > 400.0f32 { 340.0f32 } else { lo.w - 32.0f32 }
+    let ch: f32 = 58.0f32
+    let gap: f32 = 8.0f32
+    let x: f32 = lo.w - 16.0f32 - cw
+    let y: f32 = lo.statusbar.y - 16.0f32 - ch - stack_pos.to_f32() * (ch + gap)
+    Rect.new(x, y, cw, ch)
+}
+
+/// Click handling for floating notification cards: clicking a card or its × button dismisses it.
+pub fn notifications_mouse_down(mut q: QuickState, lo: QuickLayout, mx: f32, my: f32) -> bool {
+    let n: u64 = q.notices.len()
+    if n == 0u64 { return false }
+    let k: u64 = 0u64
+    while k < n {
+        let idx: u64 = n - 1u64 - k
+        let r: Rect = notice_card_rect(lo, k)
+        if hit(r, mx, my) {
+            q.dismiss_notice(idx)
+            return true
+        }
+        k += 1u64
+    }
+    false
+}
+
+/// Severity label and accent color for a floating notification card.
+priv fn notice_style(th: Theme, level: u32) -> (str, u32) {
+    if level == NOTIFY_ERROR { return ("Error", th.danger) }
+    if level == NOTIFY_WARNING { return ("Warning", th.accent) }
+    if level == NOTIFY_INFO { return ("Info", rgb(0x5DA9F6u32)) }
+    ("Done", th.success)
+}
+
+/// Floating notification cards (bottom-right above the status bar, newest at the bottom).
+/// Supports Info, Done (Success), Warning, and Error cards with left accent bar, dismiss ×,
+/// and subtle remaining-time progress bar.
+pub fn draw_notifications(
+    app: gpu.App, th: Theme, mut b: gpu.UiBatch, q: QuickState, lo: QuickLayout,
+) needs { std.mem.Arena, gpu.Vx } {
+    if !q.toast_visible() { return }
+    let n: u64 = q.notices.len()
+    if n == 0u64 { return }
+    let k: u64 = 0u64
+    while k < n {
+        let idx: u64 = n - 1u64 - k
+        let it = q.notices.view_of()[idx]
+        let r: Rect = notice_card_rect(lo, k)
+        let (title, fg) = notice_style(th, it.level)
+        let hov: bool = q.has_mouse && hit(r, q.mouse_x, q.mouse_y)
+        // Soft drop shadow behind card.
+        ui_round_rect(mut b, r.x - 2.0f32, r.y + 2.0f32, r.w + 4.0f32, r.h + 4.0f32, 10.0f32, rgba(0u8, 0u8, 0u8, 95u8))
+        let border: u32 = if it.level == NOTIFY_ERROR || it.level == NOTIFY_WARNING {
+            with_alpha(fg, 0.50f32)
+        } else if hov {
+            th.selection_border
+        } else {
+            th.hairline_strong
+        }
+        ui_panel(mut b, r.x, r.y, r.w, r.h, 8.0f32, th.surface1, border)
+        // Left severity accent stripe.
+        ui_round_rect(mut b, r.x + 1.0f32, r.y + 6.0f32, 3.0f32, r.h - 12.0f32, 1.5f32, fg)
+        // Header row: severity title left + dismiss × button right.
+        let close_r = Rect.new(r.right() - 26.0f32, r.y + 6.0f32, 20.0f32, 20.0f32)
+        let chov: bool = q.has_mouse && hit(close_r, q.mouse_x, q.mouse_y)
+        if chov {
+            ui_round_rect(mut b, close_r.x, close_r.y, close_r.w, close_r.h, 4.0f32, th.hover)
+        }
+        ui_icon_in_rect(app, mut b, close_r, 11.0f32, ICON_X, if chov { th.text1 } else { th.text3 })
+        ui_text_left_mid(app, mut b, r.x + 14.0f32, r.y + 18.0f32, title, 11.0f32, gpu.TEXT_SEMIBOLD, fg)
+        // Message line.
+        ui_text_fit_left(app, mut b, r.x + 14.0f32, r.y + 38.0f32, r.w - 28.0f32, it.text, 12.0f32, gpu.TEXT_REGULAR, th.text1)
+        // Subtle remaining-duration progress bar along the bottom edge.
+        let frac: f32 = if it.total_secs > 0.01f32 { clamp01(it.secs / it.total_secs) } else { 0.0f32 }
+        let pw: f32 = (r.w - 16.0f32) * frac
+        if pw > 1.0f32 {
+            ui_rect(mut b, r.x + 8.0f32, r.bottom() - 3.0f32, pw, 2.0f32, with_alpha(fg, 0.55f32))
+        }
+        k += 1u64
+    }
+}
+
+/// Status bar (28 px, surface1 + top hairline): adapter/size/fps left, Auto quality right.
+/// Shared by Quick and Studio modes (notifications render as floating cards above the bar).
 pub fn draw_statusbar(
     app: gpu.App, th: Theme, mut b: gpu.UiBatch, q: QuickState, lo: QuickLayout, status_left: str, status_right: str,
 ) needs { std.mem.Arena, gpu.Vx } {
+    let _ = q
     ui_rect(mut b, 0.0f32, lo.statusbar.y, lo.w, STATUSBAR_H, th.surface1)
     ui_hline(mut b, 0.0f32, lo.statusbar.y, lo.w, th.hairline)
     let status_cy: f32 = lo.statusbar.y + STATUSBAR_H * 0.5f32
-    if q.toast_visible() {
-        // Still-save toast: small success/danger pill on the right of the status bar (replaces
-        // the "Auto quality" label for ~3 s). Long messages ellipsize instead of covering the
-        // left status text or leaving the window.
-        let fg: u32 = if q.toast_ok { th.success } else { th.danger }
-        let toast: str = ui_text_fit(app, q.toast_text, STATUS_TEXT_PX, gpu.TEXT_MEDIUM, lo.w - 260.0f32)
-        let (tw, _) = app.text_size(toast, STATUS_TEXT_PX, gpu.TEXT_MEDIUM)
-        let pill_h: f32 = 20.0f32
-        let pill_w: f32 = tw + 36.0f32
-        let px: f32 = lo.w - 12.0f32 - pill_w
-        let py: f32 = lo.statusbar.y + (STATUSBAR_H - pill_h) * 0.5f32
-        let fill: u32 = with_alpha(fg, 0.16f32)
-        let border: u32 = with_alpha(fg, 0.40f32)
-        ui_panel(mut b, px, py, pill_w, pill_h, 10.0f32, fill, border)
-        ui_circle(mut b, px + 11.0f32, py + pill_h * 0.5f32, 3.0f32, fg)
-        ui_text_left_mid(app, mut b, px + 18.0f32, py + pill_h * 0.5f32, toast, STATUS_TEXT_PX, gpu.TEXT_MEDIUM, fg)
-        ui_text_fit_left(app, mut b, 16.0f32, status_cy, px - 32.0f32, status_left, STATUS_TEXT_PX, gpu.TEXT_REGULAR, th.text3)
-    } else {
-        let (rw, _) = app.text_size(status_right, STATUS_TEXT_PX, gpu.TEXT_REGULAR)
-        ui_text_right_mid(app, mut b, lo.w - 16.0f32, status_cy, status_right, STATUS_TEXT_PX, gpu.TEXT_REGULAR, th.text3)
-        ui_text_fit_left(app, mut b, 16.0f32, status_cy, lo.w - 32.0f32 - rw - 16.0f32, status_left, STATUS_TEXT_PX, gpu.TEXT_REGULAR, th.text3)
-    }
+    let (rw, _) = app.text_size(status_right, STATUS_TEXT_PX, gpu.TEXT_REGULAR)
+    ui_text_right_mid(app, mut b, lo.w - 16.0f32, status_cy, status_right, STATUS_TEXT_PX, gpu.TEXT_REGULAR, th.text3)
+    ui_text_fit_left(app, mut b, 16.0f32, status_cy, lo.w - 32.0f32 - rw - 16.0f32, status_left, STATUS_TEXT_PX, gpu.TEXT_REGULAR, th.text3)
 }
 
 /// Draws the whole Quick-mode shell into `b` (in order: frame guide, top bar, canvas chips,
@@ -5247,8 +5428,9 @@ pub fn draw_quick(
     chip(app, th, mut b, lo.logo_chip.x, lo.logo_chip.y, lo.logo_chip.w, lo.logo_chip.h, "Logo", ChipState { hovered: hovered(q, lo.logo_chip), active: q.logo.w > 0u32 })
     }
 
-    // --- 5. Status bar ---
+    // --- 5. Status bar & floating notifications ---
     draw_statusbar(app, th, mut b, q, lo, status_left, status_right)
+    draw_notifications(app, th, mut b, q, lo)
 }
 
 /// Quiet chip over the viewport: surface2 at 90% alpha, 1px hairline, 12px text2 (text1 when

@@ -6677,7 +6677,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                     shot_job_snap_valid = true
                 }
             } else if want_all || want_one >= 0i64 {
-                q.show_toast("Render in progress", false, 2.0f32)
+                q.show_warning("Render in progress", 2.5f32)
             }
         }
         if world_mode && shot_jobs.len() > 0u64 && shot_job_pos < shot_jobs.len() && !shot_job_prepared
@@ -7674,6 +7674,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                             if !q.gallery_viewer && !on_gallery && !q.mm_expanded {
                                 draw_frame_guide(app, theme, mut ui_overlay_batch, q, lo)
                             }
+                            draw_notifications(app, theme, mut ui_overlay_batch, q, lo)
                             draw_render_busy_overlay(app, theme, mut ui_overlay_batch, q, lo)
                             let _ = app.ui_draw(ui_overlay_batch)
                         } else {
@@ -7914,7 +7915,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 q.update_error = ""
                 q.update_progress = 0u32
                 upd_active = true
-                q.show_toast("Checking for updates…", true, 2.5f32)
+                q.show_info("Checking for updates…", 2.5f32)
             }
         }
         if q.update_install_requested {
@@ -7924,7 +7925,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                 q.update_progress = 0u32
                 q.update_error = ""
                 upd_active = true
-                q.show_toast("Downloading Voxel v${q.update_latest}…", true, 4.0f32)
+                q.show_info("Downloading Voxel v${q.update_latest}…", 4.0f32)
             } else {
                 q.show_toast("Could not start update download", false, 3.0f32)
             }
@@ -7941,7 +7942,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                     upd_active = false
                     if !q.update_notified {
                         q.update_notified = true
-                        q.show_toast("Voxel v${q.update_latest} is available — click Update in the top bar", true, 6.0f32)
+                        q.show_info("Voxel v${q.update_latest} is available — click Update in the top bar", 6.0f32)
                     }
                 } else if us.state == gpu.UPDATE_READY {
                     upd_active = false

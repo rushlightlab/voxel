@@ -10763,3 +10763,22 @@ test "gallery edit/delete helpers: stem, ext, name validation, notes JSON, edit 
     assert q.gallery_name_text == "voxel-w-snow-20261225-202056" && q.gallery_note_text == "Winter snowman at dusk"
     assert q.gallery_confirm_delete == 0.0f32
 }
+
+test "floating notification cards stack, dedupe, dismiss, and expire" {
+    let q = QuickState.new()
+    q.show_info("Checking updates", 3.0f32)
+    q.show_warning("Low disk space", 4.0f32)
+    q.show_toast("Render failed", false, 5.0f32)
+    assert q.notices.len() == 3u64
+    assert q.toast_visible() && !q.toast_ok && q.toast_text == "Render failed"
+    // Fourth notice caps stack at NOTIFY_MAX_STACK (3).
+    q.show_toast("Saved still", true, 3.0f32)
+    assert q.notices.len() == 3u64
+    assert q.notices.view_of()[2u64].level == NOTIFY_SUCCESS
+    // Dismissing the newest card exposes the previous one.
+    q.dismiss_notice(2u64)
+    assert q.notices.len() == 2u64 && q.toast_text == "Render failed"
+    // Ticking past duration clears all cards.
+    q.tick_notices(6.0f32)
+    assert q.notices.len() == 0u64 && !q.toast_visible()
+}

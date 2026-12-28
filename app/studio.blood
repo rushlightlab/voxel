@@ -4988,11 +4988,11 @@ pub fn studio_on_mouse_down(
             if r.id == CID_B_RESET_SETTINGS && q.reset_confirm <= 0.0f32 {
                 // Two-step confirmation so a misclick cannot wipe saved settings.
                 q.reset_confirm = 6.0f32
-                q.show_toast("Click again to reset all settings", true, 3.0f32)
+                q.show_warning("Click again to reset all settings", 3.0f32)
             } else if r.id == CID_B_GAL_DELETE && q.gallery_confirm_delete <= 0.0f32 {
                 // Two-step confirmation so a misclick cannot delete a rendered image.
                 q.gallery_confirm_delete = 6.0f32
-                q.show_toast("Click Delete again to remove this render", true, 3.0f32)
+                q.show_warning("Click Delete again to remove this render", 3.0f32)
             } else {
                 q.reset_confirm = 0.0f32
                 q.gallery_confirm_delete = 0.0f32
