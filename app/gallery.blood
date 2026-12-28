@@ -689,8 +689,6 @@ pub fn draw_gallery_inline_overlay(
     if ready {
         let (iw, ih) = gallery_preview_aspect(q)
         let ir: Rect = gallery_fit_in(content, iw, ih)
-        // Soft dark frame behind the render so bright scenes separate from the backdrop.
-        ui_round_rect(mut b, ir.x - 5.0f32, ir.y - 5.0f32, ir.w + 10.0f32, ir.h + 10.0f32, 4.0f32, rgba(0u8, 0u8, 0u8, 110u8))
         let _ = app.ui_image_draw(ir.x, ir.y, ir.w, ir.h, 1.0f32)
         ui_outline_rect(mut b, ir.x - 1.0f32, ir.y - 1.0f32, ir.w + 2.0f32, ir.h + 2.0f32, th.hairline_strong)
     } else if q.gallery_error.len() > 0u64 {
