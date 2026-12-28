@@ -1732,6 +1732,11 @@ pub fn App.open_folder(a: App, path: str) -> bool needs { std.mem.Arena, Vx } {
     Vx.open_folder(c)
 }
 
+/// Relaunches the currently running executable as a fresh process (for applying GPU changes).
+pub fn relaunch_self() -> bool needs { Vx } {
+    Vx.relaunch_self()
+}
+
 /// Copies complete PNG file bytes to the Windows clipboard under the registered "PNG" format
 /// (pasted as an image by browsers, Word, Slack, Discord, …). Returns false on empty input or
 /// when the clipboard cannot be opened.

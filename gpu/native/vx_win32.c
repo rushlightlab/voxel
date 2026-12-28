@@ -578,6 +578,22 @@ bool vx_open_folder(const char *path_utf8) {
     return (INT_PTR)r > 32;
 }
 
+// Relaunches the currently running executable as a fresh process (used by Settings -> Restart to apply GPU).
+bool vx_relaunch_self(void) {
+    wchar_t exe[1024];
+    DWORD n = GetModuleFileNameW(NULL, exe, 1024);
+    if (n == 0u || n >= 1024u) return false;
+    STARTUPINFOW si = {0};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi = {0};
+    if (!CreateProcessW(exe, NULL, NULL, NULL, FALSE, 0u, NULL, NULL, &si, &pi)) {
+        return false;
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return true;
+}
+
 // Copies complete PNG file bytes to the clipboard under the registered "PNG" format. Applications
 // that paste images from the clipboard (browsers, Word, Slack, Discord, …) read this format.
 bool vx_clipboard_copy_png(const uint8_t *bytes, size_t len) {

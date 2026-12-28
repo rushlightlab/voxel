@@ -5344,12 +5344,45 @@ pub fn draw_path_overlay(
     ui_circle(mut b, tx + played, cy, 4.5f32, th.text1)
 }
 
+/// Splits a notification message into 1 or 2 clean lines at word boundaries so longer
+/// messages never get awkwardly cut off on a single line.
+priv fn notice_wrap_lines(
+    app: gpu.App, text: str, max_w: f32,
+) -> (str, str) needs { std.mem.Arena, gpu.Vx } {
+    let (tw, _) = app.text_size(text, 12.0f32, gpu.TEXT_MEDIUM)
+    if tw <= max_w {
+        return (text.clone(), "")
+    }
+    let bytes: [u8] = text
+    let best: u64 = 0u64
+    let i: u64 = 0u64
+    while i < bytes.len {
+        if bytes[i] == 32u8 && i > 0u64 {
+            let sub: str = text[0u64..i].clone()
+            let (sw, _) = app.text_size(sub, 12.0f32, gpu.TEXT_MEDIUM)
+            if sw <= max_w {
+                best = i
+            } else {
+                break
+            }
+        }
+        i += 1u64
+    }
+    if best == 0u64 || best + 1u64 >= bytes.len {
+        return (ui_text_fit(app, text, 12.0f32, gpu.TEXT_MEDIUM, max_w), "")
+    }
+    let l1: str = text[0u64..best].clone()
+    let rest: str = std.text.trim(text[(best + 1u64)..bytes.len].clone())
+    let l2: str = ui_text_fit(app, rest, 12.0f32, gpu.TEXT_MEDIUM, max_w)
+    (l1, l2)
+}
+
 /// True when the pointer is hovering over the Sonner notification stack (expands stacked cards).
 priv fn notices_stack_hovered(q: QuickState, lo: QuickLayout) -> bool {
     let n: u64 = q.notices.len()
     if n == 0u64 || !q.has_mouse { return false }
-    let cw: f32 = if lo.w > 400.0f32 { 332.0f32 } else { lo.w - 32.0f32 }
-    let ch: f32 = 44.0f32
+    let cw: f32 = if lo.w > 460.0f32 { 408.0f32 } else { lo.w - 32.0f32 }
+    let ch: f32 = 58.0f32
     let gap: f32 = 8.0f32
     let x: f32 = lo.w - 16.0f32 - cw
     let bottom_y: f32 = lo.statusbar.y - 14.0f32
@@ -5361,12 +5394,12 @@ priv fn notices_stack_hovered(q: QuickState, lo: QuickLayout) -> bool {
 /// Layout rect of Sonner-style notification card `stack_pos` (0 = newest, front-most).
 /// Collapsed: older cards peek 9 px above with subtle width inset for depth; expanded on hover.
 pub fn notice_card_rect(lo: QuickLayout, stack_pos: u64, expanded: bool) -> Rect {
-    let base_w: f32 = if lo.w > 400.0f32 { 332.0f32 } else { lo.w - 32.0f32 }
+    let base_w: f32 = if lo.w > 460.0f32 { 408.0f32 } else { lo.w - 32.0f32 }
     let ch: f32 = 44.0f32
     let base_x: f32 = lo.w - 16.0f32 - base_w
     let base_y: f32 = lo.statusbar.y - 14.0f32 - ch
     if expanded {
-        let y: f32 = base_y - stack_pos.to_f32() * (ch + 8.0f32)
+        let y: f32 = base_y - stack_pos.to_f32() * (ch + 16.0f32)
         return Rect.new(base_x, y, base_w, ch)
     }
     let inset: f32 = stack_pos.to_f32() * 7.0f32
@@ -5384,7 +5417,8 @@ pub fn notifications_mouse_down(mut q: QuickState, lo: QuickLayout, mx: f32, my:
     let k: u64 = 0u64
     while k < n {
         let idx: u64 = n - 1u64 - k
-        let r: Rect = notice_card_rect(lo, k, exp)
+        let r0: Rect = notice_card_rect(lo, k, exp)
+        let r = Rect.new(r0.x, r0.y - 16.0f32, r0.w, r0.h + 16.0f32)
         if hit(r, mx, my) {
             q.dismiss_notice(idx)
             return true
@@ -5403,8 +5437,8 @@ priv fn notice_style(th: Theme, level: u32) -> (str, u32) {
 }
 
 /// Sleek Sonner-style stacked floating notifications (bottom-right above the status bar).
-/// Compact single-row cards with soft elevation, tinted status icon badge, crisp message text,
-/// subtle × dismiss, smooth fade-in/out, and hover-to-expand stacked depth.
+/// Compact single-row cards that automatically wrap to 2 lines for longer messages, with soft
+/// elevation, tinted status icon badge, subtle × dismiss, smooth fade-in/out, and hover-to-expand.
 pub fn draw_notifications(
     app: gpu.App, th: Theme, mut b: gpu.UiBatch, q: QuickState, lo: QuickLayout,
 ) needs { std.mem.Arena, gpu.Vx } {
@@ -5420,6 +5454,10 @@ pub fn draw_notifications(
         let idx: u64 = n - 1u64 - k
         let it = q.notices.view_of()[idx]
         let r0: Rect = notice_card_rect(lo, k, exp)
+        let text_max_w: f32 = r0.w - 72.0f32
+        let (line1, line2) = notice_wrap_lines(app, it.text, text_max_w)
+        let two_line: bool = line2.len() > 0u64
+        let extra_h: f32 = if two_line { 16.0f32 } else { 0.0f32 }
         // Smooth fade-in (0.14 s) + subtle slide-up, and smooth fade-out (0.22 s).
         let age: f32 = it.total_secs - it.secs
         let fin: f32 = if age < 0.14f32 { clamp01(age / 0.14f32) } else { 1.0f32 }
@@ -5427,7 +5465,7 @@ pub fn draw_notifications(
         let depth_a: f32 = if exp { 1.0f32 } else if k == 0u64 { 1.0f32 } else if k == 1u64 { 0.88f32 } else { 0.72f32 }
         let alpha: f32 = fin * fout * depth_a
         let slide_y: f32 = (1.0f32 - fin) * 8.0f32
-        let r = Rect.new(r0.x, r0.y + slide_y, r0.w, r0.h)
+        let r = Rect.new(r0.x, r0.y - extra_h + slide_y, r0.w, r0.h + extra_h)
         let (glyph, fg) = notice_style(th, it.level)
         let hov: bool = q.has_mouse && hit(r, q.mouse_x, q.mouse_y)
         // Layered soft shadow for floating Sonner elevation.
@@ -5461,8 +5499,13 @@ pub fn draw_notifications(
                 ui_round_rect(mut b, close_r.x, close_r.y, close_r.w, close_r.h, 5.0f32, with_alpha(th.hover, alpha))
             }
             ui_icon_in_rect(app, mut b, close_r, 10.0f32, ICON_X, with_alpha(if chov { th.text1 } else { th.text3 }, alpha))
-            // Single-line crisp message text.
-            ui_text_fit_left(app, mut b, r.x + 38.0f32, cy, r.w - 72.0f32, it.text, 12.0f32, gpu.TEXT_MEDIUM, with_alpha(th.text1, alpha))
+            // 1-line or 2-line crisp message text.
+            if two_line {
+                ui_text_left_mid(app, mut b, r.x + 38.0f32, cy - 8.5f32, line1, 12.0f32, gpu.TEXT_MEDIUM, with_alpha(th.text1, alpha))
+                ui_text_left_mid(app, mut b, r.x + 38.0f32, cy + 8.5f32, line2, 12.0f32, gpu.TEXT_MEDIUM, with_alpha(th.text2, alpha))
+            } else {
+                ui_text_left_mid(app, mut b, r.x + 38.0f32, cy, line1, 12.0f32, gpu.TEXT_MEDIUM, with_alpha(th.text1, alpha))
+            }
         }
     }
 }

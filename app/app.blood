@@ -7944,17 +7944,10 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             if !no_settings && settings_path.len() > 0u64 {
                 let _ = save_app_settings(settings_path, q.to_settings())
             }
-            match std.sys.Env.arg(0u64) {
-                .Some(exe) => {
-                    if exe.len() > 0u64 && app.open_folder(exe) {
-                        running = false
-                    } else {
-                        q.show_warning("Saved GPU preference — please close and reopen Voxel", 5.0f32)
-                    }
-                },
-                .None => {
-                    q.show_warning("Saved GPU preference — please close and reopen Voxel", 5.0f32)
-                },
+            if gpu.relaunch_self() {
+                running = false
+            } else {
+                q.show_warning("Saved GPU preference — please close and reopen Voxel", 5.0f32)
             }
         }
         if q.update_check_requested {

@@ -280,6 +280,7 @@ pub extern service Vx {
     fn ui_image_draw(handle: u64, x: f32, y: f32, w: f32, h: f32, opacity: f32) -> bool = "vx_ui_image_draw"
     // Shell helpers: open a folder in Explorer; copy PNG file bytes to the clipboard ("PNG" format).
     fn open_folder(path: std.ffi.CStr) -> bool = "vx_open_folder"
+    fn relaunch_self() -> bool = "vx_relaunch_self"
     fn clipboard_copy_png(bytes: [u8]) -> bool = "vx_clipboard_copy_png"
     // World picker (modal IFileOpenDialog; VOXEL_TEST_WORLD_PICK test hook), Windows app theme
     // lookup and the polled drag-drop path queue.

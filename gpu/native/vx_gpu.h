@@ -703,6 +703,7 @@ uint64_t vx_still_render(uint64_t handle, uint64_t tex_id, uint32_t width, uint3
 /// Opens a folder (or any path) in the Windows shell (ShellExecuteW "open"). `path_utf8` is
 /// UTF-8 NUL-terminated. Returns true when the shell accepted the request.
 bool vx_open_folder(const char *path_utf8);
+bool vx_relaunch_self(void);
 
 /// Modal world-folder picker: IFileOpenDialog with FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM |
 /// FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR, owned by the app window for `handle` (0 = no owner).
