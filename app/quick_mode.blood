@@ -324,7 +324,7 @@ pub fn look_id_at(idx: u64) -> str {
 }
 
 /// Static picker index of a look id (0..21), or -1 for an unknown id.
-pub fn look_index_of(id: str) -> i64 {
+priv fn look_index_of(id: str) -> i64 {
     let i: u64 = 0u64
     while i < LOOK_COUNT {
         if LOOK_IDS[i] == id { return i.to_i64() }
@@ -353,7 +353,7 @@ priv fn look_category(id: str) -> str {
 }
 
 /// Next look id in the 22-preset cycle (Golden Hour → … → Noir → Golden Hour).
-pub fn next_look_id(id: str) -> str {
+priv fn next_look_id(id: str) -> str {
     let i: i64 = look_index_of(id)
     if i < 0i64 { return "golden_hour" }
     LOOK_IDS[(i.to_u64() + 1u64) % LOOK_COUNT].clone()
@@ -2831,6 +2831,8 @@ pub struct QuickState {
     /// Set by clicking the top-bar world chip (Quick & Studio) or Studio → World "Open world…":
     /// the app loop opens the native folder picker and loads the picked world live.
     pub open_world_requested: bool,
+    /// Set by clicking the top-bar Home chip or Studio → World "Home screen".
+    pub go_home_requested: bool,
     /// Set by a Studio recent-world row (drained by the app loop, which loads that path live).
     pub pending_world_path: str,
     /// Recent world root paths (most recent first, max 8) + cached display labels/paths for the
@@ -3309,6 +3311,7 @@ pub fn QuickState.new() -> QuickState {
         look_id: "golden_hour",
         world_label: "Open world ▾",
         open_world_requested: false,
+        go_home_requested: false,
         pending_world_path: "",
         recent_worlds: Vec.new<str>(),
         recent_labels: Vec.new<str>(),
@@ -3736,7 +3739,7 @@ pub fn QuickState.apply_suggested_look(mut q: QuickState) {
 }
 
 /// Cycles the look chip through the 22 built-in looks (Golden Hour → … → Noir → Golden Hour).
-pub fn QuickState.next_look(mut q: QuickState) {
+priv fn quick_next_look(mut q: QuickState) {
     let id = next_look_id(q.look_id)
     q.set_look(id)
 }
@@ -3971,7 +3974,7 @@ pub struct QuickLayout {
     pub mark: Rect,
     pub wordmark_x: f32,
     pub world_chip: Rect,
-    pub look_chip: Rect,
+    pub home_chip: Rect,
     pub quick_toggle: Rect,
     pub studio_toggle: Rect,
     pub help_btn: Rect,
@@ -4022,9 +4025,8 @@ pub fn QuickLayout.compute(app: gpu.App, q: QuickState, w: f32, h: f32) -> Quick
     let world_w: f32 = chip_width(app, world_label)
     let world_x: f32 = word_x + word_w + 18.0f32
     let world_chip = Rect.new(world_x, 10.0f32, world_w, CHIP_H)
-    let look_label: str = look_chip_label(q)
-    let look_w: f32 = chip_width(app, look_label)
-    let look_chip = Rect.new(world_chip.x + world_chip.w + 8.0f32, 10.0f32, look_w, CHIP_H)
+    let home_w: f32 = chip_width(app, "Home")
+    let home_chip = Rect.new(world_chip.x + world_chip.w + 8.0f32, 10.0f32, home_w, CHIP_H)
 
     // --- Top bar, right group ---
     let (render_txt_w, _) = app.text_size("Render still", BUTTON_TEXT_PX, gpu.TEXT_SEMIBOLD)
@@ -4123,7 +4125,7 @@ pub fn QuickLayout.compute(app: gpu.App, q: QuickState, w: f32, h: f32) -> Quick
         mark: mark,
         wordmark_x: word_x,
         world_chip: world_chip,
-        look_chip: look_chip,
+        home_chip: home_chip,
         quick_toggle: quick_toggle,
         studio_toggle: studio_toggle,
         help_btn: help_btn,
@@ -4267,7 +4269,7 @@ pub fn QuickState.set_world_name(mut q: QuickState, name: str) {
 }
 
 /// Top-bar look chip label ("Golden Hour ▾", …).
-pub fn look_chip_label(q: QuickState) -> str {
+priv fn look_chip_label(q: QuickState) -> str {
     if q.time_mode_custom { return "Custom ▾" }
     "${look_title(q.look_id)} ▾"
 }
@@ -4588,8 +4590,8 @@ pub fn QuickState.on_event(
                 } else if hit(lo.world_chip, q.mouse_x, q.mouse_y) {
                     // World chip (Quick & Studio): open the native folder picker -> live switch.
                     q.open_world_requested = true
-                } else if hit(lo.look_chip, q.mouse_x, q.mouse_y) {
-                    q.next_look()
+                } else if hit(lo.home_chip, q.mouse_x, q.mouse_y) {
+                    q.go_home_requested = true
                 } else if hit(lo.render_btn, q.mouse_x, q.mouse_y) {
                     q.request_render()
                 } else if hit(lo.shot_chip, q.mouse_x, q.mouse_y) {
@@ -4852,10 +4854,9 @@ pub fn draw_topbar(
     ui_rect(mut b, lo.mark.x + 8.0f32, lo.mark.y + 8.0f32, 4.0f32, 4.0f32, th.accent)
     ui_text_left_mid(app, mut b, lo.wordmark_x, TOPBAR_H * 0.5f32, "Voxel", 15.0f32, gpu.TEXT_SEMIBOLD, th.text1)
 
-    // World chip (shows the loaded world's name; click opens the folder picker) + look chip.
+    // World chip (shows the loaded world's name; click opens the folder picker) + Home chip.
     chip(app, th, mut b, lo.world_chip.x, lo.world_chip.y, lo.world_chip.w, lo.world_chip.h, q.world_label, ChipState { hovered: hovered(q, lo.world_chip), active: false })
-    let look_lbl: str = look_chip_label(q)
-    chip(app, th, mut b, lo.look_chip.x, lo.look_chip.y, lo.look_chip.w, lo.look_chip.h, look_lbl, ChipState { hovered: hovered(q, lo.look_chip), active: true })
+    chip(app, th, mut b, lo.home_chip.x, lo.home_chip.y, lo.home_chip.w, lo.home_chip.h, "Home", ChipState { hovered: hovered(q, lo.home_chip), active: false })
 
     // Quick / Studio plain text switch, optional Update pill, ? shortcuts popover, Render still primary button.
     if lo.update_btn.w > 0.0f32 {

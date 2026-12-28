@@ -368,6 +368,8 @@ pub const CID_B_OPEN_REPO: u32 = 524u32;
 pub const CID_B_OPEN_RELEASES: u32 = 525u32;
 pub const CID_B_OPEN_ISSUES: u32 = 526u32;
 pub const CID_B_UPDATE_INSTALL: u32 = 527u32;
+pub const CID_B_GO_HOME: u32 = 528u32;
+pub const CID_B_CLEAR_RECENTS: u32 = 529u32;
 // Gallery tab controls: refresh list, open output folder, open full-screen viewer, prev/next,
 // close viewer.
 pub const CID_B_GAL_REFRESH: u32 = 540u32;
@@ -1958,6 +1960,8 @@ pub fn studio_button_label(id: u32, arg: u32) -> str {
     if id == CID_B_OPEN_RELEASES { return "Check updates" }
     if id == CID_B_OPEN_ISSUES { return "Report issue" }
     if id == CID_B_UPDATE_INSTALL { return "Download & install update" }
+    if id == CID_B_GO_HOME { return "Home screen" }
+    if id == CID_B_CLEAR_RECENTS { return "Clear recent worlds" }
     if id == CID_B_GAL_REFRESH { return "Refresh" }
     if id == CID_B_GAL_OPEN { return "Open folder" }
     if id == CID_B_GAL_VIEW { return "Open full-screen viewer" }
@@ -2140,6 +2144,12 @@ pub fn studio_control_click(mut q: QuickState, id: u32, arg: u32, prev: bool) {
     if id == CID_B_OPEN_RELEASES { q.update_check_requested = true; return }
     if id == CID_B_OPEN_ISSUES { q.open_path_requested = "issues"; return }
     if id == CID_B_UPDATE_INSTALL { q.update_install_requested = true; return }
+    if id == CID_B_GO_HOME { q.go_home_requested = true; return }
+    if id == CID_B_CLEAR_RECENTS {
+        q.clear_recent_worlds()
+        q.show_toast("Cleared recent worlds", true, 2.5f32)
+        return
+    }
     if id == CID_B_GAL_REFRESH { q.gallery_reload_requested = true; return }
     if id == CID_B_GAL_OPEN { q.open_folder_requested = true; return }
     if id == CID_B_GAL_VIEW { gallery_open_viewer(mut q); return }
@@ -3017,6 +3027,8 @@ priv fn build_world_rows(q: QuickState, mut rb: RowBuilder) {
     if section_open(q, SEC_WORLD_OPEN) {
         rb_row(mut rb, RK_PRIMARY, CID_B_OPEN_WORLD, 0u32, STUDIO_PRIMARY_H + 4.0f32)
         rb.y += 6.0f32
+        rb_row(mut rb, RK_BUTTON, CID_B_GO_HOME, 0u32, STUDIO_BTN_H + 2.0f32)
+        rb.y += 6.0f32
         let rn: u64 = q.recent_worlds.len()
         rb_row(mut rb, RK_INFO, I_RECENT_WORLDS, 0u32, STUDIO_INFO_H)
         if rn > 0u64 {
@@ -3027,6 +3039,8 @@ priv fn build_world_rows(q: QuickState, mut rb: RowBuilder) {
                 rb.y += 6.0f32
                 rj += 1u64
             }
+            rb_row(mut rb, RK_BUTTON, CID_B_CLEAR_RECENTS, 0u32, STUDIO_BTN_H + 2.0f32)
+            rb.y += 6.0f32
         }
         rb.y += 6.0f32
     }

@@ -6764,10 +6764,31 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
                         },
                     }
                 },
+                .ClearRecents => {
+                    q.clear_recent_worlds()
+                    last_world_saved = ""
+                    hs.clear_error()
+                    assets_line = home_assets_line("")
+                },
                 .None => {},
             }
         } else if world_mode {
-            let want_dialog: bool = q.open_world_requested
+            if q.go_home_requested {
+                q.go_home_requested = false
+                let _ = app.set_mouse_capture(false)
+                q.orbit_drag = false
+                q.dragging_slider = false
+                q.help_open = false
+                q.gallery_viewer = false
+                minimap_close_expanded(mut q)
+                world_mode = false
+                home_mode = true
+                is_mesh = false
+                hs.clear_error()
+                assets_line = home_assets_line(q.last_world)
+                let _ = app.set_title("Voxel")
+            }
+            let want_dialog: bool = if world_mode { q.open_world_requested } else { false }
             q.open_world_requested = false
             if q.pending_world_path.len() > 0u64 {
                 load_target = q.pending_world_path.clone()

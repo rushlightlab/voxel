@@ -27,6 +27,7 @@ pub enum HomeAction {
     OpenRecent {
         idx: u64
     },
+    ClearRecents,
 }
 
 /// Mutable home-screen interaction state (hover position + inline error line).
@@ -82,6 +83,7 @@ pub struct HomeLayout {
     pub demo_btn: Rect,
     pub error_y: f32,
     pub recent_header_y: f32,
+    pub clear_recents_btn: Rect,
     pub recent: [Rect; 5],
     pub recent_n: u64,
     pub footer_hline_y: f32,
@@ -144,6 +146,11 @@ pub fn home_layout(w: f32, h: f32, has_error: bool, recent_n: u64) -> HomeLayout
     }
     let footer_hline_y: f32 = y + 20.0f32
     let footer_y: f32 = footer_hline_y + 1.0f32 + 10.0f32
+    let clear_recents_btn: Rect = if n > 0u64 {
+        Rect.new(inner_x + inner_w - 86.0f32, recent_header_y - 2.0f32, 86.0f32, 22.0f32)
+    } else {
+        Rect.new(0.0f32, 0.0f32, 0.0f32, 0.0f32)
+    }
     HomeLayout {
         w: w,
         h: h,
@@ -161,6 +168,7 @@ pub fn home_layout(w: f32, h: f32, has_error: bool, recent_n: u64) -> HomeLayout
         demo_btn: demo_btn,
         error_y: error_y,
         recent_header_y: recent_header_y,
+        clear_recents_btn: clear_recents_btn,
         recent: recent,
         recent_n: n,
         footer_hline_y: footer_hline_y,
@@ -196,6 +204,9 @@ pub fn home_on_event(mut hs: HomeState, ev: gpu.Event, lo: HomeLayout) -> HomeAc
                 }
                 if hit(lo.demo_btn, hs.mouse_x, hs.mouse_y) {
                     return HomeAction.OpenDemo
+                }
+                if lo.clear_recents_btn.w > 0.0f32 && hit(lo.clear_recents_btn, hs.mouse_x, hs.mouse_y) {
+                    return HomeAction.ClearRecents
                 }
                 let i: u64 = 0u64
                 while i < lo.recent_n {
@@ -290,6 +301,12 @@ pub fn draw_home(
             app, mut b, lo.inner_x, lo.recent_header_y + 9.0f32, "Recent worlds", 12.0f32,
             gpu.TEXT_MEDIUM, th.text2,
         )
+        let chov: bool = home_hovered(hs, lo.clear_recents_btn)
+        let cfg: u32 = if chov { th.danger } else { th.text3 }
+        ui_text_right_mid(
+            app, mut b, lo.clear_recents_btn.right(), lo.recent_header_y + 9.0f32, "Clear recents", 11.0f32,
+            gpu.TEXT_MEDIUM, cfg,
+        )
         let i: u64 = 0u64
         while i < lo.recent_n {
             let r = lo.recent[i]
@@ -316,7 +333,7 @@ pub fn draw_home(
 
     // Footer: hairline, detected assets line (left), version tag (right).
     ui_hline(mut b, lo.inner_x, lo.footer_hline_y, lo.inner_w, th.hairline)
-    let ver: str = "Voxel 0.1 · Blood"
+    let ver: str = "Voxel ${VOXEL_VERSION} · Blood"
     let (ver_w, _) = app.text_size(ver, 11.0f32, gpu.TEXT_REGULAR)
     ui_text_fit_left(app, mut b, lo.inner_x, lo.footer_y + 8.0f32, lo.inner_w - ver_w - 12.0f32, assets, 11.0f32, gpu.TEXT_REGULAR, th.text3)
     ui_text_right_mid(
@@ -425,5 +442,14 @@ pub fn QuickState.remove_recent(mut q: QuickState, idx: u64) {
     if q.last_world.len() > 0u64 && path_eq_ci(q.last_world, gone) {
         q.last_world = ""
     }
+    q.settings_rev += 1u64
+}
+
+/// Clears all saved recent worlds and `last_world` so the next launch starts fresh on Home.
+pub fn QuickState.clear_recent_worlds(mut q: QuickState) {
+    q.recent_worlds.clear()
+    q.recent_labels.clear()
+    q.recent_short.clear()
+    q.last_world = ""
     q.settings_rev += 1u64
 }

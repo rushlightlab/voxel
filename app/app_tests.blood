@@ -674,7 +674,7 @@ test "quick state: defaults, look cycling, slider and rig switching" {
     assert q.current_rig().exposure == look_rig("golden_hour").exposure
 
     // Cycling the look chip walks all 22 presets (Featured 12 then Classics 10) and wraps.
-    q.next_look()
+    quick_next_look(mut q)
     assert q.look_id == "clean_daylight"
     assert look_chip_label(q) == "Clean Daylight ▾"
     assert near(q.time_hours, 12.0f32)
@@ -687,7 +687,7 @@ test "quick state: defaults, look cycling, slider and rig switching" {
         assert q.look_id == all_ids.view_of()[step]
         assert look_chip_label(q) == "${look_title(q.look_id)} ▾"
         assert near(q.time_hours, look_fallback_time(q.look_id))
-        q.next_look()
+        quick_next_look(mut q)
         step += 1u64
     }
     assert q.look_id == "golden_hour"
@@ -6569,7 +6569,7 @@ test "world-mood suggestion: QuickState offer/apply/gate, Studio rows and 22-pre
     // Selecting any look/preset clears a live suggestion; later reloads do not re-show it.
     let q3 = QuickState.new()
     q3.offer_suggestion("snow_spires", gate_on)
-    q3.next_look()
+    quick_next_look(mut q3)
     assert !q3.suggestion_active && q3.suggested_look == "" && q3.look_picked
     q3.offer_suggestion("snow_spires", gate_on)
     assert q3.suggested_look == "snow_spires" && !q3.suggestion_active && q3.suggestion_txt == ""
@@ -9021,7 +9021,7 @@ test "studio_on_mouse_down: RK_CYCLE hits left arrow zone on the right-aligned c
     let view = Rect.new(48.0f32, 88.0f32, 320.0f32, 1160.0f32)
     let lo = QuickLayout {
         w: 1280.0f32, h: 1280.0f32, topbar: z, mark: z, wordmark_x: 0.0f32,
-        world_chip: z, look_chip: z, quick_toggle: z, studio_toggle: z,
+        world_chip: z, home_chip: z, quick_toggle: z, studio_toggle: z,
         help_btn: z, update_btn: z, help_popover: z, render_btn: z,
         canvas: z, orbit_chip: z, shot_chip: z, suggest_chip: z,
         dock: z, recipe_chip: z, light_label_x: 0.0f32, slider: z, slider_cy: 0.0f32,
@@ -9905,7 +9905,7 @@ test "Studio World tab minimap: top section, layout, click/drag moves camera, se
     let view = Rect.new(48.0f32, 88.0f32, 320.0f32, 1160.0f32)
     let lo = QuickLayout {
         w: 1280.0f32, h: 1280.0f32, topbar: z, mark: z, wordmark_x: 0.0f32,
-        world_chip: z, look_chip: z, quick_toggle: z, studio_toggle: z,
+        world_chip: z, home_chip: z, quick_toggle: z, studio_toggle: z,
         help_btn: z, update_btn: z, help_popover: z, render_btn: z,
         canvas: z, orbit_chip: z, shot_chip: z, suggest_chip: z,
         dock: z, recipe_chip: z, light_label_x: 0.0f32, slider: z, slider_cy: 0.0f32,
@@ -10269,7 +10269,7 @@ test "ui polish: collapsed panel and sticky section header" {
         w: 1280.0f32, h: 720.0f32, topbar: Rect.new(0.0f32, 0.0f32, 1280.0f32, 48.0f32),
         mark: Rect.new(0.0f32, 0.0f32, 0.0f32, 0.0f32), wordmark_x: 0.0f32,
         world_chip: Rect.new(0.0f32, 0.0f32, 0.0f32, 0.0f32),
-        look_chip: Rect.new(0.0f32, 0.0f32, 0.0f32, 0.0f32),
+        home_chip: Rect.new(0.0f32, 0.0f32, 0.0f32, 0.0f32),
         quick_toggle: Rect.new(0.0f32, 0.0f32, 0.0f32, 0.0f32),
         studio_toggle: Rect.new(0.0f32, 0.0f32, 0.0f32, 0.0f32),
         help_btn: Rect.new(0.0f32, 0.0f32, 0.0f32, 0.0f32),
@@ -10409,6 +10409,8 @@ test "ui polish: render cost, folder actions, and transient UX flags" {
     assert studio_button_label(CID_B_OPEN_REPO, 0u32) == "GitHub repo"
     assert studio_button_label(CID_B_OPEN_RELEASES, 0u32) == "Check updates"
     assert studio_button_label(CID_B_OPEN_ISSUES, 0u32) == "Report issue"
+    assert studio_button_label(CID_B_GO_HOME, 0u32) == "Home screen"
+    assert studio_button_label(CID_B_CLEAR_RECENTS, 0u32) == "Clear recent worlds"
     assert studio_button_label(CID_B_UPDATE_INSTALL, 0u32) == "Download & install update"
     assert studio_info_label(I_ABOUT_VERSION) == "Version"
     assert studio_info_label(I_ABOUT_UPDATE) == "Updates"
@@ -10606,7 +10608,7 @@ test "gallery: helpers, selection wrap, rows, info and full-screen viewer" {
     let z = Rect.new(0.0f32, 0.0f32, 0.0f32, 0.0f32)
     let lo = QuickLayout {
         w: 1280.0f32, h: 720.0f32, topbar: z, mark: z, wordmark_x: 0.0f32,
-        world_chip: z, look_chip: z, quick_toggle: z, studio_toggle: z,
+        world_chip: z, home_chip: z, quick_toggle: z, studio_toggle: z,
         help_btn: z, update_btn: z, help_popover: z, render_btn: z,
         canvas: z, orbit_chip: z, shot_chip: z, suggest_chip: z,
         dock: z, recipe_chip: z, light_label_x: 0.0f32, slider: z, slider_cy: 0.0f32,
