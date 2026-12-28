@@ -4194,7 +4194,7 @@ pub fn QuickLayout.compute(app: gpu.App, q: QuickState, w: f32, h: f32) -> Quick
     let world_w: f32 = chip_width(app, world_label)
     let world_x: f32 = word_x + word_w + 18.0f32
     let world_chip = Rect.new(world_x, 10.0f32, world_w, CHIP_H)
-    let home_w: f32 = chip_width(app, "Home")
+    let home_w: f32 = chip_width(app, "Home") + 18.0f32
     let home_chip = Rect.new(world_chip.x + world_chip.w + 8.0f32, 10.0f32, home_w, CHIP_H)
 
     // --- Top bar, right group ---
@@ -5092,9 +5092,14 @@ pub fn draw_topbar(
     ui_rect(mut b, lo.mark.x + 8.0f32, lo.mark.y + 8.0f32, 4.0f32, 4.0f32, th.accent)
     ui_text_left_mid(app, mut b, lo.wordmark_x, TOPBAR_H * 0.5f32, "Voxel", 15.0f32, gpu.TEXT_SEMIBOLD, th.text1)
 
-    // World chip (shows the loaded world's name; click opens the folder picker) + Home chip.
+    // World chip (shows the loaded world's name; click opens the folder picker) + Home chip with house icon.
     chip(app, th, mut b, lo.world_chip.x, lo.world_chip.y, lo.world_chip.w, lo.world_chip.h, q.world_label, ChipState { hovered: hovered(q, lo.world_chip), active: false })
-    chip(app, th, mut b, lo.home_chip.x, lo.home_chip.y, lo.home_chip.w, lo.home_chip.h, "Home", ChipState { hovered: hovered(q, lo.home_chip), active: false })
+    let home_hov: bool = hovered(q, lo.home_chip)
+    let home_fill: u32 = if home_hov { th.hover } else { th.surface2 }
+    let home_fg: u32 = if home_hov { th.text1 } else { th.text2 }
+    ui_panel(mut b, lo.home_chip.x, lo.home_chip.y, lo.home_chip.w, lo.home_chip.h, CHIP_RADIUS, home_fill, th.hairline)
+    ui_icon(app, mut b, lo.home_chip.x + 9.0f32, lo.home_chip.y + (lo.home_chip.h - 13.0f32) * 0.5f32, 13.0f32, ICON_HOME, home_fg)
+    ui_text_left_mid(app, mut b, lo.home_chip.x + 27.0f32, lo.home_chip.y + lo.home_chip.h * 0.5f32, "Home", CHIP_TEXT_PX, gpu.TEXT_REGULAR, home_fg)
 
     // Quick / Studio plain text switch, optional Update pill, ? shortcuts popover, Render still primary button.
     if lo.update_btn.w > 0.0f32 {

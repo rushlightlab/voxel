@@ -255,8 +255,9 @@ pub const ICON_CHEVRON_RIGHT: u32 = 12u32
 pub const ICON_CHEVRON_LEFT: u32 = 13u32
 pub const ICON_X: u32 = 14u32
 pub const ICON_MAXIMIZE: u32 = 15u32
+pub const ICON_HOME: u32 = 16u32
 /// Number of generated icons (keep in sync with gpu/native/voxel_icons.inc).
-pub const ICON_COUNT: u32 = 16u32
+pub const ICON_COUNT: u32 = 17u32
 
 /// Draws icon `icon` (ICON_*) at top-left `(x, y)` with edge `size` px in `color`.
 pub fn ui_icon(

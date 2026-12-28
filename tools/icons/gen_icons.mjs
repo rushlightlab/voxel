@@ -34,6 +34,7 @@ const ICONS = [
   ['chevron_left', 'chevron-left'],
   ['x', 'x'],
   ['maximize', 'maximize-2'],
+  ['home', 'house'],
 ]
 
 let pkgVersion = '?'
